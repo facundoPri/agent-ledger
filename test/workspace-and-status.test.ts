@@ -320,4 +320,20 @@ test('paginateViewResponse slices rows and shrinks payloads to stay strictly und
 		limit: 200,
 	})
 	assert.ok(measureJsonBytes(defaultPage) < MAX_VIEW_RESPONSE_BYTES)
+
+	// When not even 1 row fits under budget, returns explicit ViewResponseTooLarge instead of a stuck continuation.
+	const tooSmallBudget = paginateViewResponse({
+		status: 'ready',
+		view: summary,
+		workspaces: [{ id: 'ws-keep', label: 'keep', kind: 'worktree', branch: 'main' }],
+		workspaceId: 'ws-keep',
+		offset: 0,
+		limit: 10,
+		maxBytes: 1_024,
+	})
+	assert.equal(tooSmallBudget.status, 'error')
+	if (tooSmallBudget.status !== 'error') throw new Error('Expected error response')
+	assert.equal(tooSmallBudget.errorName, 'ViewResponseTooLarge')
+	assert.equal(tooSmallBudget.view, null)
+	assert.ok(measureJsonBytes(tooSmallBudget) <= 1_024)
 })

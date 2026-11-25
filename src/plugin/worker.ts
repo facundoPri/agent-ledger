@@ -377,144 +377,143 @@ function runBackgroundClaudeSync(
 					updatedAt = nowMs
 					shouldNotify = true
 				}
-				return
+			} else {
+				const synced = await loadClaudeFromCache({
+					...syncOptions,
+					store: runtime.cacheStore,
+					skipSync: true,
+					signal: controller.signal,
+					includeCostStates: false,
+					includeParseErrors: false,
+				})
+				if (runtime.disposed || controller.signal.aborted) return
+
+				const generatedAt = Date.now()
+				const summary = buildSummaryView({
+					threads: synced.threads,
+					requests: synced.requests,
+					snapshots: synced.snapshots,
+					range: ALL_TIME_RANGE,
+					generatedAt,
+				})
+				const cache = buildCacheView({
+					threads: synced.threads,
+					requests: synced.requests,
+					prefixMutations: synced.prefixMutations,
+					snapshots: synced.snapshots,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
+					generatedAt,
+					maxWorstBreaks: Number.POSITIVE_INFINITY,
+				})
+				const ledger = analyzeLedger({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					snapshots: synced.snapshots,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
+				})
+				const toolsByMode: Record<ToolsGroupBy, ToolsView> = {
+					tool: buildToolsView({
+						threads: synced.threads,
+						requests: synced.requests,
+						additions: synced.additions,
+						snapshots: synced.snapshots,
+						by: 'tool',
+						ledger,
+						range: ALL_TIME_RANGE,
+						nowMs: generatedAt,
+						generatedAt,
+						maxRows: Number.POSITIVE_INFINITY,
+					}),
+					program: buildToolsView({
+						threads: synced.threads,
+						requests: synced.requests,
+						additions: synced.additions,
+						snapshots: synced.snapshots,
+						by: 'program',
+						ledger,
+						range: ALL_TIME_RANGE,
+						nowMs: generatedAt,
+						generatedAt,
+						maxRows: Number.POSITIVE_INFINITY,
+					}),
+					mcp: buildToolsView({
+						threads: synced.threads,
+						requests: synced.requests,
+						additions: synced.additions,
+						snapshots: synced.snapshots,
+						by: 'mcp',
+						ledger,
+						range: ALL_TIME_RANGE,
+						nowMs: generatedAt,
+						generatedAt,
+						maxRows: Number.POSITIVE_INFINITY,
+					}),
+				}
+				const skillsAll = buildSkillsView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					catalogs: synced.catalogs,
+					invocations: synced.skillInvocations,
+					snapshots: synced.snapshots,
+					unusedOnly: false,
+					ledger,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
+					generatedAt,
+					maxRows: Number.POSITIVE_INFINITY,
+				})
+				const skillsUnused = buildSkillsView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					catalogs: synced.catalogs,
+					invocations: synced.skillInvocations,
+					snapshots: synced.snapshots,
+					unusedOnly: true,
+					ledger,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
+					generatedAt,
+					maxRows: Number.POSITIVE_INFINITY,
+				})
+				const waste = buildWasteView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					catalogs: synced.catalogs,
+					invocations: synced.skillInvocations,
+					prefixMutations: synced.prefixMutations,
+					snapshots: synced.snapshots,
+					ledger,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
+					generatedAt,
+				})
+
+				runtime.lastSynced = synced
+				runtime.lastSyncedAt = generatedAt
+				runtime.lastWaste = waste
+				runtime.lastSummary = summary
+				runtime.lastCache = cache
+				runtime.lastTools = toolsByMode
+				runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
+				runtime.rangeViewCache.clear()
+				runtime.lastCacheIdentity = nextIdentity
+				runtime.claudeErrorName = null
+				updatedAt = generatedAt
+				shouldNotify = true
+
+				const presentation = computeStatusBarForRuntime(runtime, generatedAt)
+				await pushStatusBarUpdate(runtime, orca, presentation, true)
+
+				orca.log(
+					`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs, ${waste.totals.driverCount} waste drivers (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
+				)
 			}
-
-			const synced = await loadClaudeFromCache({
-				...syncOptions,
-				store: runtime.cacheStore,
-				skipSync: true,
-				signal: controller.signal,
-				includeCostStates: false,
-				includeParseErrors: false,
-			})
-			if (runtime.disposed || controller.signal.aborted) return
-
-			const generatedAt = Date.now()
-			const summary = buildSummaryView({
-				threads: synced.threads,
-				requests: synced.requests,
-				snapshots: synced.snapshots,
-				range: ALL_TIME_RANGE,
-				generatedAt,
-			})
-			const cache = buildCacheView({
-				threads: synced.threads,
-				requests: synced.requests,
-				prefixMutations: synced.prefixMutations,
-				snapshots: synced.snapshots,
-				range: ALL_TIME_RANGE,
-				nowMs: generatedAt,
-				generatedAt,
-				maxWorstBreaks: Number.POSITIVE_INFINITY,
-			})
-			const ledger = analyzeLedger({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				snapshots: synced.snapshots,
-				range: ALL_TIME_RANGE,
-				nowMs: generatedAt,
-			})
-			const toolsByMode: Record<ToolsGroupBy, ToolsView> = {
-				tool: buildToolsView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					snapshots: synced.snapshots,
-					by: 'tool',
-					ledger,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxRows: Number.POSITIVE_INFINITY,
-				}),
-				program: buildToolsView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					snapshots: synced.snapshots,
-					by: 'program',
-					ledger,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxRows: Number.POSITIVE_INFINITY,
-				}),
-				mcp: buildToolsView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					snapshots: synced.snapshots,
-					by: 'mcp',
-					ledger,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxRows: Number.POSITIVE_INFINITY,
-				}),
-			}
-			const skillsAll = buildSkillsView({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				catalogs: synced.catalogs,
-				invocations: synced.skillInvocations,
-				snapshots: synced.snapshots,
-				unusedOnly: false,
-				ledger,
-				range: ALL_TIME_RANGE,
-				nowMs: generatedAt,
-				generatedAt,
-				maxRows: Number.POSITIVE_INFINITY,
-			})
-			const skillsUnused = buildSkillsView({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				catalogs: synced.catalogs,
-				invocations: synced.skillInvocations,
-				snapshots: synced.snapshots,
-				unusedOnly: true,
-				ledger,
-				range: ALL_TIME_RANGE,
-				nowMs: generatedAt,
-				generatedAt,
-				maxRows: Number.POSITIVE_INFINITY,
-			})
-			const waste = buildWasteView({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				catalogs: synced.catalogs,
-				invocations: synced.skillInvocations,
-				prefixMutations: synced.prefixMutations,
-				snapshots: synced.snapshots,
-				ledger,
-				range: ALL_TIME_RANGE,
-				nowMs: generatedAt,
-				generatedAt,
-			})
-
-			runtime.lastSynced = synced
-			runtime.lastSyncedAt = generatedAt
-			runtime.lastWaste = waste
-			runtime.lastSummary = summary
-			runtime.lastCache = cache
-			runtime.lastTools = toolsByMode
-			runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
-			runtime.rangeViewCache.clear()
-			runtime.lastCacheIdentity = nextIdentity
-			runtime.claudeErrorName = null
-			updatedAt = generatedAt
-			shouldNotify = true
-
-			const presentation = computeStatusBarForRuntime(runtime, generatedAt)
-			await pushStatusBarUpdate(runtime, orca, presentation, true)
-
-			orca.log(
-				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs, ${waste.totals.driverCount} waste drivers (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
-			)
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
 			const errorName = toErrorName(error)
@@ -789,6 +788,8 @@ async function handleViewRequest(
 	}
 
 	const workspace = workspaceId !== null ? (runtime.workspacesById.get(workspaceId) ?? null) : null
+	const workspaceNotFound =
+		workspaceId !== null && runtime.workspacesLoaded && workspace === null
 	const cached = buildViewForQuery(runtime, input, range, workspace, workspaceId, anchorNowMs)
 
 	if (input.refresh === true && !runtime.disposed) {
@@ -799,6 +800,7 @@ async function handleViewRequest(
 			view: cached,
 			workspaces: runtime.workspaceOptions,
 			workspaceId,
+			workspaceNotFound,
 			offset,
 			limit,
 		})
@@ -811,6 +813,7 @@ async function handleViewRequest(
 			view: cached,
 			workspaces: runtime.workspaceOptions,
 			workspaceId,
+			workspaceNotFound,
 			offset,
 			limit,
 		})
@@ -821,6 +824,7 @@ async function handleViewRequest(
 			view: cached,
 			workspaces: runtime.workspaceOptions,
 			workspaceId,
+			workspaceNotFound,
 			offset,
 			limit,
 		})
@@ -830,6 +834,7 @@ async function handleViewRequest(
 		view: null,
 		workspaces: runtime.workspaceOptions,
 		workspaceId,
+		workspaceNotFound,
 		offset,
 		limit,
 	})

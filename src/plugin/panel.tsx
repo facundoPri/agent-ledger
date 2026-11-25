@@ -452,19 +452,16 @@ async function fetchView(
 
 		if (response.workspaces !== undefined) {
 			set(workspaceOptionsAtom, response.workspaces)
-			if (
-				requestedWorkspace !== ALL_WORKSPACES_ID &&
-				!response.workspaces.some((w) => w.id === requestedWorkspace)
-			) {
-				set(selectedWorkspace, ALL_WORKSPACES_ID)
-				void fetchView(name, signal, false, {
-					by: requestedBy,
-					unusedOnly: requestedUnusedOnly,
-					range: requestedRange,
-					workspaceId: ALL_WORKSPACES_ID,
-				})
-				return
-			}
+		}
+		if (requestedWorkspace !== ALL_WORKSPACES_ID && response.workspaceNotFound === true) {
+			set(selectedWorkspace, ALL_WORKSPACES_ID)
+			void fetchView(name, signal, false, {
+				by: requestedBy,
+				unusedOnly: requestedUnusedOnly,
+				range: requestedRange,
+				workspaceId: ALL_WORKSPACES_ID,
+			})
+			return
 		}
 
 		const page = response.page ?? null
@@ -553,6 +550,16 @@ async function loadMoreView(name: ViewName, signal?: AbortSignal): Promise<void>
 		}
 
 		if (response.view !== null && response.view.view === name) {
+			if (response.view.generatedAt !== current.data.generatedAt) {
+				// Generation changed mid-pagination; restart from offset 0 so early rows are never dropped.
+				void fetchView(name, signal, false, {
+					by: requestedBy,
+					unusedOnly: requestedUnusedOnly,
+					range: requestedRange,
+					workspaceId: requestedWorkspace,
+				})
+				return
+			}
 			const merged = mergeViewPages(current.data, response.view)
 			setViewState(name, {
 				kind: 'ready',
@@ -1195,6 +1202,11 @@ function buildSkillsHeadlineItems(skills: SkillsView): KeyValueItem[] {
 }
 
 function resetAllViewStates(): void {
+	latestViewSeq.waste += 1
+	latestViewSeq.summary += 1
+	latestViewSeq.cache += 1
+	latestViewSeq.tools += 1
+	latestViewSeq.skills += 1
 	set(wasteState, { kind: 'loading' })
 	set(summaryState, { kind: 'loading' })
 	set(cacheState, { kind: 'loading' })

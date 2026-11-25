@@ -745,25 +745,57 @@ test('deactivate clears pending debounced agent.status.changed sync and event li
 	createMinimalClaudeFixture(claudeDir)
 
 	worker = await mountWorker(workerModule)
-	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
-	const syncLogsBefore = worker.logs.filter((line) => line.includes('claude synced:')).length
+	const target = worker
+	await waitFor(() => target.logs.some((line) => line.includes('claude synced:')))
+	const syncLogsBefore = target.logs.filter((line) => line.includes('claude synced:')).length
+	assert.equal(syncLogsBefore, 1)
 
 	mock.timers.enable({ apis: ['setTimeout'] })
 	try {
-		await worker.emit('agent.status.changed', {
+		await target.emit('agent.status.changed', {
 			workspaceId: null,
 			paneKey: 'tab-1:pane-9',
 			state: 'done',
 			receivedAt: Date.now(),
 		})
-		await worker.deactivate()
+		await target.deactivate()
 		worker = undefined
 		mock.timers.tick(10_000)
 	} finally {
 		mock.timers.reset()
 	}
 
-	assert.equal(syncLogsBefore, 1)
+	await new Promise((resolve) => setTimeout(resolve, 20))
+	const syncLogsAfter = target.logs.filter((line) => line.includes('claude synced:')).length
+	assert.equal(syncLogsAfter, syncLogsBefore)
+})
+
+test('unchanged agent.status.changed done sync still posts ledger.changed without requiring file mutations', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const postsBefore = worker.posts.filter((p) => p.event === 'ledger.changed').length
+
+	mock.timers.enable({ apis: ['setTimeout'] })
+	try {
+		await worker.emit('agent.status.changed', {
+			workspaceId: null,
+			paneKey: 'tab-1:pane-3',
+			state: 'done',
+			receivedAt: Date.now(),
+		})
+		mock.timers.tick(5_000)
+	} finally {
+		mock.timers.reset()
+	}
+
+	await waitFor(
+		() => worker!.posts.filter((p) => p.event === 'ledger.changed').length > postsBefore,
+	)
+	assert.equal(worker.posts.filter((p) => p.event === 'ledger.changed').length, postsBefore + 1)
+	assert.deepEqual(worker.refusals, [])
 })
 
 test('resolves workspaces from workspace.list, filters threads by cwd prefix, and excludes remote hosts', async () => {
@@ -857,6 +889,7 @@ test('resolves workspaces from workspace.list, filters threads by cwd prefix, an
 	assert.equal(missingRes.view.view, 'summary')
 	if (missingRes.view.view !== 'summary') throw new Error('Expected summary view')
 	assert.equal(missingRes.view.totals.requests, 0)
+	assert.equal(missingRes.workspaceNotFound, true)
 
 	assert.deepEqual(worker.refusals, [])
 })

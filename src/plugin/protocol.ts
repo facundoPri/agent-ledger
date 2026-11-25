@@ -47,6 +47,7 @@ interface ViewResponseMeta {
 	readonly page?: ViewPageInfo
 	readonly workspaces?: readonly WorkspaceOption[]
 	readonly workspaceId?: string | null
+	readonly workspaceNotFound?: boolean
 }
 
 export type ViewResponse =

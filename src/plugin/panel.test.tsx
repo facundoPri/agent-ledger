@@ -1367,7 +1367,7 @@ test('range and workspace Select controls query the worker and persist keyed ato
 	assert.deepEqual(panel.refusals, [])
 })
 
-test('resets persisted workspace to all workspaces if the workspace no longer exists', async () => {
+test('resets persisted workspace to all workspaces only when worker confirms workspaceNotFound', async () => {
 	const workspaces: readonly WorkspaceOption[] = [
 		{ id: 'ws-current', label: 'current (main)', kind: 'worktree', branch: 'main' },
 	]
@@ -1381,6 +1381,7 @@ test('resets persisted workspace to all workspaces if the workspace no longer ex
 					view: makeWasteView(12.0),
 					workspaces,
 					workspaceId: input.workspaceId ?? null,
+					workspaceNotFound: input.workspaceId === 'ws-deleted',
 				}
 			},
 		},
@@ -1396,6 +1397,34 @@ test('resets persisted workspace to all workspaces if the workspace no longer ex
 	assert.deepEqual(
 		requested.map((r) => r.workspaceId),
 		['ws-deleted', undefined],
+	)
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.refusals, [])
+
+	// When workspaceNotFound is absent/false (e.g. truncated workspace list), preserve selected scope.
+	await panel.unmount()
+	const preservedRequests: ViewRequestInput[] = []
+	const trimmedHost = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				preservedRequests.push(input)
+				return {
+					status: 'ready',
+					view: makeWasteView(6.0),
+					workspaces,
+					workspaceId: input.workspaceId ?? null,
+				}
+			},
+		},
+	})
+	panel = await mount(panelModule, {
+		host: trimmedHost,
+		persisted: { plugin: { 'ledger:workspace': 'ws-omitted-by-cap' } },
+	})
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Workspace' }), 'ws-omitted-by-cap')
+	assert.deepEqual(
+		preservedRequests.map((r) => r.workspaceId),
+		['ws-omitted-by-cap'],
 	)
 	assert.deepEqual(panel.errors, [])
 	assert.deepEqual(panel.refusals, [])
@@ -1505,6 +1534,61 @@ test('supports Table hasMore and onLoadMore pagination when worker returns paged
 	assert.deepEqual(requestedOffsets, [undefined, 1])
 	assert.deepEqual(panel.errors, [])
 	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+})
+
+test('restarts pagination from offset 0 if generatedAt changes during loadMore', async () => {
+	const gen1Summary = makeSummary(12.34)
+	const gen2Summary: SummaryView = {
+		...makeSummary(20.0),
+		generatedAt: gen1Summary.generatedAt + 60_000,
+	}
+	let generation = 1
+	const requestedOffsets: (number | undefined)[] = []
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				if (input.name === 'summary') {
+					requestedOffsets.push(input.offset)
+					const source = generation === 1 ? gen1Summary : gen2Summary
+					const offset = input.offset ?? 0
+					const slice = source.byModel.slice(offset, offset + 1)
+					const nextOffset = offset + slice.length < source.byModel.length ? offset + slice.length : null
+					return {
+						status: 'ready',
+						view: { ...source, byModel: slice },
+						page: {
+							offset,
+							limit: 1,
+							returned: slice.length,
+							total: source.byModel.length,
+							hasMore: nextOffset !== null,
+							nextOffset,
+						},
+					}
+				}
+				return { status: 'ready', view: makeWasteView(14.2) }
+			},
+		},
+	})
+
+	panel = await mount(panelModule, {
+		host,
+		persisted: { plugin: { 'ledger:tab': 'summary' } },
+	})
+
+	const table = panel.find({ type: 'Table', label: 'Spend by model' })
+	assert.ok(table)
+	assert.deepEqual(panel.rowsOf(table), ['claude-opus-5-5'])
+
+	// Generation changes before page 2 returns; panel must restart from offset 0 instead of keeping only row 1.
+	generation = 2
+	await panel.loadMore(table)
+	assert.deepEqual(requestedOffsets, [undefined, 1, undefined])
+	assert.deepEqual(panel.rowsOf(table), ['claude-opus-5-5'])
+	assert.ok(panel.find({ text: /\$20\.00/ }))
+	assert.deepEqual(panel.errors, [])
 	assert.deepEqual(panel.refusals, [])
 })
 

@@ -60,6 +60,27 @@ function trimSecondaryLists(view: LedgerView): LedgerView {
 	return view
 }
 
+function shrinkWorkspacesPreservingSelected(
+	workspaces: readonly WorkspaceOption[],
+	selectedId: string | null,
+): readonly WorkspaceOption[] {
+	if (workspaces.length === 0) return []
+	const targetLen = Math.floor(workspaces.length / 2)
+	if (targetLen === 0) {
+		if (selectedId === null) return []
+		const selected = workspaces.find((w) => w.id === selectedId)
+		return selected && workspaces.length > 1 ? [selected] : []
+	}
+	const next = workspaces.slice(0, targetLen)
+	if (selectedId !== null && !next.some((w) => w.id === selectedId)) {
+		const selected = workspaces.find((w) => w.id === selectedId)
+		if (selected) {
+			return [...next.slice(0, Math.max(0, targetLen - 1)), selected]
+		}
+	}
+	return next
+}
+
 function makeResponseEnvelope(params: {
 	readonly status: 'ready' | 'syncing' | 'error'
 	readonly errorName?: string
@@ -67,7 +88,10 @@ function makeResponseEnvelope(params: {
 	readonly page?: ViewPageInfo
 	readonly workspaces: readonly WorkspaceOption[]
 	readonly workspaceId: string | null
+	readonly workspaceNotFound?: boolean
 }): ViewResponse {
+	const notFoundField =
+		params.workspaceNotFound === true ? { workspaceNotFound: true as const } : {}
 	if (params.status === 'ready') {
 		return {
 			status: 'ready',
@@ -75,6 +99,7 @@ function makeResponseEnvelope(params: {
 			page: params.page,
 			workspaces: params.workspaces,
 			workspaceId: params.workspaceId,
+			...notFoundField,
 		}
 	}
 	if (params.status === 'error') {
@@ -85,6 +110,7 @@ function makeResponseEnvelope(params: {
 			page: params.page,
 			workspaces: params.workspaces,
 			workspaceId: params.workspaceId,
+			...notFoundField,
 		}
 	}
 	return {
@@ -93,7 +119,19 @@ function makeResponseEnvelope(params: {
 		page: params.page,
 		workspaces: params.workspaces,
 		workspaceId: params.workspaceId,
+		...notFoundField,
 	}
+}
+
+function makeTooLargeError(workspaceId: string | null, workspaceNotFound?: boolean): ViewResponse {
+	return makeResponseEnvelope({
+		status: 'error',
+		errorName: 'ViewResponseTooLarge',
+		view: null,
+		workspaces: [],
+		workspaceId,
+		workspaceNotFound,
+	})
 }
 
 function buildPageInfo(offset: number, limit: number, returned: number, total: number): ViewPageInfo {
@@ -110,10 +148,39 @@ function buildPageInfo(offset: number, limit: number, returned: number, total: n
 	}
 }
 
+function findLargestFittingCount(
+	initialCount: number,
+	budget: number,
+	build: (count: number) => ViewResponse,
+): { readonly count: number; readonly response: ViewResponse } | null {
+	let lo = 1
+	let hi = initialCount
+	let bestCount = 0
+	let bestResponse: ViewResponse | null = null
+
+	while (lo <= hi) {
+		const mid = Math.floor((lo + hi) / 2)
+		const probe = build(mid)
+		if (measureJsonBytes(probe) <= budget) {
+			bestCount = mid
+			bestResponse = probe
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+
+	if (bestResponse !== null && bestCount > 0) {
+		return { count: bestCount, response: bestResponse }
+	}
+	return null
+}
+
 /**
  * Slices a view's primary ranked list to `[offset, offset + limit)` and shrinks
  * the slice if needed so the serialized JSON response stays strictly under
  * `maxBytes` (default 960 KiB, always below Orca's 1 MiB limit).
+ * Never returns a non-advancing continuation (`returned: 0` with `hasMore: true`).
  */
 export function paginateViewResponse(params: {
 	readonly status: 'ready' | 'syncing' | 'error'
@@ -121,6 +188,7 @@ export function paginateViewResponse(params: {
 	readonly view: LedgerView | null
 	readonly workspaces: readonly WorkspaceOption[]
 	readonly workspaceId: string | null
+	readonly workspaceNotFound?: boolean
 	readonly offset?: number
 	readonly limit?: number
 	readonly maxBytes?: number
@@ -137,16 +205,21 @@ export function paginateViewResponse(params: {
 			view: null,
 			workspaces,
 			workspaceId: params.workspaceId,
+			workspaceNotFound: params.workspaceNotFound,
 		})
 		while (workspaces.length > 0 && measureJsonBytes(candidate) > budget) {
-			workspaces = workspaces.slice(0, Math.floor(workspaces.length / 2))
+			workspaces = shrinkWorkspacesPreservingSelected(workspaces, params.workspaceId)
 			candidate = makeResponseEnvelope({
 				status: params.status,
 				errorName: params.errorName,
 				view: null,
 				workspaces,
 				workspaceId: params.workspaceId,
+				workspaceNotFound: params.workspaceNotFound,
 			})
+		}
+		if (measureJsonBytes(candidate) > budget) {
+			return makeTooLargeError(params.workspaceId, params.workspaceNotFound)
 		}
 		return candidate
 	}
@@ -167,60 +240,57 @@ export function paginateViewResponse(params: {
 			page: buildPageInfo(clampedOffset, limit, count, total),
 			workspaces,
 			workspaceId: params.workspaceId,
+			workspaceNotFound: params.workspaceNotFound,
 		})
 
 	let workspaces = params.workspaces
-	let candidate = buildWithCount(params.view, initialCount, workspaces)
-	if (measureJsonBytes(candidate) <= budget) {
-		return candidate
+	const initialCandidate = buildWithCount(params.view, initialCount, workspaces)
+	if (measureJsonBytes(initialCandidate) <= budget) {
+		return initialCandidate
 	}
 
-	// Binary search the largest primary-row slice that fits inside the byte budget.
-	let lo = 0
-	let hi = initialCount
-	let bestCount = 0
-	let bestCandidate: ViewResponse | null = null
-
-	while (lo <= hi) {
-		const mid = Math.floor((lo + hi) / 2)
-		const probe = buildWithCount(params.view, mid, workspaces)
-		if (measureJsonBytes(probe) <= budget) {
-			bestCount = mid
-			bestCandidate = probe
-			lo = mid + 1
-		} else {
-			hi = mid - 1
+	if (initialCount > 0) {
+		// 1. Try shrinking primary rows alone.
+		const fullMetaFit = findLargestFittingCount(initialCount, budget, (count) =>
+			buildWithCount(params.view!, count, workspaces),
+		)
+		if (fullMetaFit !== null) {
+			return fullMetaFit.response
 		}
+
+		// 2. Trim secondary lists and retry finding at least 1 primary row.
+		const trimmedView = trimSecondaryLists(params.view)
+		const trimmedFit = findLargestFittingCount(initialCount, budget, (count) =>
+			buildWithCount(trimmedView, count, workspaces),
+		)
+		if (trimmedFit !== null) {
+			return trimmedFit.response
+		}
+
+		// 3. Shrink optional workspace metadata (preserving selected workspace first) and retry >= 1 row.
+		while (workspaces.length > 0) {
+			workspaces = shrinkWorkspacesPreservingSelected(workspaces, params.workspaceId)
+			const shrunkMetaFit = findLargestFittingCount(initialCount, budget, (count) =>
+				buildWithCount(trimmedView, count, workspaces),
+			)
+			if (shrunkMetaFit !== null) {
+				return shrunkMetaFit.response
+			}
+		}
+
+		// Not even a single row fits after dropping all optional metadata -> explicit bounded error.
+		return makeTooLargeError(params.workspaceId, params.workspaceNotFound)
 	}
 
-	if (bestCandidate !== null && bestCount > 0) {
-		return bestCandidate
-	}
-
-	// Secondary safety valve: trim non-primary lists (topResults, idleResume.threads) and retry.
+	// Zero rows requested/remaining: trim secondary lists and optional workspaces, then verify budget.
 	const trimmedView = trimSecondaryLists(params.view)
-	lo = 0
-	hi = initialCount
-	bestCandidate = null
-	while (lo <= hi) {
-		const mid = Math.floor((lo + hi) / 2)
-		const probe = buildWithCount(trimmedView, mid, workspaces)
-		if (measureJsonBytes(probe) <= budget) {
-			bestCandidate = probe
-			lo = mid + 1
-		} else {
-			hi = mid - 1
-		}
+	let emptyCandidate = buildWithCount(trimmedView, 0, workspaces)
+	while (workspaces.length > 0 && measureJsonBytes(emptyCandidate) > budget) {
+		workspaces = shrinkWorkspacesPreservingSelected(workspaces, params.workspaceId)
+		emptyCandidate = buildWithCount(trimmedView, 0, workspaces)
 	}
-	if (bestCandidate !== null) {
-		return bestCandidate
+	if (measureJsonBytes(emptyCandidate) > budget) {
+		return makeTooLargeError(params.workspaceId, params.workspaceNotFound)
 	}
-
-	// Final fallback: shrink workspaces list if needed to stay strictly under budget.
-	candidate = buildWithCount(trimmedView, 0, workspaces)
-	while (workspaces.length > 0 && measureJsonBytes(candidate) > budget) {
-		workspaces = workspaces.slice(0, Math.floor(workspaces.length / 2))
-		candidate = buildWithCount(trimmedView, 0, workspaces)
-	}
-	return candidate
+	return emptyCandidate
 }
