@@ -216,7 +216,8 @@ function roundsAt(pr: PrFact, until: number): number | null {
 /**
  * `readyAt` of collect-github.ts as of `until`: the later of the last check completion and the last
  * bot review on the head that was current at `until`, counting only times before `until` (and the merge).
- * A PR still open at `until` with a check on that head unfinished at `until` is not ready. A PR merged
+ * A PR still open at `until` with a check on that head unfinished at `until` is not ready. A check that
+ * starts at or after `until` (a later rerun) is not known yet and blocks nothing. A PR merged
  * before `until` keeps `readyAt`'s rule and ignores checks that finish after the merge: the owner merged
  * without them, and its ready-to-merge time stays comparable with `readyToMergeMin`.
  */
@@ -225,7 +226,9 @@ export function readyAtUntil(pr: PrFact, until: number): number | null {
 	if (head === undefined) return null
 	const shas = new Set(head.shas)
 	const mergedBefore = pr.mergedAt !== null && pr.mergedAt < until
-	if (!mergedBefore && pr.checks.some((check) => shas.has(check.headSha) && (check.completedAt === null || check.completedAt >= until))) return null
+	const pendingAtUntil = (check: PrFact['checks'][number]): boolean =>
+		shas.has(check.headSha) && !(check.startedAt !== null && check.startedAt >= until) && (check.completedAt === null || check.completedAt >= until)
+	if (!mergedBefore && pr.checks.some(pendingAtUntil)) return null
 	const cutoff = pr.mergedAt ?? Number.POSITIVE_INFINITY
 	const times: number[] = []
 	for (const check of pr.checks) if (shas.has(check.headSha) && check.completedAt !== null) times.push(check.completedAt)

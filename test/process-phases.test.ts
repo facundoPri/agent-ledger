@@ -433,6 +433,8 @@ test('readyAtUntil: an open PR with a head check unfinished at until is not read
 	assert.equal(readyAtUntil(pr({ commits, checks }), T0 + 20 * MIN), T0 + 10 * MIN)
 	const mergedEarly = pr({ commits, checks, mergedAt: T0 - 40 * MIN, closedAt: T0 - 40 * MIN })
 	assert.equal(readyAtUntil(mergedEarly, T0), T0 - 50 * MIN, 'a merged PR ignores checks that finish after the merge')
+	const rerun = { name: 'lint', headSha: 'a', startedAt: T0 + 5 * MIN, completedAt: null, conclusion: null, isReviewBot: false }
+	assert.equal(readyAtUntil(pr({ commits, checks: [checks[0], rerun] }), T0), T0 - 50 * MIN, 'a rerun that starts after until does not undo readiness')
 })
 
 test('item table: the status columns cover the post-reply state, so they add up to the lead', () => {

@@ -742,7 +742,8 @@ export async function readAutomations(linkedRefs: ReadonlySet<string>, call: Orc
 			runsResult = await call(['automations', 'runs', '--id', id, '--limit', '100'])
 		} catch (error) {
 			// No JSON on stdout (for example a crash or a missing binary) leaves this automation's history unavailable.
-			process.stderr.write(`orca automations runs failed for ${id}: ${error instanceof Error ? error.message.split('\n')[0] : 'unknown error'}\n`)
+			// Only the error class is printed, because a process error message can carry command output.
+			process.stderr.write(`orca automations runs failed for ${id}: ${error instanceof Error ? error.name : 'unknown error'}\n`)
 		}
 		const fact: OrcaFile['automations'][number] = {
 			id,
