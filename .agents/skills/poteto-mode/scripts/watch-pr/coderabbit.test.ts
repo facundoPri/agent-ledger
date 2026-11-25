@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { runSimple, type WatchClock } from "./policy.ts";
-import { fakeReader, passingCheck, pendingCheck } from "./fakes.test-helper.ts";
+import { failedCheck, fakeReader, passingCheck, pendingCheck } from "./fakes.test-helper.ts";
 import type { Check, PollingOptions, PrContext, ProgressVerdict } from "./types.ts";
 import { parsePrNumber } from "./types.ts";
 
@@ -37,6 +37,7 @@ function run(
     now: () => now,
     observedAt: () => "t",
     sleep: async (seconds) => {
+      if (poll > 200) throw new Error("watcher never terminated");
       now += seconds;
     },
   };
@@ -49,29 +50,40 @@ function run(
   }).then((verdict) => ({ verdict, emitted, polls: poll }));
 }
 
+const ci = (state: "pass" | "pending" = "pass") =>
+  state === "pass" ? passingCheck("Node 24 tests") : pendingCheck("Node 24 tests");
+const codeRabbit = (state: "pass" | "pending") =>
+  state === "pass" ? passingCheck("CodeRabbit") : pendingCheck("CodeRabbit");
+const coderabbitWaits = (emitted: readonly ProgressVerdict[]) =>
+  emitted.filter(
+    (v) => v.kind === "WAITING" && v.reason.kind === "coderabbit"
+  ).length;
+
 describe("CodeRabbit gate", () => {
   it("reports it did not review the head when the status stays pending past the cap", async () => {
-    const { verdict, polls } = await run(() => [
-      passingCheck("Node 24 tests"),
-      pendingCheck("CodeRabbit"),
-    ]);
-    expect(verdict.kind).toBe("TIMEOUT");
-    expect(verdict).toMatchObject({ reason: { kind: "coderabbit-not-reviewed" } });
+    const { verdict, polls, emitted } = await run(() => [ci(), codeRabbit("pending")]);
+    expect(verdict).toMatchObject({
+      kind: "TIMEOUT",
+      reason: { kind: "coderabbit-not-reviewed" },
+    });
     expect(polls).toBe(13);
+    expect(coderabbitWaits(emitted)).toBe(12);
   });
 
   it("returns READY once the status passes inside the cap", async () => {
     const { verdict, emitted } = await run((poll) => [
-      passingCheck("Node 24 tests"),
-      poll < 3 ? pendingCheck("CodeRabbit") : passingCheck("CodeRabbit"),
+      ci(),
+      codeRabbit(poll < 3 ? "pending" : "pass"),
     ]);
     expect(verdict.kind).toBe("READY");
-    expect(emitted.filter((v) => v.kind === "WAITING")).toHaveLength(3);
+    expect(coderabbitWaits(emitted)).toBe(3);
   });
 
   it("does not wait for an absent status unless --require-coderabbit", async () => {
-    const checks = () => [passingCheck("Node 24 tests")];
-    expect((await run(checks)).verdict.kind).toBe("READY");
+    const checks = () => [ci()];
+    const plain = await run(checks);
+    expect(plain.verdict.kind).toBe("READY");
+    expect(plain.polls).toBe(1);
     const required = await run(checks, { requireCoderabbit: true });
     expect(required.verdict).toMatchObject({
       kind: "TIMEOUT",
@@ -80,21 +92,64 @@ describe("CodeRabbit gate", () => {
   });
 
   it("waits for a status that appears late when --require-coderabbit is set", async () => {
-    const { verdict } = await run(
-      (poll) =>
-        poll < 2
-          ? [passingCheck("Node 24 tests")]
-          : [passingCheck("Node 24 tests"), passingCheck("CodeRabbit")],
+    const { verdict, polls, emitted } = await run(
+      (poll) => (poll < 2 ? [ci()] : [ci(), codeRabbit("pass")]),
       { requireCoderabbit: true }
     );
     expect(verdict.kind).toBe("READY");
+    expect(polls).toBe(3);
+    expect(emitted.find((v) => v.kind === "WAITING")).toMatchObject({
+      reason: { kind: "coderabbit", state: "missing" },
+    });
   });
 
   it("--coderabbit-wait 0 disables the gate", async () => {
-    const { verdict } = await run(
-      () => [passingCheck("Node 24 tests")],
-      { requireCoderabbit: true, coderabbitWait: 0 }
+    const { verdict, polls } = await run(() => [ci(), codeRabbit("pending")], {
+      coderabbitWait: 0,
+      timeout: 120,
+    });
+    expect(polls).toBeGreaterThan(1);
+    expect(verdict).toMatchObject({
+      kind: "TIMEOUT",
+      reason: { kind: "pending-checks" },
+    });
+  });
+
+  it("keeps slow CI as pending-checks and never blames CodeRabbit for it", async () => {
+    const { verdict, emitted } = await run(
+      () => [ci("pending"), codeRabbit("pending")],
+      { timeout: 1000 }
     );
-    expect(verdict.kind).toBe("READY");
+    expect(verdict).toMatchObject({
+      kind: "TIMEOUT",
+      reason: { kind: "pending-checks" },
+    });
+    expect(coderabbitWaits(emitted)).toBe(0);
+  });
+
+  it("starts the cap once only CodeRabbit is pending, counted from watcher start", async () => {
+    const { verdict } = await run((poll) =>
+      poll < 5 ? [ci("pending"), codeRabbit("pending")] : [ci(), codeRabbit("pending")]
+    );
+    expect(verdict).toMatchObject({
+      kind: "TIMEOUT",
+      reason: { kind: "coderabbit-not-reviewed" },
+    });
+  });
+
+  it("honours --timeout while the gate waits", async () => {
+    const { verdict, polls } = await run(() => [ci(), codeRabbit("pending")], {
+      timeout: 180,
+    });
+    expect(verdict).toMatchObject({
+      kind: "TIMEOUT",
+      reason: { kind: "coderabbit-not-reviewed" },
+    });
+    expect(polls).toBeLessThan(13);
+  });
+
+  it("a failing check still blocks before the CodeRabbit wait", async () => {
+    const { verdict } = await run(() => [failedCheck("Node 24 tests"), codeRabbit("pending")]);
+    expect(verdict.kind).toBe("BLOCKER");
   });
 });

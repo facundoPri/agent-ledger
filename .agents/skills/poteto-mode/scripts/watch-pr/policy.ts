@@ -424,16 +424,23 @@ const isCoderabbit = (check: T.Check): boolean =>
 export function coderabbitState(
   rows: readonly T.PrSnapshot[],
   requireCoderabbit: boolean
-): "pending" | "missing" | null {
-  let missing = false;
+): { readonly state: "pending" | "missing"; readonly pr: T.PrContext } | null {
+  let missing: T.PrContext | null = null;
   for (const row of rows) {
     if (row.kind !== "open") continue;
     const check = row.ci.all.find(isCoderabbit);
-    if (check === undefined) missing = true;
-    else if (check.kind === "pending") return "pending";
+    if (check === undefined) missing ??= row.context;
+    else if (check.kind === "pending")
+      return { state: "pending", pr: row.context };
   }
-  return missing && requireCoderabbit ? "missing" : null;
+  return missing !== null && requireCoderabbit
+    ? { state: "missing", pr: missing }
+    : null;
 }
+/** Other pending checks keep their own wait, so a slow CI is never reported as CodeRabbit not reviewing. */
+const onlyCoderabbitPending = (decision: T.PrDecision | T.StackDecision) =>
+  decision.kind !== "waiting" ||
+  decision.pending.every(isCoderabbit);
 export async function runSimple(args: {
   readonly dependencies: RunDependencies;
   readonly contexts: T.NonEmpty<T.PrContext>;
@@ -485,33 +492,36 @@ export async function runSimple(args: {
         kind: "terminal",
         verdict: blockerVerdict(stamp, decision.blocker),
       };
-    const reviewState =
-      args.options.coderabbitWait > 0
+    const review =
+      args.options.coderabbitWait > 0 && onlyCoderabbitPending(decision)
         ? coderabbitState(rows, args.options.requireCoderabbit)
         : null;
-    if (reviewState !== null) {
+    if (review !== null) {
+      const notReviewed = (): T.TerminalVerdict =>
+        stamp({
+          kind: "TIMEOUT",
+          terminal: true,
+          exitCode: 5,
+          reason: { kind: "coderabbit-not-reviewed" },
+        });
       if (
         args.dependencies.clock.now() - startedAt >=
         args.options.coderabbitWait
       )
-        return {
-          kind: "terminal",
-          verdict: stamp({
-            kind: "TIMEOUT",
-            terminal: true,
-            exitCode: 5,
-            reason: { kind: "coderabbit-not-reviewed" },
-          }),
-        };
+        return { kind: "terminal", verdict: notReviewed() };
       args.dependencies.emit(
         stamp({
           kind: "WAITING",
           terminal: false,
-          frontier: complete[0].context,
-          reason: { kind: "coderabbit", state: reviewState },
+          frontier: review.pr,
+          reason: { kind: "coderabbit", state: review.state },
         })
       );
-      return { kind: "sleep", seconds: args.options.interval };
+      return {
+        kind: "sleep",
+        seconds: args.options.interval,
+        onDeadline: notReviewed,
+      };
     }
     if (decision.kind === "ready" || decision.kind === "merged")
       return {
