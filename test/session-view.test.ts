@@ -107,6 +107,57 @@ test('a parent rolls up its own cost plus its children, and each subagent folds 
 	assert.ok(Math.abs(main.rolledCostUsd - model.cost.usd!) < 1e-9)
 })
 
+test('a subagent that another subagent started nests under it, even though its file names the main thread as parent', () => {
+	const facts = treeFacts()
+	const nested = facts.threads.map((entry) =>
+		entry.id === 'sub-a1' ? { ...entry, parent: { thread: 'main' as ThreadId, toolUseId: 'toolu_a1' } } : entry,
+	)
+	const [main] = buildSessionView({ ...facts, threads: nested }, SNAPSHOTS).subagents
+	const explore = main!.children.find((child) => child.agentType === 'Explore')!
+	assert.equal(explore.children.length, 1)
+	assert.equal(explore.children[0]!.foldedUnder?.toolUseId, 'toolu_a1')
+	assert.equal(explore.rolledRequests, 3)
+})
+
+test('timeline runs are ordered by time across lanes, and the session worktree never carries a path segment', () => {
+	const facts = treeFacts()
+	const timeline = {
+		...facts.timeline,
+		wakes: [
+			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed' },
+			{ thread: 'sub-a' as ThreadId, at: BASE + 15_000, source: 'dispatch' as const, detail: 'dispatch' },
+			{ thread: 'main' as ThreadId, at: BASE + 40_000, source: 'human' as const, detail: 'typed' },
+		],
+	}
+	const model = buildSessionView({ ...facts, timeline }, SNAPSHOTS)
+	const starts = model.runs.map((run) => run.start)
+	assert.deepEqual(starts, [...starts].sort((a, b) => a - b))
+	assert.equal(projectOf('/Users/someone', []).worktree, null)
+})
+
+test('the list clips active and wait time to the range', async () => {
+	const { buildSessionsView } = await import('../src/views.ts')
+	const facts = treeFacts()
+	const timeline = {
+		...facts.timeline,
+		wakes: [
+			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed' },
+			{ thread: 'main' as ThreadId, at: BASE + 1_000_000, source: 'human' as const, detail: 'typed' },
+		],
+	}
+	const range = {
+		kind: 'custom' as const,
+		preset: 'custom' as const,
+		sinceMs: BASE,
+		untilMs: BASE + 500_000,
+		explicitDays: null,
+		label: 'x',
+	}
+	const view = buildSessionsView({ sessions: [{ ...facts, timeline }], snapshots: SNAPSHOTS, range })
+	assert.ok(view.sessions[0]!.waitMs <= 500_000)
+	assert.ok(view.sessions[0]!.waitMs > 0)
+})
+
 test('the session view names threads by lane and keeps no path or id of a thread', () => {
 	const json = JSON.stringify(buildSessionView(treeFacts(), SNAPSHOTS, []))
 	assert.ok(!json.includes('/Users/x'))

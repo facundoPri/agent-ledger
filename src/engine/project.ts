@@ -52,5 +52,5 @@ export function projectOf(cwd: string | null, roots: readonly RepoRoot[]): Proje
 	for (const root of sorted) {
 		if (cwd === root.path || cwd.startsWith(`${root.path}/`)) return { project: root.name, worktree: null }
 	}
-	return { project: 'other', worktree: cwd.split('/').filter((part) => part !== '').at(-1) ?? null }
+	return { project: 'other', worktree: null }
 }

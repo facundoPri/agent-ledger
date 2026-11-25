@@ -285,12 +285,14 @@ function sessionCwd(facts: SessionFacts): string | null {
 	return null
 }
 
-function activeAndWaitMs(slices: readonly Slice[]): { activeMs: number; waitMs: number } {
+function activeAndWaitMs(slices: readonly Slice[], sinceMs: number | null = null, untilMs: number | null = null): { activeMs: number; waitMs: number } {
 	let activeMs = 0
 	let waitMs = 0
 	for (const slice of slices) {
-		if (slice.state === 'wait_input') waitMs += slice.end - slice.start
-		else activeMs += slice.end - slice.start
+		const length = Math.min(slice.end, untilMs ?? Number.POSITIVE_INFINITY) - Math.max(slice.start, sinceMs ?? Number.NEGATIVE_INFINITY)
+		if (length <= 0) continue
+		if (slice.state === 'wait_input') waitMs += length
+		else activeMs += length
 	}
 	return { activeMs, waitMs }
 }
@@ -323,6 +325,8 @@ export interface SessionRow {
 
 export interface SessionListRange {
 	readonly contains: (atMs: number) => boolean
+	readonly sinceMs: number | null
+	readonly untilMs: number | null
 }
 
 /** One row for a session that has a request in the range, counted over the requests in the range. Null otherwise. */
@@ -336,7 +340,7 @@ export function buildSessionRow(
 	if (inRange.length === 0) return null
 	const { firstAt, lastAt } = requestTimes(inRange)
 	const slices = buildSlices(facts.requests, facts.timeline.toolSpans, facts.timeline.wakes)
-	const { activeMs, waitMs } = activeAndWaitMs(slices.filter((slice) => range.contains(slice.start)))
+	const { activeMs, waitMs } = activeAndWaitMs(slices, range.sinceMs, range.untilMs)
 	const threadsInRange = new Set(inRange.map((request) => request.thread))
 	return {
 		row: {
@@ -363,14 +367,20 @@ function foldSubagents(
 	own: ReadonlyMap<ThreadId, { requests: number; costUsd: number }>,
 	spans: readonly ToolSpan[],
 ): SubagentNode[] {
+	// A subagent file names the main thread as its parent even when another subagent started it, so the `Agent` span is
+	// found by its tool use id across the whole session and the thread nests under the thread that holds that span.
 	const spanByUse = new Map<string, ToolSpan>()
-	for (const span of spans) spanByUse.set(`${span.thread}\u0000${span.toolUseId}`, span)
+	for (const span of spans) spanByUse.set(span.toolUseId, span)
+	const holderOf = (thread: Thread): ThreadId | undefined => {
+		const span = thread.parent === null ? undefined : spanByUse.get(thread.parent.toolUseId)
+		return span !== undefined && span.thread !== thread.id ? span.thread : thread.parent?.thread
+	}
 
 	const childrenOf = new Map<ThreadId, Thread[]>()
 	const roots: Thread[] = []
 	const known = new Set(threads.map((thread) => thread.id))
 	for (const thread of threads) {
-		const parent = thread.parent?.thread
+		const parent = holderOf(thread)
 		if (parent === undefined || !known.has(parent) || parent === thread.id) {
 			roots.push(thread)
 			continue
@@ -382,7 +392,7 @@ function foldSubagents(
 
 	const build = (thread: Thread, seen: ReadonlySet<ThreadId>): SubagentNode => {
 		const ownFacts = own.get(thread.id) ?? { requests: 0, costUsd: 0 }
-		const span = thread.parent === null ? undefined : spanByUse.get(`${thread.parent.thread}\u0000${thread.parent.toolUseId}`)
+		const span = thread.parent === null ? undefined : spanByUse.get(thread.parent.toolUseId)
 		const next = new Set(seen).add(thread.id)
 		const children = (childrenOf.get(thread.id) ?? [])
 			.filter((child) => !next.has(child.id))
@@ -403,8 +413,9 @@ function foldSubagents(
 	return roots.sort((a, b) => Number(b.source === 'main') - Number(a.source === 'main') || a.startedAt - b.startedAt || a.id.localeCompare(b.id)).map((root) => build(root, new Set()))
 }
 
-function runsOf(slices: readonly Slice[], laneOf: ReadonlyMap<ThreadId, number>, spans: readonly ToolSpan[]): TimelineRun[] {
+function runsOf(unsorted: readonly Slice[], laneOf: ReadonlyMap<ThreadId, number>, spans: readonly ToolSpan[]): TimelineRun[] {
 	const runs: TimelineRun[] = []
+	const slices = [...unsorted].sort((a, b) => a.start - b.start || (laneOf.get(a.thread) ?? 0) - (laneOf.get(b.thread) ?? 0))
 	for (const slice of slices) {
 		const lane = laneOf.get(slice.thread) ?? -1
 		if (slice.state === 'wait_input') {

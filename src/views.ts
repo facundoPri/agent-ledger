@@ -1177,7 +1177,7 @@ export function buildSessionsView(params: {
 	const rows: SessionRow[] = []
 	const inRangeRequests: Request[] = []
 	for (const facts of params.sessions) {
-		const built = buildSessionRow(facts, params.snapshots, roots, { contains: (atMs) => isInTimeRange(atMs, range) })
+		const built = buildSessionRow(facts, params.snapshots, roots, { contains: (atMs) => isInTimeRange(atMs, range), sinceMs: range.sinceMs, untilMs: range.untilMs })
 		if (built === null || (project !== null && built.row.project !== project)) continue
 		rows.push(built.row)
 		for (const request of built.requests) inRangeRequests.push(request)
