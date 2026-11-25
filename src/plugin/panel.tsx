@@ -408,6 +408,19 @@ function mergeViewPages(prev: LedgerView, next: LedgerView): LedgerView {
 	return next
 }
 
+function fallbackToAllWorkspaces(signal?: AbortSignal): void {
+	set(selectedWorkspace, ALL_WORKSPACES_ID)
+	set(exportFeedback, null)
+	resetAllViewStates()
+	const currentTab = read(activeTab)
+	void fetchView(currentTab, signal, false, {
+		by: currentTab === 'tools' ? read(toolsGroupBy) : undefined,
+		unusedOnly: currentTab === 'skills' ? read(skillsFilter) === 'unused' : undefined,
+		range: read(selectedRange),
+		workspaceId: ALL_WORKSPACES_ID,
+	})
+}
+
 async function fetchView(
 	name: ViewName,
 	signal?: AbortSignal,
@@ -454,13 +467,7 @@ async function fetchView(
 			set(workspaceOptionsAtom, response.workspaces)
 		}
 		if (requestedWorkspace !== ALL_WORKSPACES_ID && response.workspaceNotFound === true) {
-			set(selectedWorkspace, ALL_WORKSPACES_ID)
-			void fetchView(name, signal, false, {
-				by: requestedBy,
-				unusedOnly: requestedUnusedOnly,
-				range: requestedRange,
-				workspaceId: ALL_WORKSPACES_ID,
-			})
+			fallbackToAllWorkspaces(signal)
 			return
 		}
 
@@ -547,6 +554,11 @@ async function loadMoreView(name: ViewName, signal?: AbortSignal): Promise<void>
 
 		if (response.workspaces !== undefined) {
 			set(workspaceOptionsAtom, response.workspaces)
+		}
+
+		if (requestedWorkspace !== ALL_WORKSPACES_ID && response.workspaceNotFound === true) {
+			fallbackToAllWorkspaces(signal)
+			return
 		}
 
 		if (response.view !== null && response.view.view === name) {

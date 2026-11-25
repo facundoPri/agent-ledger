@@ -1592,6 +1592,77 @@ test('restarts pagination from offset 0 if generatedAt changes during loadMore',
 	assert.deepEqual(panel.refusals, [])
 })
 
+test('recovers from workspaceNotFound during loadMore by resetting to all workspaces', async () => {
+	const wsSummary = makeSummary(5.0)
+	const allSummary = makeSummary(25.0)
+	const workspaces: readonly WorkspaceOption[] = [
+		{ id: 'ws-temp', label: 'temp (main)', kind: 'worktree', branch: 'main' },
+	]
+	let deleted = false
+	const requested: { readonly workspaceId?: string | null; readonly offset?: number }[] = []
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				if (input.name === 'summary') {
+					requested.push({ workspaceId: input.workspaceId, offset: input.offset })
+					if (input.workspaceId === 'ws-temp' && deleted) {
+						return {
+							status: 'ready',
+							view: { ...wsSummary, byModel: [] },
+							workspaces: [],
+							workspaceId: 'ws-temp',
+							workspaceNotFound: true,
+							page: { offset: 0, limit: 1, returned: 0, total: 0, hasMore: false, nextOffset: null },
+						}
+					}
+					const source = input.workspaceId === 'ws-temp' ? wsSummary : allSummary
+					const offset = input.offset ?? 0
+					const slice = source.byModel.slice(offset, offset + 1)
+					const nextOffset = offset + slice.length < source.byModel.length ? offset + slice.length : null
+					return {
+						status: 'ready',
+						view: { ...source, byModel: slice },
+						workspaces: deleted ? [] : workspaces,
+						workspaceId: input.workspaceId ?? null,
+						page: {
+							offset,
+							limit: 1,
+							returned: slice.length,
+							total: source.byModel.length,
+							hasMore: nextOffset !== null,
+							nextOffset,
+						},
+					}
+				}
+				return { status: 'ready', view: makeWasteView(14.2) }
+			},
+		},
+	})
+
+	panel = await mount(panelModule, {
+		host,
+		persisted: { plugin: { 'ledger:tab': 'summary', 'ledger:workspace': 'ws-temp' } },
+	})
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Workspace' }), 'ws-temp')
+
+	deleted = true
+	const table = panel.find({ type: 'Table', label: 'Spend by model' })
+	assert.ok(table)
+	await panel.loadMore(table)
+
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Workspace' }), 'all')
+	assert.equal(panel.persisted.plugin['ledger:workspace'], 'all')
+	assert.ok(panel.find({ text: /\$25\.00/ }))
+	assert.deepEqual(requested, [
+		{ workspaceId: 'ws-temp', offset: undefined },
+		{ workspaceId: 'ws-temp', offset: 1 },
+		{ workspaceId: undefined, offset: undefined },
+	])
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.refusals, [])
+})
+
 test('every tab renders cleanly in light and dark themes and fits tables within 360px width', async () => {
 	const tabTables: readonly { readonly scenario: 'waste' | 'summary' | 'cache' | 'tools' | 'skills'; readonly label: string }[] = [
 		{ scenario: 'waste', label: 'Ranked waste drivers' },
