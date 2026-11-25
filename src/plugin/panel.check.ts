@@ -7,7 +7,10 @@ const READY_SUMMARY: SummaryView = {
 	view: 'summary',
 	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
 	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: ['2026-11-25'],
+	latestAvailableSnapshotId: '2026-11-25',
 	totals: {
+		countsBasis: 'exact',
 		threads: 3,
 		requests: 5,
 		claudeFamilyRequests: 4,
@@ -37,6 +40,7 @@ const READY_SUMMARY: SummaryView = {
 			model: 'claude-opus-5-5' as ModelId,
 			provider: 'claude',
 			isClaudeFamily: true,
+			countsBasis: 'exact',
 			requests: 3,
 			replays: 1,
 			tokens: {
@@ -62,6 +66,7 @@ const READY_SUMMARY: SummaryView = {
 			model: 'claude-sonnet-5-5' as ModelId,
 			provider: 'claude',
 			isClaudeFamily: true,
+			countsBasis: 'exact',
 			requests: 1,
 			replays: 0,
 			tokens: {
@@ -87,6 +92,7 @@ const READY_SUMMARY: SummaryView = {
 			model: 'gpt-5.6-sol' as ModelId,
 			provider: 'claude',
 			isClaudeFamily: false,
+			countsBasis: 'exact',
 			requests: 1,
 			replays: 0,
 			tokens: {
@@ -112,6 +118,7 @@ const READY_SUMMARY: SummaryView = {
 	byThreadClass: [
 		{
 			threadClass: 'main',
+			countsBasis: 'exact',
 			threads: 2,
 			requests: 4,
 			replays: 1,
@@ -135,6 +142,7 @@ const READY_SUMMARY: SummaryView = {
 		},
 		{
 			threadClass: 'subagent',
+			countsBasis: 'exact',
 			threads: 1,
 			requests: 1,
 			replays: 0,
@@ -158,6 +166,7 @@ const READY_SUMMARY: SummaryView = {
 		},
 		{
 			threadClass: 'workflow',
+			countsBasis: 'exact',
 			threads: 0,
 			requests: 0,
 			replays: 0,
@@ -186,7 +195,10 @@ const EMPTY_SUMMARY: SummaryView = {
 	view: 'summary',
 	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
 	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: [],
+	latestAvailableSnapshotId: '2026-11-25',
 	totals: {
+		countsBasis: 'exact',
 		threads: 0,
 		requests: 0,
 		claudeFamilyRequests: 0,

@@ -109,6 +109,8 @@ function runBackgroundClaudeSync(
 	runtime.claudeAbort = controller
 
 	const execute = async (): Promise<void> => {
+		let shouldNotify = false
+		let updatedAt = Date.now()
 		try {
 			const synced = await syncClaude({ ...syncOptions, signal: controller.signal })
 			if (runtime.disposed || controller.signal.aborted) return
@@ -120,14 +122,17 @@ function runBackgroundClaudeSync(
 			})
 			runtime.lastSummary = summary
 			runtime.claudeErrorName = null
+			updatedAt = summary.generatedAt
+			shouldNotify = true
 			orca.log(
 				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays (${synced.durationMs}ms)`,
 			)
-			orca.panels.post('ledger.changed', { updatedAt: summary.generatedAt })
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
 			const errorName = toErrorName(error)
 			runtime.claudeErrorName = errorName
+			updatedAt = Date.now()
+			shouldNotify = true
 			orca.log(`claude sync failed (${errorName})`)
 		} finally {
 			if (runtime.claudeAbort === controller) {
@@ -136,6 +141,11 @@ function runBackgroundClaudeSync(
 			if (runtime.claudeInFlight === job) {
 				runtime.claudeInFlight = null
 			}
+		}
+
+		// Notify after clearing claudeInFlight so panel refetch immediately observes the settled state.
+		if (shouldNotify && !runtime.disposed) {
+			orca.panels.post('ledger.changed', { updatedAt })
 		}
 	}
 
@@ -148,11 +158,15 @@ function handleViewRequest(runtime: WorkerRuntime, input: ViewRequestInput): Vie
 		throw makeHostError('invalid_params', 'Unsupported view name')
 	}
 
+	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
+		return {
+			status: 'error',
+			errorName: runtime.claudeErrorName,
+			view: runtime.lastSummary,
+		}
+	}
 	if (runtime.lastSummary !== null) {
 		return { status: 'ready', view: runtime.lastSummary }
-	}
-	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
-		return { status: 'error', errorName: runtime.claudeErrorName, view: null }
 	}
 	return { status: 'syncing', view: null }
 }

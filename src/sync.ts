@@ -81,7 +81,18 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 }
 
 export async function syncAll(options?: SyncAllOptions): Promise<FullSyncResult> {
-	const [claude, orca] = await Promise.all([syncClaude(options), syncOrca(options)])
+	const [claudeSettled, orcaSettled] = await Promise.allSettled([
+		syncClaude(options),
+		syncOrca(options),
+	])
+	if (claudeSettled.status === 'rejected') {
+		throw claudeSettled.reason
+	}
+	if (orcaSettled.status === 'rejected') {
+		throw orcaSettled.reason
+	}
+	const claude = claudeSettled.value
+	const orca = orcaSettled.value
 	return {
 		claude: {
 			filesScanned: claude.filesScanned,

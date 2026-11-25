@@ -24,7 +24,10 @@ function makeSummary(totalCostUsd: number): SummaryView {
 		view: 'summary',
 		generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
 		priceSnapshotId: '2026-11-25',
+		priceSnapshotIdsUsed: ['2026-11-25'],
+		latestAvailableSnapshotId: '2026-11-25',
 		totals: {
+			countsBasis: 'exact',
 			threads: 2,
 			requests: 3,
 			claudeFamilyRequests: 2,
@@ -54,6 +57,7 @@ function makeSummary(totalCostUsd: number): SummaryView {
 				model: 'claude-opus-5-5' as ModelId,
 				provider: 'claude',
 				isClaudeFamily: true,
+				countsBasis: 'exact',
 				requests: 2,
 				replays: 1,
 				tokens: {
@@ -79,6 +83,7 @@ function makeSummary(totalCostUsd: number): SummaryView {
 				model: 'gpt-5.6-sol' as ModelId,
 				provider: 'claude',
 				isClaudeFamily: false,
+				countsBasis: 'exact',
 				requests: 1,
 				replays: 0,
 				tokens: {
@@ -104,6 +109,7 @@ function makeSummary(totalCostUsd: number): SummaryView {
 		byThreadClass: [
 			{
 				threadClass: 'main',
+				countsBasis: 'exact',
 				threads: 1,
 				requests: 2,
 				replays: 1,
@@ -127,6 +133,7 @@ function makeSummary(totalCostUsd: number): SummaryView {
 			},
 			{
 				threadClass: 'subagent',
+				countsBasis: 'exact',
 				threads: 1,
 				requests: 1,
 				replays: 0,
@@ -166,7 +173,8 @@ test('renders summary view in Table with basis badges and supports sorting', asy
 	assert.deepEqual(panel.refusals, [])
 
 	assert.ok(panel.find({ type: 'KeyValue' }))
-	assert.ok(panel.find({ type: 'Badge', text: 'estimated' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'cost: estimated' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'tokens: estimated' }))
 	assert.ok(panel.find({ type: 'Badge', text: 'exact' }))
 
 	const table = panel.find({ type: 'Table', label: 'Spend by model' })
@@ -255,4 +263,24 @@ test('renders an error callout when view request fails', async () => {
 	assert.deepEqual(panel.refusals, [])
 	assert.ok(panel.find({ type: 'Callout' }))
 	assert.ok(panel.find({ text: /unavailable/ }))
+})
+
+test('renders cached summary with stale-data warning when background refresh fails after prior sync', async () => {
+	const host = mockHost({
+		requests: {
+			view: () => ({
+				status: 'error',
+				errorName: 'EACCES',
+				view: makeSummary(77.77),
+			}),
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+	assert.ok(panel.find({ type: 'Table', label: 'Spend by model' }))
+	assert.ok(panel.find({ text: /\$77\.77/ }))
+	assert.ok(panel.find({ text: /EACCES/ }))
 })

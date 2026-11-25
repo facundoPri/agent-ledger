@@ -137,6 +137,12 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 	return { kind: 'error', message: `Unknown command: ${command}` }
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
+
+function sanitizeTerminalLabel(value: string): string {
+	return value.replace(CONTROL_CHAR_PATTERN, '')
+}
+
 function formatCheck(check: ProbeCheck): string {
 	return check.status === 'ok' ? 'ok' : `error (${check.errorName})`
 }
@@ -216,8 +222,12 @@ export function formatSummaryView(view: SummaryView, format: CliOutputFormat): s
 	}
 
 	const t = view.totals
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
 	const lines = [
-		`price_snapshot: ${view.priceSnapshotId ?? 'none'}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${t.countsBasis}`,
 		`threads: ${t.threads}`,
 		`requests: ${t.requests}`,
 		`claude_family_requests: ${t.claudeFamilyRequests}`,
@@ -239,14 +249,14 @@ export function formatSummaryView(view: SummaryView, format: CliOutputFormat): s
 	lines.push('by_thread_class:')
 	for (const row of view.byThreadClass) {
 		lines.push(
-			`  ${row.threadClass}: threads=${row.threads} requests=${row.requests} replays=${row.replays} cost=${formatUsd(row.costUsd)} (${row.costBasis}) unpriced=${row.unpricedRequests} derived=${row.derivedPriceRequests}`,
+			`  ${row.threadClass}: threads=${row.threads} requests=${row.requests} replays=${row.replays} cost=${formatUsd(row.costUsd)} (${row.costBasis}) tokens_basis=${row.tokens.basis} unpriced=${row.unpricedRequests} derived=${row.derivedPriceRequests}`,
 		)
 	}
 
 	lines.push('by_model:')
 	for (const row of view.byModel) {
 		lines.push(
-			`  ${row.model}: requests=${row.requests} replays=${row.replays} prompt=${row.tokens.prompt} output=${row.tokens.output} cost=${formatUsd(row.costUsd)} (${row.costBasis}) unpriced=${row.unpricedRequests} derived=${row.derivedPriceRequests}`,
+			`  ${sanitizeTerminalLabel(row.model)}: requests=${row.requests} replays=${row.replays} prompt=${row.tokens.prompt} output=${row.tokens.output} tokens_basis=${row.tokens.basis} cost=${formatUsd(row.costUsd)} (${row.costBasis}) unpriced=${row.unpricedRequests} derived=${row.derivedPriceRequests}`,
 		)
 	}
 
@@ -260,9 +270,13 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 
 	const c = view.coverage
 	const p = view.priceCheck
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
 	const lines = [
 		`status: ${view.ok ? 'ok' : 'error'}`,
-		`price_snapshot: ${view.priceSnapshotId ?? 'none'}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${c.countsBasis}`,
 		`threads: ${c.threads} (main=${c.mainThreads} subagent=${c.subagentThreads} workflow=${c.workflowThreads})`,
 		`unlinked_subagents: ${c.unlinkedSubagents}`,
 		`requests: ${c.requests} (claude_family=${c.claudeFamilyRequests} non_claude=${c.nonClaudeRequests})`,
@@ -272,19 +286,19 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 		`unpriced_requests: ${c.unpricedRequests}`,
 		`derived_price_requests: ${c.derivedPriceRequests}`,
 		`parse_errors: ${view.parseErrors.count}`,
-		`price_check: ${p.ok ? 'ok' : 'error'} (checked=${p.checkedObservations} skipped_unsplit=${p.skippedUnsplit} unpriced=${p.unpricedObservations} range=${p.toleranceMin}-${p.toleranceMax})`,
+		`price_check: ${p.status} (checked=${p.checkedObservations} skipped_unsplit=${p.skippedUnsplit} unpriced=${p.unpricedObservations} range=${p.toleranceMin}-${p.toleranceMax})`,
 	]
 
 	for (const m of p.models) {
 		lines.push(
-			`  ${m.model}: samples=${m.samples} within_1pct=${m.withinTolerance} median=${m.medianRatio.toFixed(4)} min=${m.minRatio.toFixed(4)} max=${m.maxRatio.toFixed(4)} status=${m.ok ? 'ok' : 'fail'}`,
+			`  ${sanitizeTerminalLabel(m.model)}: samples=${m.samples} within_1pct=${m.withinTolerance} median=${m.medianRatio.toFixed(4)} min=${m.minRatio.toFixed(4)} max=${m.maxRatio.toFixed(4)} status=${m.ok ? 'ok' : 'fail'}`,
 		)
 	}
 
 	if (format === 'text' && view.parseErrors.records.length > 0) {
 		lines.push('parse_error_samples:')
 		for (const err of view.parseErrors.records.slice(0, 10)) {
-			lines.push(`  ${err.file}:${err.line} (${err.errorName})`)
+			lines.push(`  ${sanitizeTerminalLabel(err.file)}:${err.line} (${err.errorName})`)
 		}
 	}
 

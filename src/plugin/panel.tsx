@@ -30,7 +30,7 @@ import type {} from './protocol.ts'
 type PanelState =
 	| { readonly kind: 'loading' }
 	| { readonly kind: 'syncing' }
-	| { readonly kind: 'ready'; readonly summary: SummaryView }
+	| { readonly kind: 'ready'; readonly summary: SummaryView; readonly staleErrorCode: string | null }
 	| { readonly kind: 'error'; readonly code: string }
 
 const BASIS_TONE: Readonly<Record<MetricBasis, Tone>> = {
@@ -60,8 +60,16 @@ const MODEL_COLUMNS: readonly TableColumn[] = [
 		sortable: true,
 	},
 	{ key: 'output', label: 'Output', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{
+		key: 'tokenBasis',
+		label: 'Tokens basis',
+		align: 'center',
+		width: 'xs',
+		hideBelow: 'md',
+		sortable: true,
+	},
 	{ key: 'costUsd', label: 'API-equiv $', align: 'end', width: 'sm', sortable: true },
-	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
+	{ key: 'basis', label: 'Cost basis', align: 'center', width: 'xs', sortable: true },
 ]
 
 const panelState = atom<PanelState>('ledger.summary.state', { kind: 'loading' })
@@ -93,13 +101,19 @@ async function fetchSummary(signal?: AbortSignal): Promise<void> {
 		if (signal?.aborted || seq !== latestViewSeq) return
 
 		if (response.status === 'ready') {
-			set(panelState, { kind: 'ready', summary: response.view })
+			set(panelState, { kind: 'ready', summary: response.view, staleErrorCode: null })
 		} else if (response.status === 'syncing') {
 			if (response.view !== null) {
-				set(panelState, { kind: 'ready', summary: response.view })
+				set(panelState, { kind: 'ready', summary: response.view, staleErrorCode: null })
 			} else {
 				set(panelState, { kind: 'syncing' })
 			}
+		} else if (response.view !== null) {
+			set(panelState, {
+				kind: 'ready',
+				summary: response.view,
+				staleErrorCode: response.errorName,
+			})
 		} else {
 			set(panelState, { kind: 'error', code: response.errorName })
 		}
@@ -145,6 +159,8 @@ function sortModelRows(
 				)
 			case 'output':
 				return (a.tokens.output - b.tokens.output) * dir
+			case 'tokenBasis':
+				return a.tokens.basis.localeCompare(b.tokens.basis) * dir
 			case 'basis':
 				return a.costBasis.localeCompare(b.costBasis) * dir
 			case 'costUsd':
@@ -169,6 +185,7 @@ function toTableRows(rows: readonly SummaryModelRow[], sort: TableSort): TableRo
 			cacheRead: formatCompactTokens(row.tokens.cacheRead),
 			cacheWrite: formatCompactTokens(row.tokens.cacheWrite5m + row.tokens.cacheWrite1h),
 			output: formatCompactTokens(row.tokens.output),
+			tokenBasis: row.tokens.basis,
 			costUsd: formatUsd(row.costUsd),
 			basis: row.costBasis,
 		},
@@ -177,31 +194,39 @@ function toTableRows(rows: readonly SummaryModelRow[], sort: TableSort): TableRo
 
 function buildHeadlineItems(summary: SummaryView): KeyValueItem[] {
 	const t = summary.totals
+	const snapshotLabel =
+		summary.priceSnapshotIdsUsed.length > 0
+			? summary.priceSnapshotIdsUsed.join(', ')
+			: `none (latest available: ${summary.latestAvailableSnapshotId ?? 'none'})`
+
 	return [
 		{
 			label: 'API-equivalent $ (Claude)',
-			value: formatUsd(t.claudeFamilyCostUsd),
+			value: `${formatUsd(t.claudeFamilyCostUsd)} (${t.claudeFamilyCostBasis})`,
 			tone: BASIS_TONE[t.claudeFamilyCostBasis],
 			code: true,
 		},
 		{
 			label: 'Requests',
-			value: `${t.requests} (${t.claudeFamilyRequests} Claude, ${t.replays} replays)`,
+			value: `${t.requests} (${t.claudeFamilyRequests} Claude, ${t.replays} replays · ${t.countsBasis})`,
+			tone: BASIS_TONE[t.countsBasis],
 			code: true,
 		},
 		{
 			label: 'Prompt tokens',
-			value: `${formatCompactTokens(t.tokens.prompt)} (read ${formatCompactTokens(t.tokens.cacheRead)}, write ${formatCompactTokens(t.tokens.cacheWrite5m + t.tokens.cacheWrite1h)})`,
+			value: `${formatCompactTokens(t.tokens.prompt)} (read ${formatCompactTokens(t.tokens.cacheRead)}, write ${formatCompactTokens(t.tokens.cacheWrite5m + t.tokens.cacheWrite1h)} · ${t.tokens.basis})`,
+			tone: BASIS_TONE[t.tokens.basis],
 			code: true,
 		},
 		{
 			label: 'Output tokens',
-			value: formatCompactTokens(t.tokens.output),
+			value: `${formatCompactTokens(t.tokens.output)} (${t.tokens.basis})`,
+			tone: BASIS_TONE[t.tokens.basis],
 			code: true,
 		},
 		{
-			label: 'Price snapshot',
-			value: summary.priceSnapshotId ?? 'none',
+			label: 'Price snapshots used',
+			value: snapshotLabel,
 			code: true,
 		},
 	]
@@ -257,7 +282,7 @@ export default function LedgerPanel() {
 		)
 	}
 
-	const { summary } = state
+	const { summary, staleErrorCode } = state
 	const { totals } = summary
 
 	return (
@@ -265,7 +290,8 @@ export default function LedgerPanel() {
 			<Row justify="between" align="center">
 				<Row gap="sm" align="center">
 					<Heading level={2}>Agent Ledger</Heading>
-					<Badge tone={BASIS_TONE[totals.costBasis]}>{totals.costBasis}</Badge>
+					<Badge tone={BASIS_TONE[totals.costBasis]}>cost: {totals.costBasis}</Badge>
+					<Badge tone={BASIS_TONE[totals.tokens.basis]}>tokens: {totals.tokens.basis}</Badge>
 				</Row>
 				<Button
 					variant="ghost"
@@ -276,6 +302,14 @@ export default function LedgerPanel() {
 					Refresh
 				</Button>
 			</Row>
+
+			{staleErrorCode !== null && (
+				<Callout tone="warning" title="Showing last synced summary">
+					<Text>
+						Latest background refresh failed ({staleErrorCode}). Press Refresh to retry.
+					</Text>
+				</Callout>
+			)}
 
 			<Tabs label="Ledger views" defaultValue="summary">
 				<Tab value="summary" label="Summary" icon="bar-chart-3">
@@ -305,7 +339,7 @@ export default function LedgerPanel() {
 									<Text>
 										{[
 											totals.unpricedRequests > 0
-												? `${totals.unpricedRequests} unpriced requests (shown as unpriced, never $0)`
+												? `${totals.unpricedRequests} unpriced requests (omitted from subtotal, shown as unpriced)`
 												: null,
 											totals.derivedPriceRequests > 0
 												? `${totals.derivedPriceRequests} requests using derived cache prices`

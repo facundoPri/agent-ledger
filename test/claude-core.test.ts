@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -90,11 +90,12 @@ test('adapter collapses split content blocks to last usage, links subagent meta,
 	})
 })
 
-test('normalizeModelId strips [1m] and -YYYYMMDD suffixes', () => {
+test('normalizeModelId strips control characters, [1m], and -YYYYMMDD suffixes', () => {
 	assert.equal(normalizeModelId('claude-opus-5-5[1m]'), 'claude-opus-5-5')
 	assert.equal(normalizeModelId('claude-haiku-4-5-20251001'), 'claude-haiku-4-5')
 	assert.equal(normalizeModelId('claude-haiku-5-5-20260901[1m]'), 'claude-haiku-5-5')
 	assert.equal(normalizeModelId('gpt-5.6-sol'), 'gpt-5.6-sol')
+	assert.equal(normalizeModelId('\u001b[31mclaude-opus-5-5\r\n'), '[31mclaude-opus-5-5')
 })
 
 test('dedupeRequests marks forked copies as replayOf while preserving thread continuity', () => {
@@ -170,9 +171,8 @@ test('dedupeRequests marks forked copies as replayOf while preserving thread con
 
 test('cost engine applies Haiku largePrompt strictly above 100k, returns null for unknown model or null tier, and selects snapshots by date', () => {
 	const snapshots = loadPriceSnapshots()
-	assert.equal(snapshots.length, 1)
-	const snap = snapshots[0]!
-	assert.equal(snap.asOf, '2026-11-25')
+	const snap = snapshots.find((entry) => entry.asOf === '2026-11-25')
+	assert.ok(snap, 'expected 2026-11-25 snapshot')
 
 	// Boundary test: P = 100,000 uses base Haiku 5.5 card; P = 100,001 uses largePrompt card
 	const atBoundary = priceTokens(snap, 'claude-haiku-5-5' as ModelId, {
@@ -183,9 +183,9 @@ test('cost engine applies Haiku largePrompt strictly above 100k, returns null fo
 		output: 1_000,
 		reasoning: 0,
 	})
+	assert.equal(atBoundary.kind, 'priced')
 	assert.equal(atBoundary.usedLargePrompt, false)
 	assert.equal(atBoundary.usedDerivedPrice, true)
-	assert.ok(atBoundary.costUsd !== null)
 	assert.ok(Math.abs(atBoundary.costUsd - 0.0024) < 1e-12)
 
 	const aboveBoundary = priceTokens(snap, 'claude-haiku-5-5' as ModelId, {
@@ -196,12 +196,12 @@ test('cost engine applies Haiku largePrompt strictly above 100k, returns null fo
 		output: 1_000,
 		reasoning: 0,
 	})
+	assert.equal(aboveBoundary.kind, 'priced')
 	assert.equal(aboveBoundary.usedLargePrompt, true)
 	assert.equal(aboveBoundary.usedDerivedPrice, true)
-	assert.ok(aboveBoundary.costUsd !== null)
 	assert.ok(Math.abs(aboveBoundary.costUsd - 0.0120005) < 1e-12)
 
-	// Unknown model returns null, never 0
+	// Unknown model returns unpriced variant with null cost, never 0
 	const unknown = priceTokens(snap, 'gpt-5.6-sol' as ModelId, {
 		uncached: 500,
 		cacheRead: 2_000,
@@ -210,10 +210,11 @@ test('cost engine applies Haiku largePrompt strictly above 100k, returns null fo
 		output: 300,
 		reasoning: 0,
 	})
+	assert.equal(unknown.kind, 'unpriced')
 	assert.equal(unknown.costUsd, null)
 	assert.equal(unknown.unpricedReason, 'unknown_model')
 
-	// Null tier price returns null when tokens > 0 on that tier
+	// Null tier price returns unpriced variant when tokens > 0 on that tier
 	const customSnap = parsePriceSnapshot({
 		asOf: '2026-11-25',
 		source: 'synthetic',
@@ -235,6 +236,7 @@ test('cost engine applies Haiku largePrompt strictly above 100k, returns null fo
 		output: 100,
 		reasoning: 0,
 	})
+	assert.equal(nullTierHit.kind, 'unpriced')
 	assert.equal(nullTierHit.costUsd, null)
 	assert.equal(nullTierHit.unpricedReason, 'null_tier')
 
@@ -251,7 +253,7 @@ test('cost engine applies Haiku largePrompt strictly above 100k, returns null fo
 	assert.equal(selectedMid?.asOf, '2026-11-25')
 	assert.equal(selectedNew?.asOf, '2026-12-01')
 
-	// Empty snapshots list returns null cost
+	// Empty snapshots list returns unpriced variant
 	const noSnapResult = priceRequest([], {
 		id: 'msg_x' as RequestId,
 		thread: 't' as ThreadId,
@@ -267,6 +269,7 @@ test('cost engine applies Haiku largePrompt strictly above 100k, returns null fo
 		replayOf: null,
 		window: null,
 	})
+	assert.equal(noSnapResult.kind, 'unpriced')
 	assert.equal(noSnapResult.costUsd, null)
 	assert.equal(noSnapResult.unpricedReason, 'no_snapshot')
 })
@@ -402,7 +405,7 @@ test('doctor fails with exit code 1 when cost-state ratio drifts outside 0.99-1.
 		assert.match(stdout.join('\n'), /^status: error$/m)
 		assert.match(stdout.join('\n'), /claude-opus-5-5:.*status=fail/)
 
-		// Also verify pure checkCostStatePrices skips unsplit observations cleanly
+		// Also verify pure checkCostStatePrices reports unchecked when 0 comparable samples exist
 		const snapshots = loadPriceSnapshots()
 		const unsplitCheck = checkCostStatePrices(snapshots, [
 			{
@@ -423,6 +426,155 @@ test('doctor fails with exit code 1 when cost-state ratio drifts outside 0.99-1.
 		])
 		assert.equal(unsplitCheck.skippedUnsplit, 1)
 		assert.equal(unsplitCheck.checkedObservations, 0)
-		assert.equal(unsplitCheck.ok, true)
+		assert.equal(unsplitCheck.status, 'unchecked')
+		assert.equal(unsplitCheck.ok, false)
+	})
+})
+
+test('edge cases: empty usage ignored, mixed priced/unpriced is estimated, partial Claude propagates, invalid snapshot names file, and abort signal cancels early', async () => {
+	await withTempDir(async (root) => {
+		// 1) Empty usage: {} must not create an exact zero request or overwrite a valid prior block
+		const claudeDir = join(root, 'claude-edge')
+		const projDir = join(claudeDir, 'projects', 'proj-edge')
+		mkdirSync(projDir, { recursive: true })
+		const lines = [
+			JSON.stringify({
+				sessionId: 'sess-edge',
+				timestamp: '2026-11-24T10:00:00.000Z',
+				message: {
+					id: 'msg_valid_then_empty',
+					model: 'claude-opus-5-5',
+					usage: { input_tokens: 100, output_tokens: 50 },
+				},
+				type: 'assistant',
+			}),
+			JSON.stringify({
+				sessionId: 'sess-edge',
+				timestamp: '2026-11-24T10:00:01.000Z',
+				message: {
+					id: 'msg_valid_then_empty',
+					model: 'claude-opus-5-5',
+					usage: {},
+				},
+				type: 'assistant',
+			}),
+			JSON.stringify({
+				sessionId: 'sess-edge',
+				timestamp: '2026-11-24T10:00:02.000Z',
+				message: {
+					id: 'msg_only_empty',
+					model: 'claude-opus-5-5',
+					usage: {},
+				},
+				type: 'assistant',
+			}),
+			// Torn unrecognized leading type ending in '}' must still record a parse error
+			'{"type":"future-event","nested":{}',
+		]
+		writeFileSync(join(projDir, 'sess-edge.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+		const corpus = await readClaudeCorpus({ claudeDir })
+		assert.equal(corpus.requests.length, 1)
+		assert.equal(corpus.requests[0]!.id, 'msg_valid_then_empty')
+		assert.equal(corpus.requests[0]!.tokens.uncached, 100)
+		assert.equal(corpus.requests[0]!.tokens.output, 50)
+		assert.equal(corpus.parseErrors.length, 1)
+		assert.equal(corpus.parseErrors[0]!.errorName, 'SyntaxError')
+
+		// 2) Pre-aborted AbortSignal cancels before returning even on empty/small dirs
+		const controller = new AbortController()
+		controller.abort()
+		await assert.rejects(
+			() => readClaudeCorpus({ claudeDir, signal: controller.signal }),
+			(error: unknown) => error instanceof Error && error.name === 'AbortError',
+		)
+
+		// 3) Mixed priced + unpriced requests and partial Claude usage produce estimated costBasis
+		const snapshots = loadPriceSnapshots()
+		const thread: Thread = {
+			id: 'proj/t1' as ThreadId,
+			provider: 'claude',
+			sessionId: 't1',
+			parent: null,
+			agentType: null,
+			source: 'main',
+			startedAt: Date.UTC(2026, 10, 25),
+			file: 'proj/t1.jsonl',
+		}
+		const mixedSummary = buildSummaryView({
+			threads: [thread],
+			requests: [
+				{
+					id: 'r1' as RequestId,
+					thread: thread.id,
+					seq: 0,
+					segment: 0,
+					at: Date.UTC(2026, 10, 25),
+					model: 'claude-opus-5-5' as ModelId,
+					tokens: { uncached: 1000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 100, reasoning: 0 },
+					usageTrust: 'exact',
+					skill: null,
+					branch: null,
+					cwd: null,
+					replayOf: null,
+					window: null,
+				},
+				{
+					id: 'r2' as RequestId,
+					thread: thread.id,
+					seq: 1,
+					segment: 0,
+					at: Date.UTC(2026, 10, 25),
+					model: 'claude-opus-4-6' as ModelId,
+					tokens: { uncached: 1000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 100, reasoning: 0 },
+					usageTrust: 'exact',
+					skill: null,
+					branch: null,
+					cwd: null,
+					replayOf: null,
+					window: null,
+				},
+			],
+			snapshots,
+		})
+		assert.equal(mixedSummary.totals.costBasis, 'estimated')
+		assert.equal(mixedSummary.totals.claudeFamilyCostBasis, 'estimated')
+		assert.deepEqual(mixedSummary.priceSnapshotIdsUsed, ['2026-11-25'])
+
+		const partialClaudeSummary = buildSummaryView({
+			threads: [thread],
+			requests: [
+				{
+					id: 'r3' as RequestId,
+					thread: thread.id,
+					seq: 0,
+					segment: 0,
+					at: Date.UTC(2026, 10, 25),
+					model: 'claude-opus-5-5' as ModelId,
+					tokens: { uncached: 1000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 100, reasoning: 0 },
+					usageTrust: 'partial',
+					skill: null,
+					branch: null,
+					cwd: null,
+					replayOf: null,
+					window: null,
+				},
+			],
+			snapshots,
+		})
+		assert.equal(partialClaudeSummary.totals.claudeFamilyCostBasis, 'estimated')
+
+		// 4) Invalid price snapshot error identifies the snapshot file name and preserves cause
+		const badPricesDir = join(root, 'bad-prices')
+		mkdirSync(badPricesDir, { recursive: true })
+		writeFileSync(join(badPricesDir, '2026-11-26.json'), JSON.stringify({ asOf: '2026-11-26', source: 'x' }), 'utf8')
+		assert.throws(
+			() => loadPriceSnapshots(badPricesDir),
+			(error: unknown) =>
+				error instanceof Error &&
+				error.name === 'PriceSnapshotLoadError' &&
+				error.message.includes('2026-11-26.json') &&
+				error.cause instanceof Error,
+		)
 	})
 })

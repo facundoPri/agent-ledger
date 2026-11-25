@@ -36,6 +36,7 @@ export interface SummaryModelRow {
 	readonly model: ModelId
 	readonly provider: Provider
 	readonly isClaudeFamily: boolean
+	readonly countsBasis: MetricBasis
 	readonly requests: number
 	readonly replays: number
 	readonly tokens: SummaryTokenTotals
@@ -50,6 +51,7 @@ export interface SummaryModelRow {
 
 export interface SummaryThreadClassRow {
 	readonly threadClass: SummaryThreadClass
+	readonly countsBasis: MetricBasis
 	readonly threads: number
 	readonly requests: number
 	readonly replays: number
@@ -66,7 +68,10 @@ export interface SummaryView {
 	readonly view: 'summary'
 	readonly generatedAt: number
 	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
 	readonly totals: {
+		readonly countsBasis: MetricBasis
 		readonly threads: number
 		readonly requests: number
 		readonly claudeFamilyRequests: number
@@ -90,7 +95,10 @@ export interface DoctorView {
 	readonly generatedAt: number
 	readonly ok: boolean
 	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
 	readonly coverage: {
+		readonly countsBasis: MetricBasis
 		readonly threads: number
 		readonly mainThreads: number
 		readonly subagentThreads: number
@@ -109,6 +117,7 @@ export interface DoctorView {
 	}
 	readonly priceCheck: CostStateCheckResult
 	readonly parseErrors: {
+		readonly basis: MetricBasis
 		readonly count: number
 		readonly records: readonly ParseErrorRecord[]
 	}
@@ -154,6 +163,7 @@ interface MutableClassBucket {
 	claudePricedRequests: number
 	claudeUnpricedRequests: number
 	claudeDerivedRequests: number
+	claudePartialRequests: number
 }
 
 const THREAD_CLASS_ORDER: readonly SummaryThreadClass[] = ['main', 'subagent', 'workflow', 'other']
@@ -167,6 +177,26 @@ function makeTokenBucket(): MutableTokenBucket {
 		output: 0,
 		reasoning: 0,
 		hasPartial: false,
+	}
+}
+
+function makeClassBucket(threadClass: SummaryThreadClass): MutableClassBucket {
+	return {
+		threadClass,
+		threads: 0,
+		requests: 0,
+		replays: 0,
+		tokens: makeTokenBucket(),
+		costUsdSum: 0,
+		pricedRequests: 0,
+		unpricedRequests: 0,
+		derivedPriceRequests: 0,
+		partialUsageRequests: 0,
+		claudeCostUsdSum: 0,
+		claudePricedRequests: 0,
+		claudeUnpricedRequests: 0,
+		claudeDerivedRequests: 0,
+		claudePartialRequests: 0,
 	}
 }
 
@@ -209,13 +239,14 @@ function isClaudeModel(model: string): boolean {
 }
 
 function computeCostBasis(
-	pricedRequests: number,
 	unpricedRequests: number,
 	derivedPriceRequests: number,
 	partialUsageRequests: number,
 ): MetricBasis {
-	if (pricedRequests === 0 && unpricedRequests > 0) return 'estimated'
-	if (derivedPriceRequests > 0 || partialUsageRequests > 0) return 'estimated'
+	// Any unpriced request makes the sum a partial subtotal rather than an exact total.
+	if (unpricedRequests > 0 || derivedPriceRequests > 0 || partialUsageRequests > 0) {
+		return 'estimated'
+	}
 	return 'exact'
 }
 
@@ -238,49 +269,20 @@ export function buildSummaryView(params: {
 }): SummaryView {
 	const { threads, requests, snapshots } = params
 	const generatedAt = params.generatedAt ?? Date.now()
-	const priceSnapshotId = latestSnapshotId(snapshots)
+	const latestAvailableSnapshotId = latestSnapshotId(snapshots)
+	const usedSnapshots = new Set<string>()
 
 	const threadById = new Map<ThreadId, Thread>()
-	const classBuckets = new Map<SummaryThreadClass, MutableClassBucket>()
-
-	for (const cls of ['main', 'subagent', 'workflow'] as const) {
-		classBuckets.set(cls, {
-			threadClass: cls,
-			threads: 0,
-			requests: 0,
-			replays: 0,
-			tokens: makeTokenBucket(),
-			costUsdSum: 0,
-			pricedRequests: 0,
-			unpricedRequests: 0,
-			derivedPriceRequests: 0,
-			partialUsageRequests: 0,
-			claudeCostUsdSum: 0,
-			claudePricedRequests: 0,
-			claudeUnpricedRequests: 0,
-			claudeDerivedRequests: 0,
-		})
-	}
+	const classBuckets = new Map<SummaryThreadClass, MutableClassBucket>([
+		['main', makeClassBucket('main')],
+		['subagent', makeClassBucket('subagent')],
+		['workflow', makeClassBucket('workflow')],
+	])
 
 	const getClassBucket = (cls: SummaryThreadClass): MutableClassBucket => {
 		let bucket = classBuckets.get(cls)
 		if (!bucket) {
-			bucket = {
-				threadClass: cls,
-				threads: 0,
-				requests: 0,
-				replays: 0,
-				tokens: makeTokenBucket(),
-				costUsdSum: 0,
-				pricedRequests: 0,
-				unpricedRequests: 0,
-				derivedPriceRequests: 0,
-				partialUsageRequests: 0,
-				claudeCostUsdSum: 0,
-				claudePricedRequests: 0,
-				claudeUnpricedRequests: 0,
-				claudeDerivedRequests: 0,
-			}
+			bucket = makeClassBucket(cls)
 			classBuckets.set(cls, bucket)
 		}
 		return bucket
@@ -305,6 +307,7 @@ export function buildSummaryView(params: {
 	let totalClaudePriced = 0
 	let totalClaudeUnpriced = 0
 	let totalClaudeDerived = 0
+	let totalClaudePartial = 0
 
 	for (const request of requests) {
 		const thread = threadById.get(request.thread)
@@ -353,6 +356,10 @@ export function buildSummaryView(params: {
 			totalPartial += 1
 			modelBucket.partialUsageRequests += 1
 			clsBucket.partialUsageRequests += 1
+			if (claudeFamily) {
+				totalClaudePartial += 1
+				clsBucket.claudePartialRequests += 1
+			}
 		}
 
 		const priced = priceRequest(snapshots, request)
@@ -360,7 +367,7 @@ export function buildSummaryView(params: {
 			modelBucket.largePromptRequests += 1
 		}
 
-		if (priced.costUsd === null) {
+		if (priced.kind === 'unpriced') {
 			totalUnpriced += 1
 			modelBucket.unpricedRequests += 1
 			clsBucket.unpricedRequests += 1
@@ -369,6 +376,7 @@ export function buildSummaryView(params: {
 				clsBucket.claudeUnpricedRequests += 1
 			}
 		} else {
+			usedSnapshots.add(priced.snapshotId)
 			totalPriced += 1
 			totalCostSum += priced.costUsd
 			modelBucket.pricedRequests += 1
@@ -402,12 +410,12 @@ export function buildSummaryView(params: {
 				model: bucket.model,
 				provider: bucket.provider,
 				isClaudeFamily: bucket.isClaudeFamily,
+				countsBasis: 'exact',
 				requests: bucket.requests,
 				replays: bucket.replays,
 				tokens: finalizeTokens(bucket.tokens),
 				costUsd,
 				costBasis: computeCostBasis(
-					bucket.pricedRequests,
 					bucket.unpricedRequests,
 					bucket.derivedPriceRequests,
 					bucket.partialUsageRequests,
@@ -442,23 +450,22 @@ export function buildSummaryView(params: {
 
 		return {
 			threadClass: cls,
+			countsBasis: 'exact',
 			threads: bucket.threads,
 			requests: bucket.requests,
 			replays: bucket.replays,
 			tokens: finalizeTokens(bucket.tokens),
 			costUsd,
 			costBasis: computeCostBasis(
-				bucket.pricedRequests,
 				bucket.unpricedRequests,
 				bucket.derivedPriceRequests,
 				bucket.partialUsageRequests,
 			),
 			claudeFamilyCostUsd,
 			claudeFamilyCostBasis: computeCostBasis(
-				bucket.claudePricedRequests,
 				bucket.claudeUnpricedRequests,
 				bucket.claudeDerivedRequests,
-				0,
+				bucket.claudePartialRequests,
 			),
 			unpricedRequests: bucket.unpricedRequests,
 			derivedPriceRequests: bucket.derivedPriceRequests,
@@ -468,25 +475,29 @@ export function buildSummaryView(params: {
 	const totalCostUsd = totalPriced > 0 ? totalCostSum : totalUnpriced > 0 ? null : 0
 	const totalClaudeCostUsd =
 		totalClaudePriced > 0 ? totalClaudeCostSum : totalClaudeUnpriced > 0 ? null : 0
+	const priceSnapshotIdsUsed = [...usedSnapshots].sort((a, b) => a.localeCompare(b))
+	const priceSnapshotId = priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
 
 	return {
 		view: 'summary',
 		generatedAt,
 		priceSnapshotId,
+		priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
 		totals: {
+			countsBasis: 'exact',
 			threads: threads.length,
 			requests: totalRequests,
 			claudeFamilyRequests: totalClaudeRequests,
 			replays: totalReplays,
 			tokens: finalizeTokens(totalTokens),
 			costUsd: totalCostUsd,
-			costBasis: computeCostBasis(totalPriced, totalUnpriced, totalDerived, totalPartial),
+			costBasis: computeCostBasis(totalUnpriced, totalDerived, totalPartial),
 			claudeFamilyCostUsd: totalClaudeCostUsd,
 			claudeFamilyCostBasis: computeCostBasis(
-				totalClaudePriced,
 				totalClaudeUnpriced,
 				totalClaudeDerived,
-				0,
+				totalClaudePartial,
 			),
 			pricedRequests: totalPriced,
 			unpricedRequests: totalUnpriced,
@@ -508,7 +519,8 @@ export function buildDoctorView(params: {
 }): DoctorView {
 	const { threads, requests, costStates, parseErrors, snapshots } = params
 	const generatedAt = params.generatedAt ?? Date.now()
-	const priceSnapshotId = latestSnapshotId(snapshots)
+	const latestAvailableSnapshotId = latestSnapshotId(snapshots)
+	const usedSnapshots = new Set<string>()
 
 	let mainThreads = 0
 	let subagentThreads = 0
@@ -558,10 +570,11 @@ export function buildDoctorView(params: {
 		}
 
 		const priced = priceRequest(snapshots, request)
-		if (priced.costUsd === null) {
+		if (priced.kind === 'unpriced') {
 			unpricedRequests += 1
 			unpricedByModelMap.set(request.model, (unpricedByModelMap.get(request.model) ?? 0) + 1)
 		} else {
+			usedSnapshots.add(priced.snapshotId)
 			pricedRequests += 1
 			if (priced.usedDerivedPrice) {
 				derivedPriceRequests += 1
@@ -576,13 +589,18 @@ export function buildDoctorView(params: {
 			.sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model))
 
 	const priceCheck = checkCostStatePrices(snapshots, costStates)
+	const priceSnapshotIdsUsed = [...usedSnapshots].sort((a, b) => a.localeCompare(b))
+	const priceSnapshotId = priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
 
 	return {
 		view: 'doctor',
 		generatedAt,
-		ok: priceCheck.ok,
+		ok: priceCheck.status !== 'failed',
 		priceSnapshotId,
+		priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
 		coverage: {
+			countsBasis: 'exact',
 			threads: threads.length,
 			mainThreads,
 			subagentThreads,
@@ -601,6 +619,7 @@ export function buildDoctorView(params: {
 		},
 		priceCheck,
 		parseErrors: {
+			basis: 'exact',
 			count: parseErrors.length,
 			records: parseErrors,
 		},

@@ -19,8 +19,16 @@ export function loadPriceSnapshots(pricesDir: string = PRICES_DIR): readonly Pri
 
 	const snapshots = files
 		.map((fileName) => {
-			const raw: unknown = JSON.parse(readFileSync(join(pricesDir, fileName), 'utf8'))
-			return parsePriceSnapshot(raw)
+			try {
+				const raw: unknown = JSON.parse(readFileSync(join(pricesDir, fileName), 'utf8'))
+				return parsePriceSnapshot(raw)
+			} catch (error) {
+				const wrapped = new Error(`Failed to load price snapshot "${fileName}"`, {
+					cause: error,
+				})
+				wrapped.name = 'PriceSnapshotLoadError'
+				throw wrapped
+			}
 		})
 		.sort((a, b) => a.asOfMs - b.asOfMs)
 

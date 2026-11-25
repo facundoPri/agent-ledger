@@ -28,13 +28,22 @@ export interface PriceSnapshot {
 
 export type UnpricedReason = 'no_snapshot' | 'unknown_model' | 'null_tier'
 
-export interface RequestPriceResult {
-	readonly costUsd: number | null
-	readonly snapshotId: string | null
-	readonly usedLargePrompt: boolean
-	readonly usedDerivedPrice: boolean
-	readonly unpricedReason: UnpricedReason | null
-}
+export type RequestPriceResult =
+	| {
+			readonly kind: 'priced'
+			readonly costUsd: number
+			readonly snapshotId: string
+			readonly usedLargePrompt: boolean
+			readonly usedDerivedPrice: boolean
+	  }
+	| {
+			readonly kind: 'unpriced'
+			readonly costUsd: null
+			readonly snapshotId: string | null
+			readonly usedLargePrompt: boolean
+			readonly usedDerivedPrice: false
+			readonly unpricedReason: UnpricedReason
+	  }
 
 export interface CostStateModelCheck {
 	readonly model: ModelId
@@ -46,7 +55,10 @@ export interface CostStateModelCheck {
 	readonly ok: boolean
 }
 
+export type CostStateCheckStatus = 'passed' | 'failed' | 'unchecked'
+
 export interface CostStateCheckResult {
+	readonly status: CostStateCheckStatus
 	readonly ok: boolean
 	readonly toleranceMin: number
 	readonly toleranceMax: number
@@ -223,6 +235,7 @@ export function priceTokens(
 ): RequestPriceResult {
 	if (!Object.hasOwn(snapshot.models, model)) {
 		return {
+			kind: 'unpriced',
 			costUsd: null,
 			snapshotId: snapshot.asOf,
 			usedLargePrompt: false,
@@ -247,6 +260,7 @@ export function priceTokens(
 		const rate = activeCard[binding.tier]
 		if (rate === null) {
 			return {
+				kind: 'unpriced',
 				costUsd: null,
 				snapshotId: snapshot.asOf,
 				usedLargePrompt,
@@ -262,11 +276,11 @@ export function priceTokens(
 	}
 
 	return {
+		kind: 'priced',
 		costUsd: totalUsd,
 		snapshotId: snapshot.asOf,
 		usedLargePrompt,
 		usedDerivedPrice,
-		unpricedReason: null,
 	}
 }
 
@@ -277,6 +291,7 @@ export function priceRequest(
 	const snapshot = selectPriceSnapshot(snapshots, request.at)
 	if (!snapshot) {
 		return {
+			kind: 'unpriced',
 			costUsd: null,
 			snapshotId: null,
 			usedLargePrompt: false,
@@ -315,16 +330,12 @@ export function checkCostStatePrices(
 		}
 
 		const snapshot = selectPriceSnapshot(snapshots, obs.at)
-		if (!snapshot) {
+		if (!snapshot || !Object.hasOwn(snapshot.models, obs.model)) {
 			unpricedObservations += 1
 			continue
 		}
 
 		// Cumulative cost-state aggregates across requests, so large-prompt thresholds cannot be checked here.
-		if (!Object.hasOwn(snapshot.models, obs.model)) {
-			unpricedObservations += 1
-			continue
-		}
 		const card = snapshot.models[obs.model]!
 		let calculatedUsd = 0
 		let missingTier = false
@@ -381,8 +392,12 @@ export function checkCostStatePrices(
 		})
 	}
 
+	const status: CostStateCheckStatus =
+		models.length === 0 ? 'unchecked' : models.every((entry) => entry.ok) ? 'passed' : 'failed'
+
 	return {
-		ok: models.every((entry) => entry.ok),
+		status,
+		ok: status === 'passed',
 		toleranceMin: COST_STATE_RATIO_MIN,
 		toleranceMax: COST_STATE_RATIO_MAX,
 		totalObservations: observations.length,

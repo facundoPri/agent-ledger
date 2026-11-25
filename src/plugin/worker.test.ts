@@ -253,3 +253,16 @@ test('rejects unsupported view names with invalid_params', async () => {
 			(error as { code?: unknown }).code === 'invalid_params',
 	)
 })
+
+test('notifies open panels with ledger.changed when initial Claude scan fails and returns error view state', async () => {
+	process.env.AGENT_LEDGER_CLAUDE_DIR = join(tempRoot!, 'does-not-exist-claude')
+	worker = await mountWorker(workerModule)
+
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude sync failed')))
+	assert.ok(worker.posts.some((p) => p.event === 'ledger.changed'))
+
+	const response = await worker.request('view', { name: 'summary' })
+	assert.equal(response.status, 'error')
+	assert.equal(response.errorName, 'ClaudeDirNotFoundError')
+	assert.equal(response.view, null)
+})

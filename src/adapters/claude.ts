@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, type Dirent } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -57,6 +57,7 @@ const LEADING_TYPE_PATTERN = /^\{\s*"type"\s*:\s*"([^"]+)"/
 const SYNTHETIC_MODEL = '<synthetic>'
 const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
 
 const SKIPPED_PREFIX_TYPES: ReadonlySet<string> = new Set([
 	'api-request',
@@ -94,6 +95,22 @@ function toErrorName(error: unknown): string {
 	return 'Error'
 }
 
+function getErrnoCode(error: unknown): string | null {
+	if (typeof error === 'object' && error !== null && 'code' in error) {
+		const code = (error as { code?: unknown }).code
+		return typeof code === 'string' ? code : null
+	}
+	return null
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+	if (signal?.aborted) {
+		const abortError = new Error('Claude sync aborted')
+		abortError.name = 'AbortError'
+		throw abortError
+	}
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -102,8 +119,12 @@ function asNonEmptyString(value: unknown): string | null {
 	return typeof value === 'string' && value.length > 0 ? value : null
 }
 
+function asOptionalNonNegativeNumber(value: unknown): number | null {
+	return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
 function asNonNegativeNumber(value: unknown): number {
-	return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+	return asOptionalNonNegativeNumber(value) ?? 0
 }
 
 function parseTimestampMs(value: unknown): number | null {
@@ -118,7 +139,11 @@ function parseTimestampMs(value: unknown): number | null {
 }
 
 export function normalizeModelId(raw: string): ModelId {
-	const cleaned = raw.trim().replace(MODEL_CONTEXT_SUFFIX, '').replace(MODEL_DATE_SUFFIX, '')
+	const cleaned = raw
+		.replace(CONTROL_CHAR_PATTERN, '')
+		.trim()
+		.replace(MODEL_CONTEXT_SUFFIX, '')
+		.replace(MODEL_DATE_SUFFIX, '')
 	return cleaned as ModelId
 }
 
@@ -158,13 +183,29 @@ export function resolveClaudeDir(
 	return resolveClaudeDirInfo(options, env).dir
 }
 
-async function discoverClaudeTranscripts(projectsDir: string): Promise<DiscoveredTranscript[]> {
-	if (!existsSync(projectsDir)) return []
+async function readOptionalDir(dirPath: string): Promise<Dirent[] | null> {
+	try {
+		return await readdir(dirPath, { withFileTypes: true })
+	} catch (error) {
+		if (getErrnoCode(error) === 'ENOENT') {
+			return null
+		}
+		throw error
+	}
+}
+
+async function discoverClaudeTranscripts(
+	projectsDir: string,
+	signal?: AbortSignal,
+): Promise<DiscoveredTranscript[]> {
+	throwIfAborted(signal)
+	const slugs = await readOptionalDir(projectsDir)
+	if (!slugs) return []
 
 	const discovered: DiscoveredTranscript[] = []
-	const slugs = await readdir(projectsDir, { withFileTypes: true })
 
 	for (const slugEntry of slugs) {
+		throwIfAborted(signal)
 		if (!slugEntry.isDirectory() || slugEntry.name.startsWith('.')) continue
 		const slug = slugEntry.name
 		const slugDir = join(projectsDir, slug)
@@ -194,9 +235,9 @@ async function discoverClaudeTranscripts(projectsDir: string): Promise<Discovere
 			const parentSessionId = entry.name
 			const parentThreadId = `${slug}/${parentSessionId}` as ThreadId
 			const subagentsDir = join(slugDir, parentSessionId, 'subagents')
-			if (!existsSync(subagentsDir)) continue
+			const subEntries = await readOptionalDir(subagentsDir)
+			if (!subEntries) continue
 
-			const subEntries = await readdir(subagentsDir, { withFileTypes: true })
 			for (const subEntry of subEntries) {
 				if (subEntry.isFile() && subEntry.name.startsWith('agent-') && subEntry.name.endsWith('.jsonl')) {
 					const stem = subEntry.name.slice(0, -6)
@@ -254,15 +295,27 @@ async function readAgentMeta(
 	metaFullPath: string | null,
 	metaRelPath: string | null,
 	parseErrors: ParseErrorRecord[],
+	signal?: AbortSignal,
 ): Promise<{ readonly toolUseId: string | null; readonly agentType: string | null }> {
-	if (!metaFullPath || !metaRelPath || !existsSync(metaFullPath)) {
+	if (!metaFullPath || !metaRelPath) {
 		return { toolUseId: null, agentType: null }
 	}
 
 	let rawText: string
 	try {
-		rawText = await readFile(metaFullPath, 'utf8')
-	} catch {
+		rawText = await readFile(metaFullPath, { encoding: 'utf8', signal })
+	} catch (error) {
+		if (getErrnoCode(error) === 'ENOENT') {
+			return { toolUseId: null, agentType: null }
+		}
+		if (toErrorName(error) === 'AbortError' || signal?.aborted) {
+			throw error
+		}
+		parseErrors.push({
+			file: metaRelPath,
+			line: 1,
+			errorName: getErrnoCode(error) ?? toErrorName(error),
+		})
 		return { toolUseId: null, agentType: null }
 	}
 
@@ -288,66 +341,47 @@ async function readAgentMeta(
 	}
 }
 
-const SKIPPED_INLINE_TYPES: readonly string[] = [
-	'"type":"user"',
-	'"type": "user"',
-	'"type":"system"',
-	'"type": "system"',
-	'"type":"progress"',
-	'"type": "progress"',
-	'"type":"attachment"',
-	'"type": "attachment"',
-	'"type":"summary"',
-	'"type": "summary"',
-]
-
 function shouldParseLine(line: string): boolean {
 	const head = line.slice(0, PREFIX_SCAN_BYTES)
 	const leading = LEADING_TYPE_PATTERN.exec(head)
-	if (leading) {
-		const recordType = leading[1]!
-		if (SKIPPED_PREFIX_TYPES.has(recordType)) {
-			return false
-		}
-		if (recordType === 'assistant' || recordType === 'cost-state') {
-			return true
-		}
-		return !line.endsWith('}')
+	if (leading && SKIPPED_PREFIX_TYPES.has(leading[1]!)) {
+		return false
 	}
-
-	if (
-		line.includes('"type":"assistant"') ||
-		line.includes('"type": "assistant"') ||
-		line.includes('"type":"cost-state"') ||
-		line.includes('"type": "cost-state"')
-	) {
-		return true
-	}
-
-	if (line.endsWith('}')) {
-		for (const marker of SKIPPED_INLINE_TYPES) {
-			if (line.includes(marker)) {
-				return false
-			}
-		}
-	}
-
-	// Lines with no recognized type marker (including torn lines ending in a nested '}') fall through to JSON.parse.
 	return true
 }
 
-function parseUsageTokens(usage: Record<string, unknown>): TokenCounts {
-	const uncached = asNonNegativeNumber(usage.input_tokens)
-	const cacheRead = asNonNegativeNumber(usage.cache_read_input_tokens)
-	const output = asNonNegativeNumber(usage.output_tokens)
+function parseUsageTokens(usage: Record<string, unknown>): TokenCounts | null {
+	const inputRaw = asOptionalNonNegativeNumber(usage.input_tokens)
+	const outputRaw = asOptionalNonNegativeNumber(usage.output_tokens)
+	const cacheReadRaw = asOptionalNonNegativeNumber(usage.cache_read_input_tokens)
+	const totalCacheWriteRaw = asOptionalNonNegativeNumber(usage.cache_creation_input_tokens)
 
-	const totalCacheWrite = asNonNegativeNumber(usage.cache_creation_input_tokens)
+	const cc = isRecord(usage.cache_creation) ? usage.cache_creation : null
+	const write5mRaw = cc ? asOptionalNonNegativeNumber(cc.ephemeral_5m_input_tokens) : null
+	const write1hRaw = cc ? asOptionalNonNegativeNumber(cc.ephemeral_1h_input_tokens) : null
+
+	// Require at least one observed numeric counter so empty usage: {} is never treated as exact zero.
+	if (
+		inputRaw === null &&
+		outputRaw === null &&
+		cacheReadRaw === null &&
+		totalCacheWriteRaw === null &&
+		write5mRaw === null &&
+		write1hRaw === null
+	) {
+		return null
+	}
+
+	const uncached = inputRaw ?? 0
+	const cacheRead = cacheReadRaw ?? 0
+	const output = outputRaw ?? 0
+	const totalCacheWrite = totalCacheWriteRaw ?? 0
+
 	let cacheWrite5m = 0
 	let cacheWrite1h = 0
-
-	if (isRecord(usage.cache_creation)) {
-		cacheWrite5m = asNonNegativeNumber(usage.cache_creation.ephemeral_5m_input_tokens)
-		cacheWrite1h = asNonNegativeNumber(usage.cache_creation.ephemeral_1h_input_tokens)
+	if (cc !== null && (write5mRaw !== null || write1hRaw !== null)) {
+		cacheWrite5m = write5mRaw ?? 0
+		cacheWrite1h = write1hRaw ?? 0
 		const remainder = totalCacheWrite - (cacheWrite5m + cacheWrite1h)
 		if (remainder > 0) {
 			cacheWrite5m += remainder
@@ -381,7 +415,9 @@ function extractCostStateObservations(
 	const observations: CostStateObservation[] = []
 
 	for (const [rawModel, rawEntry] of Object.entries(record.modelUsage)) {
-		if (rawModel === SYNTHETIC_MODEL || rawModel.trim().length === 0) continue
+		if (rawModel === SYNTHETIC_MODEL) continue
+		const normalizedModel = normalizeModelId(rawModel)
+		if (normalizedModel.length === 0) continue
 		if (!isRecord(rawEntry)) continue
 
 		const costUsd = rawEntry.costUSD
@@ -410,7 +446,7 @@ function extractCostStateObservations(
 		}
 
 		observations.push({
-			model: normalizeModelId(rawModel),
+			model: normalizedModel,
 			at,
 			tokens: {
 				uncached,
@@ -432,16 +468,18 @@ function extractCostStateObservations(
 async function parseTranscriptFile(
 	item: DiscoveredTranscript,
 	parseErrors: ParseErrorRecord[],
+	signal?: AbortSignal,
 ): Promise<{
 	readonly thread: Thread
 	readonly requests: readonly Request[]
 	readonly costStates: readonly CostStateObservation[]
 }> {
 	const [content, fileInfo, meta] = await Promise.all([
-		readFile(item.fullPath, 'utf8'),
+		readFile(item.fullPath, { encoding: 'utf8', signal }),
 		stat(item.fullPath),
-		readAgentMeta(item.metaFullPath, item.metaRelPath, parseErrors),
+		readAgentMeta(item.metaFullPath, item.metaRelPath, parseErrors, signal),
 	])
+	throwIfAborted(signal)
 
 	const draftsByMsgId = new Map<string, RequestDraft>()
 	let nextSeq = 0
@@ -461,11 +499,19 @@ async function parseTranscriptFile(
 		}
 
 		let lineEnd = end
-		while (lineEnd > pos && (content.charCodeAt(lineEnd - 1) === 0x0d || content.charCodeAt(lineEnd - 1) === 0x20 || content.charCodeAt(lineEnd - 1) === 0x09)) {
+		while (
+			lineEnd > pos &&
+			(content.charCodeAt(lineEnd - 1) === 0x0d ||
+				content.charCodeAt(lineEnd - 1) === 0x20 ||
+				content.charCodeAt(lineEnd - 1) === 0x09)
+		) {
 			lineEnd -= 1
 		}
 		let lineStart = pos
-		while (lineStart < lineEnd && (content.charCodeAt(lineStart) === 0x20 || content.charCodeAt(lineStart) === 0x09)) {
+		while (
+			lineStart < lineEnd &&
+			(content.charCodeAt(lineStart) === 0x20 || content.charCodeAt(lineStart) === 0x09)
+		) {
 			lineStart += 1
 		}
 		pos = end + 1
@@ -506,6 +552,9 @@ async function parseTranscriptFile(
 		const usage = message.usage
 		if (!msgId || !isRecord(usage)) continue
 
+		const tokens = parseUsageTokens(usage)
+		if (!tokens) continue
+
 		const model = normalizeModelId(rawModel)
 		if (model.length === 0) continue
 
@@ -515,7 +564,6 @@ async function parseTranscriptFile(
 			if (at > latestAt) latestAt = at
 		}
 
-		const tokens = parseUsageTokens(usage)
 		const usageTrust: UsageTrust = isClaudeFamilyModel(model) ? 'exact' : 'partial'
 		const skill = asNonEmptyString(parsed.attributionSkill)
 		const branch = asNonEmptyString(parsed.gitBranch)
@@ -600,6 +648,7 @@ export async function readClaudeCorpus(
 	options?: ClaudeAdapterOptions,
 ): Promise<ClaudeCorpusResult> {
 	const started = performance.now()
+	throwIfAborted(options?.signal)
 	const { dir: claudeDir, explicit } = resolveClaudeDirInfo(options)
 
 	if (explicit) {
@@ -611,7 +660,7 @@ export async function readClaudeCorpus(
 	}
 
 	const projectsDir = join(claudeDir, 'projects')
-	const discovered = await discoverClaudeTranscripts(projectsDir)
+	const discovered = await discoverClaudeTranscripts(projectsDir, options?.signal)
 
 	const threads: Thread[] = []
 	const requests: Request[] = []
@@ -619,13 +668,9 @@ export async function readClaudeCorpus(
 	const parseErrors: ParseErrorRecord[] = []
 
 	for (let i = 0; i < discovered.length; i += 1) {
-		if (options?.signal?.aborted) {
-			const abortError = new Error('Claude sync aborted')
-			abortError.name = 'AbortError'
-			throw abortError
-		}
+		throwIfAborted(options?.signal)
 
-		const parsed = await parseTranscriptFile(discovered[i]!, parseErrors)
+		const parsed = await parseTranscriptFile(discovered[i]!, parseErrors, options?.signal)
 		threads.push(parsed.thread)
 		for (const req of parsed.requests) {
 			requests.push(req)
@@ -638,6 +683,8 @@ export async function readClaudeCorpus(
 			await yieldToEventLoop()
 		}
 	}
+
+	throwIfAborted(options?.signal)
 
 	return {
 		threads,
