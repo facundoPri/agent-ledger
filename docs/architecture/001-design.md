@@ -49,7 +49,7 @@ Not useful: `stats-cache.json` (stale), `metrics/`, `cost-tracker.log` (2 lines 
 
 ### 1.3 Gemini and Antigravity (`~/.gemini`)
 
-18 transcript files, 2.7 MB in total. Usage exists on 114 planner steps, and only 24 of those name a model [M]. There is no cwd or branch in the transcript. This source is deferred until its volume grows.
+18 transcript files, 2.7 MB in total. Usage exists on 114 planner steps, and only 24 of those name a model [M]. There is no cwd or branch in the transcript. P8 (`docs/process/003-tools-plan.md`) now reads it: `src/adapters/antigravity.ts` turns each `brain/<conversation>/.system_generated/logs/transcript.jsonl` into one thread with requests, estimated tool spans, wakes, and `quota_rejected` events from `log/*.log`. The workspace comes from `conversation_summaries.db` when present, and project and branch come from the Orca join. `AGENT_LEDGER_GEMINI_DIR` or `geminiDir` overrides `~/.gemini`. A sync that sets an explicit Claude directory skips `~/.gemini` unless a Gemini directory is also set.
 
 ### 1.4 Orca (`~/Library/Application Support/orca`, `~/.orca`)
 
@@ -57,7 +57,7 @@ Not useful: `stats-cache.json` (stale), `metrics/`, `cost-tracker.log` (2 lines 
 |---|---|
 | `orchestration.db` (SQLite) | `tasks` (ids, status, timestamps), `dispatch_contexts` (`assignee_orca_session_id`, `creator_orca_session_id`, `retry_of_dispatch_id`, `failure_count`, `origin_ref`, `status`, `depth`, timestamps), `runs` (`coordinator_orca_session_id`), `messages.type` [M]. Text columns such as `task_title`, `display_name`, `spec`, `result`, `last_failure`, `last_error`, `termination_reason`, `start_options`, and message bodies are never read |
 | `agent-session-domain.db` | `agent_session_records.record_json.providerHandleChain[].handle.{provider, sessionId, threadId}` maps an Orca session id to the Claude transcript file name (`sessionId`) or Codex thread (`threadId`) [M] |
-| `bot-items.sqlite`, `bot-work.sqlite` | Items, `item_links(kind: dispatch, pr, file, automation)`, and the bot to chat to task to dispatch map [M] |
+| `bot-items.sqlite`, `bot-work.sqlite` | Items, `item_events` (journaled as ids, kinds, statuses, times, and text lengths only), `item_links(kind: dispatch, pr, file, automation)`, and the bot to chat to task to dispatch map [M] |
 | `profiles/local-default/orca-data.json` | `worktreeMeta.*.{linkedLinearIssue, linkedPR}` (4 and 1 of 17) [M] |
 | `~/.orca/bots/<id>/bot.json` | Bot identity (`agent: claude` for all 6) [M] |
 
@@ -158,9 +158,9 @@ Orca 1.4.273 runs on Electron 43.8.10 with Node 24.22.1. That Node has `node:sql
 Two files with two lifecycles:
 
 - `~/.agent-ledger/cache.db` is a SQLite database in WAL mode that holds facts derived from source files. It can be deleted at any time. `agent-ledger sync --rebuild` deletes it and rebuilds it. A schema change bumps a version number and triggers a rebuild, so there are no migrations.
-- `~/.agent-ledger/journal/orca-YYYY-MM.ndjson` is append-only and never deleted. It holds only facts with no other home: Orca dispatch, task, and run rows that Orca may prune. A rebuild reads the journal as one more source, so it stays deterministic.
+- `~/.agent-ledger/journal/orca-YYYY-MM.ndjson` is append-only and never deleted. It holds only facts with no other home: Orca dispatch, task, and run rows, bot item events, and orchestration messages that Orca may prune. A rebuild reads the journal as one more source, so it stays deterministic.
 
-The journal writes an allowlist of columns, never a denylist: ids, `status`, `failure_count`, `retry_of_dispatch_id`, `creator_dispatch_id`, `follow_up_of_dispatch_id`, `origin_ref`, the three Orca session ids, `depth`, and timestamps. A test fails if any other key reaches a journal line. A writer takes an exclusive lock file (`open` with `wx`) before it appends, and readers dedupe lines by `(id, hash)`.
+The journal writes an allowlist of columns, never a denylist: ids, `status`, `failure_count`, `retry_of_dispatch_id`, `creator_dispatch_id`, `follow_up_of_dispatch_id`, `origin_ref`, the three Orca session ids, `depth`, and timestamps. Item events and messages add kinds, statuses, endpoint kinds, and text lengths, never text. The full per-family key lists are `JOURNAL_PAYLOAD_KEYS` in `src/domain.ts`. A test fails if any other key reaches a journal line. A writer takes an exclusive lock file (`open` with `wx`) before it appends, and readers dedupe lines by `(id, hash)`.
 
 A rebuild writes `cache.db.tmp` and renames it over `cache.db`. A process that holds the old file reopens it when the inode or `schema_version` changes. `AGENT_LEDGER_HOME` overrides `~/.agent-ledger` for tests and real checks.
 

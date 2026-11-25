@@ -3,7 +3,12 @@ export type ThreadId = Brand<string, 'ThreadId'>
 export type RequestId = Brand<string, 'RequestId'>
 export type ModelId = Brand<string, 'ModelId'>
 export type Provider = 'claude' | 'codex' | 'gemini'
-export type SourceProvider = Provider | 'orca_journal'
+export type SourceProvider =
+	| Provider
+	| 'orca_journal'
+	| 'orca_evidence'
+	| 'orca_worktree'
+	| 'git_trailer'
 
 export type WorkRef = `ticket:${string}` | `pr:${string}` | `item:${string}`
 
@@ -22,6 +27,8 @@ export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number]
 export interface Evidence {
 	readonly thread: ThreadId
 	readonly fromSeq: number
+	/** Inclusive upper request seq when this source explicitly transitions away mid-thread. */
+	readonly untilSeq?: number | null
 	readonly ref: WorkRef
 	readonly source: EvidenceSource
 }
@@ -160,6 +167,7 @@ export interface SourceFileRecord {
 	readonly mtime: number
 	readonly metaSize: number | null
 	readonly metaMtime: number | null
+	readonly revision?: string | null
 	readonly parsedAt: number
 	readonly catalogStats: FileSkillCatalogStats
 }
@@ -315,12 +323,80 @@ export interface BotWorkJournalPayload {
 	readonly closed_at: number | string | null
 }
 
+// P2: journal item events and messages
+export interface ItemEventJournalPayload {
+	readonly kind: 'item_event'
+	readonly id: string
+	readonly item_uid: string
+	readonly at: number
+	readonly event_kind: string
+	readonly from: string | null
+	readonly to: string | null
+	readonly actor: string
+	readonly chars: number
+	readonly answers: string | null
+	readonly cause: string | null
+	readonly ref: string | null
+}
+
+export interface MessageJournalPayload {
+	readonly kind: 'message'
+	readonly id: string
+	readonly message_type: string
+	readonly at: number
+	readonly delivered_at: number | null
+	readonly from: string | null
+	readonly to: string | null
+	readonly from_kind: string
+	readonly to_kind: string
+	readonly task_id: string | null
+	readonly dispatch_id: string | null
+	readonly thread_id: string | null
+	readonly chars: number
+	readonly outcome: string | null
+}
+
+export interface ItemEvent {
+	readonly id: string
+	readonly itemUid: string
+	readonly at: number
+	readonly kind: string
+	readonly from: string | null
+	readonly to: string | null
+	readonly actor: string
+	readonly chars: number
+	readonly answers: string | null
+	readonly cause: string | null
+	readonly ref: string | null
+	readonly firstSeen: number
+}
+
+export interface OrcaMessage {
+	readonly id: string
+	readonly type: string
+	readonly at: number
+	readonly deliveredAt: number | null
+	readonly from: string | null
+	readonly to: string | null
+	readonly fromKind: string
+	readonly toKind: string
+	readonly taskId: string | null
+	readonly dispatchId: string | null
+	readonly threadId: string | null
+	readonly chars: number
+	readonly outcome: string | null
+	readonly firstSeen: number
+}
+// end P2
+
 export type OrcaJournalPayload =
 	| DispatchJournalPayload
 	| TaskJournalPayload
 	| RunJournalPayload
 	| ItemLinkJournalPayload
 	| BotWorkJournalPayload
+	| ItemEventJournalPayload
+	| MessageJournalPayload
 
 export type OrcaJournalKind = OrcaJournalPayload['kind']
 
@@ -364,6 +440,21 @@ export const JOURNAL_PAYLOAD_KEYS = {
 	run: ['coordinator_orca_session_id', 'coordinator_session', 'created_at', 'updated_at'],
 	item_link: ['item_uid', 'link_kind', 'ref'],
 	bot_work: ['bot_id', 'task_id', 'dispatch_id', 'created_at', 'closed_at'],
+	item_event: ['item_uid', 'at', 'event_kind', 'from', 'to', 'actor', 'chars', 'answers', 'cause', 'ref'],
+	message: [
+		'message_type',
+		'at',
+		'delivered_at',
+		'from',
+		'to',
+		'from_kind',
+		'to_kind',
+		'task_id',
+		'dispatch_id',
+		'thread_id',
+		'chars',
+		'outcome',
+	],
 } as const satisfies { readonly [K in OrcaJournalKind]: readonly PayloadFieldKey<K>[] }
 
 type AssertPayloadKeysExact<T extends { readonly [K in OrcaJournalKind]: readonly string[] }> = {
@@ -404,6 +495,207 @@ export interface SpecLintResult {
 	/** Clauses found in the spec that the class does not require. */
 	readonly extra: readonly string[]
 }
+
+// P3: timeline facts for Claude threads. Lengths, names, and times only, never content.
+
+export const WAKE_SOURCES = [
+	'human',
+	'dispatch',
+	'orca_message',
+	'task_notification',
+	'scheduled',
+	'system',
+	'unknown',
+] as const
+
+export type WakeSource = (typeof WAKE_SOURCES)[number]
+
+/** FACT. One tool call with a clock, paired from `tool_use` and `tool_result` by id. `end` is null for a torn pair. */
+export interface ToolSpan {
+	readonly thread: ThreadId
+	readonly toolUseId: string
+	readonly tool: string
+	readonly program: string | null
+	readonly sub: string | null
+	readonly start: number
+	readonly end: number | null
+	readonly background: boolean
+	readonly resultChars: number
+	readonly isError: boolean
+	readonly subagentType: string | null
+	readonly subagentModel: string | null
+	/** P7. Present and true when the call drives a browser or the desktop. Absent otherwise. */
+	readonly browser?: boolean
+}
+
+/** FACT. The record that started a turn after a wait. `detail` names the classification rule. */
+export interface Wake {
+	readonly thread: ThreadId
+	readonly at: number
+	readonly source: WakeSource
+	readonly detail: string
+}
+
+export interface CompactionEvent {
+	readonly thread: ThreadId
+	readonly at: number
+	readonly trigger: string | null
+	readonly preTokens: number | null
+	readonly postTokens: number | null
+}
+
+export const ERROR_KINDS = [
+	'quota_rejected',
+	'rate_limit_429',
+	'overloaded_529',
+	'api_error',
+	'tool_error',
+	'interrupted',
+] as const
+
+export type ErrorKind = (typeof ERROR_KINDS)[number]
+
+export interface ErrorEvent {
+	readonly thread: ThreadId
+	readonly at: number
+	readonly kind: ErrorKind
+	readonly resetsAtMs: number | null
+}
+
+/** All timeline facts of one thread, or of a corpus. */
+export interface TimelineFacts {
+	readonly toolSpans: readonly ToolSpan[]
+	readonly wakes: readonly Wake[]
+	readonly compactions: readonly CompactionEvent[]
+	readonly errors: readonly ErrorEvent[]
+	/** Records whose timestamp went backwards. Counted, never reordered. */
+	readonly outOfOrder: number
+}
+
+export type SliceState = 'model' | 'tool' | 'wait_input'
+
+/** DERIVED, never stored. Slices of one thread do not overlap. A `wait_input` slice names the Wake that ended it. */
+export type Slice = {
+	readonly thread: ThreadId
+	readonly start: number
+	readonly end: number
+} & (
+	| { readonly state: 'model' | 'tool'; readonly wake: null }
+	| { readonly state: 'wait_input'; readonly wake: Wake }
+)
+
+// P7: Codex thread facts. Lengths, names, ids, classes, and times only, never message or tool text.
+
+export type CodexFirstUserClass = 'dispatch' | 'orca_message' | 'human' | 'system'
+
+/** FACT. What a Codex rollout says about the thread as a whole. One row per Codex thread. */
+export interface CodexThreadFacts {
+	readonly thread: ThreadId
+	readonly originator: string | null
+	readonly source: string | null
+	readonly threadSource: string | null
+	/** Set only for a subagent or guardian child. */
+	readonly parentSessionId: string | null
+	/** True for a `codex exec` run. */
+	readonly oneShot: boolean
+	readonly planType: string | null
+	readonly cwd: string | null
+	readonly branch: string | null
+	readonly endedAt: number
+	readonly firstUserChars: number
+	readonly firstUserClass: CodexFirstUserClass | null
+	readonly orcaSessionId: string | null
+	readonly taskIds: readonly string[]
+	readonly dispatchIds: readonly string[]
+}
+
+/** DERIVED, never stored. The shell call of another session that was running when a `codex exec` run started. */
+export interface CodexLaunch {
+	readonly run: ThreadId
+	readonly launcher: ThreadId
+	readonly toolUseId: string
+	readonly via: 'codex_call' | 'same_cwd' | 'timing'
+}
+// end P7
+
+// P4: one session is every thread that shares a session id: the main file, its subagents, and its workflow files.
+
+export interface SessionFacts {
+	readonly sessionId: string
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly timeline: TimelineFacts
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+}
+
+// P8: Antigravity facts. The transcript has no cwd or branch, so a session's project and branch come from the Orca join
+// and carry the `estimated` basis. Ids, counts, and times only, never message, thinking, or tool text.
+
+export const QUOTA_ATTACH_METHODS = ['id_on_line', 'id_nearby', 'id_in_file', 'time_overlap'] as const
+
+export type QuotaAttachMethod = (typeof QUOTA_ATTACH_METHODS)[number]
+
+/** FACT. What a transcript carries beyond the shared thread, request, and timeline rows. */
+export interface AntigravityThreadFacts {
+	readonly thread: ThreadId
+	/** The workspace folder from `conversation_summaries.db`, or null when the summary row is missing. */
+	readonly workspace: string | null
+	readonly orcaSessionId: string | null
+	readonly taskIds: readonly string[]
+	readonly dispatchIds: readonly string[]
+	/** Planner steps that carry token usage. */
+	readonly plannerSteps: number
+	/** Of those, the steps that name no model. */
+	readonly plannerStepsWithoutModel: number
+}
+
+/** FACT. How a `quota_rejected` ErrorEvent found its session. `ord` is the event's position in the thread's errors. */
+export interface QuotaAttachment {
+	readonly thread: ThreadId
+	readonly ord: number
+	readonly method: QuotaAttachMethod
+}
+
+export interface AntigravityCorpus {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly timeline: TimelineFacts
+	readonly facts: readonly AntigravityThreadFacts[]
+	readonly quotaAttachments: readonly QuotaAttachment[]
+}
+
+// P5: sessions that wait right now. Names, counts, and times only, never content.
+
+/** Who a session's open wait is for, as far as P2 and P3 facts can tell. P10 replaces `unknown` with the Wait owner. */
+export type WaitingFor = 'owner' | 'coordinator' | 'unknown'
+
+/** DERIVED, never stored. One main thread whose last Slice is an open `wait_input`. */
+export interface WaitingRow {
+	readonly thread: ThreadId
+	readonly provider: Provider
+	readonly sessionId: string
+	readonly project: string | null
+	readonly branch: string | null
+	readonly waitingSince: number
+	readonly minutes: number
+	readonly lastRecordAt: number
+	readonly waitingFor: WaitingFor
+	/** Status of the linked item at `at`, or null with no linked item. */
+	readonly itemStatus: string | null
+	/** An unanswered `ask` to the coordinator exists. It never makes the row an owner wait. */
+	readonly ask: boolean
+	/** The last record is 24 hours old or more, and owner evidence keeps the row listed. */
+	readonly stale: boolean
+}
+
+export interface WaitingNow {
+	readonly at: number
+	readonly rows: readonly WaitingRow[]
+	/** Open waits dropped as `idle_done`: a finished worker, or no owner evidence after 24 hours. */
+	readonly idleDone: number
+}
+// end P5
 
 // ---- P9: GitHub PR facts ----
 

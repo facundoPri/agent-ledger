@@ -1229,6 +1229,15 @@ test('mounts every panel.check.ts scenario cleanly with zero errors, warnings, r
 			assert.ok(p.find({ type: 'Table', label: 'Skill ROI & dead weight' }))
 			assert.ok(p.find({ type: 'KeyValue', label: 'Skill ROI summary' }))
 		},
+		work: (p) => {
+			assert.ok(p.find({ type: 'Callout', text: /has no exact evidence/ }))
+			assert.ok(p.find({ type: 'KeyValue', label: 'Attribution summary' }))
+			assert.ok(p.find({ type: 'Badge', text: /conflicts: 1/ }))
+			const table = p.find({ type: 'Table', label: 'Cost per ticket, PR, or item' })
+			assert.ok(table)
+			assert.ok(p.rowsOf(table).includes('unattributed'))
+			assert.ok(p.rowsOf(table).includes('ticket:SYN-101'))
+		},
 		error: (p) => {
 			assert.ok(p.find({ type: 'Callout', text: /unavailable/ }))
 		},
@@ -1664,12 +1673,16 @@ test('recovers from workspaceNotFound during loadMore by resetting to all worksp
 })
 
 test('every tab renders cleanly in light and dark themes and fits tables within 360px width', async () => {
-	const tabTables: readonly { readonly scenario: 'waste' | 'summary' | 'cache' | 'tools' | 'skills'; readonly label: string }[] = [
+	const tabTables: readonly {
+		readonly scenario: 'waste' | 'summary' | 'cache' | 'tools' | 'skills' | 'work'
+		readonly label: string
+	}[] = [
 		{ scenario: 'waste', label: 'Ranked waste drivers' },
 		{ scenario: 'summary', label: 'Spend by model' },
 		{ scenario: 'cache', label: 'Cache breaks by cause' },
 		{ scenario: 'tools', label: 'Amplification by tool' },
 		{ scenario: 'skills', label: 'Skill ROI & dead weight' },
+		{ scenario: 'work', label: 'Cost per ticket, PR, or item' },
 	]
 
 	for (const theme of ['light', 'dark'] as const) {
@@ -1700,4 +1713,30 @@ test('every tab renders cleanly in light and dark themes and fits tables within 
 			panel = undefined
 		}
 	}
+})
+
+test('switches to Ticket Unit Economics tab and renders Callout, KeyValue, conflict/basis badges, and unattributed row', async () => {
+	const scenario = checkScenarios.work as CheckScenario
+	const host = mockHost({
+		requests: scenario.requests,
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'work')
+
+	assert.ok(panel.find({ type: 'Callout', text: /40\.0% of spend/ }))
+	assert.ok(panel.find({ type: 'KeyValue', label: 'Attribution summary' }))
+	assert.ok(panel.find({ type: 'Badge', text: /exact: 60\.0%/ }))
+	assert.ok(panel.find({ type: 'Badge', text: /inferred: 15\.0%/ }))
+	assert.ok(panel.find({ type: 'Badge', text: /unattributed: 25\.0%/ }))
+	assert.ok(panel.find({ type: 'Badge', text: /conflicts: 1/ }))
+
+	const table = panel.find({ type: 'Table', label: 'Cost per ticket, PR, or item' })
+	assert.ok(table)
+	assert.deepEqual(panel.rowsOf(table), ['ticket:SYN-101', 'ticket:SYN-202', 'unattributed'])
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
 })

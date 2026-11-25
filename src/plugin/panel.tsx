@@ -31,6 +31,7 @@ import type { CacheBreakEvent, CacheCauseRow, TtlCounterfactualRow } from '../en
 import type { SkillRow } from '../engine/skills.ts'
 import type { ToolGroupRow, ToolsGroupBy, TopToolResultRow } from '../engine/tools.ts'
 import type { WasteDriver } from '../engine/waste.ts'
+import type { WorkRow } from '../engine/work.ts'
 import type { WorkspaceOption } from '../engine/workspace.ts'
 import type {
 	CacheView,
@@ -39,6 +40,7 @@ import type {
 	SummaryView,
 	ToolsView,
 	WasteView,
+	WorkView,
 } from '../views.ts'
 import {
 	ALL_WORKSPACES_ID,
@@ -214,6 +216,33 @@ const SKILL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
 ]
 
+const WORK_COLUMNS: readonly TableColumn[] = [
+	{ key: 'ref', label: 'Ref', width: 'auto', minWidth: 'sm', sortable: true },
+	{ key: 'totalCostUsd', label: 'Total $', align: 'end', width: 'sm', sortable: true },
+	{ key: 'exactCostUsd', label: 'Exact $', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
+	{
+		key: 'inferredCostUsd',
+		label: 'Inferred $',
+		align: 'end',
+		width: 'xs',
+		hideBelow: 'md',
+		sortable: true,
+	},
+	{ key: 'threads', label: 'Threads', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
+	{ key: 'coordShare', label: 'Coord %', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
+	{
+		key: 'cacheWasteUsd',
+		label: 'Cache waste',
+		align: 'end',
+		width: 'sm',
+		hideBelow: 'md',
+		sortable: true,
+	},
+	{ key: 'sources', label: 'Evidence', width: 'sm', hideBelow: 'md', sortable: true },
+	{ key: 'conflict', label: 'Conflict', align: 'center', width: 'xs', hideBelow: 'md', sortable: true },
+	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
+]
+
 // Persisted keyed atoms survive hot reloads and panel reopens.
 const activeTab = atom<ViewName>('ledger:tab', 'waste', { persist: 'plugin' })
 const selectedRange = atom<TimeRangePreset>('ledger:range', 'all', { persist: 'plugin' })
@@ -255,6 +284,11 @@ const skillsTableSort = atom<TableSort>(
 	{ column: 'taxCostUsd', direction: 'desc' },
 	{ persist: 'plugin' },
 )
+const workTableSort = atom<TableSort>(
+	'ledger:work:sort',
+	{ column: 'totalCostUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
 
 // Ephemeral view-load and workspace-list atoms (in memory only).
 const wasteState = atom<ViewLoadState<WasteView>>('ledger:waste:state', { kind: 'loading' })
@@ -262,6 +296,7 @@ const summaryState = atom<ViewLoadState<SummaryView>>('ledger:summary:state', { 
 const cacheState = atom<ViewLoadState<CacheView>>('ledger:cache:state', { kind: 'loading' })
 const toolsState = atom<ViewLoadState<ToolsView>>('ledger:tools:state', { kind: 'loading' })
 const skillsState = atom<ViewLoadState<SkillsView>>('ledger:skills:state', { kind: 'loading' })
+const workState = atom<ViewLoadState<WorkView>>('ledger:work:state', { kind: 'loading' })
 const workspaceOptionsAtom = atom<readonly WorkspaceOption[]>('ledger:workspaces', [])
 const panelShellReady = atom<boolean>('ledger:shellReady', false)
 const exportFeedback = atom<ExportFeedback | null>('ledger:export:feedback', null)
@@ -272,6 +307,7 @@ const latestViewSeq: Record<ViewName, number> = {
 	cache: 0,
 	tools: 0,
 	skills: 0,
+	work: 0,
 }
 let activeSignal: AbortSignal | undefined
 
@@ -291,7 +327,8 @@ function isViewName(value: unknown): value is ViewName {
 		value === 'summary' ||
 		value === 'cache' ||
 		value === 'tools' ||
-		value === 'skills'
+		value === 'skills' ||
+		value === 'work'
 	)
 }
 
@@ -316,8 +353,10 @@ function setViewState(name: ViewName, next: ViewLoadState<LedgerView>): void {
 		set(cacheState, next as ViewLoadState<CacheView>)
 	} else if (name === 'tools') {
 		set(toolsState, next as ViewLoadState<ToolsView>)
-	} else {
+	} else if (name === 'skills') {
 		set(skillsState, next as ViewLoadState<SkillsView>)
+	} else {
+		set(workState, next as ViewLoadState<WorkView>)
 	}
 }
 
@@ -326,7 +365,8 @@ function readViewState(name: ViewName): ViewLoadState<LedgerView> {
 	if (name === 'summary') return read(summaryState)
 	if (name === 'cache') return read(cacheState)
 	if (name === 'tools') return read(toolsState)
-	return read(skillsState)
+	if (name === 'skills') return read(skillsState)
+	return read(workState)
 }
 
 interface FetchViewOptions {
@@ -404,6 +444,9 @@ function mergeViewPages(prev: LedgerView, next: LedgerView): LedgerView {
 	}
 	if (prev.view === 'skills' && next.view === 'skills') {
 		return { ...next, rows: mergeUniqueByKey(prev.rows, next.rows, (r) => r.name) }
+	}
+	if (prev.view === 'work' && next.view === 'work') {
+		return { ...next, rows: mergeUniqueByKey(prev.rows, next.rows, (r) => r.ref) }
 	}
 	return next
 }
@@ -1213,17 +1256,105 @@ function buildSkillsHeadlineItems(skills: SkillsView): KeyValueItem[] {
 	]
 }
 
+function sortWorkRows(rows: readonly WorkRow[], sort: TableSort): readonly WorkRow[] {
+	const dir = sort.direction === 'asc' ? 1 : -1
+	return rows.slice().sort((a, b) => {
+		// Keep the unattributed row pinned at the bottom when sorting by cost descending.
+		if (sort.column === 'totalCostUsd' && sort.direction === 'desc' && a.isUnattributed !== b.isUnattributed) {
+			return a.isUnattributed ? 1 : -1
+		}
+		switch (sort.column) {
+			case 'ref':
+				return a.ref.localeCompare(b.ref) * dir
+			case 'exactCostUsd':
+				return (a.exactCostUsd - b.exactCostUsd) * dir
+			case 'inferredCostUsd':
+				return (a.inferredCostUsd - b.inferredCostUsd) * dir
+			case 'threads':
+				return (a.threads - b.threads) * dir
+			case 'coordShare':
+				return (a.coordinationShare - b.coordinationShare) * dir
+			case 'cacheWasteUsd':
+				return ((a.cacheWasteUsd ?? -1) - (b.cacheWasteUsd ?? -1)) * dir
+			case 'sources':
+				return a.sources.join(',').localeCompare(b.sources.join(',')) * dir
+			case 'conflict':
+				return (Number(a.conflict) - Number(b.conflict)) * dir
+			case 'basis':
+				return a.basis.localeCompare(b.basis) * dir
+			case 'totalCostUsd':
+			default: {
+				const aVal = a.totalCostUsd ?? -1
+				const bVal = b.totalCostUsd ?? -1
+				if (aVal !== bVal) return (aVal - bVal) * dir
+				if (a.requests !== b.requests) return (b.requests - a.requests) * dir
+				return a.ref.localeCompare(b.ref)
+			}
+		}
+	})
+}
+
+function toWorkTableRows(rows: readonly WorkRow[], sort: TableSort): TableRow[] {
+	return sortWorkRows(rows, sort).map((row) => ({
+		key: row.ref,
+		cells: {
+			ref: row.ref,
+			totalCostUsd: formatUsd(row.totalCostUsd),
+			exactCostUsd: formatUsd(row.exactCostUsd),
+			inferredCostUsd: formatUsd(row.inferredCostUsd),
+			threads: row.threads,
+			coordShare: formatPct(row.coordinationShare),
+			cacheWasteUsd: formatUsd(row.cacheWasteUsd),
+			sources: row.isUnattributed ? 'none' : row.sources.join(', '),
+			conflict: row.conflict ? 'conflict' : '—',
+			basis: row.isUnattributed ? 'unattributed' : row.basis,
+		},
+	}))
+}
+
+function buildWorkHeadlineItems(work: WorkView): KeyValueItem[] {
+	const t = work.totals
+	return [
+		{
+			label: 'Exact evidence',
+			value: `${formatUsd(t.exactCostUsd)} (${formatPct(t.exactShare)} · ${t.exactRefs} refs · ${t.exactRequests} reqs)`,
+			tone: 'success',
+			code: true,
+		},
+		{
+			label: 'Inferred evidence',
+			value: `${formatUsd(t.inferredCostUsd)} (${formatPct(t.inferredShare)} · ${t.inferredRefs} inferred, ${t.mixedRefs} mixed · ${t.inferredRequests} reqs)`,
+			tone: t.inferredCostUsd > 0 ? 'warning' : 'neutral',
+			code: true,
+		},
+		{
+			label: 'Unattributed',
+			value: `${formatUsd(t.unattributedCostUsd)} (${formatPct(t.unattributedShare)} · ${t.unattributedRequests} reqs)`,
+			tone: t.unattributedCostUsd > 0 ? 'warning' : 'success',
+			code: true,
+		},
+		{
+			label: 'Total / Conflicts',
+			value: `${formatUsd(t.totalCostUsd)} (${t.totalRefs} refs · ${t.conflictRefs} conflicts · cache waste ${formatUsd(t.cacheWasteUsd)})`,
+			tone: t.conflictRefs > 0 ? 'danger' : BASIS_TONE[t.totalCostBasis],
+			code: true,
+		},
+	]
+}
+
 function resetAllViewStates(): void {
 	latestViewSeq.waste += 1
 	latestViewSeq.summary += 1
 	latestViewSeq.cache += 1
 	latestViewSeq.tools += 1
 	latestViewSeq.skills += 1
+	latestViewSeq.work += 1
 	set(wasteState, { kind: 'loading' })
 	set(summaryState, { kind: 'loading' })
 	set(cacheState, { kind: 'loading' })
 	set(toolsState, { kind: 'loading' })
 	set(skillsState, { kind: 'loading' })
+	set(workState, { kind: 'loading' })
 }
 
 export function setup(ctx: PanelContext): () => void {
@@ -1933,6 +2064,123 @@ function renderSkillsTab(
 	)
 }
 
+function renderWorkTab(state: ViewLoadState<WorkView>, sort: TableSort) {
+	if (state.kind === 'loading' || state.kind === 'syncing') {
+		return (
+			<Spinner
+				label={
+					state.kind === 'syncing'
+						? 'Scanning local transcripts in background'
+						: 'Loading ticket unit economics'
+				}
+			/>
+		)
+	}
+
+	if (state.kind === 'error') {
+		return (
+			<Stack gap="sm">
+				<Callout tone="danger" title="Failed to load ticket unit economics">
+					<Text>Worker request failed with code: {state.code}.</Text>
+				</Callout>
+				<Row>
+					<Button
+						variant="outline"
+						icon="refresh"
+						onPress={() => void fetchView('work', activeSignal, true)}
+					>
+						Retry
+					</Button>
+				</Row>
+			</Stack>
+		)
+	}
+
+	const { data: work, staleErrorCode, page, loadingMore } = state
+	const { totals, recommendation } = work
+	const totalRowsCount = page?.total ?? work.totalRows
+
+	return (
+		<Stack gap="md">
+			<Row gap="xs" align="center" wrap={true}>
+				<Badge tone="success">exact: {formatPct(totals.exactShare)}</Badge>
+				<Badge tone={totals.inferredCostUsd > 0 ? 'warning' : 'neutral'}>
+					inferred: {formatPct(totals.inferredShare)}
+				</Badge>
+				<Badge tone={totals.unattributedCostUsd > 0 ? 'warning' : 'success'}>
+					unattributed: {formatPct(totals.unattributedShare)}
+				</Badge>
+				<Badge tone={BASIS_TONE[totals.totalCostBasis]}>cost: {totals.totalCostBasis}</Badge>
+				{totals.conflictRefs > 0 && (
+					<Badge tone="danger">conflicts: {totals.conflictRefs}</Badge>
+				)}
+			</Row>
+
+			{staleErrorCode !== null && (
+				<Callout tone="warning" title="Showing last synced ticket economics">
+					<Text>
+						Latest background refresh failed ({staleErrorCode}). Press Refresh to retry.
+					</Text>
+				</Callout>
+			)}
+
+			{totals.requests === 0 ? (
+				<EmptyState
+					title="No ticket spend found"
+					description="Run a Claude session or widen the time range to measure cost per ticket."
+					icon="link"
+				/>
+			) : (
+				<Stack gap="md">
+					<Callout
+						tone={
+							recommendation.kind === 'none'
+								? 'success'
+								: recommendation.kind === 'resolve_conflicts'
+									? 'danger'
+									: 'warning'
+						}
+						title={recommendation.title}
+						icon="lightbulb"
+					>
+						<Stack gap="xs">
+							<Text>{recommendation.action}</Text>
+							<Row gap="xs" align="center" wrap={true}>
+								<Text size="sm" muted={true}>
+									Non-exact {formatPct(recommendation.nonExactShare)} (
+									{formatUsd(recommendation.nonExactCostUsd)}) · Unattributed{' '}
+									{formatPct(recommendation.unattributedShare)}
+								</Text>
+								<Badge tone={BASIS_TONE[recommendation.basis]}>{recommendation.basis}</Badge>
+							</Row>
+						</Stack>
+					</Callout>
+
+					<KeyValue label="Attribution summary" items={buildWorkHeadlineItems(work)} />
+
+					{totalRowsCount > work.rows.length && (
+						<Text size="sm" muted={true}>
+							Showing {work.rows.length} of {totalRowsCount} refs (scroll to load more).
+						</Text>
+					)}
+
+					<Table
+						label="Cost per ticket, PR, or item"
+						columns={WORK_COLUMNS}
+						rows={toWorkTableRows(work.rows, sort)}
+						sort={sort}
+						hasMore={page?.hasMore === true}
+						loading={loadingMore}
+						onLoadMore={() => void loadMoreView('work', activeSignal)}
+						onSortChange={(next) => set(workTableSort, next)}
+						emptyText="No attributed or unattributed spend recorded."
+					/>
+				</Stack>
+			)}
+		</Stack>
+	)
+}
+
 export default function LedgerPanel() {
 	const tab = read(activeTab)
 	const currentRange = read(selectedRange)
@@ -1945,6 +2193,7 @@ export default function LedgerPanel() {
 	const cache = read(cacheState)
 	const tools = read(toolsState)
 	const skills = read(skillsState)
+	const work = read(workState)
 	const currentBy = read(toolsGroupBy)
 	const currentSkillsFilter = read(skillsFilter)
 	const currentWasteSort = read(wasteSort)
@@ -1954,6 +2203,7 @@ export default function LedgerPanel() {
 	const currentToolsGroupSort = read(toolsGroupSort)
 	const currentToolsTopSort = read(toolsTopSort)
 	const currentSkillsSort = read(skillsTableSort)
+	const currentWorkSort = read(workTableSort)
 
 	const activeState =
 		tab === 'waste'
@@ -1964,14 +2214,17 @@ export default function LedgerPanel() {
 					? cache
 					: tab === 'tools'
 						? tools
-						: skills
+						: tab === 'skills'
+							? skills
+							: work
 	const hasAnyReady =
 		shellReady ||
 		waste.kind === 'ready' ||
 		summary.kind === 'ready' ||
 		cache.kind === 'ready' ||
 		tools.kind === 'ready' ||
-		skills.kind === 'ready'
+		skills.kind === 'ready' ||
+		work.kind === 'ready'
 
 	const viewOptionsFor = (target: ViewName, overrides?: Partial<FetchViewOptions>): FetchViewOptions => ({
 		by: target === 'tools' ? currentBy : undefined,
@@ -1997,7 +2250,9 @@ export default function LedgerPanel() {
 										? 'Loading cache break autopsy'
 										: tab === 'tools'
 											? 'Loading context amplification'
-											: 'Loading skill ROI & dead weight'
+											: tab === 'skills'
+												? 'Loading skill ROI & dead weight'
+												: 'Loading ticket unit economics'
 					}
 				/>
 			</Stack>
@@ -2019,7 +2274,9 @@ export default function LedgerPanel() {
 									? 'Failed to load cache breaks'
 									: tab === 'tools'
 										? 'Failed to load context amplification'
-										: 'Failed to load skill ROI'
+										: tab === 'skills'
+											? 'Failed to load skill ROI'
+											: 'Failed to load ticket unit economics'
 					}
 				>
 					<Text>Worker request failed with code: {activeState.code}.</Text>
@@ -2136,6 +2393,9 @@ export default function LedgerPanel() {
 				</Tab>
 				<Tab value="skills" label="Skill ROI & Dead Weight" icon="puzzle">
 					{renderSkillsTab(skills, currentSkillsFilter, currentSkillsSort)}
+				</Tab>
+				<Tab value="work" label="Ticket Unit Economics" icon="link">
+					{renderWorkTab(work, currentWorkSort)}
 				</Tab>
 			</Tabs>
 		</Stack>

@@ -2,7 +2,10 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
+import { buildCodexView, formatCodexView } from './engine/codex-runs.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
+import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
+import { resolveOrcaDir } from './adapters/orca.ts'
 import { resolveTimeRange } from './engine/range.ts'
 import {
 	parsePrsArgs,
@@ -13,8 +16,16 @@ import {
 	withGithubDoctor,
 	type GithubCliCommand,
 } from './github-cli.ts'
+import { groupSessions, resolveSessionPrefix } from './engine/session-view.ts'
+import { readRepoRoots } from './repo-roots.ts'
+import { formatSessionsView, formatSessionView } from './session-format.ts'
+import { loadOrcaMailCoverage } from './mail-coverage.ts'
+import { loadAntigravityDoctor } from './antigravity-doctor.ts'
+import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
+import { CacheStore } from './store.ts'
+import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
 	loadClaudeFromCache,
@@ -28,18 +39,26 @@ import {
 	buildCacheView,
 	buildDoctorView,
 	buildExplainBreakView,
+	buildExplainRefView,
 	buildSkillsView,
+	buildSessionsView,
+	buildSessionView,
 	buildSummaryView,
 	buildToolsView,
 	buildWasteView,
+	buildWorkView,
 	type CacheView,
 	type DoctorView,
 	type ExplainBreakView,
+	type ExplainRefView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
 	type WasteView,
+	type WorkView,
 } from './views.ts'
+import { buildWaitingView } from './views.ts'
+import { formatWaitingView, loadWaitingNow } from './waiting.ts'
 
 export type CliOutputFormat = 'text' | 'json' | 'summary'
 
@@ -86,8 +105,22 @@ export type CliCommand =
 			readonly format: CliOutputFormat
 	  }
 	| {
+			readonly kind: 'work'
+			readonly filterRef: WorkRowKey | null
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
 			readonly kind: 'explain-break'
 			readonly requestId: RequestId
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'explain-ref'
+			readonly ref: WorkRowKey
+			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
 	  }
@@ -101,6 +134,16 @@ export type CliCommand =
 	  }
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
 	| Exclude<GithubCliCommand, { readonly kind: 'error' }>
+	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| {
+			readonly kind: 'sessions'
+			readonly project: string | null
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| { readonly kind: 'session'; readonly prefix: string; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| { readonly kind: 'waits-now'; readonly at: number; readonly format: CliOutputFormat }
 	| { readonly kind: 'error'; readonly message: string }
 
 function readPluginVersion(): string {
@@ -301,6 +344,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return { kind: 'summary', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
 	}
 
+	if (command === 'codex') {
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'codex', nowMs })
+		if (!parsed.ok) return { kind: 'error', message: parsed.message }
+		return { kind: 'codex', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
+	}
+
 	if (command === 'cache') {
 		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'cache', nowMs })
 		if (!parsed.ok) {
@@ -362,7 +411,145 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		}
 	}
 
+	if (command === 'work') {
+		const flagTokens: string[] = []
+		const positionals: string[] = []
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--since' || token === '--until') {
+				flagTokens.push(token)
+				if (i + 1 < rest.length) {
+					flagTokens.push(rest[i + 1]!)
+					i += 1
+				}
+				continue
+			}
+			if (token.startsWith('-')) {
+				flagTokens.push(token)
+				continue
+			}
+			positionals.push(token)
+		}
+		if (positionals.length > 1) {
+			return { kind: 'error', message: `Unexpected extra argument for work: ${positionals[1]}` }
+		}
+		const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'work', nowMs })
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
+		}
+		let filterRef: WorkRowKey | null = null
+		if (positionals.length === 1) {
+			const normalized = normalizeCliWorkRef(positionals[0]!)
+			if (normalized === null) {
+				return {
+					kind: 'error',
+					message: `Invalid work ref: ${positionals[0]} (expected ticket:KEY, pr:owner/repo#N, item:UID, or unattributed)`,
+				}
+			}
+			filterRef = normalized
+		}
+		return {
+			kind: 'work',
+			filterRef,
+			range: parsed.range,
+			noCache: parsed.noCache,
+			format: parsed.format,
+		}
+	}
+
 	if (command === 'explain') {
+		const flagTokens: string[] = []
+		const positionals: string[] = []
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--since' || token === '--until') {
+				flagTokens.push(token)
+				if (i + 1 < rest.length) {
+					flagTokens.push(rest[i + 1]!)
+					i += 1
+				}
+				continue
+			}
+			if (token.startsWith('-')) {
+				flagTokens.push(token)
+				continue
+			}
+			positionals.push(token)
+		}
+
+		if (positionals.length === 0) {
+			return {
+				kind: 'error',
+				message: 'Missing explain target (expected: explain break <requestId> | explain ref <ref>)',
+			}
+		}
+		const [target, id, ...extra] = positionals
+		if (target === 'break') {
+			const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'explain', nowMs })
+			if (!parsed.ok) {
+				return { kind: 'error', message: parsed.message }
+			}
+			if (parsed.hasRangeFlags) {
+				return { kind: 'error', message: 'Cannot combine explain break with --since or --until' }
+			}
+			if (!id || id.length === 0) {
+				return { kind: 'error', message: 'Missing requestId for explain break' }
+			}
+			if (extra.length > 0) {
+				return { kind: 'error', message: `Unexpected extra argument for explain break: ${extra[0]}` }
+			}
+			return {
+				kind: 'explain-break',
+				requestId: id as RequestId,
+				noCache: parsed.noCache,
+				format: parsed.format,
+			}
+		}
+		if (target === 'ref') {
+			const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'explain', nowMs })
+			if (!parsed.ok) {
+				return { kind: 'error', message: parsed.message }
+			}
+			if (!id || id.length === 0) {
+				return { kind: 'error', message: 'Missing ref for explain ref' }
+			}
+			if (extra.length > 0) {
+				return { kind: 'error', message: `Unexpected extra argument for explain ref: ${extra[0]}` }
+			}
+			const normalized = normalizeCliWorkRef(id)
+			if (normalized === null) {
+				return {
+					kind: 'error',
+					message: `Invalid work ref: ${id} (expected ticket:KEY, pr:owner/repo#N, item:UID, or unattributed)`,
+				}
+			}
+			return {
+				kind: 'explain-ref',
+				ref: normalized,
+				range: parsed.range,
+				noCache: parsed.noCache,
+				format: parsed.format,
+			}
+		}
+		return { kind: 'error', message: `Unsupported explain target: ${target}` }
+	}
+
+	if (command === 'sessions') {
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'sessions', nowMs, extraValueFlags: new Set(['--project']) })
+		if (!parsed.ok) return { kind: 'error', message: parsed.message }
+		let project: string | null = null
+		for (let i = 0; i < parsed.extras.length; i += 1) {
+			const token = parsed.extras[i]!
+			const value = token === '--project' ? parsed.extras[i + 1] : token.slice('--project='.length)
+			if (token === '--project') i += 1
+			if (value === undefined || value.length === 0) return { kind: 'error', message: 'Missing value for --project' }
+			if (project !== null) return { kind: 'error', message: 'Duplicate option: --project' }
+			project = value
+		}
+		return { kind: 'sessions', project, range: parsed.range, noCache: parsed.noCache, format: parsed.format }
+	}
+
+	if (command === 'session') {
 		let noCache = false
 		let format: CliOutputFormat | null = null
 		const positionals: string[] = []
@@ -372,33 +559,18 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 				continue
 			}
 			const parsed = parseFormatFlag(token, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
+			if (parsed.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
 			if (parsed.matched) {
 				format = parsed.format
 				continue
 			}
-			if (token.startsWith('-')) {
-				return { kind: 'error', message: `Unknown option for explain: ${token}` }
-			}
+			if (token.startsWith('-')) return { kind: 'error', message: `Unknown option for session: ${token}` }
 			positionals.push(token)
 		}
-
-		if (positionals.length === 0) {
-			return { kind: 'error', message: 'Missing explain target (expected: explain break <requestId>)' }
-		}
-		const [target, id, ...extra] = positionals
-		if (target !== 'break') {
-			return { kind: 'error', message: `Unsupported explain target: ${target}` }
-		}
-		if (!id || id.length === 0) {
-			return { kind: 'error', message: 'Missing requestId for explain break' }
-		}
-		if (extra.length > 0) {
-			return { kind: 'error', message: `Unexpected extra argument for explain break: ${extra[0]}` }
-		}
-		return { kind: 'explain-break', requestId: id as RequestId, noCache, format: format ?? 'text' }
+		if (format === 'summary') return { kind: 'error', message: 'session does not support --summary' }
+		if (positionals.length === 0) return { kind: 'error', message: 'Missing session id prefix' }
+		if (positionals.length > 1) return { kind: 'error', message: `Unexpected extra argument for session: ${positionals[1]}` }
+		return { kind: 'session', prefix: positionals[0]!, noCache, format: format ?? 'text' }
 	}
 
 	if (command === 'sync' && rest.includes('--github')) {
@@ -442,6 +614,43 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return orca
 			? { kind: 'sync-orca', format: resolvedFormat }
 			: { kind: 'sync', rebuild, format: resolvedFormat }
+	}
+
+	if (command === 'waits') {
+		let now = false
+		let rawAt: string | null = null
+		let format: CliOutputFormat | null = null
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--now') {
+				now = true
+				continue
+			}
+			if (token === '--at' || token.startsWith('--at=')) {
+				if (rawAt !== null) return { kind: 'error', message: 'Duplicate option: --at' }
+				const value = token === '--at' ? rest[i + 1] : token.slice('--at='.length)
+				if (token === '--at') i += 1
+				if (value === undefined || value.length === 0) {
+					return { kind: 'error', message: 'Missing value for --at (expected ISO-8601 timestamp)' }
+				}
+				rawAt = value
+				continue
+			}
+			const parsed = parseFormatFlag(token, format)
+			if (parsed.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			return { kind: 'error', message: `Unknown option for waits: ${token}` }
+		}
+		if (!now && rawAt === null) return { kind: 'error', message: 'waits needs --now (the history mode is not available yet)' }
+		let at = nowMs
+		if (rawAt !== null) {
+			at = Date.parse(rawAt)
+			if (!Number.isFinite(at)) return { kind: 'error', message: `Invalid value for --at: ${rawAt} (expected ISO-8601 timestamp)` }
+		}
+		return { kind: 'waits-now', at, format: format ?? 'text' }
 	}
 
 	if (command === 'spec') {
@@ -553,6 +762,8 @@ export function formatOrcaSync(result: OrcaSyncResult, format: CliOutputFormat):
 		`runs_joined: ${result.stats.runsJoined}`,
 		`item_links: ${result.stats.itemLinks}`,
 		`bot_work: ${result.stats.botWork}`,
+		`item_events: ${result.mail.itemEvents}`,
+		`messages: ${result.mail.messages}`,
 		`records_seen: ${result.totalSeen}`,
 		`lines_appended: ${result.appended}`,
 		`parse_errors: ${result.stats.parseErrors}`,
@@ -585,6 +796,8 @@ export function formatFullSync(result: FullSyncResult, format: CliOutputFormat):
 		`claude_duration_ms: ${result.claude.durationMs}`,
 		`orca_dispatches: ${result.orca.stats.dispatches}`,
 		`orca_dispatches_joined: ${result.orca.stats.dispatchesJoined}`,
+		`orca_item_events: ${result.orca.mail.itemEvents}`,
+		`orca_messages: ${result.orca.mail.messages}`,
 		`orca_lines_appended: ${result.orca.appended}`,
 		`orca_parse_errors: ${result.orca.stats.parseErrors}`,
 	]
@@ -639,6 +852,22 @@ export function formatSummaryView(view: SummaryView, format: CliOutputFormat): s
 	}
 
 	return lines.join('\n')
+}
+
+function formatDoctorWithOrcaMail(
+	view: DoctorView,
+	orcaMail: OrcaMailCoverage,
+	format: CliOutputFormat,
+	antigravity: AntigravityDoctor | null,
+): string {
+	if (format === 'json') {
+		return JSON.stringify({ ...view, orcaMail, antigravity }, null, 2)
+	}
+	return [
+		formatDoctorView(view, format),
+		...formatOrcaMailCoverage(orcaMail),
+		...(antigravity === null ? [] : formatAntigravityDoctor(antigravity)),
+	].join('\n')
 }
 
 export function formatDoctorView(view: DoctorView, format: CliOutputFormat): string {
@@ -703,6 +932,14 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 			)
 		}
 	}
+
+	const tl = view.timeline
+	lines.push(
+		`timeline_wakes: ${tl.wakes} unknown=${tl.unknownWakes} (${formatPct(tl.unknownWakeShare)}) human=${tl.wakesBySource.human} dispatch=${tl.wakesBySource.dispatch} orca_message=${tl.wakesBySource.orca_message} task_notification=${tl.wakesBySource.task_notification} scheduled=${tl.wakesBySource.scheduled} system=${tl.wakesBySource.system} (${tl.basis})`,
+	)
+	lines.push(
+		`timeline_spans: ${tl.toolSpans} torn=${tl.tornSpans} out_of_order_timestamps=${tl.outOfOrderTimestamps}${fullLedgerTag}`,
+	)
 
 	if (format === 'text' && view.parseErrors.records.length > 0) {
 		lines.push(`parse_error_samples${fullLedgerTag}:`)
@@ -1056,6 +1293,131 @@ export function formatSpecClauses(table: readonly SpecClause[], workerClass: Wor
 	return clauses.map((clause) => `${clause.id}: ${clause.why}`).join('\n')
 }
 
+export function formatWorkView(view: WorkView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const t = view.totals
+	const rec = view.recommendation
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
+
+	const lines = [
+		`range: ${view.range.label}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${t.countsBasis}`,
+		`refs: total=${t.totalRefs} exact=${t.exactRefs} inferred=${t.inferredRefs} mixed=${t.mixedRefs} conflicts=${t.conflictRefs}`,
+		`threads: ${t.threads}`,
+		`requests: ${t.requests} (priced=${t.pricedRequests} unpriced=${t.unpricedRequests} exact=${t.exactRequests} inferred=${t.inferredRequests} unattributed=${t.unattributedRequests})`,
+		`total_api_equivalent_usd: ${formatUsd(t.totalCostUsd)} (${t.totalCostBasis})`,
+		`exact_usd: ${formatUsd(t.exactCostUsd)} (${formatPct(t.exactShare)})`,
+		`inferred_usd: ${formatUsd(t.inferredCostUsd)} (${formatPct(t.inferredShare)})`,
+		`unattributed_usd: ${formatUsd(t.unattributedCostUsd)} (${formatPct(t.unattributedShare)})`,
+		`cache_waste_usd: ${formatUsd(t.cacheWasteUsd)} (breaks=${t.cacheBreaks} ${t.cacheWasteBasis})`,
+		`recommendation: ${rec.kind} non_exact=${formatPct(rec.nonExactShare)} unattributed=${formatPct(rec.unattributedShare)} conflicts=${rec.conflictRefs} (${rec.basis})`,
+		`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`,
+	]
+
+	if (format === 'summary') {
+		return lines.join('\n')
+	}
+
+	if (view.filterRef !== null) {
+		lines.push(`filter_ref: ${sanitizeTerminalLabel(view.filterRef)}`)
+	}
+	if (view.totalRows > view.rows.length) {
+		lines.push(`showing: ${view.rows.length} of ${view.totalRows} rows`)
+	}
+
+	lines.push('by_ref:')
+	for (const row of view.rows) {
+		const sourcesLabel = row.sources.length > 0 ? row.sources.join(',') : 'none'
+		const conflictTag = row.conflict ? ' conflict=yes' : ''
+		lines.push(
+			`  ${sanitizeTerminalLabel(row.ref)}: total=${formatUsd(row.totalCostUsd)} (${formatPct(row.costShare)}) exact=${formatUsd(row.exactCostUsd)} inferred=${formatUsd(row.inferredCostUsd)} threads=${row.threads} subagent=${formatPct(row.subagentShare)} coord=${formatPct(row.coordinationShare)} cache_waste=${formatUsd(row.cacheWasteUsd)} sources=${sourcesLabel}${conflictTag} (${row.basis})`,
+		)
+	}
+
+	return lines.join('\n')
+}
+
+export function formatExplainRefView(view: ExplainRefView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const res = view.result
+	if (res.status === 'not_found') {
+		const lines = ['status: not_found']
+		if (format === 'text') {
+			lines.push(`ref: ${sanitizeTerminalLabel(res.ref)}`)
+		}
+		return lines.join('\n')
+	}
+
+	const row = res.row
+	const lines = ['status: found', `range: ${view.range.label}`]
+	if (format === 'text') {
+		lines.push(`ref: ${sanitizeTerminalLabel(res.ref)}`)
+	}
+	lines.push(
+		`total_usd: ${formatUsd(row.totalCostUsd)} (${row.basis})`,
+		`exact_usd: ${formatUsd(row.exactCostUsd)}`,
+		`inferred_usd: ${formatUsd(row.inferredCostUsd)}`,
+		`unattributed_usd: ${formatUsd(row.unattributedCostUsd)}`,
+		`requests: ${row.requests} (exact=${row.exactRequests} inferred=${row.inferredRequests} unpriced=${row.unpricedRequests})`,
+		`threads: ${row.threads} (subagent=${row.subagentThreads} coord=${row.coordinationThreads})`,
+		`subagent_share: ${formatPct(row.subagentShare)}`,
+		`coordination_share: ${formatPct(row.coordinationShare)}`,
+		`cache_waste_usd: ${formatUsd(row.cacheWasteUsd)} (breaks=${row.cacheBreaks} ${row.cacheWasteBasis})`,
+		`sources: ${row.sources.length > 0 ? row.sources.join(',') : 'none'}`,
+		`conflict: ${row.conflict ? 'yes' : 'no'} (details=${res.conflicts.length})`,
+		`evidence_items: ${res.evidenceChain.length}`,
+		`price_snapshot_used: ${view.priceSnapshotId ?? 'none'}`,
+	)
+
+	if (format === 'summary') {
+		return lines.join('\n')
+	}
+
+	if (res.conflicts.length > 0) {
+		lines.push('conflicts:')
+		for (const c of res.conflicts) {
+			lines.push(
+				`  thread=${sanitizeTerminalLabel(c.thread)} seq=${c.seq} winner=${sanitizeTerminalLabel(c.winnerRef)} (${c.winnerSource}) vs ${sanitizeTerminalLabel(c.otherRef)} (${c.otherSource})`,
+			)
+		}
+	}
+
+	if (res.threads.length > 0) {
+		lines.push('threads_breakdown:')
+		for (const t of res.threads) {
+			const role = t.isCoordination ? 'coord' : t.threadClass
+			lines.push(
+				`  ${sanitizeTerminalLabel(t.thread)} [${role}] reqs=${t.requests} total=${formatUsd(t.totalCostUsd)} exact=${formatUsd(t.exactCostUsd)} inferred=${formatUsd(t.inferredCostUsd)} cache_waste=${formatUsd(t.cacheWasteUsd)} sources=${t.sources.join(',') || 'none'} (${t.basis})`,
+			)
+		}
+	}
+
+	if (res.evidenceChain.length > 0) {
+		lines.push('evidence_chain:')
+		for (const item of res.evidenceChain) {
+			const inheritTag =
+				item.inheritedFrom !== null
+					? ` inherited_from=${sanitizeTerminalLabel(item.inheritedFrom)}@${item.spawnSeq ?? 0}`
+					: ''
+			const stateTag = item.conflicting ? ' [conflict]' : item.active ? ' [active]' : ''
+			lines.push(
+				`  rank=${item.rank} (${item.basis}) ${item.source} from_seq=${item.fromSeq} ref=${sanitizeTerminalLabel(item.ref)} thread=${sanitizeTerminalLabel(item.thread)}${inheritTag}${stateTag}`,
+			)
+		}
+	}
+
+	return lines.join('\n')
+}
+
 const USAGE = [
 	'Usage:',
 	'  agent-ledger [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1064,13 +1426,19 @@ const USAGE = [
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
 	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
 	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
+	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger work [REF] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
+	'  agent-ledger sessions [--project <name>] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger session <id-prefix> [--no-cache] [--json]',
 	'  agent-ledger spec lint <file> [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger spec clauses [--class implementation|arena|retro] [--json|--summary]',
+	'  agent-ledger waits --now [--at <ISO>] [--json|--summary]',
+	'  agent-ledger explain ref <ref> [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger doctor --runtime [--json|--summary]',
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
@@ -1114,6 +1482,8 @@ export async function runCli(
 				includeSkillInvocations: true,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildWasteView({
 				threads: synced.threads,
@@ -1133,6 +1503,10 @@ export async function runCli(
 			const synced = await loadClaudeFromCache({
 				...syncOptions,
 				noCache: command.noCache,
+				includeTimeline: true,
+				includeParseErrors: true,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildDoctorView({
 				threads: synced.threads,
@@ -1142,24 +1516,36 @@ export async function runCli(
 				skillInvocations: synced.skillInvocations,
 				skillCatalogStats: synced.skillCatalogStats,
 				costStates: synced.costStates,
+				timeline: synced.timeline,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
 				range: command.range,
 				nowMs,
 			})
-			io.stdout(withGithubDoctor(formatDoctorView(view, command.format), command.format, readGithubDoctorStats(syncOptions)))
+			const orcaMail = await loadOrcaMailCoverage(syncOptions)
+			const antigravity = command.noCache ? null : loadAntigravityDoctor(syncOptions ?? {}, command.range)
+			io.stdout(
+				withGithubDoctor(
+					formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity),
+					command.format,
+					readGithubDoctorStats(syncOptions),
+				),
+			)
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
 			const synced = await loadClaudeFromCache({
 				...syncOptions,
 				noCache: command.noCache,
+				includeCodex: true,
 				includeAdditions: false,
 				includeCatalogs: false,
 				includePrefixMutations: false,
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildSummaryView({
 				threads: synced.threads,
@@ -1180,6 +1566,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildCacheView({
 				threads: synced.threads,
@@ -1202,6 +1590,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildToolsView({
 				threads: synced.threads,
@@ -1225,6 +1615,8 @@ export async function runCli(
 				includeSkillInvocations: true,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildSkillsView({
 				threads: synced.threads,
@@ -1240,6 +1632,34 @@ export async function runCli(
 			io.stdout(formatSkillsView(view, command.format))
 			return 0
 		}
+		case 'work': {
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: false,
+				includePrefixMutations: true,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeEvidence: true,
+				includeDispatches: true,
+			})
+			const view = buildWorkView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				evidence: synced.evidence,
+				dispatches: synced.dispatches,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				filterRef: command.filterRef,
+				range: command.range,
+				nowMs,
+			})
+			io.stdout(formatWorkView(view, command.format))
+			return 0
+		}
 		case 'explain-break': {
 			const synced = await loadClaudeFromCache({
 				...syncOptions,
@@ -1250,6 +1670,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildExplainBreakView({
 				threads: synced.threads,
@@ -1259,6 +1681,34 @@ export async function runCli(
 				requestId: command.requestId,
 			})
 			io.stdout(formatExplainBreakView(view, command.format))
+			return view.result.status === 'not_found' ? 1 : 0
+		}
+		case 'explain-ref': {
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: false,
+				includePrefixMutations: true,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeEvidence: true,
+				includeDispatches: true,
+			})
+			const view = buildExplainRefView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				evidence: synced.evidence,
+				dispatches: synced.dispatches,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				ref: command.ref,
+				range: command.range,
+				nowMs,
+			})
+			io.stdout(formatExplainRefView(view, command.format))
 			return view.result.status === 'not_found' ? 1 : 0
 		}
 		case 'sync-orca': {
@@ -1292,6 +1742,79 @@ export async function runCli(
 			return await runSyncGithub(command, syncOptions, io)
 		case 'prs':
 			return await runPrs(command, syncOptions, io)
+		case 'codex': {
+			if (command.noCache) {
+				io.stderr('codex reads the cache only; drop --no-cache')
+				return 2
+			}
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				includeCodex: true,
+				includeAdditions: false,
+				includeCatalogs: false,
+				includePrefixMutations: false,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeTimeline: true,
+			})
+			const store = new CacheStore(syncOptions)
+			try {
+				const view = buildCodexView({
+					threads: synced.threads,
+					requests: synced.requests,
+					codex: synced.codex?.threads ?? [],
+					toolSpans: synced.timeline.toolSpans,
+					wakes: synced.timeline.wakes,
+					errors: synced.timeline.errors,
+					windowSamples: store.loadWindowSamples(),
+					range: command.range,
+				})
+				io.stdout(formatCodexView(view, command.format))
+			} finally {
+				store.close()
+			}
+			return 0
+		}
+		case 'sessions': {
+			const synced = await loadClaudeFromCache({ ...syncOptions, noCache: command.noCache, includeTimeline: true })
+			const view = buildSessionsView({
+				sessions: groupSessions(synced),
+				snapshots: synced.snapshots,
+				roots: readRepoRoots(resolveOrcaDir(syncOptions)),
+				range: command.range,
+				project: command.project,
+			})
+			io.stdout(formatSessionsView(view, command.format))
+			return 0
+		}
+		case 'session': {
+			const synced = await loadClaudeFromCache({ ...syncOptions, noCache: command.noCache, includeTimeline: true })
+			const sessions = groupSessions(synced)
+			const match = resolveSessionPrefix(
+				sessions.map((session) => session.sessionId),
+				command.prefix,
+			)
+			if (match.kind === 'many') {
+				io.stderr(`Ambiguous session prefix: ${match.count} sessions match`)
+				return 2
+			}
+			if (match.kind === 'none') {
+				io.stderr('No session matches the prefix')
+				return 1
+			}
+			const facts = sessions.find((session) => session.sessionId === match.sessionId)!
+			const view = buildSessionView({ facts, snapshots: synced.snapshots, roots: readRepoRoots(resolveOrcaDir(syncOptions)) })
+			io.stdout(formatSessionView(view, command.format === 'json' ? 'json' : 'text'))
+			return 0
+		}
+		case 'waits-now': {
+			// Sync first so item events and messages reach the journal, then read the cache.
+			await syncAll(syncOptions)
+			const waiting = await loadWaitingNow(syncOptions, command.at)
+			io.stdout(formatWaitingView(buildWaitingView({ waiting, generatedAt: nowMs }), command.format))
+			return 0
+		}
 		case 'error': {
 			io.stderr(command.message)
 			io.stderr(USAGE)

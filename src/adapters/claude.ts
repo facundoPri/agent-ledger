@@ -9,7 +9,10 @@ import {
 	type Catalog,
 	type CatalogEntry,
 	type ClaudeThreadClass,
+	type CompactionEvent,
 	type CostStateObservation,
+	type ErrorEvent,
+	type Evidence,
 	type FileSkillCatalogStats,
 	type ModelId,
 	type ParseErrorRecord,
@@ -21,9 +24,19 @@ import {
 	type SkillInvocation,
 	type Thread,
 	type ThreadId,
+	type TimelineFacts,
 	type TokenCounts,
+	type ToolSpan,
 	type UsageTrust,
+	type Wake,
+	type WorkRef,
 } from '../domain.ts'
+import { createTimelineRecorder } from './claude-timeline.ts'
+import {
+	extractTicketKeyFromBranch,
+	normalizePrRef,
+	parsePrUrlRef,
+} from '../engine/work.ts'
 
 export interface ClaudeAdapterOptions {
 	readonly claudeDir?: string
@@ -38,7 +51,9 @@ export interface ClaudeCorpusResult {
 	readonly skillInvocations: readonly SkillInvocation[]
 	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly evidence: readonly Evidence[]
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly filesScanned: number
 	readonly durationMs: number
@@ -72,7 +87,9 @@ export interface ParsedClaudeFile {
 	readonly skillInvocations: readonly SkillInvocation[]
 	readonly catalogStats: FileSkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly evidence: readonly Evidence[]
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 }
 
@@ -96,7 +113,7 @@ interface RequestDraft {
 	tokens: TokenCounts
 	usageTrust: UsageTrust
 	skill: string | null
-	branch: string | null
+	rawBranch: string | null
 	cwd: string | null
 	nonThinkingOutputChars: number
 	readonly seenToolUseChars: Map<string, number>
@@ -502,6 +519,63 @@ export function extractBashProgramKey(command: string): {
 	return { key: sanitizeKeyCandidate(firstRaw), piped }
 }
 
+/**
+ * Known command paths per program: a first word maps to the second words it accepts, and an empty list means the first
+ * word is a whole command. A word outside the grammar ends the path, and nothing follows a complete path, so a repository,
+ * branch, or script name is never kept, even when it spells a known word.
+ */
+const SUBCOMMAND_GRAMMAR: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>> = new Map<string, Record<string, readonly string[]>>([
+	[
+		'gh',
+		{
+			api: [],
+			auth: ['login', 'status'],
+			browse: [],
+			cache: ['list'],
+			issue: ['close', 'comment', 'create', 'edit', 'list', 'reopen', 'status', 'view'],
+			pr: ['checkout', 'checks', 'close', 'comment', 'create', 'diff', 'edit', 'list', 'merge', 'ready', 'reopen', 'review', 'status', 'view'],
+			release: ['create', 'download', 'list', 'view'],
+			repo: ['clone', 'create', 'fork', 'list', 'view'],
+			run: ['cancel', 'download', 'list', 'rerun', 'view', 'watch'],
+			search: [],
+			status: [],
+			workflow: ['list', 'run', 'view'],
+		},
+	],
+	[
+		'orca',
+		{
+			automation: [],
+			browser: [],
+			computer: [],
+			orchestration: ['ask', 'check', 'reply', 'send', 'worker-start'],
+			repo: [],
+			terminal: ['create', 'list', 'read', 'send', 'split', 'wait'],
+			worktree: ['create', 'list'],
+		},
+	],
+	[
+		'git',
+		Object.fromEntries(
+			['add', 'branch', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'diff', 'fetch', 'init', 'log', 'merge', 'pull', 'push', 'rebase', 'remote', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'show', 'stash', 'status', 'switch', 'tag', 'worktree'].map((word) => [word, []]),
+		),
+	],
+	['npm', Object.fromEntries(['ci', 'exec', 'install', 'ls', 'pack', 'publish', 'run', 'test', 'view'].map((word) => [word, []]))],
+])
+
+/** The known subcommand path of `gh`, `orca`, `git`, and `npm` (`gh pr checks`), or null. Arguments are never kept. */
+export function extractBashSubcommand(command: string): string | null {
+	const tokens = tokenizeFirstCommandSegment(command)
+	let idx = 0
+	while (idx < tokens.length && ENV_ASSIGNMENT_PATTERN.test(tokens[idx]!)) idx += 1
+	if (idx >= tokens.length) return null
+	const grammar = SUBCOMMAND_GRAMMAR.get(pathBasename(tokens[idx]!))
+	const first = tokens[idx + 1]
+	if (grammar === undefined || first === undefined || !Object.hasOwn(grammar, first)) return null
+	const second = tokens[idx + 2]
+	return second !== undefined && grammar[first]!.includes(second) ? `${first} ${second}` : first
+}
+
 export function extractMcpServerKey(toolName: string): string | null {
 	if (!toolName.startsWith('mcp__')) return null
 	const parts = toolName.split('__')
@@ -741,7 +815,6 @@ const SKIPPED_PREFIX_TYPES: ReadonlySet<string> = new Set([
 	'permission-mode',
 	'agent-name',
 	'agent-setting',
-	'pr-link',
 	'frame-link',
 	'bridge-session',
 	'tools-used',
@@ -1289,11 +1362,42 @@ export async function parseClaudeFile(
 	let pendingAdditions: PendingAddition[] = []
 	const prefixMutations: PrefixMutationEvent[] = []
 	const pendingPrefixSignals = new Set<PrefixMutationSignal>()
+	const evidence: Evidence[] = []
+	const seenEvidence = new Set<string>()
+	const pushEvidence = (ev: Evidence) => {
+		const key = `${ev.fromSeq}\0${ev.untilSeq ?? ''}\0${ev.source}\0${ev.ref}`
+		if (!seenEvidence.has(key)) {
+			seenEvidence.add(key)
+			evidence.push(ev)
+		}
+	}
+	let currentRawBranch: string | null = null
+	let currentBranchStartSeq = 0
+	let currentBranchEpoch = 0
+	let lastPrRef: WorkRef | null = null
+	let openPr: { readonly fromSeq: number; readonly ref: WorkRef } | null = null
+	const closeOpenPr = (lastSeq: number | null) => {
+		if (openPr === null) return
+		if (lastSeq !== null && lastSeq < openPr.fromSeq) {
+			openPr = null
+			return
+		}
+		pushEvidence({
+			thread: item.threadId,
+			fromSeq: openPr.fromSeq,
+			...(lastSeq !== null && lastSeq >= openPr.fromSeq ? { untilSeq: lastSeq } : {}),
+			ref: openPr.ref,
+			source: 'pr_link',
+		})
+		openPr = null
+	}
+	let lastPrBranchEpoch = -1
 	let nextSeq = 0
 	let currentSegment = 0
 	let earliestAt = Number.POSITIVE_INFINITY
 	let latestAt = 0
 	let lastCostStateRecord: Record<string, unknown> | null = null
+	const timeline = createTimelineRecorder(item.threadId, item.source === 'main')
 
 	let lineNumber = 0
 	let pos = 0
@@ -1345,6 +1449,40 @@ export async function parseClaudeFile(
 
 		if (parsed.type === 'cost-state') {
 			lastCostStateRecord = parsed
+			continue
+		}
+
+		timeline.accept(parsed)
+		if (parsed.type === 'pr-link') {
+			const prNumber =
+				typeof parsed.prNumber === 'number' && Number.isInteger(parsed.prNumber)
+					? parsed.prNumber
+					: null
+			const prRepository = asNonEmptyString(parsed.prRepository)
+			const prUrl = asNonEmptyString(parsed.prUrl)
+			const repoQualified =
+				prNumber !== null && prRepository !== null
+					? normalizePrRef(prNumber, prRepository)
+					: null
+			const urlRef = parsePrUrlRef(prUrl)
+			const prRef =
+				repoQualified ??
+				urlRef ??
+				(prNumber !== null ? normalizePrRef(prNumber, null) : null)
+			if (prRef !== null) {
+				if (prRef !== lastPrRef || openPr === null) {
+					const fromSeq =
+						lastPrRef === null
+							? currentBranchStartSeq
+							: currentBranchEpoch > lastPrBranchEpoch
+								? currentBranchStartSeq
+								: nextSeq
+					closeOpenPr(fromSeq - 1)
+					openPr = { fromSeq, ref: prRef }
+					lastPrRef = prRef
+				}
+				lastPrBranchEpoch = currentBranchEpoch
+			}
 			continue
 		}
 
@@ -1706,11 +1844,27 @@ export async function parseClaudeFile(
 			existing.usageTrust = usageTrust
 			if (existing.at === 0 && at > 0) existing.at = at
 			if (existing.skill === null && skill !== null) existing.skill = skill
-			if (existing.branch === null && branch !== null) existing.branch = branch
+			if (existing.rawBranch === null && branch !== null) {
+				existing.rawBranch = branch
+				if (currentRawBranch !== null && branch !== currentRawBranch) {
+					currentBranchStartSeq = existing.seq
+					currentBranchEpoch += 1
+					closeOpenPr(existing.seq - 1)
+				}
+				currentRawBranch = branch
+			}
 			if (existing.cwd === null && cwd !== null) existing.cwd = cwd
 			addNonThinkingChars(existing)
 			recordSkillInvocations(existing.seq)
 		} else {
+			if (branch !== null) {
+				if (currentRawBranch !== null && branch !== currentRawBranch) {
+					currentBranchStartSeq = nextSeq
+					currentBranchEpoch += 1
+					closeOpenPr(nextSeq - 1)
+				}
+				currentRawBranch = branch
+			}
 			if (pendingPrefixSignals.size > 0) {
 				for (const signalName of pendingPrefixSignals) {
 					prefixMutations.push({
@@ -1740,7 +1894,7 @@ export async function parseClaudeFile(
 				tokens,
 				usageTrust,
 				skill,
-				branch,
+				rawBranch: branch,
 				cwd,
 				nonThinkingOutputChars: 0,
 				seenToolUseChars: new Map(),
@@ -1756,7 +1910,36 @@ export async function parseClaudeFile(
 	const startedAt = Number.isFinite(earliestAt) ? earliestAt : fallbackTime
 
 	const requests: Request[] = []
+	let activeBranch: { readonly fromSeq: number; readonly ref: WorkRef } | null = null
+	let prevSeq = -1
 	for (const draft of draftsByMsgId.values()) {
+		if (draft.rawBranch !== null) {
+			const branchRef = extractTicketKeyFromBranch(draft.rawBranch)
+			if (branchRef === null) {
+				if (activeBranch !== null && prevSeq >= activeBranch.fromSeq) {
+					pushEvidence({
+						thread: item.threadId,
+						fromSeq: activeBranch.fromSeq,
+						untilSeq: prevSeq,
+						ref: activeBranch.ref,
+						source: 'branch',
+					})
+					activeBranch = null
+				}
+			} else if (activeBranch === null) {
+				activeBranch = { fromSeq: draft.seq, ref: branchRef }
+			} else if (activeBranch.ref !== branchRef) {
+				pushEvidence({
+					thread: item.threadId,
+					fromSeq: activeBranch.fromSeq,
+					untilSeq: prevSeq >= activeBranch.fromSeq ? prevSeq : activeBranch.fromSeq,
+					ref: activeBranch.ref,
+					source: 'branch',
+				})
+				activeBranch = { fromSeq: draft.seq, ref: branchRef }
+			}
+		}
+		prevSeq = draft.seq
 		requests.push({
 			id: draft.id,
 			thread: item.threadId,
@@ -1767,13 +1950,23 @@ export async function parseClaudeFile(
 			tokens: draft.tokens,
 			usageTrust: draft.usageTrust,
 			skill: draft.skill,
-			branch: draft.branch,
+			// Raw branch slugs may carry private text; only normalized ticket keys survive as Evidence.
+			branch: null,
 			cwd: draft.cwd,
 			replayOf: null,
 			window: null,
 			nonThinkingOutputChars: draft.nonThinkingOutputChars,
 		})
 	}
+	if (activeBranch !== null) {
+		pushEvidence({
+			thread: item.threadId,
+			fromSeq: activeBranch.fromSeq,
+			ref: activeBranch.ref,
+			source: 'branch',
+		})
+	}
+	closeOpenPr(null)
 
 	const thread: Thread = {
 		id: item.threadId,
@@ -1806,7 +1999,9 @@ export async function parseClaudeFile(
 		skillInvocations,
 		catalogStats,
 		prefixMutations,
+		evidence,
 		costStates,
+		timeline: timeline.finish(),
 		parseErrors,
 	}
 }
@@ -1838,8 +2033,16 @@ export async function readClaudeCorpus(
 		mismatchedEntries: 0,
 	}
 	const prefixMutations: PrefixMutationEvent[] = []
+	const evidence: Evidence[] = []
 	const costStates: CostStateObservation[] = []
 	const parseErrors: ParseErrorRecord[] = []
+	const timeline = { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 } as {
+		toolSpans: ToolSpan[]
+		wakes: Wake[]
+		compactions: CompactionEvent[]
+		errors: ErrorEvent[]
+		outOfOrder: number
+	}
 	let filesScanned = 0
 
 	for (let i = 0; i < discovered.length; i += 1) {
@@ -1874,12 +2077,20 @@ export async function readClaudeCorpus(
 		for (const mutation of parsed.prefixMutations) {
 			prefixMutations.push(mutation)
 		}
+		for (const ev of parsed.evidence) {
+			evidence.push(ev)
+		}
 		for (const cs of parsed.costStates) {
 			costStates.push(cs)
 		}
 		for (const err of parsed.parseErrors) {
 			parseErrors.push(err)
 		}
+		timeline.toolSpans.push(...parsed.timeline.toolSpans)
+		timeline.wakes.push(...parsed.timeline.wakes)
+		timeline.compactions.push(...parsed.timeline.compactions)
+		timeline.errors.push(...parsed.timeline.errors)
+		timeline.outOfOrder += parsed.timeline.outOfOrder
 
 		if ((i + 1) % 16 === 0) {
 			await yieldToEventLoop()
@@ -1907,7 +2118,9 @@ export async function readClaudeCorpus(
 			mismatchedEntries: catalogStats.mismatchedEntries,
 		},
 		prefixMutations,
+		evidence,
 		costStates,
+		timeline,
 		parseErrors,
 		filesScanned,
 		durationMs: Math.round(performance.now() - started),

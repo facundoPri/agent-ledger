@@ -231,6 +231,12 @@ function stripGeneratedAt(rawJson: string): unknown {
 	return rest
 }
 
+/** `orcaMail` reads the journal, which lives in the ledger home, so two homes can differ on it alone. */
+function stripHomeState(rawJson: string): unknown {
+	const { orcaMail: _mail, ...rest } = stripGeneratedAt(rawJson) as Record<string, unknown>
+	return rest
+}
+
 const VIEW_COMMANDS: readonly (readonly string[])[] = [
 	['--json'],
 	['waste', '--json'],
@@ -440,8 +446,8 @@ test('rebuild and incremental sync after appending lines produce identical JSON 
 			assert.equal(fromIncremental.code, fromRebuild.code)
 			assert.equal(fromIncremental.code, fromNoCache.code)
 			assert.deepEqual(
-				stripGeneratedAt(fromIncremental.stdout),
-				stripGeneratedAt(fromRebuild.stdout),
+				stripHomeState(fromIncremental.stdout),
+				stripHomeState(fromRebuild.stdout),
 				`incremental diverged from rebuild on ${cmd.join(' ')}`,
 			)
 			assert.deepEqual(

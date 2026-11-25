@@ -3,6 +3,8 @@ import type {
 	Catalog,
 	ClaudeThreadClass,
 	CostStateObservation,
+	Dispatch,
+	Evidence,
 	MetricBasis,
 	ModelId,
 	ParseErrorRecord,
@@ -10,11 +12,13 @@ import type {
 	Provider,
 	Request,
 	RequestId,
+	SessionFacts,
 	SkillCatalogStats,
 	SkillInvocation,
 	Thread,
 	ThreadId,
 	TimeRange,
+	TimelineFacts,
 	TokenCounts,
 } from './domain.ts'
 import {
@@ -53,6 +57,9 @@ import {
 	type SkillsThreadClassSplit,
 	type SkillsTotals,
 } from './engine/skills.ts'
+import { buildSessionRow, buildSessionView as buildSessionModel, costOf, type CostFigure, type SessionRow, type SessionViewModel } from './engine/session-view.ts'
+import type { RepoRoot } from './engine/project.ts'
+import { buildTimelineDoctor, type TimelineDoctor } from './engine/timeline-doctor.ts'
 import {
 	analyzeTools,
 	type PersistedOutputsSummary,
@@ -68,6 +75,15 @@ import {
 	type WasteDriver,
 	type WasteTotals,
 } from './engine/waste.ts'
+import {
+	analyzeWork,
+	explainRef,
+	type ExplainRefResult,
+	type WorkRecommendation,
+	type WorkRow,
+	type WorkRowKey,
+	type WorkTotals,
+} from './engine/work.ts'
 
 export type SummaryThreadClass = ClaudeThreadClass | 'other'
 
@@ -191,6 +207,7 @@ export interface DoctorView {
 		readonly count: number
 		readonly records: readonly ParseErrorRecord[]
 	}
+	readonly timeline: TimelineDoctor
 }
 
 interface MutableTokenBucket {
@@ -602,6 +619,7 @@ export function buildDoctorView(params: {
 	readonly skillCatalogStats?: SkillCatalogStats
 	readonly ledger?: LedgerAnalysis
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline?: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly range?: TimeRange
@@ -792,6 +810,10 @@ export function buildDoctorView(params: {
 			count: parseErrors.length,
 			records: parseErrors,
 		},
+		timeline: buildTimelineDoctor(
+			params.timeline ?? { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+			range,
+		),
 	}
 }
 
@@ -1122,5 +1144,270 @@ export function buildWasteView(params: {
 		totals: analysis.totals,
 		topDriver: analysis.topDriver,
 		drivers: analysis.drivers,
+	}
+}
+
+// P4: sessions list and session view.
+
+const MODEL_FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'] as const
+
+export function modelFamilyOf(model: string): string {
+	return MODEL_FAMILIES.find((family) => model.includes(family)) ?? 'other'
+}
+
+export interface SessionsView {
+	readonly view: 'sessions'
+	readonly generatedAt: number
+	readonly range?: TimeRange
+	readonly project: string | null
+	readonly totals: {
+		readonly sessions: number
+		readonly requests: number
+		readonly cost: CostFigure
+		readonly byFamily: readonly {
+			readonly family: string
+			readonly requests: number
+			readonly costUsd: number
+			readonly costShare: number | null
+		}[]
+	}
+	readonly sessions: readonly SessionRow[]
+}
+
+export function buildSessionsView(params: {
+	readonly sessions: readonly SessionFacts[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly roots?: readonly RepoRoot[]
+	readonly range?: TimeRange
+	readonly project?: string | null
+	readonly generatedAt?: number
+}): SessionsView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const project = params.project ?? null
+	const roots = params.roots ?? []
+	const rows: SessionRow[] = []
+	const inRangeRequests: Request[] = []
+	for (const facts of params.sessions) {
+		const built = buildSessionRow(facts, params.snapshots, roots, { contains: (atMs) => isInTimeRange(atMs, range), sinceMs: range.sinceMs, untilMs: range.untilMs })
+		if (built === null || (project !== null && built.row.project !== project)) continue
+		rows.push(built.row)
+		for (const request of built.requests) inRangeRequests.push(request)
+	}
+	rows.sort((a, b) => (a.firstAt ?? 0) - (b.firstAt ?? 0) || a.sessionId.localeCompare(b.sessionId))
+
+	const families = new Map<string, { requests: number; costUsd: number }>()
+	for (const request of inRangeRequests) {
+		if (request.replayOf !== null) continue
+		const priced = priceRequest(params.snapshots, request)
+		const entry = families.get(modelFamilyOf(request.model)) ?? { requests: 0, costUsd: 0 }
+		entry.requests += 1
+		entry.costUsd += priced.kind === 'priced' ? priced.costUsd : 0
+		families.set(modelFamilyOf(request.model), entry)
+	}
+	const cost = costOf(inRangeRequests, params.snapshots)
+	return {
+		view: 'sessions',
+		generatedAt: params.generatedAt ?? Date.now(),
+		range,
+		project,
+		totals: {
+			sessions: rows.length,
+			requests: rows.reduce((sum, row) => sum + row.requests, 0),
+			cost,
+			byFamily: [...families.entries()]
+				.map(([family, entry]) => ({
+					family,
+					requests: entry.requests,
+					costUsd: entry.costUsd,
+					costShare: cost.usd !== null && cost.usd > 0 ? entry.costUsd / cost.usd : null,
+				}))
+				.sort((a, b) => b.costUsd - a.costUsd || a.family.localeCompare(b.family)),
+		},
+		sessions: rows,
+	}
+}
+
+export interface SessionView {
+	readonly view: 'session'
+	readonly generatedAt: number
+	readonly session: SessionViewModel
+}
+
+export function buildSessionView(params: {
+	readonly facts: SessionFacts
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly roots?: readonly RepoRoot[]
+	readonly generatedAt?: number
+}): SessionView {
+	return {
+		view: 'session',
+		generatedAt: params.generatedAt ?? Date.now(),
+		session: buildSessionModel(params.facts, params.snapshots, params.roots ?? []),
+	}
+}
+
+// P5: waiting now
+import type { WaitingFor, WaitingNow, WaitingRow } from './domain.ts'
+
+export interface WaitingView {
+	readonly view: 'waiting'
+	readonly at: number
+	readonly generatedAt: number
+	readonly counts: Readonly<Record<WaitingFor, number>> & { readonly stale: number; readonly idleDone: number }
+	readonly rows: readonly WaitingRow[]
+}
+
+export function buildWaitingView(params: { readonly waiting: WaitingNow; readonly generatedAt?: number }): WaitingView {
+	const { waiting } = params
+	const count = (waitingFor: WaitingFor) => waiting.rows.filter((row) => row.waitingFor === waitingFor).length
+	return {
+		view: 'waiting',
+		at: waiting.at,
+		generatedAt: params.generatedAt ?? Date.now(),
+		counts: {
+			owner: count('owner'),
+			coordinator: count('coordinator'),
+			unknown: count('unknown'),
+			stale: waiting.rows.filter((row) => row.stale).length,
+			idleDone: waiting.idleDone,
+		},
+		rows: waiting.rows,
+	}
+}
+
+export const WORK_VIEW_MAX_ROWS = 200
+
+export interface WorkView {
+	readonly view: 'work'
+	readonly filterRef: WorkRowKey | null
+	readonly generatedAt: number
+	readonly range: TimeRange
+	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
+	readonly spanDays: number | null
+	readonly spanWeeks: number | null
+	readonly totalRows: number
+	readonly recommendation: WorkRecommendation
+	readonly totals: WorkTotals
+	readonly unattributed: WorkRow
+	readonly rows: readonly WorkRow[]
+}
+
+export interface ExplainRefView {
+	readonly view: 'explain_ref'
+	readonly generatedAt: number
+	readonly range: TimeRange
+	readonly priceSnapshotId: string | null
+	readonly latestAvailableSnapshotId: string | null
+	readonly result: ExplainRefResult
+}
+
+export function buildWorkView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions?: readonly Addition[]
+	readonly evidence: readonly Evidence[]
+	readonly dispatches?: readonly Dispatch[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly filterRef?: WorkRowKey | null
+	readonly scopeThreadIds?: ReadonlySet<ThreadId> | null
+	readonly range?: TimeRange
+	readonly nowMs?: number
+	readonly generatedAt?: number
+	readonly maxRows?: number
+}): WorkView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
+	const maxRows = params.maxRows ?? WORK_VIEW_MAX_ROWS
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const analysis = analyzeWork({
+		threads: params.threads,
+		requests: params.requests,
+		additions: params.additions,
+		evidence: params.evidence,
+		dispatches: params.dispatches,
+		prefixMutations: params.prefixMutations,
+		snapshots: params.snapshots,
+		filterRef: params.filterRef ?? null,
+		scopeThreadIds: params.scopeThreadIds ?? null,
+		range,
+		nowMs,
+	})
+	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+
+	let rows: readonly WorkRow[] = analysis.rows
+	if (Number.isFinite(maxRows) && analysis.rows.length > maxRows) {
+		if (analysis.filterRef === null && maxRows >= 1) {
+			const attributed = analysis.rows.filter((r) => !r.isUnattributed).slice(0, maxRows - 1)
+			rows = [...attributed, analysis.unattributed]
+		} else {
+			rows = analysis.rows.slice(0, maxRows)
+		}
+	}
+
+	return {
+		view: 'work',
+		filterRef: analysis.filterRef,
+		generatedAt,
+		range: analysis.range,
+		priceSnapshotId,
+		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
+		spanDays: analysis.spanDays,
+		spanWeeks: analysis.spanWeeks,
+		totalRows: analysis.rows.length,
+		recommendation: analysis.recommendation,
+		totals: analysis.totals,
+		unattributed: analysis.unattributed,
+		rows,
+	}
+}
+
+export function buildExplainRefView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions?: readonly Addition[]
+	readonly evidence: readonly Evidence[]
+	readonly dispatches?: readonly Dispatch[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly ref: WorkRowKey
+	readonly range?: TimeRange
+	readonly nowMs?: number
+	readonly generatedAt?: number
+}): ExplainRefView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const result = explainRef(
+		{
+			threads: params.threads,
+			requests: params.requests,
+			additions: params.additions,
+			evidence: params.evidence,
+			dispatches: params.dispatches,
+			prefixMutations: params.prefixMutations,
+			snapshots: params.snapshots,
+			range,
+			nowMs,
+		},
+		params.ref,
+	)
+	const priceSnapshotId =
+		result.status === 'found'
+			? (result.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId)
+			: null
+
+	return {
+		view: 'explain_ref',
+		generatedAt,
+		range,
+		priceSnapshotId,
+		latestAvailableSnapshotId,
+		result,
 	}
 }

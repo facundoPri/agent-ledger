@@ -12,7 +12,9 @@ import {
 	formatStatusBarPresentation,
 	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
+	type WaitingSummary,
 } from '../engine/status.ts'
+import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from '../engine/tools.ts'
 import {
 	filterCorpusByWorkspace,
@@ -23,6 +25,7 @@ import {
 } from '../engine/workspace.ts'
 import { probe } from '../runtime.ts'
 import { CacheStore } from '../store.ts'
+import { loadWaitingFacts } from '../waiting.ts'
 import {
 	loadClaudeFromCache,
 	syncCache,
@@ -38,11 +41,13 @@ import {
 	buildSummaryView,
 	buildToolsView,
 	buildWasteView,
+	buildWorkView,
 	type CacheView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
 	type WasteView,
+	type WorkView,
 } from '../views.ts'
 import {
 	DEFAULT_VIEW_PAGE_LIMIT,
@@ -73,6 +78,8 @@ const EMPTY_WORKSPACE_CORPUS: WorkspaceCorpus = {
 	catalogs: [],
 	skillInvocations: [],
 	prefixMutations: [],
+	evidence: [],
+	dispatches: [],
 }
 
 type SyncTriggerReason = 'initial' | 'interval' | 'event' | 'refresh'
@@ -84,6 +91,10 @@ interface WorkerRuntime {
 	lastOrcaSync: OrcaSyncResult | null
 	lastSynced: ClaudeSyncResult | null
 	lastSyncedAt: number | null
+	// P5
+	waitingFacts: WaitingFacts | null
+	waitingFactsStale: boolean
+	waiting: WaitingSummary | null
 	lastStatusBar: StatusBarPresentation
 	lastPushedStatusBar: StatusBarPresentation | null
 	lastWaste: WasteView | null
@@ -91,6 +102,7 @@ interface WorkerRuntime {
 	lastCache: CacheView | null
 	lastTools: Readonly<Record<ToolsGroupBy, ToolsView>> | null
 	lastSkills: { readonly all: SkillsView; readonly unused: SkillsView } | null
+	lastWork: WorkView | null
 	rangeViewCache: Map<string, LedgerView>
 	workspacesLoaded: boolean
 	workspacesLoadedAt: number
@@ -186,7 +198,32 @@ function computeStatusBarForRuntime(
 		synced: true,
 		today,
 		errorName: runtime.claudeErrorName,
+		waiting: runtime.waiting,
 	})
+}
+
+/** P5: reload the facts when a sync changed them, and re-evaluate against the clock on every tick. */
+async function refreshWaiting(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	reload: boolean,
+	nowMs: number,
+	syncOptions?: SyncCacheOptions,
+): Promise<void> {
+	try {
+		if (reload || runtime.waitingFacts === null || runtime.waitingFactsStale) {
+			// Clear first: a journal sync that lands during the load sets the flag again.
+			runtime.waitingFactsStale = false
+			runtime.waitingFacts = await loadWaitingFacts({ ...syncOptions, store: runtime.cacheStore })
+		}
+		const { rows } = waitingNow(runtime.waitingFacts, nowMs)
+		const count = (waitingFor: string) => rows.filter((row) => row.waitingFor === waitingFor).length
+		runtime.waiting = { owner: count('owner'), coordinator: count('coordinator'), unknown: count('unknown') }
+	} catch (error) {
+		runtime.waitingFactsStale = true
+		runtime.waiting = null
+		orca.log(`waiting refresh failed (${toErrorName(error)})`)
+	}
 }
 
 async function refreshWorkspaces(runtime: WorkerRuntime, orca: OrcaWorkerApi): Promise<void> {
@@ -270,6 +307,7 @@ function runBackgroundOrcaSync(
 			const result = await syncOrca(syncOptions)
 			if (runtime.disposed) return
 			runtime.lastOrcaSync = result
+			runtime.waitingFactsStale = true
 			orca.log(
 				`orca journal synced: ${result.appended} appended, ${result.stats.dispatches} dispatches (${result.stats.dispatchesJoined} joined)`,
 			)
@@ -310,7 +348,11 @@ function scheduleAgentDoneSync(runtime: WorkerRuntime, orca: OrcaWorkerApi): voi
 	}
 	runtime.agentDoneDebounceTimer = setTimeout(() => {
 		runtime.agentDoneDebounceTimer = null
-		runBackgroundClaudeSync(runtime, orca, 'event')
+		// P5: item moves reach the status bar only through the journal, so sync it before the Claude sync reads it.
+		runBackgroundOrcaSync(runtime, orca)
+		void (runtime.orcaInFlight ?? Promise.resolve()).then(() => {
+			if (!runtime.disposed) runBackgroundClaudeSync(runtime, orca, 'event')
+		})
 	}, AGENT_DONE_DEBOUNCE_MS)
 	runtime.agentDoneDebounceTimer.unref?.()
 }
@@ -349,6 +391,7 @@ function runBackgroundClaudeSync(
 			const unchanged =
 				!forceReload &&
 				runtime.lastSummary !== null &&
+				runtime.lastWork !== null &&
 				runtime.claudeErrorName === null &&
 				cacheSync.mode === 'incremental' &&
 				cacheSync.filesChanged === 0 &&
@@ -363,6 +406,8 @@ function runBackgroundClaudeSync(
 				if (runtime.rangeViewCache.size > 0) {
 					runtime.rangeViewCache.clear()
 				}
+				await refreshWaiting(runtime, orca, false, nowMs, syncOptions)
+				if (runtime.disposed || controller.signal.aborted) return
 				const presentation = computeStatusBarForRuntime(runtime, nowMs)
 				const statusChanged = !statusBarsEqual(runtime.lastPushedStatusBar, presentation)
 				if (statusChanged || reason === 'event' || reason === 'refresh') {
@@ -385,6 +430,8 @@ function runBackgroundClaudeSync(
 					signal: controller.signal,
 					includeCostStates: false,
 					includeParseErrors: false,
+					includeEvidence: true,
+					includeDispatches: true,
 				})
 				if (runtime.disposed || controller.signal.aborted) return
 
@@ -493,6 +540,19 @@ function runBackgroundClaudeSync(
 					nowMs: generatedAt,
 					generatedAt,
 				})
+				const work = buildWorkView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					evidence: synced.evidence,
+					dispatches: synced.dispatches,
+					prefixMutations: synced.prefixMutations,
+					snapshots: synced.snapshots,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
+					generatedAt,
+					maxRows: Number.POSITIVE_INFINITY,
+				})
 
 				runtime.lastSynced = synced
 				runtime.lastSyncedAt = generatedAt
@@ -501,17 +561,20 @@ function runBackgroundClaudeSync(
 				runtime.lastCache = cache
 				runtime.lastTools = toolsByMode
 				runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
+				runtime.lastWork = work
 				runtime.rangeViewCache.clear()
 				runtime.lastCacheIdentity = nextIdentity
 				runtime.claudeErrorName = null
 				updatedAt = generatedAt
 				shouldNotify = true
 
+				await refreshWaiting(runtime, orca, true, generatedAt, syncOptions)
+				if (runtime.disposed || controller.signal.aborted) return
 				const presentation = computeStatusBarForRuntime(runtime, generatedAt)
 				await pushStatusBarUpdate(runtime, orca, presentation, true)
 
 				orca.log(
-					`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs, ${waste.totals.driverCount} waste drivers (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
+					`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs, ${work.totals.totalRefs} work refs, ${waste.totals.driverCount} waste drivers (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
 				)
 			}
 		} catch (error) {
@@ -557,7 +620,8 @@ function isSupportedViewName(value: unknown): value is ViewName {
 		value === 'summary' ||
 		value === 'cache' ||
 		value === 'tools' ||
-		value === 'skills'
+		value === 'skills' ||
+		value === 'work'
 	)
 }
 
@@ -652,6 +716,7 @@ function buildViewForQuery(
 			if (!runtime.lastSkills) return null
 			return input.unusedOnly === true ? runtime.lastSkills.unused : runtime.lastSkills.all
 		}
+		if (input.name === 'work') return runtime.lastWork
 		const by: ToolsGroupBy = input.by ?? 'tool'
 		return runtime.lastTools ? runtime.lastTools[by] : null
 	}
@@ -724,7 +789,7 @@ function buildViewForQuery(
 			generatedAt,
 			maxRows: Number.POSITIVE_INFINITY,
 		})
-	} else {
+	} else if (input.name === 'skills') {
 		computed = buildSkillsView({
 			threads: scoped.threads,
 			requests: scoped.requests,
@@ -733,6 +798,24 @@ function buildViewForQuery(
 			invocations: scoped.skillInvocations,
 			snapshots: synced.snapshots,
 			unusedOnly: input.unusedOnly === true,
+			range,
+			nowMs: generatedAt,
+			generatedAt,
+			maxRows: Number.POSITIVE_INFINITY,
+		})
+	} else {
+		// Pass the full corpus with scopeThreadIds so children in this workspace still inherit parent evidence.
+		const scopeThreadIds =
+			workspaceId === null ? null : new Set(scoped.threads.map((thread) => thread.id))
+		computed = buildWorkView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			evidence: synced.evidence,
+			dispatches: synced.dispatches,
+			prefixMutations: synced.prefixMutations,
+			snapshots: synced.snapshots,
+			scopeThreadIds,
 			range,
 			nowMs: generatedAt,
 			generatedAt,
@@ -852,6 +935,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastOrcaSync: null,
 		lastSynced: null,
 		lastSyncedAt: null,
+		waitingFacts: null,
+		waitingFactsStale: true,
+		waiting: null,
 		lastStatusBar: formatStatusBarPresentation({ synced: false, today: null }),
 		lastPushedStatusBar: null,
 		lastWaste: null,
@@ -859,6 +945,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastCache: null,
 		lastTools: null,
 		lastSkills: null,
+		lastWork: null,
 		rangeViewCache: new Map(),
 		workspacesLoaded: false,
 		workspacesLoadedAt: 0,
