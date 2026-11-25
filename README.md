@@ -7,12 +7,12 @@ Local-first AI FinOps & session analytics tool (inspired by Revenium.ai) for dee
 
 ## Development
 
-Requires Node.js 24 or newer. Running `npm run typecheck` or Orca plugin commands also requires the Orca CLI (`orca`) on your `PATH` so `pretypecheck` can generate `src/.orca/types`.
+Requires Node.js 24 or newer. Running `npm run typecheck`, `npm run check`, or Orca plugin commands also requires the Orca CLI (`orca`) on your `PATH` so `pretypecheck` can generate `src/.orca/types`.
 
 ```sh
-npm install
+npm ci
 npm test
-npm run typecheck
+npm run check
 ```
 
 ## Workflow

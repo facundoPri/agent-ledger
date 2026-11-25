@@ -8,3 +8,14 @@
   - Product implementation: **Gemini 4 Neon** only.
 - **Privacy**: Never commit personal session logs, raw transcripts, prompts, tokens, credentials, or user-specific private paths/data from `~/.claude`, `~/.codex`, `~/.gemini`, `~/.orca`, or `~/Library/Application Support/`. Use synthetic fixtures for tests and sanitized schemas in docs.
 - **PRs**: Never merge PRs without explicit owner approval.
+
+## Navigation
+
+- Read `docs/architecture/001-design.md` for data sources, architecture, and metric definitions.
+- Read `docs/architecture/001-roadmap.md` for PR specs, implementation rules, and real-data checks.
+- Read `GLOSSARY.md` for exact domain terms.
+
+## Checks
+
+- Run `npm ci` once in a fresh worktree before `npm run check` (`typecheck`, Node tests, and Orca plugin `validate`, `check`, and `test`).
+- Local `orca plugin test` runs on system Node, while live Orca runs Electron Node 24. Rely on Node 24 CI (`npm test`) and live `orca plugin dev` checks whenever a PR touches runtime APIs or plugin boundaries.

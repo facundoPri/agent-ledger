@@ -12,7 +12,8 @@
 	"scripts": {
 		"pretypecheck": "orca plugin types src",
 		"typecheck": "tsc -p .",
-		"test": "node --test \"test/**/*.test.ts\""
+		"test": "node --test \"test/**/*.test.ts\"",
+		"check": "npm run typecheck && npm test && orca plugin validate src && orca plugin check src && orca plugin test src"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.7",
