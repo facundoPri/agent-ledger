@@ -657,12 +657,25 @@ function buildRecommendation(
 	}
 
 	const hasIncompleteTtl = ttlCounterfactual.some((row) => row.incomplete)
-	if (hasIncompleteTtl) {
+	const hasUnpricedIdle = idleResume.breaks > 0 && !hasIdleAction
+	if (hasUnpricedIdle || hasIncompleteTtl) {
+		const parts: string[] = []
+		if (hasUnpricedIdle) {
+			parts.push(
+				`${idleResume.breaks} idle main-thread resume break(s) detected across ${idleResume.threads} thread(s) with unpriced cost.`,
+			)
+		}
+		if (hasIncompleteTtl) {
+			parts.push('Pricing data is incomplete to determine net TTL savings.')
+		}
+		if (!hasUnpricedIdle) {
+			parts.push('No idle main-thread resume breaks were detected.')
+		}
+		parts.push('Keep current TTL defaults.')
 		return {
 			kind: 'keep_defaults',
 			title: 'Keep current cache TTL defaults',
-			action:
-				'Pricing data is incomplete to determine net TTL savings, and no idle main-thread resume waste was detected. Keep current TTL defaults.',
+			action: parts.join(' '),
 			grossUsd: 0,
 			premiumUsd: 0,
 			netUsd: 0,
@@ -674,7 +687,7 @@ function buildRecommendation(
 	return {
 		kind: 'keep_defaults',
 		title: 'Keep current cache TTL defaults',
-		action: 'No cache TTL change has positive net savings, and no idle main-thread resume waste was detected.',
+		action: 'No cache TTL change has positive net savings, and no idle main-thread resume breaks were detected.',
 		grossUsd: 0,
 		premiumUsd: 0,
 		netUsd: 0,
@@ -758,9 +771,25 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 		const threadMutations = mutationsByThread.get(threadId)
 
 		let lastObservedTier: WriteTier = '5m'
+		let hasLive1hPrefix = false
+
+		const advancePrefixState = (
+			req: Request,
+			reqTier: WriteTier | null,
+			gapForReq: number | null,
+		): void => {
+			if (reqTier !== null) lastObservedTier = reqTier
+			if (req.tokens.cacheWrite1h > 0) {
+				hasLive1hPrefix = true
+			} else if (req.tokens.cacheRead === 0 || (gapForReq !== null && gapForReq > TTL_1H_MS)) {
+				hasLive1hPrefix = false
+			}
+		}
 
 		for (let i = 0; i < threadRequests.length; i += 1) {
 			const curr = threadRequests[i]!
+			const prevForGap = i > 0 ? threadRequests[i - 1]! : null
+			const stepGapMs = prevForGap !== null ? computeGapMs(prevForGap.at, curr.at) : null
 			const currObservedTier = observedWriteTier(curr)
 			const isReplay = curr.replayOf !== null
 			const w5 = curr.tokens.cacheWrite5m
@@ -768,13 +797,13 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 			const wTotal = w5 + w1
 
 			if (isReplay) {
-				if (currObservedTier !== null) lastObservedTier = currObservedTier
+				advancePrefixState(curr, currObservedTier, stepGapMs)
 				continue
 			}
 
 			if (curr.usageTrust !== 'exact') {
 				skippedPartialUsageRequests += 1
-				if (currObservedTier !== null) lastObservedTier = currObservedTier
+				advancePrefixState(curr, currObservedTier, stepGapMs)
 				continue
 			}
 
@@ -822,17 +851,11 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 				}
 			}
 
-			const accountDowngradeReadPenalty = (
-				prevReq: Request,
-				prevTierForReq: WriteTier,
-				gapForReq: number | null,
-			): void => {
-				// Any surviving cacheRead in (5m, 1h] after a pure or mixed 1h write relied on the 1h TTL.
-				const has1hReadEvidence =
-					prevTierForReq === '1h' || prevReq.tokens.cacheWrite1h > 0
+			const accountDowngradeReadPenalty = (gapForReq: number | null): void => {
+				// Surviving cacheRead in (5m, 1h] while a 1h prefix is live relied on the 1h TTL.
 				if (
 					cfBucket !== null &&
-					has1hReadEvidence &&
+					hasLive1hPrefix &&
 					gapForReq !== null &&
 					gapForReq > TTL_5M_MS &&
 					gapForReq <= TTL_1H_MS &&
@@ -852,18 +875,18 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 			if (i === 0) {
 				coldStartWriteTokens += wTotal
 				accountCounterfactualWrites(0)
-				if (currObservedTier !== null) lastObservedTier = currObservedTier
+				advancePrefixState(curr, currObservedTier, stepGapMs)
 				continue
 			}
 
 			const prev = threadRequests[i - 1]!
 			const prevTier: WriteTier = observedWriteTier(prev) ?? lastObservedTier
-			const gapMs = computeGapMs(prev.at, curr.at)
+			const gapMs = stepGapMs
 			if (prev.usageTrust !== 'exact') {
 				growthWriteTokens += wTotal
-				accountDowngradeReadPenalty(prev, prevTier, gapMs)
+				accountDowngradeReadPenalty(gapMs)
 				accountCounterfactualWrites(0)
-				if (currObservedTier !== null) lastObservedTier = currObservedTier
+				advancePrefixState(curr, currObservedTier, stepGapMs)
 				continue
 			}
 
@@ -1041,10 +1064,10 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 				growthWriteTokens += wTotal
 			}
 
-			accountDowngradeReadPenalty(prev, prevTier, gapMs)
+			accountDowngradeReadPenalty(gapMs)
 			accountCounterfactualWrites(rewriteWriteForCurr)
 
-			if (currObservedTier !== null) lastObservedTier = currObservedTier
+			advancePrefixState(curr, currObservedTier, stepGapMs)
 		}
 	}
 

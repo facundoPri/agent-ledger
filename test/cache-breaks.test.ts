@@ -565,6 +565,78 @@ test('counterfactual withholds TTL advice when incomplete, accounts writes after
 	assert.ok(Math.abs(mixedCf.premiumUsd - 0.2352) < 1e-9)
 	assert.equal(mixedCf.recommendChange, false)
 
+	// 2c) 1h read evidence persists across an intermediate read-only request after a mixed 5m+1h write
+	const mixedReadOnlyThread = makeThread('t-mixed-ro', 'main')
+	const mixedReadOnlyRes = analyzeCacheBreaks({
+		threads: [mixedReadOnlyThread],
+		requests: [
+			makeRequest({
+				id: 'mro0',
+				thread: 't-mixed-ro',
+				seq: 0,
+				at: baseAt,
+				cacheWrite5m: 51_000,
+				cacheWrite1h: 49_000,
+			}),
+			makeRequest({
+				id: 'mro1',
+				thread: 't-mixed-ro',
+				seq: 1,
+				at: baseAt + 20 * 60_000,
+				cacheRead: 49_000,
+			}),
+			makeRequest({
+				id: 'mro2',
+				thread: 't-mixed-ro',
+				seq: 2,
+				at: baseAt + 40 * 60_000,
+				cacheRead: 49_000,
+				cacheWrite1h: 43_000,
+			}),
+		],
+		snapshots,
+	})
+	const mroCf = mixedReadOnlyRes.ttlCounterfactual.find((r) => r.threadClass === 'main')
+	assert.ok(mroCf)
+	assert.equal(mroCf.currentTier, '1h')
+	assert.equal(mroCf.eligibleEvents, 2)
+	// Gross = 92k * (8-5)/1e6 = $0.276; Premium = (49k + 49k) * (5-0.2)/1e6 = $0.4704 -> net = -$0.1944
+	assert.ok(Math.abs(mroCf.grossSavingUsd - 0.276) < 1e-9)
+	assert.ok(Math.abs(mroCf.premiumUsd - 0.4704) < 1e-9)
+	assert.equal(mroCf.recommendChange, false)
+
+	// 2d) Unpriced idle-resume break reports unknown cost instead of claiming no idle breaks were detected
+	const unpricedIdleThread = makeThread('t-unpriced-idle', 'main')
+	const unpricedIdleRes = analyzeCacheBreaks({
+		threads: [unpricedIdleThread],
+		requests: [
+			makeRequest({
+				id: 'ui0',
+				thread: 't-unpriced-idle',
+				seq: 0,
+				at: baseAt,
+				model: 'claude-opus-4-6',
+				cacheWrite1h: 50_000,
+			}),
+			makeRequest({
+				id: 'ui1',
+				thread: 't-unpriced-idle',
+				seq: 1,
+				at: baseAt + 2 * 60 * 60_000,
+				model: 'claude-opus-4-6',
+				cacheRead: 0,
+				cacheWrite1h: 50_000,
+			}),
+		],
+		snapshots,
+	})
+	assert.equal(unpricedIdleRes.idleResumeTotals.breaks, 1)
+	assert.equal(unpricedIdleRes.idleResumeTotals.wasteUsd, null)
+	assert.equal(unpricedIdleRes.recommendation.kind, 'keep_defaults')
+	assert.equal(unpricedIdleRes.recommendation.basis, 'estimated')
+	assert.match(unpricedIdleRes.recommendation.action, /unpriced cost/i)
+	assert.ok(!/no idle/i.test(unpricedIdleRes.recommendation.action))
+
 	// 3) Partial break on 1h tier inside (5m, 1h] charges surviving cacheRead in 1h->5m premium
 	const mainThread = makeThread('t-1h-partial', 'main')
 	const partial1h = analyzeCacheBreaks({
