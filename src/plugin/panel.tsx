@@ -433,19 +433,23 @@ function toWasteDriverTableRows(
 
 function buildWasteHeadlineItems(view: WasteView): readonly KeyValueItem[] {
 	const t = view.totals
+	const top = view.topDriver
 	const spanLabel =
 		view.spanDays !== null
 			? `${view.spanDays.toFixed(1)}d${view.spanWeeks !== null ? ` (${view.spanWeeks.toFixed(2)} wk)` : ''}`
 			: 'n/a'
+	const sumNote = t.driversMayOverlap ? ' (non-additive)' : ''
 	return [
 		{
-			label: 'Reclaimable net / week',
-			value: `${formatUsdPerWeek(t.totalNetPerWeekUsd)} (${t.driverCount} drivers)`,
-			tone: t.driverCount > 0 ? 'warning' : 'success',
+			label: 'Top driver net / week',
+			value: top
+				? `${formatUsdPerWeek(top.netPerWeekUsd)} (${top.sourceView} · ${t.driverCount} drivers)`
+				: `n/a (0 drivers)`,
+			tone: top ? 'warning' : 'success',
 			code: true,
 		},
 		{
-			label: 'Reclaimable net total',
+			label: `Driver net sum${sumNote}`,
 			value: `${formatUsd(t.totalNetUsd)} (gross ${formatUsd(t.totalGrossUsd)} - premium ${formatUsd(t.totalPremiumUsd)})`,
 			tone: BASIS_TONE[t.basis],
 			code: true,

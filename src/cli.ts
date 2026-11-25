@@ -130,13 +130,16 @@ interface ParsedQueryFlagsError {
 	readonly message: string
 }
 
-function parseQueryFlags(
-	tokens: readonly string[],
-	commandLabel: string,
-	nowMs: number,
-	extraFlags?: ReadonlySet<string>,
-	extraValueFlags?: ReadonlySet<string>,
-): ParsedQueryFlags | ParsedQueryFlagsError {
+interface ParseQueryFlagsOptions {
+	readonly tokens: readonly string[]
+	readonly commandLabel: string
+	readonly nowMs: number
+	readonly extraFlags?: ReadonlySet<string>
+	readonly extraValueFlags?: ReadonlySet<string>
+}
+
+function parseQueryFlags(options: ParseQueryFlagsOptions): ParsedQueryFlags | ParsedQueryFlagsError {
+	const { tokens, commandLabel, nowMs, extraFlags, extraValueFlags } = options
 	let noCache = false
 	let format: CliOutputFormat | null = null
 	let rawSince: string | null = null
@@ -158,6 +161,9 @@ function parseQueryFlags(
 			continue
 		}
 		if (token === '--since' || token.startsWith('--since=')) {
+			if (rawSince !== null) {
+				return { ok: false, message: 'Duplicate option: --since' }
+			}
 			const val = token === '--since' ? tokens[i + 1] : token.slice('--since='.length)
 			if (token === '--since') i += 1
 			if (val === undefined || val.length === 0) {
@@ -170,6 +176,9 @@ function parseQueryFlags(
 			continue
 		}
 		if (token === '--until' || token.startsWith('--until=')) {
+			if (rawUntil !== null) {
+				return { ok: false, message: 'Duplicate option: --until' }
+			}
 			const val = token === '--until' ? tokens[i + 1] : token.slice('--until='.length)
 			if (token === '--until') i += 1
 			if (val === undefined || val.length === 0) {
@@ -230,7 +239,7 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	if (argv.length === 0 || argv[0]!.startsWith('-') || argv[0] === 'waste') {
 		const flagTokens = argv[0] === 'waste' ? argv.slice(1) : argv
 		const label = argv[0] === 'waste' ? 'waste' : ''
-		const parsed = parseQueryFlags(flagTokens, label, nowMs)
+		const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: label, nowMs })
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
@@ -244,7 +253,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 
 	const [command, ...rest] = argv
 	if (command === 'doctor') {
-		const parsed = parseQueryFlags(rest, 'doctor', nowMs, new Set(['--runtime']))
+		const parsed = parseQueryFlags({
+			tokens: rest,
+			commandLabel: 'doctor',
+			nowMs,
+			extraFlags: new Set(['--runtime']),
+		})
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
@@ -261,7 +275,7 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	if (command === 'summary') {
-		const parsed = parseQueryFlags(rest, 'summary', nowMs)
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'summary', nowMs })
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
@@ -269,7 +283,7 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	if (command === 'cache') {
-		const parsed = parseQueryFlags(rest, 'cache', nowMs)
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'cache', nowMs })
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
@@ -277,7 +291,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	if (command === 'tools') {
-		const parsed = parseQueryFlags(rest, 'tools', nowMs, undefined, new Set(['--by']))
+		const parsed = parseQueryFlags({
+			tokens: rest,
+			commandLabel: 'tools',
+			nowMs,
+			extraValueFlags: new Set(['--by']),
+		})
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
@@ -286,13 +305,14 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			const token = parsed.extras[i]!
 			const rawBy = token === '--by' ? parsed.extras[i + 1] : token.slice('--by='.length)
 			if (token === '--by') i += 1
-			if (!rawBy || !TOOLS_GROUP_BY_VALUES.includes(rawBy as ToolsGroupBy)) {
+			const matchedBy = TOOLS_GROUP_BY_VALUES.find((value) => value === rawBy)
+			if (matchedBy === undefined) {
 				return {
 					kind: 'error',
 					message: `Invalid value for --by: ${rawBy || '(missing)'} (expected: ${TOOLS_GROUP_BY_VALUES.join('|')})`,
 				}
 			}
-			by = rawBy as ToolsGroupBy
+			by = matchedBy
 		}
 		return {
 			kind: 'tools',
@@ -304,7 +324,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	if (command === 'skills') {
-		const parsed = parseQueryFlags(rest, 'skills', nowMs, new Set(['--unused']))
+		const parsed = parseQueryFlags({
+			tokens: rest,
+			commandLabel: 'skills',
+			nowMs,
+			extraFlags: new Set(['--unused']),
+		})
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
@@ -551,12 +576,15 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 	const c = view.coverage
 	const p = view.priceCheck
 	const cl = view.ledgerClosure
+	const boundedScope = view.range !== undefined && view.range.kind !== 'all'
+	const fullLedgerTag = boundedScope ? ' [full ledger]' : ''
 	const snapshotsUsed =
 		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
 	const checkSnapshotsUsed =
 		p.priceSnapshotIdsUsed.length > 0 ? p.priceSnapshotIdsUsed.join(',') : 'none'
 	const lines = [
 		`status: ${view.ok ? 'ok' : 'error'}`,
+		...(boundedScope ? [`range: ${view.range!.label}`] : []),
 		`price_snapshot_used: ${snapshotsUsed}`,
 		`price_check_snapshots_used: ${checkSnapshotsUsed}`,
 		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
@@ -569,7 +597,7 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 		`priced_requests: ${c.pricedRequests}`,
 		`unpriced_requests: ${c.unpricedRequests}`,
 		`derived_price_requests: ${c.derivedPriceRequests}`,
-		`parse_errors: ${view.parseErrors.count}`,
+		`parse_errors: ${view.parseErrors.count}${fullLedgerTag}`,
 		`price_check: ${p.status} (checked=${p.checkedObservations} skipped_unsplit=${p.skippedUnsplit} unpriced=${p.unpricedObservations} range=${p.toleranceMin}-${p.toleranceMax})`,
 	]
 
@@ -588,7 +616,7 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 	const matchLabel =
 		sk.entryMatchRatio !== null ? `${(sk.entryMatchRatio * 100).toFixed(2)}%` : 'n/a'
 	lines.push(
-		`skill_catalogs: distinct=${sk.distinctCatalogs} listings=${sk.listingsSeen} compared=${sk.comparedListings} parsed=${sk.parsedEntries} expected=${sk.expectedNames} compared_entries=${sk.comparedEntries} mismatches=${sk.mismatchedListings} entries_mismatched=${sk.mismatchedEntries} match=${matchLabel} (${sk.basis})`,
+		`skill_catalogs: distinct=${sk.distinctCatalogs} listings=${sk.listingsSeen} compared=${sk.comparedListings} parsed=${sk.parsedEntries} expected=${sk.expectedNames} compared_entries=${sk.comparedEntries} mismatches=${sk.mismatchedListings} entries_mismatched=${sk.mismatchedEntries} match=${matchLabel} (${sk.basis})${fullLedgerTag}`,
 	)
 	lines.push(
 		`skill_name_match: matched=${nm.matchedPairs}/${nm.invokedPairs} (${formatPct(nm.matchRatio)} unlisted_threads=${nm.unlistedThreadPairs} unmatched=${nm.unmatchedPairs} ${nm.basis})`,
@@ -604,7 +632,7 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 	}
 
 	if (format === 'text' && view.parseErrors.records.length > 0) {
-		lines.push('parse_error_samples:')
+		lines.push(`parse_error_samples${fullLedgerTag}:`)
 		for (const err of view.parseErrors.records.slice(0, 10)) {
 			lines.push(`  ${sanitizeTerminalLabel(err.file)}:${err.line} (${err.errorName})`)
 		}
@@ -895,6 +923,7 @@ export function formatWasteView(view: WasteView, format: CliOutputFormat): strin
 	const formatPerWeek = (usd: number | null): string =>
 		usd === null ? 'n/a' : `${formatUsd(usd)}/wk`
 
+	const overlapTag = t.driversMayOverlap ? ' (non-additive; drivers may overlap)' : ''
 	const lines = [
 		`range: ${view.range.label}`,
 		`span_days: ${spanDaysLabel}`,
@@ -906,10 +935,11 @@ export function formatWasteView(view: WasteView, format: CliOutputFormat): strin
 		`requests_in_range: ${t.requestsInRange}`,
 		`api_equivalent_usd: ${formatUsd(t.totalApiEquivalentUsd)} (${t.totalApiEquivalentBasis})`,
 		`drivers: ${t.driverCount} (ttl_switches_recommended=${t.ttlSwitchesRecommended})`,
-		`total_gross_usd: ${formatUsd(t.totalGrossUsd)}`,
-		`total_premium_usd: ${formatUsd(t.totalPremiumUsd)}`,
-		`total_net_usd: ${formatUsd(t.totalNetUsd)}`,
-		`total_net_per_week_usd: ${formatPerWeek(t.totalNetPerWeekUsd)} (${t.basis})`,
+		`top_driver_net_per_week_usd: ${view.topDriver ? `${formatPerWeek(view.topDriver.netPerWeekUsd)} (${view.topDriver.basis})` : 'n/a'}`,
+		`driver_gross_sum_usd: ${formatUsd(t.totalGrossUsd)}${overlapTag}`,
+		`driver_premium_sum_usd: ${formatUsd(t.totalPremiumUsd)}`,
+		`driver_net_sum_usd: ${formatUsd(t.totalNetUsd)}${overlapTag}`,
+		`driver_net_per_week_sum_usd: ${formatPerWeek(t.totalNetPerWeekUsd)} (${t.basis})${overlapTag}`,
 	]
 
 	if (view.drivers.length === 0) {
@@ -942,7 +972,8 @@ const USAGE = [
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
-	'  agent-ledger doctor [--runtime|--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
+	'  agent-ledger doctor --runtime [--json|--summary]',
+	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
 
 export interface RunCliOptions extends SyncAllOptions {

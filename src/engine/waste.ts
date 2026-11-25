@@ -11,7 +11,7 @@ import type {
 } from '../domain.ts'
 import { analyzeCacheBreaks, type CacheBreaksAnalysis } from './breaks.ts'
 import { priceRequest, type PriceSnapshot } from './cost.ts'
-import { analyzeLedger, type LedgerAnalysis } from './ledger.ts'
+import { analyzeLedger, canReuseLedger, type LedgerAnalysis } from './ledger.ts'
 import {
 	ALL_TIME_RANGE,
 	computeEffectiveSpan,
@@ -51,6 +51,8 @@ export interface WasteTotals {
 	readonly countsBasis: MetricBasis
 	readonly driverCount: number
 	readonly ttlSwitchesRecommended: number
+	/** True when multiple independent drivers are present whose token savings may partially overlap (non-additive sum). */
+	readonly driversMayOverlap: boolean
 	readonly totalGrossUsd: number
 	readonly totalPremiumUsd: number
 	readonly totalNetUsd: number
@@ -162,16 +164,16 @@ export function analyzeWaste(params: AnalyzeWasteParams): WasteAnalysis {
 		nowMs,
 	})
 
-	const ledger =
-		params.ledger ??
-		analyzeLedger({
-			threads: params.threads,
-			requests: params.requests,
-			additions: params.additions,
-			snapshots: params.snapshots,
-			range,
-			nowMs,
-		})
+	const ledger = canReuseLedger(params.ledger, range, nowMs)
+		? params.ledger
+		: analyzeLedger({
+				threads: params.threads,
+				requests: params.requests,
+				additions: params.additions,
+				snapshots: params.snapshots,
+				range,
+				nowMs,
+			})
 
 	const cache =
 		params.cache ??
@@ -363,6 +365,7 @@ export function analyzeWaste(params: AnalyzeWasteParams): WasteAnalysis {
 			countsBasis: 'exact',
 			driverCount: drivers.length,
 			ttlSwitchesRecommended,
+			driversMayOverlap: drivers.length > 1,
 			totalGrossUsd,
 			totalPremiumUsd,
 			totalNetUsd,

@@ -11,7 +11,7 @@ import {
 	type TimeRange,
 } from '../domain.ts'
 import { promptTokens, resolveRequestTierPrices, type PriceSnapshot, type PriceTier } from './cost.ts'
-import { computeEffectiveSpan, isInTimeRange } from './range.ts'
+import { ALL_TIME_RANGE, computeEffectiveSpan, isInTimeRange, timeRangesEqual } from './range.ts'
 
 export type ModelFamily = 'claude' | 'gpt' | 'gemini' | 'other'
 
@@ -96,6 +96,8 @@ export interface LedgerClosureSummary {
 }
 
 export interface LedgerAnalysis {
+	readonly range: TimeRange
+	readonly effectiveNowMs: number | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly spanDays: number | null
 	readonly spanWeeks: number | null
@@ -103,6 +105,26 @@ export interface LedgerAnalysis {
 	readonly closure: LedgerClosureSummary
 	readonly entries: readonly AdditionLedgerEntry[]
 	readonly requestBands: readonly RequestBandSummary[]
+}
+
+export function canReuseLedger(
+	ledger: LedgerAnalysis | undefined,
+	range: TimeRange | undefined,
+	nowMs: number | undefined,
+): ledger is LedgerAnalysis {
+	if (!ledger) return false
+	if (!timeRangesEqual(ledger.range, range)) return false
+	const targetRange = range ?? ALL_TIME_RANGE
+	// Only open-ended `--since <ISO>` (without `--until`) depends on effectiveNowMs for its span.
+	if (
+		targetRange.kind === 'custom' &&
+		targetRange.sinceMs !== null &&
+		targetRange.untilMs === null &&
+		targetRange.explicitDays === null
+	) {
+		return ledger.effectiveNowMs === (nowMs ?? null)
+	}
+	return true
 }
 
 export interface AnalyzeLedgerParams {
@@ -1016,6 +1038,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 	})
 
 	return {
+		range: params.range ?? ALL_TIME_RANGE,
+		effectiveNowMs: params.nowMs ?? null,
 		priceSnapshotIdsUsed: [...usedSnapshots].sort((a, b) => a.localeCompare(b)),
 		spanDays: span.spanDays,
 		spanWeeks: span.spanWeeks,

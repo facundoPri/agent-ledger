@@ -33,6 +33,7 @@ export type WriteTier = '5m' | '1h'
 
 export const TIME_RANGE_PRESETS = ['7d', '30d', 'all'] as const
 export type TimeRangePreset = (typeof TIME_RANGE_PRESETS)[number]
+export type BoundedTimeRangePreset = Exclude<TimeRangePreset, 'all'>
 
 /** Unparsed time range parameters crossing a CLI or protocol boundary. */
 export interface TimeRangeInput {
@@ -42,17 +43,34 @@ export interface TimeRangeInput {
 
 /**
  * Validated inclusive time window `[sinceMs, untilMs]` in epoch milliseconds.
- * `sinceMs === null` means unbounded lower bound; `untilMs === null` means unbounded upper bound.
- * When both bounds are non-null, `sinceMs <= untilMs`.
+ * Discriminated by `kind` so illegal combinations (e.g. an all-history range with `explicitDays`)
+ * cannot be represented. When both bounds are non-null, `sinceMs <= untilMs`.
  */
-export interface TimeRange {
-	readonly preset: TimeRangePreset | 'custom'
-	readonly sinceMs: number | null
-	readonly untilMs: number | null
-	readonly explicitDays: number | null
-	readonly untilInclusiveEnd: boolean
-	readonly label: string
-}
+export type TimeRange =
+	| {
+			readonly kind: 'all'
+			readonly preset: 'all'
+			readonly sinceMs: null
+			readonly untilMs: null
+			readonly explicitDays: null
+			readonly label: 'all'
+	  }
+	| {
+			readonly kind: 'preset'
+			readonly preset: BoundedTimeRangePreset
+			readonly sinceMs: number
+			readonly untilMs: null
+			readonly explicitDays: 7 | 30
+			readonly label: BoundedTimeRangePreset
+	  }
+	| {
+			readonly kind: 'custom'
+			readonly preset: 'custom'
+			readonly sinceMs: number | null
+			readonly untilMs: number | null
+			readonly explicitDays: 7 | 30 | null
+			readonly label: string
+	  }
 
 export const PREFIX_MUTATION_SIGNALS = [
 	'deferred_tools_delta',

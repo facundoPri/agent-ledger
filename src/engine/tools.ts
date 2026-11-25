@@ -1,6 +1,11 @@
 import type { Addition, MetricBasis, Request, Thread, ThreadId, TimeRange } from '../domain.ts'
 import type { PriceSnapshot } from './cost.ts'
-import { analyzeLedger, type AdditionLedgerEntry, type LedgerAnalysis } from './ledger.ts'
+import {
+	analyzeLedger,
+	canReuseLedger,
+	type AdditionLedgerEntry,
+	type LedgerAnalysis,
+} from './ledger.ts'
 import { scaleUsdPerWeek } from './range.ts'
 
 export const TOOLS_GROUP_BY_VALUES = ['tool', 'program', 'mcp'] as const
@@ -449,7 +454,7 @@ function buildRecommendation(
 	return {
 		kind: 'none',
 		title: 'No oversized tool results detected',
-		action: 'No tool results exceeded 10k tokens with priced carry cost in this range.',
+		action: 'No tool calls introduced in this range exceeded 10k tokens with priced carry cost.',
 		affectedCalls: 0,
 		thresholdTokens: LARGE_TOOL_RESULT_MIN_TOKENS,
 		grossUsd: 0,
@@ -462,16 +467,16 @@ function buildRecommendation(
 
 export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 	const by: ToolsGroupBy = params.by ?? 'tool'
-	const ledger =
-		params.ledger ??
-		analyzeLedger({
-			threads: params.threads,
-			requests: params.requests,
-			additions: params.additions,
-			snapshots: params.snapshots,
-			range: params.range,
-			nowMs: params.nowMs,
-		})
+	const ledger = canReuseLedger(params.ledger, params.range, params.nowMs)
+		? params.ledger
+		: analyzeLedger({
+				threads: params.threads,
+				requests: params.requests,
+				additions: params.additions,
+				snapshots: params.snapshots,
+				range: params.range,
+				nowMs: params.nowMs,
+			})
 
 	const totalContextTokens = ledger.closure.totalPromptTokens
 	const logicalResults = mergeLogicalToolResults(ledger.entries)

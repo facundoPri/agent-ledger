@@ -15,7 +15,10 @@ import type {
 	ThreadId,
 } from '../src/domain.ts'
 import type { PriceSnapshot } from '../src/engine/cost.ts'
+import { analyzeLedger } from '../src/engine/ledger.ts'
 import { computeEffectiveSpan, resolveTimeRange, scaleUsdPerWeek } from '../src/engine/range.ts'
+import { analyzeSkills } from '../src/engine/skills.ts'
+import { analyzeTools } from '../src/engine/tools.ts'
 import { analyzeWaste } from '../src/engine/waste.ts'
 import { loadPriceSnapshots } from '../src/prices/load.ts'
 import { syncCache } from '../src/sync.ts'
@@ -161,9 +164,9 @@ test('resolveTimeRange validates presets, strict ISO dates/timestamps, date-only
 	const rIso = resolveTimeRange({ since: '2026-11-01', until: '2026-11-14' }, now)
 	assert.equal(rIso.ok, true)
 	if (rIso.ok) {
+		assert.equal(rIso.range.kind, 'custom')
 		assert.equal(rIso.range.sinceMs, Date.UTC(2026, 10, 1, 0, 0, 0, 0))
 		assert.equal(rIso.range.untilMs, Date.UTC(2026, 10, 14, 23, 59, 59, 999))
-		assert.equal(rIso.range.untilInclusiveEnd, true)
 		const span = computeEffectiveSpan({
 			range: rIso.range,
 			earliestObservedAt: null,
@@ -172,6 +175,40 @@ test('resolveTimeRange validates presets, strict ISO dates/timestamps, date-only
 		})
 		assert.equal(span.spanDays, 14)
 		assert.equal(span.spanWeeks, 2)
+	}
+
+	// Equivalent inclusive ends (--until YYYY-MM-DD vs --until YYYY-MM-DDT23:59:59.999Z) produce identical spans.
+	const rDayDate = resolveTimeRange({ since: '2026-11-25', until: '2026-11-25' }, now)
+	const rDayTs = resolveTimeRange({ since: '2026-11-25', until: '2026-11-25T23:59:59.999Z' }, now)
+	assert.equal(rDayDate.ok, true)
+	assert.equal(rDayTs.ok, true)
+	if (rDayDate.ok && rDayTs.ok) {
+		const s1 = computeEffectiveSpan({ range: rDayDate.range, earliestObservedAt: null, latestObservedAt: null, nowMs: now })
+		const s2 = computeEffectiveSpan({ range: rDayTs.range, earliestObservedAt: null, latestObservedAt: null, nowMs: now })
+		assert.equal(s1.spanDays, 1)
+		assert.equal(s2.spanDays, 1)
+		assert.equal(s1.spanWeeks, 1 / 7)
+		assert.equal(s2.spanWeeks, 1 / 7)
+	}
+
+	// ISO years below 0100 retain their exact year and pass calendar validation.
+	const rEarly = resolveTimeRange({ since: '0099-01-01', until: '0099-01-02' }, now)
+	assert.equal(rEarly.ok, true)
+	if (rEarly.ok) {
+		assert.equal(new Date(rEarly.range.sinceMs!).getUTCFullYear(), 99)
+	}
+	assert.equal(resolveTimeRange({ since: '0099-02-29' }, now).ok, false)
+
+	// Open-ended preset denominator extends when observations occur past the anchor.
+	if (r7d.ok) {
+		const extended = computeEffectiveSpan({
+			range: r7d.range,
+			earliestObservedAt: now - 5 * DAY_MS,
+			latestObservedAt: now + 7 * DAY_MS - 1,
+			nowMs: now,
+		})
+		assert.equal(extended.spanDays, 14)
+		assert.equal(extended.spanWeeks, 2)
 	}
 
 	// Reject malformed dates, calendar rollover, reversed ranges, and unknown presets.
@@ -454,8 +491,10 @@ test('analyzeWaste handles empty range, single-request range, and sub-day range 
 	assert.equal(single.spanWeeks, null)
 	assert.equal(single.totals.requestsInRange, 1)
 	assert.equal(single.totals.totalNetPerWeekUsd, null)
-	assert.ok(!JSON.stringify(single).includes('NaN'))
-	assert.ok(!JSON.stringify(single).includes('Infinity'))
+	assert.ok(Number.isFinite(single.totals.totalGrossUsd))
+	assert.ok(Number.isFinite(single.totals.totalPremiumUsd))
+	assert.ok(Number.isFinite(single.totals.totalNetUsd))
+	assert.ok(single.totals.totalApiEquivalentUsd !== null && Number.isFinite(single.totals.totalApiEquivalentUsd))
 
 	// 3) Single request with explicit --since 7d range (spanWeeks = 1, no div-by-zero)
 	const r7d = resolveTimeRange({ since: '7d' }, t0 + HOUR_MS)
@@ -762,19 +801,32 @@ test('range filtering preserves thread/segment continuity across --since boundar
 		assert.ok(bareText.stdout.includes('action:'))
 		assert.ok(!bareText.stdout.includes(SENTINEL_PRIVATE))
 
-		// 6) Verify CLI boundary validation rejects bad dates/ranges with exit code 2.
+		// 6) Verify CLI boundary validation rejects bad dates/ranges and duplicates with exit code 2.
 		for (const badArgs of [
 			['--since', 'bogus'],
 			['--until', '2026-02-30'],
+			['summary', '--since', 'not-a-date', '--since', 'all'],
+			['summary', '--until', '2026-11-20', '--until', '2026-11-25'],
 			['summary', '--since', '2026-11-25', '--until', '2026-11-20'],
 			['cache', '--since'],
 			['tools', '--until'],
 			['doctor', '--runtime', '--since', '7d'],
 		]) {
 			const res = await captureCli(badArgs, { claudeDir, ledgerHome, nowMs })
-			assert.notEqual(res.code, 0, `expected non-zero exit for ${badArgs.join(' ')}`)
+			assert.equal(res.code, 2, `expected exit code 2 for ${badArgs.join(' ')}`)
 			assert.ok(res.stderr.length > 0)
 		}
+
+		// Verify bounded doctor summary explicitly labels full-ledger parser diagnostics.
+		const docSummary = await captureCli(['doctor', '--since', '7d', '--summary'], {
+			claudeDir,
+			ledgerHome,
+			nowMs,
+		})
+		assert.equal(docSummary.code, 0)
+		assert.ok(docSummary.stdout.includes('range: 7d'))
+		assert.ok(docSummary.stdout.includes('parse_errors: 0 [full ledger]'))
+		assert.ok(docSummary.stdout.includes('[full ledger]'))
 
 		// 7) Verify --version and --help still work as expected.
 		assert.equal(parseArgs(['--version']).kind, 'version')
@@ -782,4 +834,127 @@ test('range filtering preserves thread/segment continuity across --since boundar
 		assert.equal(parseArgs([]).kind, 'waste')
 		assert.equal(formatWasteView(w7, 'summary').includes(SENTINEL_PRIVATE), false)
 	})
+})
+
+test('skills range boundaries exclude post-until catalogs, deduplicate cross-boundary toolUseIds, and align unused classification with historical suppression', () => {
+	const tBefore = Date.UTC(2026, 10, 10, 10, 0, 0)
+	const tInRange = Date.UTC(2026, 10, 20, 10, 0, 0)
+	const tAfter = Date.UTC(2026, 10, 25, 10, 0, 0)
+
+	const catBefore: Catalog = {
+		hash: 'cat_before',
+		entries: [
+			{ name: 'pre-invoked-skill', chars: 300 },
+			{ name: 'truly-unused-skill', chars: 700 },
+		],
+	}
+	const catAfter: Catalog = {
+		hash: 'cat_after',
+		entries: [{ name: 'future-only-skill', chars: 500 }],
+	}
+
+	const threads = [makeThread('t-skill-bound', 'main', tBefore)]
+	const requests = [
+		makeRequest({ id: 'sr-0', thread: 't-skill-bound', seq: 0, at: tBefore, cacheWrite1h: 30_000 }),
+		makeRequest({
+			id: 'sr-1',
+			thread: 't-skill-bound',
+			seq: 1,
+			at: tInRange,
+			cacheRead: 30_000,
+			cacheWrite1h: 2_000,
+		}),
+		makeRequest({
+			id: 'sr-2',
+			thread: 't-skill-bound',
+			seq: 2,
+			at: tAfter,
+			cacheRead: 32_000,
+			cacheWrite1h: 2_000,
+		}),
+	]
+	const additions: Addition[] = [
+		makeAddition({
+			thread: 't-skill-bound',
+			seq: 0,
+			kind: 'skill_catalog',
+			name: 'skill_listing',
+			key: catBefore.hash,
+			chars: 2_610,
+		}),
+		// skill_body arrives after `since` with the same toolUseId as the pre-`since` explicit Skill invocation.
+		makeAddition({
+			thread: 't-skill-bound',
+			seq: 1,
+			kind: 'skill_body',
+			name: 'pre-invoked-skill',
+			toolUseId: 'tu_cross_boundary',
+			chars: 1_500,
+		}),
+		// Catalog introduced AFTER `until` must not leak into listedSkills or distinctCatalogs.
+		makeAddition({
+			thread: 't-skill-bound',
+			seq: 2,
+			kind: 'skill_catalog',
+			name: 'skill_listing',
+			key: catAfter.hash,
+			chars: 1_500,
+		}),
+	]
+	const invocations: SkillInvocation[] = [
+		{ thread: 't-skill-bound' as ThreadId, seq: 0, name: 'pre-invoked-skill', toolUseId: 'tu_cross_boundary' },
+	]
+
+	const rangeRes = resolveTimeRange({ since: '2026-11-15', until: '2026-11-22' })
+	assert.equal(rangeRes.ok, true)
+	if (!rangeRes.ok) throw new Error('expected valid range')
+
+	const allLedger = analyzeLedger({ threads, requests, additions, snapshots: SNAPSHOTS })
+
+	// Passing an all-time precomputed ledger with a bounded range must NOT silently reuse the mismatched ledger.
+	const toolsScoped = analyzeTools({
+		threads,
+		requests,
+		additions,
+		snapshots: SNAPSHOTS,
+		ledger: allLedger,
+		range: rangeRes.range,
+	})
+	assert.equal(toolsScoped.totals.totalContextTokens, 32_000)
+
+	const skillsAll = analyzeSkills({
+		threads,
+		requests,
+		additions,
+		catalogs: [catBefore, catAfter],
+		invocations,
+		snapshots: SNAPSHOTS,
+		ledger: allLedger,
+		range: rangeRes.range,
+	})
+	// Post-until catalog excluded.
+	assert.equal(skillsAll.totals.distinctCatalogs, 1)
+	assert.equal(skillsAll.rows.find((r) => r.name === 'future-only-skill'), undefined)
+
+	// Cross-boundary same-toolUseId body must not create a phantom invocation in range,
+	// AND pre-since invocation keeps pre-invoked-skill out of unusedSkills and --unused.
+	const preInvoked = skillsAll.rows.find((r) => r.name === 'pre-invoked-skill')!
+	assert.equal(preInvoked.invocations, 0)
+	assert.equal(preInvoked.unusedThreads, 0)
+	assert.equal(skillsAll.totals.unusedSkills, 1)
+
+	const skillsUnused = analyzeSkills({
+		threads,
+		requests,
+		additions,
+		catalogs: [catBefore, catAfter],
+		invocations,
+		snapshots: SNAPSHOTS,
+		unusedOnly: true,
+		range: rangeRes.range,
+	})
+	assert.deepEqual(
+		skillsUnused.rows.map((r) => r.name),
+		['truly-unused-skill'],
+	)
 })

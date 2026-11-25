@@ -10,11 +10,11 @@ export const DAYS_PER_WEEK = 7
 export const MIN_WEEKLY_SPAN_DAYS = 1
 
 export const ALL_TIME_RANGE: TimeRange = {
+	kind: 'all',
 	preset: 'all',
 	sinceMs: null,
 	untilMs: null,
 	explicitDays: null,
-	untilInclusiveEnd: false,
 	label: 'all',
 }
 
@@ -38,9 +38,25 @@ interface ParsedIsoTimestamp {
 	readonly dateOnly: boolean
 }
 
+function makeUtcDate(
+	year: number,
+	month: number,
+	day: number,
+	hour = 0,
+	minute = 0,
+	second = 0,
+	ms = 0,
+): Date {
+	// Use setUTCFullYear so years < 0100 are not mapped to 1900 + year by Date.UTC.
+	const date = new Date(0)
+	date.setUTCFullYear(year, month - 1, day)
+	date.setUTCHours(hour, minute, second, ms)
+	return date
+}
+
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
 	if (month < 1 || month > 12 || day < 1 || day > 31) return false
-	const probe = new Date(Date.UTC(year, month - 1, day))
+	const probe = makeUtcDate(year, month, day)
 	return (
 		probe.getUTCFullYear() === year &&
 		probe.getUTCMonth() === month - 1 &&
@@ -58,10 +74,11 @@ function parseStrictIsoTimestamp(raw: string, bound: 'since' | 'until'): ParsedI
 		const month = Number(dateOnlyMatch[2])
 		const day = Number(dateOnlyMatch[3])
 		if (!isValidCalendarDate(year, month, day)) return null
-		const ms =
+		const date =
 			bound === 'since'
-				? Date.UTC(year, month - 1, day, 0, 0, 0, 0)
-				: Date.UTC(year, month - 1, day, 23, 59, 59, 999)
+				? makeUtcDate(year, month, day, 0, 0, 0, 0)
+				: makeUtcDate(year, month, day, 23, 59, 59, 999)
+		const ms = date.getTime()
 		return Number.isFinite(ms) ? { ms, dateOnly: true } : null
 	}
 
@@ -90,7 +107,7 @@ function parseStrictIsoTimestamp(raw: string, bound: 'since' | 'until'): ParsedI
 	}
 
 	const utcMs =
-		Date.UTC(year, month - 1, day, hour, minute, second, msPart) - offsetMinutes * 60_000
+		makeUtcDate(year, month, day, hour, minute, second, msPart).getTime() - offsetMinutes * 60_000
 	return Number.isFinite(utcMs) ? { ms: utcMs, dateOnly: false } : null
 }
 
@@ -99,7 +116,23 @@ export function isTimeRangePreset(value: string): value is TimeRangePreset {
 }
 
 export function isBoundedTimeRange(range: TimeRange | undefined | null): boolean {
-	return range !== undefined && range !== null && (range.sinceMs !== null || range.untilMs !== null)
+	return range !== undefined && range !== null && range.kind !== 'all'
+}
+
+export function timeRangesEqual(
+	a: TimeRange | undefined | null,
+	b: TimeRange | undefined | null,
+): boolean {
+	const left = a ?? ALL_TIME_RANGE
+	const right = b ?? ALL_TIME_RANGE
+	return (
+		left.kind === right.kind &&
+		left.preset === right.preset &&
+		left.sinceMs === right.sinceMs &&
+		left.untilMs === right.untilMs &&
+		left.explicitDays === right.explicitDays &&
+		left.label === right.label
+	)
 }
 
 export function isInTimeRange(atMs: number, range: TimeRange | undefined | null): boolean {
@@ -118,7 +151,7 @@ export function resolveTimeRange(
 	const rawUntil = input?.until ?? null
 
 	let untilMs: number | null = null
-	let untilInclusiveEnd = false
+	let untilDateOnly = false
 	let untilLabel: string | null = null
 
 	if (rawUntil !== null) {
@@ -131,7 +164,7 @@ export function resolveTimeRange(
 			}
 		}
 		untilMs = parsedUntil.ms
-		untilInclusiveEnd = parsedUntil.dateOnly
+		untilDateOnly = parsedUntil.dateOnly
 		untilLabel = trimmedUntil
 	}
 
@@ -142,11 +175,11 @@ export function resolveTimeRange(
 		return {
 			ok: true,
 			range: {
+				kind: 'custom',
 				preset: 'custom',
 				sinceMs: null,
 				untilMs,
 				explicitDays: null,
-				untilInclusiveEnd,
 				label: `until ${untilLabel}`,
 			},
 		}
@@ -154,18 +187,30 @@ export function resolveTimeRange(
 
 	const trimmedSince = rawSince.trim()
 	if (trimmedSince === '7d' || trimmedSince === '30d') {
-		const days = trimmedSince === '7d' ? 7 : 30
-		const anchorMs = untilMs !== null ? (untilInclusiveEnd ? untilMs + 1 : untilMs) : nowMs
-		const sinceMs = anchorMs - days * MS_PER_DAY
+		const days: 7 | 30 = trimmedSince === '7d' ? 7 : 30
+		if (untilMs === null) {
+			return {
+				ok: true,
+				range: {
+					kind: 'preset',
+					preset: trimmedSince,
+					sinceMs: nowMs - days * MS_PER_DAY,
+					untilMs: null,
+					explicitDays: days,
+					label: trimmedSince,
+				},
+			}
+		}
+		const anchorMs = untilDateOnly ? untilMs + 1 : untilMs
 		return {
 			ok: true,
 			range: {
-				preset: untilMs === null ? trimmedSince : 'custom',
-				sinceMs,
+				kind: 'custom',
+				preset: 'custom',
+				sinceMs: anchorMs - days * MS_PER_DAY,
 				untilMs,
 				explicitDays: days,
-				untilInclusiveEnd,
-				label: untilLabel === null ? trimmedSince : `${trimmedSince} until ${untilLabel}`,
+				label: `${trimmedSince} until ${untilLabel}`,
 			},
 		}
 	}
@@ -188,11 +233,11 @@ export function resolveTimeRange(
 	return {
 		ok: true,
 		range: {
+			kind: 'custom',
 			preset: 'custom',
 			sinceMs: parsedSince.ms,
 			untilMs,
 			explicitDays: null,
-			untilInclusiveEnd,
 			label: untilLabel === null ? `since ${trimmedSince}` : `${trimmedSince}..${untilLabel}`,
 		},
 	}
@@ -230,13 +275,30 @@ export function computeEffectiveSpan(params: {
 		}
 	}
 
-	if (range.explicitDays !== null && range.explicitDays > 0) {
+	if (range.kind === 'preset') {
+		// Preset windows are open-ended at the top; extend the denominator if observations occur past the anchor.
+		const anchorEnd = range.sinceMs + range.explicitDays * MS_PER_DAY
+		if (latest !== null && latest > anchorEnd) {
+			return finalizeDays((latest - range.sinceMs + 1) / MS_PER_DAY)
+		}
+		return finalizeDays(range.explicitDays)
+	}
+
+	if (range.kind === 'all') {
+		if (earliest !== null && latest !== null && latest > earliest) {
+			return finalizeDays((latest - earliest) / MS_PER_DAY)
+		}
+		return finalizeDays(null)
+	}
+
+	// Custom range:
+	if (range.explicitDays !== null) {
 		return finalizeDays(range.explicitDays)
 	}
 
 	if (range.sinceMs !== null && range.untilMs !== null) {
-		const endMs = range.untilInclusiveEnd ? range.untilMs + 1 : range.untilMs
-		const widthMs = endMs - range.sinceMs
+		// Normalized inclusive millisecond bounds [sinceMs, untilMs] contain (untilMs - sinceMs + 1) ms.
+		const widthMs = range.untilMs - range.sinceMs + 1
 		return finalizeDays(widthMs > 0 ? widthMs / MS_PER_DAY : null)
 	}
 
@@ -257,15 +319,10 @@ export function computeEffectiveSpan(params: {
 
 	if (range.sinceMs === null && range.untilMs !== null) {
 		if (earliest === null) return finalizeDays(null)
-		const endMs = range.untilInclusiveEnd ? range.untilMs + 1 : range.untilMs
-		const widthMs = Math.max(endMs, latest ?? endMs) - earliest
+		const widthMs = Math.max(range.untilMs, latest ?? range.untilMs) - earliest + 1
 		return finalizeDays(widthMs > 0 ? widthMs / MS_PER_DAY : null)
 	}
 
-	// Unbounded 'all' range: derive span from observed request timestamps.
-	if (earliest !== null && latest !== null && latest > earliest) {
-		return finalizeDays((latest - earliest) / MS_PER_DAY)
-	}
 	return finalizeDays(null)
 }
 

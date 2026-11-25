@@ -174,6 +174,11 @@ function runBackgroundClaudeSync(
 				nextIdentity === runtime.lastCacheIdentity
 
 			if (unchanged) {
+				// Advance the preset-window anchor on no-change syncs and drop stale preset cache entries.
+				runtime.lastSyncedAt = Date.now()
+				if (runtime.rangeViewCache.size > 0) {
+					runtime.rangeViewCache.clear()
+				}
 				return
 			}
 
@@ -408,7 +413,7 @@ function buildViewForRange(
 			: input.name === 'skills'
 				? String(input.unusedOnly === true)
 				: ''
-	const cacheKey = `${input.name}|${variantKey}|${range.preset}|${range.sinceMs ?? ''}|${range.untilMs ?? ''}`
+	const cacheKey = `${input.name}|${variantKey}|${range.kind}|${range.preset}|${range.sinceMs ?? ''}|${range.untilMs ?? ''}|${range.explicitDays ?? ''}|${range.label}`
 	const hit = runtime.rangeViewCache.get(cacheKey)
 	if (hit) return hit
 

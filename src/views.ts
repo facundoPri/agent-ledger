@@ -39,6 +39,7 @@ import {
 } from './engine/cost.ts'
 import {
 	analyzeLedger,
+	canReuseLedger,
 	type FittedRatio,
 	type LedgerAnalysis,
 	type LedgerClosureSummary,
@@ -617,16 +618,16 @@ export function buildDoctorView(params: {
 	const additions = params.additions ?? []
 	const catalogs = params.catalogs ?? []
 	const skillInvocations = params.skillInvocations ?? []
-	const ledger =
-		params.ledger ??
-		analyzeLedger({
-			threads,
-			requests,
-			additions,
-			snapshots,
-			range,
-			nowMs,
-		})
+	const ledger = canReuseLedger(params.ledger, range, nowMs)
+		? params.ledger
+		: analyzeLedger({
+				threads,
+				requests,
+				additions,
+				snapshots,
+				range,
+				nowMs,
+			})
 	const skillsAnalysis = analyzeSkills({
 		threads,
 		requests,
