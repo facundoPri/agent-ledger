@@ -1,0 +1,608 @@
+import type {
+	ClaudeThreadClass,
+	CostStateObservation,
+	MetricBasis,
+	ModelId,
+	ParseErrorRecord,
+	Provider,
+	Request,
+	Thread,
+	ThreadId,
+	TokenCounts,
+} from './domain.ts'
+import {
+	checkCostStatePrices,
+	priceRequest,
+	promptTokens,
+	type CostStateCheckResult,
+	type PriceSnapshot,
+} from './engine/cost.ts'
+
+export type SummaryThreadClass = ClaudeThreadClass | 'other'
+
+export interface SummaryTokenTotals {
+	readonly uncached: number
+	readonly cacheRead: number
+	readonly cacheWrite5m: number
+	readonly cacheWrite1h: number
+	readonly output: number
+	readonly reasoning: number
+	readonly prompt: number
+	readonly total: number
+	readonly basis: MetricBasis
+}
+
+export interface SummaryModelRow {
+	readonly model: ModelId
+	readonly provider: Provider
+	readonly isClaudeFamily: boolean
+	readonly requests: number
+	readonly replays: number
+	readonly tokens: SummaryTokenTotals
+	readonly costUsd: number | null
+	readonly costBasis: MetricBasis
+	readonly pricedRequests: number
+	readonly unpricedRequests: number
+	readonly derivedPriceRequests: number
+	readonly largePromptRequests: number
+	readonly partialUsageRequests: number
+}
+
+export interface SummaryThreadClassRow {
+	readonly threadClass: SummaryThreadClass
+	readonly threads: number
+	readonly requests: number
+	readonly replays: number
+	readonly tokens: SummaryTokenTotals
+	readonly costUsd: number | null
+	readonly costBasis: MetricBasis
+	readonly claudeFamilyCostUsd: number | null
+	readonly claudeFamilyCostBasis: MetricBasis
+	readonly unpricedRequests: number
+	readonly derivedPriceRequests: number
+}
+
+export interface SummaryView {
+	readonly view: 'summary'
+	readonly generatedAt: number
+	readonly priceSnapshotId: string | null
+	readonly totals: {
+		readonly threads: number
+		readonly requests: number
+		readonly claudeFamilyRequests: number
+		readonly replays: number
+		readonly tokens: SummaryTokenTotals
+		readonly costUsd: number | null
+		readonly costBasis: MetricBasis
+		readonly claudeFamilyCostUsd: number | null
+		readonly claudeFamilyCostBasis: MetricBasis
+		readonly pricedRequests: number
+		readonly unpricedRequests: number
+		readonly derivedPriceRequests: number
+		readonly partialUsageRequests: number
+	}
+	readonly byModel: readonly SummaryModelRow[]
+	readonly byThreadClass: readonly SummaryThreadClassRow[]
+}
+
+export interface DoctorView {
+	readonly view: 'doctor'
+	readonly generatedAt: number
+	readonly ok: boolean
+	readonly priceSnapshotId: string | null
+	readonly coverage: {
+		readonly threads: number
+		readonly mainThreads: number
+		readonly subagentThreads: number
+		readonly workflowThreads: number
+		readonly unlinkedSubagents: number
+		readonly requests: number
+		readonly claudeFamilyRequests: number
+		readonly nonClaudeRequests: number
+		readonly replays: number
+		readonly partialUsageRequests: number
+		readonly pricedRequests: number
+		readonly unpricedRequests: number
+		readonly derivedPriceRequests: number
+		readonly unpricedByModel: readonly { readonly model: ModelId; readonly requests: number }[]
+		readonly derivedByModel: readonly { readonly model: ModelId; readonly requests: number }[]
+	}
+	readonly priceCheck: CostStateCheckResult
+	readonly parseErrors: {
+		readonly count: number
+		readonly records: readonly ParseErrorRecord[]
+	}
+}
+
+interface MutableTokenBucket {
+	uncached: number
+	cacheRead: number
+	cacheWrite5m: number
+	cacheWrite1h: number
+	output: number
+	reasoning: number
+	hasPartial: boolean
+}
+
+interface MutableModelBucket {
+	readonly model: ModelId
+	readonly provider: Provider
+	readonly isClaudeFamily: boolean
+	requests: number
+	replays: number
+	readonly tokens: MutableTokenBucket
+	costUsdSum: number
+	pricedRequests: number
+	unpricedRequests: number
+	derivedPriceRequests: number
+	largePromptRequests: number
+	partialUsageRequests: number
+}
+
+interface MutableClassBucket {
+	readonly threadClass: SummaryThreadClass
+	threads: number
+	requests: number
+	replays: number
+	readonly tokens: MutableTokenBucket
+	costUsdSum: number
+	pricedRequests: number
+	unpricedRequests: number
+	derivedPriceRequests: number
+	partialUsageRequests: number
+	claudeCostUsdSum: number
+	claudePricedRequests: number
+	claudeUnpricedRequests: number
+	claudeDerivedRequests: number
+}
+
+const THREAD_CLASS_ORDER: readonly SummaryThreadClass[] = ['main', 'subagent', 'workflow', 'other']
+
+function makeTokenBucket(): MutableTokenBucket {
+	return {
+		uncached: 0,
+		cacheRead: 0,
+		cacheWrite5m: 0,
+		cacheWrite1h: 0,
+		output: 0,
+		reasoning: 0,
+		hasPartial: false,
+	}
+}
+
+function addTokens(bucket: MutableTokenBucket, tokens: TokenCounts, partial: boolean): void {
+	bucket.uncached += tokens.uncached
+	bucket.cacheRead += tokens.cacheRead
+	bucket.cacheWrite5m += tokens.cacheWrite5m
+	bucket.cacheWrite1h += tokens.cacheWrite1h
+	bucket.output += tokens.output
+	bucket.reasoning += tokens.reasoning
+	if (partial) {
+		bucket.hasPartial = true
+	}
+}
+
+function finalizeTokens(bucket: MutableTokenBucket): SummaryTokenTotals {
+	const prompt = promptTokens(bucket)
+	return {
+		uncached: bucket.uncached,
+		cacheRead: bucket.cacheRead,
+		cacheWrite5m: bucket.cacheWrite5m,
+		cacheWrite1h: bucket.cacheWrite1h,
+		output: bucket.output,
+		reasoning: bucket.reasoning,
+		prompt,
+		total: prompt + bucket.output,
+		basis: bucket.hasPartial ? 'estimated' : 'exact',
+	}
+}
+
+function classifyThreadSource(source: string): SummaryThreadClass {
+	if (source === 'main' || source === 'subagent' || source === 'workflow') {
+		return source
+	}
+	return 'other'
+}
+
+function isClaudeModel(model: string): boolean {
+	return model.startsWith('claude-')
+}
+
+function computeCostBasis(
+	pricedRequests: number,
+	unpricedRequests: number,
+	derivedPriceRequests: number,
+	partialUsageRequests: number,
+): MetricBasis {
+	if (pricedRequests === 0 && unpricedRequests > 0) return 'estimated'
+	if (derivedPriceRequests > 0 || partialUsageRequests > 0) return 'estimated'
+	return 'exact'
+}
+
+function latestSnapshotId(snapshots: readonly PriceSnapshot[]): string | null {
+	if (snapshots.length === 0) return null
+	let latest = snapshots[0]!
+	for (let i = 1; i < snapshots.length; i += 1) {
+		if (snapshots[i]!.asOfMs > latest.asOfMs) {
+			latest = snapshots[i]!
+		}
+	}
+	return latest.asOf
+}
+
+export function buildSummaryView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly generatedAt?: number
+}): SummaryView {
+	const { threads, requests, snapshots } = params
+	const generatedAt = params.generatedAt ?? Date.now()
+	const priceSnapshotId = latestSnapshotId(snapshots)
+
+	const threadById = new Map<ThreadId, Thread>()
+	const classBuckets = new Map<SummaryThreadClass, MutableClassBucket>()
+
+	for (const cls of ['main', 'subagent', 'workflow'] as const) {
+		classBuckets.set(cls, {
+			threadClass: cls,
+			threads: 0,
+			requests: 0,
+			replays: 0,
+			tokens: makeTokenBucket(),
+			costUsdSum: 0,
+			pricedRequests: 0,
+			unpricedRequests: 0,
+			derivedPriceRequests: 0,
+			partialUsageRequests: 0,
+			claudeCostUsdSum: 0,
+			claudePricedRequests: 0,
+			claudeUnpricedRequests: 0,
+			claudeDerivedRequests: 0,
+		})
+	}
+
+	const getClassBucket = (cls: SummaryThreadClass): MutableClassBucket => {
+		let bucket = classBuckets.get(cls)
+		if (!bucket) {
+			bucket = {
+				threadClass: cls,
+				threads: 0,
+				requests: 0,
+				replays: 0,
+				tokens: makeTokenBucket(),
+				costUsdSum: 0,
+				pricedRequests: 0,
+				unpricedRequests: 0,
+				derivedPriceRequests: 0,
+				partialUsageRequests: 0,
+				claudeCostUsdSum: 0,
+				claudePricedRequests: 0,
+				claudeUnpricedRequests: 0,
+				claudeDerivedRequests: 0,
+			}
+			classBuckets.set(cls, bucket)
+		}
+		return bucket
+	}
+
+	for (const thread of threads) {
+		threadById.set(thread.id, thread)
+		getClassBucket(classifyThreadSource(thread.source)).threads += 1
+	}
+
+	const modelBuckets = new Map<ModelId, MutableModelBucket>()
+	const totalTokens = makeTokenBucket()
+	let totalRequests = 0
+	let totalClaudeRequests = 0
+	let totalReplays = 0
+	let totalCostSum = 0
+	let totalClaudeCostSum = 0
+	let totalPriced = 0
+	let totalUnpriced = 0
+	let totalDerived = 0
+	let totalPartial = 0
+	let totalClaudePriced = 0
+	let totalClaudeUnpriced = 0
+	let totalClaudeDerived = 0
+
+	for (const request of requests) {
+		const thread = threadById.get(request.thread)
+		const provider: Provider = thread?.provider ?? 'claude'
+		const threadClass = classifyThreadSource(thread?.source ?? 'other')
+		const clsBucket = getClassBucket(threadClass)
+		const claudeFamily = isClaudeModel(request.model)
+
+		let modelBucket = modelBuckets.get(request.model)
+		if (!modelBucket) {
+			modelBucket = {
+				model: request.model,
+				provider,
+				isClaudeFamily: claudeFamily,
+				requests: 0,
+				replays: 0,
+				tokens: makeTokenBucket(),
+				costUsdSum: 0,
+				pricedRequests: 0,
+				unpricedRequests: 0,
+				derivedPriceRequests: 0,
+				largePromptRequests: 0,
+				partialUsageRequests: 0,
+			}
+			modelBuckets.set(request.model, modelBucket)
+		}
+
+		if (request.replayOf !== null) {
+			totalReplays += 1
+			modelBucket.replays += 1
+			clsBucket.replays += 1
+			continue
+		}
+
+		const isPartial = request.usageTrust === 'partial'
+		totalRequests += 1
+		if (claudeFamily) totalClaudeRequests += 1
+		modelBucket.requests += 1
+		clsBucket.requests += 1
+
+		addTokens(totalTokens, request.tokens, isPartial)
+		addTokens(modelBucket.tokens, request.tokens, isPartial)
+		addTokens(clsBucket.tokens, request.tokens, isPartial)
+
+		if (isPartial) {
+			totalPartial += 1
+			modelBucket.partialUsageRequests += 1
+			clsBucket.partialUsageRequests += 1
+		}
+
+		const priced = priceRequest(snapshots, request)
+		if (priced.usedLargePrompt) {
+			modelBucket.largePromptRequests += 1
+		}
+
+		if (priced.costUsd === null) {
+			totalUnpriced += 1
+			modelBucket.unpricedRequests += 1
+			clsBucket.unpricedRequests += 1
+			if (claudeFamily) {
+				totalClaudeUnpriced += 1
+				clsBucket.claudeUnpricedRequests += 1
+			}
+		} else {
+			totalPriced += 1
+			totalCostSum += priced.costUsd
+			modelBucket.pricedRequests += 1
+			modelBucket.costUsdSum += priced.costUsd
+			clsBucket.pricedRequests += 1
+			clsBucket.costUsdSum += priced.costUsd
+
+			if (priced.usedDerivedPrice) {
+				totalDerived += 1
+				modelBucket.derivedPriceRequests += 1
+				clsBucket.derivedPriceRequests += 1
+			}
+
+			if (claudeFamily) {
+				totalClaudePriced += 1
+				totalClaudeCostSum += priced.costUsd
+				clsBucket.claudePricedRequests += 1
+				clsBucket.claudeCostUsdSum += priced.costUsd
+				if (priced.usedDerivedPrice) {
+					totalClaudeDerived += 1
+					clsBucket.claudeDerivedRequests += 1
+				}
+			}
+		}
+	}
+
+	const byModel: SummaryModelRow[] = [...modelBuckets.values()]
+		.map((bucket): SummaryModelRow => {
+			const costUsd = bucket.pricedRequests > 0 ? bucket.costUsdSum : bucket.requests === 0 ? 0 : null
+			return {
+				model: bucket.model,
+				provider: bucket.provider,
+				isClaudeFamily: bucket.isClaudeFamily,
+				requests: bucket.requests,
+				replays: bucket.replays,
+				tokens: finalizeTokens(bucket.tokens),
+				costUsd,
+				costBasis: computeCostBasis(
+					bucket.pricedRequests,
+					bucket.unpricedRequests,
+					bucket.derivedPriceRequests,
+					bucket.partialUsageRequests,
+				),
+				pricedRequests: bucket.pricedRequests,
+				unpricedRequests: bucket.unpricedRequests,
+				derivedPriceRequests: bucket.derivedPriceRequests,
+				largePromptRequests: bucket.largePromptRequests,
+				partialUsageRequests: bucket.partialUsageRequests,
+			}
+		})
+		.sort((a, b) => {
+			const aCost = a.costUsd ?? -1
+			const bCost = b.costUsd ?? -1
+			if (bCost !== aCost) return bCost - aCost
+			if (b.requests !== a.requests) return b.requests - a.requests
+			return a.model.localeCompare(b.model)
+		})
+
+	const byThreadClass: SummaryThreadClassRow[] = THREAD_CLASS_ORDER.filter((cls) =>
+		classBuckets.has(cls),
+	).map((cls): SummaryThreadClassRow => {
+		const bucket = classBuckets.get(cls)!
+		const costUsd =
+			bucket.pricedRequests > 0 ? bucket.costUsdSum : bucket.unpricedRequests > 0 ? null : 0
+		const claudeFamilyCostUsd =
+			bucket.claudePricedRequests > 0
+				? bucket.claudeCostUsdSum
+				: bucket.claudeUnpricedRequests > 0
+					? null
+					: 0
+
+		return {
+			threadClass: cls,
+			threads: bucket.threads,
+			requests: bucket.requests,
+			replays: bucket.replays,
+			tokens: finalizeTokens(bucket.tokens),
+			costUsd,
+			costBasis: computeCostBasis(
+				bucket.pricedRequests,
+				bucket.unpricedRequests,
+				bucket.derivedPriceRequests,
+				bucket.partialUsageRequests,
+			),
+			claudeFamilyCostUsd,
+			claudeFamilyCostBasis: computeCostBasis(
+				bucket.claudePricedRequests,
+				bucket.claudeUnpricedRequests,
+				bucket.claudeDerivedRequests,
+				0,
+			),
+			unpricedRequests: bucket.unpricedRequests,
+			derivedPriceRequests: bucket.derivedPriceRequests,
+		}
+	})
+
+	const totalCostUsd = totalPriced > 0 ? totalCostSum : totalUnpriced > 0 ? null : 0
+	const totalClaudeCostUsd =
+		totalClaudePriced > 0 ? totalClaudeCostSum : totalClaudeUnpriced > 0 ? null : 0
+
+	return {
+		view: 'summary',
+		generatedAt,
+		priceSnapshotId,
+		totals: {
+			threads: threads.length,
+			requests: totalRequests,
+			claudeFamilyRequests: totalClaudeRequests,
+			replays: totalReplays,
+			tokens: finalizeTokens(totalTokens),
+			costUsd: totalCostUsd,
+			costBasis: computeCostBasis(totalPriced, totalUnpriced, totalDerived, totalPartial),
+			claudeFamilyCostUsd: totalClaudeCostUsd,
+			claudeFamilyCostBasis: computeCostBasis(
+				totalClaudePriced,
+				totalClaudeUnpriced,
+				totalClaudeDerived,
+				0,
+			),
+			pricedRequests: totalPriced,
+			unpricedRequests: totalUnpriced,
+			derivedPriceRequests: totalDerived,
+			partialUsageRequests: totalPartial,
+		},
+		byModel,
+		byThreadClass,
+	}
+}
+
+export function buildDoctorView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly costStates: readonly CostStateObservation[]
+	readonly parseErrors: readonly ParseErrorRecord[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly generatedAt?: number
+}): DoctorView {
+	const { threads, requests, costStates, parseErrors, snapshots } = params
+	const generatedAt = params.generatedAt ?? Date.now()
+	const priceSnapshotId = latestSnapshotId(snapshots)
+
+	let mainThreads = 0
+	let subagentThreads = 0
+	let workflowThreads = 0
+	let unlinkedSubagents = 0
+
+	for (const thread of threads) {
+		if (thread.source === 'main') {
+			mainThreads += 1
+		} else if (thread.source === 'subagent') {
+			subagentThreads += 1
+			if (thread.parent === null) {
+				unlinkedSubagents += 1
+			}
+		} else if (thread.source === 'workflow') {
+			workflowThreads += 1
+		}
+	}
+
+	let totalRequests = 0
+	let claudeFamilyRequests = 0
+	let nonClaudeRequests = 0
+	let replays = 0
+	let partialUsageRequests = 0
+	let pricedRequests = 0
+	let unpricedRequests = 0
+	let derivedPriceRequests = 0
+
+	const unpricedByModelMap = new Map<ModelId, number>()
+	const derivedByModelMap = new Map<ModelId, number>()
+
+	for (const request of requests) {
+		if (request.replayOf !== null) {
+			replays += 1
+			continue
+		}
+
+		totalRequests += 1
+		if (isClaudeModel(request.model)) {
+			claudeFamilyRequests += 1
+		} else {
+			nonClaudeRequests += 1
+		}
+
+		if (request.usageTrust === 'partial') {
+			partialUsageRequests += 1
+		}
+
+		const priced = priceRequest(snapshots, request)
+		if (priced.costUsd === null) {
+			unpricedRequests += 1
+			unpricedByModelMap.set(request.model, (unpricedByModelMap.get(request.model) ?? 0) + 1)
+		} else {
+			pricedRequests += 1
+			if (priced.usedDerivedPrice) {
+				derivedPriceRequests += 1
+				derivedByModelMap.set(request.model, (derivedByModelMap.get(request.model) ?? 0) + 1)
+			}
+		}
+	}
+
+	const sortCounts = (map: ReadonlyMap<ModelId, number>) =>
+		[...map.entries()]
+			.map(([model, count]) => ({ model, requests: count }))
+			.sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model))
+
+	const priceCheck = checkCostStatePrices(snapshots, costStates)
+
+	return {
+		view: 'doctor',
+		generatedAt,
+		ok: priceCheck.ok,
+		priceSnapshotId,
+		coverage: {
+			threads: threads.length,
+			mainThreads,
+			subagentThreads,
+			workflowThreads,
+			unlinkedSubagents,
+			requests: totalRequests,
+			claudeFamilyRequests,
+			nonClaudeRequests,
+			replays,
+			partialUsageRequests,
+			pricedRequests,
+			unpricedRequests,
+			derivedPriceRequests,
+			unpricedByModel: sortCounts(unpricedByModelMap),
+			derivedByModel: sortCounts(derivedByModelMap),
+		},
+		priceCheck,
+		parseErrors: {
+			count: parseErrors.length,
+			records: parseErrors,
+		},
+	}
+}

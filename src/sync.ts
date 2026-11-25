@@ -1,8 +1,18 @@
+import { readClaudeCorpus, type ClaudeAdapterOptions } from './adapters/claude.ts'
 import { readOrcaSnapshot, type OrcaAdapterOptions, type OrcaSnapshotStats } from './adapters/orca.ts'
-import type { ParseErrorRecord } from './domain.ts'
+import type { CostStateObservation, ParseErrorRecord, Request, Thread } from './domain.ts'
+import type { PriceSnapshot } from './engine/cost.ts'
+import { dedupeRequests } from './engine/dedupe.ts'
+import { loadPriceSnapshots } from './prices/load.ts'
 import { appendOrcaJournalFromSnapshot, type JournalOptions } from './store.ts'
 
 export interface SyncOrcaOptions extends OrcaAdapterOptions, JournalOptions {}
+
+export interface SyncClaudeOptions extends ClaudeAdapterOptions {
+	readonly pricesDir?: string
+}
+
+export interface SyncAllOptions extends SyncOrcaOptions, SyncClaudeOptions {}
 
 export interface OrcaSyncResult {
 	readonly journalFile: string
@@ -11,6 +21,30 @@ export interface OrcaSyncResult {
 	readonly totalSeen: number
 	readonly stats: OrcaSnapshotStats
 	readonly parseErrors: readonly ParseErrorRecord[]
+}
+
+export interface ClaudeSyncResult {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly replayCount: number
+	readonly costStates: readonly CostStateObservation[]
+	readonly parseErrors: readonly ParseErrorRecord[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly filesScanned: number
+	readonly durationMs: number
+}
+
+export interface FullSyncResult {
+	readonly claude: {
+		readonly filesScanned: number
+		readonly threads: number
+		readonly requests: number
+		readonly replays: number
+		readonly costStateObservations: number
+		readonly parseErrors: number
+		readonly durationMs: number
+	}
+	readonly orca: OrcaSyncResult
 }
 
 export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResult> {
@@ -26,5 +60,38 @@ export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResul
 		totalSeen: written.totalSeen,
 		stats: snapshot.stats,
 		parseErrors: snapshot.parseErrors,
+	}
+}
+
+export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyncResult> {
+	const corpus = await readClaudeCorpus(options)
+	const deduped = dedupeRequests(corpus.threads, corpus.requests)
+	const snapshots = loadPriceSnapshots(options?.pricesDir)
+
+	return {
+		threads: corpus.threads,
+		requests: deduped.requests,
+		replayCount: deduped.replayCount,
+		costStates: corpus.costStates,
+		parseErrors: corpus.parseErrors,
+		snapshots,
+		filesScanned: corpus.filesScanned,
+		durationMs: corpus.durationMs,
+	}
+}
+
+export async function syncAll(options?: SyncAllOptions): Promise<FullSyncResult> {
+	const [claude, orca] = await Promise.all([syncClaude(options), syncOrca(options)])
+	return {
+		claude: {
+			filesScanned: claude.filesScanned,
+			threads: claude.threads.length,
+			requests: claude.requests.length - claude.replayCount,
+			replays: claude.replayCount,
+			costStateObservations: claude.costStates.length,
+			parseErrors: claude.parseErrors.length,
+			durationMs: claude.durationMs,
+		},
+		orca,
 	}
 }
