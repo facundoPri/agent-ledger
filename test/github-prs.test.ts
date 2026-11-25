@@ -518,3 +518,12 @@ test('an invalid gh payload fails without quoting it', async () => {
 		},
 	)
 })
+
+test('doctor --no-cache never opens the PR cache', async () => {
+	const harness = createHarness(['owner/repo'])
+	writeFileSync(join(harness.home, 'cache.db'), 'not a sqlite file')
+	mkdirSync(join(harness.home, 'sub'), { recursive: true })
+	const result = await capture(['doctor', '--no-cache', '--summary'], harness)
+	assert.ok(!result.stdout.includes('github_prs'))
+	assert.ok(result.stdout.includes('status:'))
+})
