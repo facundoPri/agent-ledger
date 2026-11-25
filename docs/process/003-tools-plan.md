@@ -2,28 +2,28 @@
 
 Status: proposed (2026-11-25), waits for owner approval.
 
-Evidence base: the process diagnosis in [001-diagnosis.md](001-diagnosis.md). Its window is 17.8 hours (2026-11-24 21:00 to 2026-11-25 14:47 local), with 175 sessions, 9,926 requests, and 531 USD API-equivalent on Claude models. In that window 52% of PR lead time waited for the owner, and provider quota parked work for more than 290 minutes. Outside tools and ideas: [002-research.md](002-research.md), cited below by idea name such as `wait-taxonomy`. Baseline architecture: [001-design.md](../architecture/001-design.md) ("design 3.5") and [001-roadmap.md](../architecture/001-roadmap.md) ("roadmap rule 6"). Names marked (new) do not exist yet. Every other path and symbol exists in the repo today.
+Evidence base: the process diagnosis in [001-diagnosis.md](001-diagnosis.md). Its window is 17.8 hours (2026-11-24 21:00 to 2026-11-25 14:47 local), with 175 sessions, 9,926 requests, and 531 USD API-equivalent on Claude models. In that window provider quota stops were the top bottleneck (Gemini parked agent-ledger work for 292 minutes in three stops, and the GPT 5-hour window reached 100% three times). Finished PRs that wait to be merged came next, at 52% of PR-minutes as an upper bound and about 500 daytime PR-minutes on the owner. Outside tools and ideas: [002-research.md](002-research.md), cited below by idea name such as `wait-taxonomy`. Baseline architecture: [001-design.md](../architecture/001-design.md) ("design 3.5") and [001-roadmap.md](../architecture/001-roadmap.md) ("roadmap rule 6"). Names marked (new) do not exist yet. Every other path and symbol exists in the repo today.
 
 ## Resumen
 
 1. Este plan agrega 15 PRs chicos. Convierten los scripts de `scripts/process/` en comandos de agent-ledger, para ver dónde se van el tiempo y los tokens del proceso con workers.
-2. Orden: P1 revisa el spec de un worker antes de despacharlo (el spec típico trae 3 de 9 cláusulas). P2 guarda en el journal los eventos de items y los mensajes de Orca, que se pierden si Orca los borra. P3 guarda tiempos de herramientas y causas de despertar de los hilos de Claude.
+2. Orden: P1 revisa el spec de un worker antes de despacharlo (un spec de implementación trae 4 de 9 cláusulas). P2 guarda en el journal los eventos de items y los mensajes de Orca, que se pierden si Orca los borra. P3 guarda tiempos de herramientas y causas de despertar de los hilos de Claude.
 3. Después de P1 a P3 todavía no hay visor. Hay un chequeo de specs que funciona, datos perecederos a salvo, y los hechos de la línea de tiempo en la caché.
 4. P4 y P5 dan el visor de sesión y "qué está esperando por vos ahora". P6 exporta una sesión a un HTML de un solo archivo.
 5. P7 a P9 suman Codex, Antigravity y GitHub (opcional). P10 a P12 dan fases, esperas, avisos al dueño y comparación por proyecto.
 6. P13 junta todo en `agent-ledger process report --json`. P14 lo muestra en Orca. P15 mide cuánto se parece cada worker al camino de referencia.
-7. Tenés que decidir siete cosas, listadas al final. Las más importantes son quién implementa, si el visor puede mostrar texto de mensajes (se recomienda que no), y si `spec lint` bloquea o solo avisa.
+7. Quedan seis decisiones abiertas, listadas al final. La de quién implementa ya está decidida. Las más importantes son si el visor puede mostrar texto de mensajes (se recomienda que no) y si `spec lint` bloquea o solo avisa.
 8. Nada de esto se implementa hasta que lo apruebes.
 
 ## What the owner asked for and where it lands
 
 | Ask | PRs | What the owner gets | Finding it answers |
 |---|---|---|---|
-| (a) Session viewer | P3, P4, P6, P14 | `agent-ledger session <id>` shows turns, tools, skills, subagents, waits, tokens, and cost. A static HTML file draws it. | 175 sessions in the window (Claude 52, Codex 101, Gemini 22) and 9,926 requests that no tool lets him open one by one (001, "Scope and method"). |
-| (b) Phases and waits, including waits on the owner without notice | P2, P5, P10, P11 | `agent-ledger flow`, `agent-ledger waits --now`, and a waits history with notify delay. | 38 of 96 owner-wait episodes on the three projects had no Needs you notice. Quota stops of 60, 124, and 108 minutes (Gemini). The GPT 5-hour window filled three times (001, "Owner notification" and "Stalls and quota stops"). |
-| (c) Comparison by project | P9, P12 | `agent-ledger projects` compares lead time, waits, review rounds, requests, and cost per project and per case. | One project takes 65 minutes of lead time per 100 changed lines and another 15. CodeRabbit is 32% of implementation lead time on one project and 5% on another (001, "Project comparison"). |
+| (a) Session viewer | P3, P4, P6, P14 | `agent-ledger session <id>` shows turns, tools, skills, subagents, waits, tokens, and cost. A static HTML file draws it. | 175 sessions in the window (Claude 52, Codex 101, Gemini 22; 151 of them made a request) and 9,926 requests that no tool lets him open one by one (001, "Scope and method"). |
+| (b) Phases and waits, including waits on the owner without notice | P2, P5, P10, P11 | `agent-ledger flow`, `agent-ledger waits --now`, and a waits history with notify delay. | The audit flags 38 of 96 owner-wait episodes on the three projects as having no Needs you notice. That is an upper bound from an audit that is unreliable until PRs link to items. Quota stops of 60, 124, and 108 minutes (Gemini). The GPT 5-hour window filled three times (001, "Owner notification" and "Stalls and quota stops"). |
+| (c) Comparison by project | P9, P12 | `agent-ledger projects` compares lead time, waits, review rounds, requests, and cost per project and per case. | One project takes 71 minutes of lead time per 100 changed lines and another 38 (3 PRs on the second). CodeRabbit is 32% of implementation lead time on one project and 5% on another (001, "Project comparison"). |
 | (d) A command for agents | P13 | `agent-ledger process report --json` returns ranked findings with evidence and basis. | Agents cannot query the diagnosis today. They can only read [001-diagnosis.md](001-diagnosis.md), which is a snapshot of one day. |
-| (e) Standardization check for workers | P1, P15 | `agent-ledger spec lint` before dispatch. `agent-ledger workers` after the run. | A typical Claude worker spec carries about 3 of 9 required clauses. Request count varies with a coefficient of variation of 0.69 for Claude workers and 0.36 for Gemini workers. |
+| (e) Standardization check for workers | P1, P15 | `agent-ledger spec lint` before dispatch. `agent-ledger workers` after the run. | A Claude implementation spec carries 4 of the 9 required clauses (3.3 on average over all worker classes), and `status_before_wait` appears in 1 of 29 specs. Request count varies with a coefficient of variation of 0.69 for Claude workers and 0.36 for Gemini workers. |
 
 ## New terms
 
@@ -95,19 +95,19 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 ### P1: spec lint
 
-**Goal.** Tell the owner before a dispatch which required clauses a worker spec lacks. It answers why workers behave differently (the 3-of-9 finding) at the lowest cost, and it needs no new facts.
+**Goal.** Tell the owner before a dispatch which required clauses a worker spec lacks. It answers why workers behave differently (the 4-of-9 finding) at the lowest cost, and it needs no new facts.
 
 **Scope.**
 
 - `src/process/clauses.json` (new): the clause table. Each entry has `id`, `patterns` (source and flags, English and Spanish), `classes` (which of `implementation`, `arena`, and `retro` require it), and `why` (one sentence). A JSON file lets the orchestrator bot read it without running TypeScript, as `src/prices/2026-11-25.json` does for prices.
-- `src/engine/clauses.ts` (new, pure): `lintSpec(text, table, workerClass)` returns the present and missing clause ids. It lifts the `SPEC_FEATURES` table from `scripts/process/collect-claude.ts`, which has 16 features. The nine clauses required of an `implementation` worker are `poteto_mode`, `one_pr_per_ticket`, `no_merge`, `babysit`, `coderabbit`, `coderabbit_cap`, `gpt_review`, `status_before_wait`, and `linear_ticket`. They restate the orchestrator bot's `implementation-loop` skill, which lives in the bot's home folder and not in this repo. The `arena` and `retro` lists start empty and the owner fills them (open decision 5).
+- `src/engine/clauses.ts` (new, pure): `lintSpec(text, table, workerClass)` returns the present and missing clause ids. It lifts the `SPEC_FEATURES` table from `scripts/process/collect-claude.ts`, which has 16 features. The nine clauses required of an `implementation` worker are `poteto_mode`, `one_pr_per_ticket`, `no_merge`, `babysit`, `coderabbit`, `coderabbit_cap`, `gpt_review`, `status_before_wait`, and `linear_ticket`. They restate the orchestrator bot's `implementation-loop` skill, which lives in the bot's home folder and not in this repo. The `arena` and `retro` lists start empty and the owner fills them (open decision 5). Since 2026-11-25 GPT no longer reviews, so the `gpt_review` clause stays in the table for history, and the owner decides whether new specs still require it.
 - `src/domain.ts`: `WorkerClass`, `SpecClause`, and `SpecLintResult` (new).
 - `src/cli.ts`: `agent-ledger spec lint <file> [--class implementation|arena|retro] [--json]` and `agent-ledger spec clauses [--class C] --json`. The default class is `implementation`. Exit 0 when every required clause is present, 1 when one is missing, and 2 when the file cannot be read. The command prints clause ids only, never spec text.
-- `AGENTS.md`: the "Model split" line, only after the owner decides open decision 1.
+- `AGENTS.md`: the "Model split" section records the decided implementer split (open decision 1).
 
 **Tests.** A full spec exits 0 for each class. A spec that lacks one clause exits 1 and names exactly that id. English and Spanish phrasings both match. An empty file lacks every required clause. A spec that holds `SENTINEL-PRIVATE` produces no output that contains it. An unreadable path exits 2.
 
-**Real check.** The orchestrator has no dispatch template today. It writes each spec by hand, which is why specs differ. Write one spec for a real ticket that carries all nine clauses and save it outside the repo. `agent-ledger spec lint <file> --class implementation --json` reports 9 of 9 present and exits 0. The same file with its status-before-wait paragraph removed exits 1 and names `status_before_wait`. Lint the specs of the last 10 implementation workers (exported to temporary files) and confirm a median near 3 of 9, which is what the diagnosis measured.
+**Real check.** The orchestrator has no dispatch template today. It writes each spec by hand, which is why specs differ. Write one spec for a real ticket that carries all nine clauses and save it outside the repo. `agent-ledger spec lint <file> --class implementation --json` reports 9 of 9 present and exits 0. The same file with its status-before-wait paragraph removed exits 1 and names `status_before_wait`. Lint the specs of the last 10 implementation workers (exported to temporary files) and confirm a median near 4 of 9, which is what the diagnosis measured for implementation specs.
 
 **Model.** Sonnet. The work is a table and a pure function. **Depends on.** None. **Size.** S.
 
@@ -210,7 +210,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Tests.** The tests of roadmap PR 13. Plus a limit hit creates an `ErrorEvent`, a `codex exec` run joins its launcher, and a browser-driving call sets `browser`. The sentinel test passes for rollout text, tool output, and shell commands.
 
-**Real check.** Over the window, `sessions --summary` shows 101 Codex sessions, 77 of them with requests. The count of `codex exec` runs rejected at start is 24 of 57 ±10%. Over all time, roadmap PR 13's real check still holds (about 62k requests, about 96% cached).
+**Real check.** Over the window, `sessions --summary` shows 101 Codex sessions, 77 of them with requests. 26 of 57 `codex exec` runs hit the limit, and 24 of them did so before their first request (±10%). Over all time, roadmap PR 13's real check still holds (about 62k requests, about 96% cached).
 
 **Model.** Sonnet. The roadmap already specifies the hard parts. **Depends on.** P3. **Size.** L.
 
@@ -240,7 +240,8 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 - `agent-ledger sync --github [--repo owner/name]`. The command refuses to run unless `~/.agent-ledger/config.json` lists the repo under `github.repos`. Without `--github`, no sync touches the network.
 - `src/engine/prs.ts` (new, pure): `pushesOf`, `codeRabbitWaitMin`, `reviewRounds`, and `readyToMergeMin`, lifted from the script.
 - `src/store.ts`: table `pull_request` and a schema version bump. `sync --rebuild` keeps the table, and `doctor` reports its age.
-- `waits --now` (P5) gains ready PRs: a PR whose checks and last bot review finished on the final head, with no linked item in Needs you. The diagnosis found that most silent waits on the owner are this case.
+- `waits --now` (P5) gains ready PRs: a PR whose checks and last bot review finished on the final head, with no linked item in Needs you. A ready PR with no linked item in Needs you is the case the audit cannot classify, so the join below matters.
+- The join of PRs to items must record each PR↔item link and report PRs that have no item (9 of 53 in the window).
 
 **Tests.** A fixture with CodeRabbit result times gives the right wait per push. A force push changes the pushed time source. Rate-limit notices are counted. `SENTINEL-PRIVATE` in titles, bodies, and comments appears in no row. Without `--github`, a stub `gh` on `PATH` is never called. A repo missing from `config.json` is refused.
 
@@ -260,6 +261,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 - `src/views.ts`: `buildFlowView` (new). `src/cli.ts`: `agent-ledger flow [--by phase|project|model|owner] [--since] [--until] [--json|--summary]`. Each number carries a `basis`. Concurrent sessions are counted once in a wall-clock total.
 - The hard part is the precedence between overlapping causes. A rule table is ordered, and each rule has an id that appears in `--json` so a wrong call can be traced. The PR states the order and the reason for each adjacent pair.
 - If the diff passes 800 lines, split at the join: P10a holds `cases.ts`, P10b the two rule tables and the view.
+- On 2026-11-25 the owner moved GPT out of reviews and browser QA (CodeRabbit is the base review, Claude reviews only risky PRs, browser work runs on Sonnet). The phase rules keep the `review_gpt` phase and the `gpt_review` Wait owner for history, but do not expect them in new data.
 
 **Tests.** One synthetic fixture per Wait owner. A wait that matches two rules gets the first rule's owner and records its id. A background subagent running during a wait makes the owner `background_work`. A finished worker that waits for a new dispatch is `idle_done`. The idle cap changes totals and nothing else. Concurrent sessions do not double count in the wall-clock total.
 
@@ -273,13 +275,13 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Scope.**
 
-- `src/engine/notify.ts` (new, pure): for each worker Wait with owner `owner`, `blockedAt` is the worker's `ask` message time (the `question` event shares its time with the move to Needs you, so the `ask` is the earliest signal). `notifiedAt` is the item's move into Needs you. `answeredAt` is the owner's reply. Notify delay is `notifiedAt - blockedAt`. A silent wait has no item move and no message. A Stall is a Wait of 15 minutes or more with no explanation (`STALL_AFTER_MS`, new constant). A PR that is ready to merge (all checks and the last bot review done on the final head) with no item in Needs you is a silent wait too, which needs P9 facts.
+- `src/engine/notify.ts` (new, pure): for each worker Wait with owner `owner`, `blockedAt` is the worker's `ask` message time (the `question` event shares its time with the move to Needs you, so the `ask` is the earliest signal). `notifiedAt` is the item's move into Needs you. `answeredAt` is the owner's reply. Notify delay is `notifiedAt - blockedAt`. A silent wait has no item move and no message. A Stall is a Wait of 15 minutes or more with no explanation (`STALL_AFTER_MS`, new constant). A PR that is ready to merge (all checks and the last bot review done on the final head) with no item in Needs you is a silent wait too, which needs P9 facts. A PR with no linked item cannot be classified and is reported apart.
 - View `waits` history: `agent-ledger waits [--since] [--until] [--json|--summary]` lists blocked at, notified at, answered at, notify delay, silent waits, Stalls nobody saw, and quota stops with their reset time. It uses the `wait-cost-estimate` idea to price tokens re-read after a Wait, crossing a TTL when the gap exceeds the Request's write tier.
 - `src/views.ts`: `buildWaitsView` (new). `src/cli.ts`: the history mode of the `waits` command from P5.
 
 **Tests.** A fixture with `ask` at t0, item move at t0, and reply at t1 gives delay 0 and an answer time. A fixture with no message and an owner wait of 40 minutes is silent and a Stall. A quota stop lists its reset time and is not a Stall. A Wait that crosses the TTL gets a re-read cost and a basis of `estimated`.
 
-**Real check.** `agent-ledger waits --summary` over the window reports about 96 owner-wait episodes on the three projects, about 38 of them silent, and about 13 Stalls (all ±10%). Quota stops show the three Gemini stops and the GPT window filling three times.
+**Real check.** `agent-ledger waits --summary` over the window reports about 96 owner-wait episodes on the three projects (±10%), at most 38 flagged as silent, and about 13 Stalls (±10%). The flagged count should drop once P2 and P9 link PRs to items, because the audit cannot tell which notice covers which PR until then. Quota stops show the three Gemini stops and the GPT window filling three times.
 
 **Model.** Sonnet. **Depends on.** P10. **Size.** M.
 
@@ -309,12 +311,12 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 - `src/engine/findings.ts` (new, pure): `rankFindings(views)` returns `Finding` rows with `id`, `title`, `evidence` (view name and row ids), `basis`, `usageShare`, `savingMinutesPerWeek`, `savingUsdPerWeek` (null when only time is saved), and `action`. Rank by minutes per week first, then dollars. A finding below 10% share is dropped.
 - `src/domain.ts`: `ProcessReport` and `Finding` types. The JSON shape is documented in `docs/process/report-json.md` (new), with a test that serializes a fixture and compares its keys to the document.
 - `src/cli.ts`: `agent-ledger process report [--since] [--until] [--json|--summary]`. `--summary` prints aggregates only, with no ids, paths, or names, and is the only form meant for pasting into a PR.
-- `src/engine/waste.ts` (roadmap PR 8, open): process findings with a dollar saving join its ranking as rows of kind `process`. Findings with time only appear in a second block after the ranked rows. This needs a small agreement with the owner of PR 8 on the row type.
+- `src/engine/waste.ts` (roadmap PR 8, merged on 2026-11-25): process findings with a dollar saving join its ranking as rows of kind `process`. Findings with time only appear in a second block after the ranked rows.
 - Delete `scripts/process/` in this PR once the Real check passes. No file under `src/` imports from it.
 
 **Tests.** The JSON of a fixture matches the documented shape. Findings sort by saving. A finding with no evidence is rejected. `--summary` holds no ids. The report over a fixture equals the concatenation of the underlying views' numbers.
 
-**Real check.** `agent-ledger process report --summary` over the window lists these three findings first: ready work that waits for the owner (about 52% of PR lead time), provider quota stops (about 290 minutes on Gemini and three fills of the GPT 5-hour window), and ready PRs with no Needs you notice (about 38 of 96 episodes). Each of its headline numbers matches the corresponding diagnosis number within 10%. `scripts/process/report-sessions.ts` and `report-flow.ts` print the same numbers one last time, and the same PR deletes them and the collectors.
+**Real check.** `agent-ledger process report --summary` over the window lists these three findings first, in this order. First, provider quota stops (292 minutes on Gemini in three stops, three fills of the GPT 5-hour window, and 26 of 57 `codex exec` runs at the limit). Second, finished PRs that wait to be merged (52% of PR-minutes as an upper bound, split by cause as 798 on agent-ledger, about 860 overnight, about 280 before the worker reported done, and about 500 daytime PR-minutes on the owner, each ±10%). Third, per-item overhead on account-entry-manager (119 minutes per finished item at the median against 48 on link-log). Each of its headline numbers matches the corresponding diagnosis number within 10%. `scripts/process/report-sessions.ts` and `report-flow.ts` print the same numbers one last time, and the same PR deletes them and the collectors.
 
 **Model.** Opus. The estimated saving per finding is the hard part. It must say what the number assumes and refuse to rank a finding whose saving it cannot support. **Depends on.** P10, P11, P12. **Size.** M.
 
@@ -347,7 +349,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Tests.** A session that follows its path scores 100%. A session that skips verification names that step as first deviation. Each detector fires on its own fixture and on no other. A repeated step with differing `resultChars` does not fire. Sessions with no class use the `CLASS_RULES` fallback and are labeled `estimated`.
 
-**Real check.** `agent-ledger workers --summary` over the window reports a median clause coverage of about 3 of 9 for Claude workers (±10%), and a median clause share for `implementation` workers of about 44% on account-entry-manager and 61% on link-log. The Claude worker request count varies with a coefficient of variation of 0.69, and Gemini 0.36, within 10%.
+**Real check.** `agent-ledger workers --summary` over the window reports a median clause coverage of about 4 of 9 for implementation workers and about 3.3 on average over all classes (±10%), and a median clause share for `implementation` workers of about 44% on account-entry-manager and 61% on link-log. The Claude worker request count varies with a coefficient of variation of 0.69, and Gemini 0.36, within 10%.
 
 **Model.** Opus. Matching a session to an ordered path that tolerates harmless reordering is the hard part. A strict match flags every worker, and a loose match flags none. **Depends on.** P1, P3, P13. **Size.** M.
 
@@ -395,13 +397,13 @@ Parallel worktrees that touch different files:
 
 ## How this fits the existing roadmap
 
-PR 8 (Top Waste Drivers, `src/engine/waste.ts`) is open and owned by another worker. Nothing here edits it. P13 adds process findings to its ranking after it merges, and the row type needs a one-line agreement with that worker. Roadmap PR 9 to PR 12 stay as they are. PR 9 (status bar and events) matters here, because P5 and P14 use its worker loop and status bar. PR 10 (cost per ticket) and P10 here both join sessions to PRs and items. P10 keeps the join in `src/engine/cases.ts`, and when PR 10 merges, `cases.ts` takes its refs from `Evidence` so there is one join. Roadmap PR 13 (Codex adapter) becomes P7 here, and P7 edits the roadmap to say so. Roadmap Phase 5 lists a Gemini and Antigravity adapter, and P8 takes that item. Roadmap PR 12 (plan windows) reads CodexBar history for Claude only. The diagnosis shows that the Gemini and GPT weekly windows run out first, so PR 12 should read all three history files. `scripts/process/collect-windows.ts` is the prototype.
+PR 8 (Top Waste Drivers, `src/engine/waste.ts`) merged on 2026-11-25, while this plan was written. Nothing before P13 edits it. P13 adds process findings to its ranking as a new row kind. Roadmap PR 9 to PR 12 stay as they are. PR 9 (status bar and events) matters here, because P5 and P14 use its worker loop and status bar. PR 10 (cost per ticket) and P10 here both join sessions to PRs and items. P10 keeps the join in `src/engine/cases.ts`, and when PR 10 merges, `cases.ts` takes its refs from `Evidence` so there is one join. Roadmap PR 13 (Codex adapter) becomes P7 here, and P7 edits the roadmap to say so. Roadmap Phase 5 lists a Gemini and Antigravity adapter, and P8 takes that item. Roadmap PR 12 (plan windows) reads CodexBar history for Claude only. The diagnosis shows that the Gemini and GPT weekly windows run out first, so PR 12 should read all three history files. `scripts/process/collect-windows.ts` is the prototype.
 
 Process findings join the Top Waste Drivers ranking only when they carry a dollar saving. Time-only findings, such as a 4-hour Needs you wait, appear in `process report` and in a second block under the ranked rows.
 
 ## Open decisions for the owner
 
-1. Who implements. AGENTS.md says product code is Gemini 4 Neon only. The owner now asks for Sonnet by default and Opus for the complex parts, and Neon is quota-limited. Recommended default is to update the "Model split" line in P1 so that Sonnet implements by default, Opus implements P10, P13, and P15, and Neon takes S-size PRs when its quota is free. Architecture and design arenas stay Opus and Fable.
+1. Who implements. Decided, no owner action left. The owner's standing instruction (recorded in the orchestrator's memory on 2026-11-25) is that new agent-ledger process tools are implemented by Sonnet, with Opus only for the complex parts. Gemini 4 Neon stays the implementer of the original roadmap. This plan assigns Opus to P10, P13, and P15. The one remaining action is that P1 records the split in the "Model split" section of AGENTS.md. Architecture and design arenas stay Opus and Fable.
 2. Message text in the local HTML export. Recommended default is no. The file shows structure only.
 3. GitHub adapter. Recommended default is on for the three repos through `github.repos` in `config.json`, and off for any other repo.
 4. Hooks. Recommended default is not now. The transcripts and the P2 journal already give the `ask` time, and a hook adds a write path.

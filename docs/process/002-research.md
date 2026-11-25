@@ -1,6 +1,6 @@
 # 002: research on observing and optimizing coding agents
 
-Status: research draft, 2026-11-25. Input to the plan for the process features (session viewer, phases and waits, project comparison, `process report --json`, worker standardization check). It compares outside tools and practices against [001-design.md](../architecture/001-design.md) (sections 1, 3, 6, 7), which is the baseline: local-only, Node 24 built-ins, transcripts as the source, facts in a cache, numbers computed at query time.
+Status: research, 2026-11-25. Input to the plan for the process features (session viewer, phases and waits, project comparison, `process report --json`, worker standardization check). It compares outside tools and practices against [001-design.md](../architecture/001-design.md) (sections 1, 3, 6, 7), which is the baseline: local-only, Node 24 built-ins, transcripts as the source, facts in a cache, numbers computed at query time.
 
 Evidence labels. **[S]** read in a fetched source. **[Q]** seen only in a search-result snippet, not opened. **[M]** from memory, unverified. **unconfirmed** means no source could back it. Vendor pages are marked as vendor claims.
 
@@ -319,10 +319,10 @@ Detectable from transcripts without reading content (names are agent-ledger labe
 
 ## Open risks and gaps for the planner
 
-- Whether the transcripts already hold enough timestamps to separate tool time from permission wait is not confirmed here. Design 1.1 says every record has a timestamp and 0.5% are out of order. The gap between a `tool_use` record and its `tool_result` record includes any permission wait, so it is an upper bound on tool time [I, from the TraceLab note that Codex logs behave the same way].
+- Transcripts hold enough timestamps to separate tool time from wait. `scripts/process/collect-claude.ts` confirms it: it builds a timeline of model, tool, and wait slices from `tool_use` to `tool_result` gaps. Design 1.1 says every record has a timestamp and 0.5% are out of order. What stays unconfirmed is separating permission-prompt wait from tool run time inside one tool slice. The gap between a `tool_use` record and its `tool_result` record includes any permission wait, so it is an upper bound on tool time [I, from the TraceLab note that Codex logs behave the same way].
 - Hooks and OTel add write paths that design 3.3 does not have (the journal holds only Orca rows). Any new journal source needs the allowlist rule and a lock, as in 3.3.
 - The viewer needs a chart. Design 3.5 and 7 rejected an HTML chart panel for v1. The decision should be reopened explicitly, or the viewer starts as CLI plus static HTML export.
-- Gemini and Antigravity data is thin (design 1.3). Phases involving the Gemini implementation worker may have no token facts. ccusage and claude-code-log list Antigravity and Gemini CLI as sources; their parsers are a reference, not confirmed to carry timing.
+- Gemini and Antigravity data is no longer thin. `scripts/process/collect-gemini.ts` reads Antigravity transcripts and logs and gets requests, tokens, tool calls, and quota stops with reset times for 22 sessions in the window. What is still missing is a price for Gemini models in `src/prices`, so Gemini cost is reported as tokens and plan-window percentage. ccusage and claude-code-log list Antigravity and Gemini CLI as sources; their parsers are a reference, not confirmed to carry timing.
 - Model names in the Codex subagent docs differ between pages (unverified which is current).
 - The owner's CodeRabbit plan, and so the real rate limit, is unknown.
 
