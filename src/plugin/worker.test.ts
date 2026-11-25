@@ -122,6 +122,7 @@ beforeEach(() => {
 	tempRoot = mkdtempSync(join(tmpdir(), 'agent-ledger-worker-test-'))
 	const orcaDir = join(tempRoot, 'orca')
 	const ledgerHome = join(tempRoot, 'ledger')
+	mkdirSync(orcaDir, { recursive: true })
 	process.env.AGENT_LEDGER_HOME = ledgerHome
 	process.env.AGENT_LEDGER_ORCA_DIR = orcaDir
 })

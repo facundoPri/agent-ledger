@@ -37,8 +37,13 @@ export interface JournalReadResult {
 
 const DEFAULT_LOCK_TIMEOUT_MS = 5_000
 const DEFAULT_STALE_LOCK_MS = 30_000
+const DEAD_OWNER_GRACE_MS = 500
+const RECLAIM_LOCK_STALE_MS = 5_000
 const JOURNAL_FILE_PATTERN = /^orca-\d{4}-\d{2}\.ndjson$/
 const LOCK_FILENAME = '.orca.lock'
+const RECLAIM_LOCK_FILENAME = '.orca.lock.reclaim'
+const JOURNAL_DIR_MODE = 0o700
+const JOURNAL_FILE_MODE = 0o600
 
 export function resolveLedgerHome(
 	options?: Pick<JournalOptions, 'ledgerHome'>,
@@ -154,7 +159,7 @@ function recordKey(kind: OrcaJournalKind, id: string): string {
 }
 
 function isJournalKind(value: unknown): value is OrcaJournalKind {
-	return typeof value === 'string' && value in JOURNAL_PAYLOAD_KEYS
+	return typeof value === 'string' && Object.hasOwn(JOURNAL_PAYLOAD_KEYS, value)
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -195,7 +200,11 @@ function parseProviderSessionField(value: unknown): ProviderSessionRef | null | 
 	return sanitizeProviderSession(record) ?? undefined
 }
 
-function parseJournalPayload(record: Record<string, unknown>, kind: OrcaJournalKind, id: string): OrcaJournalPayload | null {
+function parseJournalPayload(
+	record: Record<string, unknown>,
+	kind: OrcaJournalKind,
+	id: string,
+): OrcaJournalPayload | null {
 	switch (kind) {
 		case 'dispatch': {
 			const taskId = asNonEmptyString(record.task_id)
@@ -386,7 +395,7 @@ export async function readOrcaJournal(
 
 	const entries: OrcaJournalEntry[] = []
 	const parseErrors: ParseErrorRecord[] = []
-	const seen = new Set<string>()
+	const lastHashByKey = new Map<string, string>()
 
 	for (const filePath of files) {
 		const content = await readFile(filePath, 'utf8')
@@ -419,9 +428,10 @@ export async function readOrcaJournal(
 				continue
 			}
 
-			const dedupeKey = `${entry.kind}\0${entry.id}\0${entry.hash}`
-			if (seen.has(dedupeKey)) continue
-			seen.add(dedupeKey)
+			// Deduplicate consecutive replays per (kind, id) while preserving A -> B -> A transitions.
+			const key = recordKey(entry.kind, entry.id)
+			if (lastHashByKey.get(key) === entry.hash) continue
+			lastHashByKey.set(key, entry.hash)
 			entries.push(entry)
 		}
 	}
@@ -431,41 +441,123 @@ export async function readOrcaJournal(
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolveSleep) => {
-		const timer = setTimeout(resolveSleep, ms)
-		timer.unref?.()
+		setTimeout(resolveSleep, ms)
 	})
 }
 
-async function tryRemoveStaleLock(lockPath: string, staleLockMs: number): Promise<boolean> {
+function parseLockPid(token: string): number | null {
+	const firstPart = token.split(':')[0]
+	if (!firstPart || !/^\d+$/.test(firstPart)) return null
+	const pid = Number.parseInt(firstPart, 10)
+	return Number.isSafeInteger(pid) && pid > 0 ? pid : null
+}
+
+function isPidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0)
+		return true
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+	}
+}
+
+async function isLockStaleAndAbandoned(
+	lockPath: string,
+	staleLockMs: number,
+): Promise<{ stale: boolean; ino: number | null }> {
 	try {
 		const info = await stat(lockPath)
-		if (Date.now() - info.mtimeMs < staleLockMs) {
+		const ageMs = Date.now() - info.mtimeMs
+		const raw = await readFile(lockPath, 'utf8')
+		const pid = parseLockPid(raw)
+
+		if (pid !== null) {
+			if (isPidAlive(pid)) {
+				return { stale: false, ino: info.ino }
+			}
+			return { stale: ageMs >= Math.min(DEAD_OWNER_GRACE_MS, staleLockMs), ino: info.ino }
+		}
+
+		// Empty or malformed lock file with no PID is only reclaimed after staleLockMs.
+		return { stale: ageMs >= staleLockMs, ino: info.ino }
+	} catch {
+		return { stale: false, ino: null }
+	}
+}
+
+async function tryRemoveStaleLock(lockPath: string, staleLockMs: number): Promise<boolean> {
+	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs)
+	if (!initial.stale || initial.ino === null) return false
+
+	const reclaimPath = join(resolve(lockPath, '..'), RECLAIM_LOCK_FILENAME)
+	let reclaimAcquired = false
+	try {
+		const reclaimHandle = await open(reclaimPath, 'wx', JOURNAL_FILE_MODE)
+		reclaimAcquired = true
+		try {
+			await reclaimHandle.writeFile(`${process.pid}:${Date.now()}`, 'utf8')
+		} finally {
+			await reclaimHandle.close()
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+			const reclaimCheck = await isLockStaleAndAbandoned(reclaimPath, RECLAIM_LOCK_STALE_MS)
+			if (reclaimCheck.stale) {
+				await unlink(reclaimPath).catch(() => {})
+			}
+		}
+		return false
+	}
+
+	try {
+		const verified = await isLockStaleAndAbandoned(lockPath, staleLockMs)
+		if (!verified.stale || verified.ino !== initial.ino) {
 			return false
 		}
 		await unlink(lockPath)
 		return true
 	} catch {
 		return false
+	} finally {
+		if (reclaimAcquired) {
+			await unlink(reclaimPath).catch(() => {})
+		}
 	}
+}
+
+interface AcquiredLock {
+	readonly lockPath: string
+	readonly token: string
+	readonly ino: number
 }
 
 async function acquireLock(
 	lockPath: string,
 	timeoutMs: number,
 	staleLockMs: number,
-): Promise<string> {
+): Promise<AcquiredLock> {
 	const token = `${process.pid}:${Date.now()}:${randomBytes(8).toString('hex')}`
 	const deadline = Date.now() + timeoutMs
 
 	while (true) {
 		try {
-			const handle = await open(lockPath, 'wx')
+			const handle = await open(lockPath, 'wx', JOURNAL_FILE_MODE)
+			let createdIno: number | undefined
 			try {
+				createdIno = (await handle.stat()).ino
 				await handle.writeFile(token, 'utf8')
-			} finally {
-				await handle.close()
+			} catch (writeError) {
+				await handle.close().catch(() => {})
+				if (createdIno !== undefined) {
+					const current = await stat(lockPath).catch(() => null)
+					if (current && current.ino === createdIno) {
+						await unlink(lockPath).catch(() => {})
+					}
+				}
+				throw writeError
 			}
-			return token
+			await handle.close()
+			return { lockPath, token, ino: createdIno }
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException).code
 			if (code !== 'EEXIST') {
@@ -486,14 +578,120 @@ async function acquireLock(
 	}
 }
 
-async function releaseLock(lockPath: string, token: string): Promise<void> {
+async function verifyLockOwnership(lock: AcquiredLock): Promise<void> {
 	try {
-		const current = await readFile(lockPath, 'utf8')
-		if (current === token) {
-			await unlink(lockPath)
+		const [info, current] = await Promise.all([stat(lock.lockPath), readFile(lock.lockPath, 'utf8')])
+		if (info.ino === lock.ino && current === lock.token) {
+			return
+		}
+	} catch {
+		// Fall through to throw JournalLockLostError.
+	}
+	const error = new Error('JournalLockLostError')
+	error.name = 'JournalLockLostError'
+	throw error
+}
+
+async function releaseLock(lock: AcquiredLock): Promise<void> {
+	try {
+		const [info, current] = await Promise.all([stat(lock.lockPath), readFile(lock.lockPath, 'utf8')])
+		if (info.ino === lock.ino && current === lock.token) {
+			await unlink(lock.lockPath)
 		}
 	} catch {
 		// Lock was already removed or expired.
+	}
+}
+
+async function needsLeadingNewline(filePath: string): Promise<boolean> {
+	if (!existsSync(filePath)) return false
+	const info = await stat(filePath)
+	if (info.size === 0) return false
+
+	const handle = await open(filePath, 'r')
+	try {
+		const buf = Buffer.alloc(1)
+		await handle.read(buf, 0, 1, info.size - 1)
+		return buf[0] !== 0x0a
+	} finally {
+		await handle.close()
+	}
+}
+
+async function appendRecordsUnderLock(
+	records: readonly OrcaJournalPayload[],
+	lock: AcquiredLock,
+	ledgerHome: string,
+	journalDir: string,
+	nowMs: number,
+): Promise<JournalWriteResult> {
+	const fileName = journalFileNameForTimestamp(nowMs)
+	const targetPath = join(journalDir, fileName)
+
+	const existing = await readOrcaJournal({ ledgerHome })
+	const latestHashByKey = new Map<string, string>()
+	for (const entry of existing.entries) {
+		latestHashByKey.set(recordKey(entry.kind, entry.id), entry.hash)
+	}
+
+	const linesToAppend: string[] = []
+	let unchanged = 0
+
+	for (const rawRecord of records) {
+		const clean = sanitizePayload(rawRecord)
+		const hash = hashJournalPayload(clean)
+		const key = recordKey(clean.kind, clean.id)
+		if (latestHashByKey.get(key) === hash) {
+			unchanged += 1
+			continue
+		}
+
+		const entry: OrcaJournalEntry = {
+			...clean,
+			hash,
+			observed_at: nowMs,
+		}
+		linesToAppend.push(JSON.stringify(entry))
+		latestHashByKey.set(key, hash)
+	}
+
+	if (linesToAppend.length > 0) {
+		await verifyLockOwnership(lock)
+		const prefix = (await needsLeadingNewline(targetPath)) ? '\n' : ''
+		await appendFile(targetPath, `${prefix}${linesToAppend.join('\n')}\n`, {
+			encoding: 'utf8',
+			mode: JOURNAL_FILE_MODE,
+		})
+	}
+
+	return {
+		journalFile: fileName,
+		appended: linesToAppend.length,
+		unchanged,
+		totalSeen: records.length,
+	}
+}
+
+export async function appendOrcaJournalFromSnapshot<T extends { readonly records: readonly OrcaJournalPayload[] }>(
+	takeSnapshot: () => T | Promise<T>,
+	options?: JournalOptions,
+): Promise<{ readonly snapshot: T; readonly written: JournalWriteResult }> {
+	const ledgerHome = resolveLedgerHome(options)
+	const journalDir = join(ledgerHome, 'journal')
+	const lockTimeoutMs = options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS
+	const staleLockMs = options?.staleLockMs ?? DEFAULT_STALE_LOCK_MS
+	const lockPath = join(journalDir, LOCK_FILENAME)
+
+	await mkdir(journalDir, { recursive: true, mode: JOURNAL_DIR_MODE })
+	const lock = await acquireLock(lockPath, lockTimeoutMs, staleLockMs)
+
+	try {
+		const snapshot = await takeSnapshot()
+		const nowMs = options?.nowMs ?? Date.now()
+		const written = await appendRecordsUnderLock(snapshot.records, lock, ledgerHome, journalDir, nowMs)
+		return { snapshot, written }
+	} finally {
+		await releaseLock(lock)
 	}
 }
 
@@ -501,59 +699,8 @@ export async function appendOrcaJournal(
 	records: readonly OrcaJournalPayload[],
 	options?: JournalOptions,
 ): Promise<JournalWriteResult> {
-	const ledgerHome = resolveLedgerHome(options)
-	const journalDir = join(ledgerHome, 'journal')
-	const nowMs = options?.nowMs ?? Date.now()
-	const lockTimeoutMs = options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS
-	const staleLockMs = options?.staleLockMs ?? DEFAULT_STALE_LOCK_MS
-	const fileName = journalFileNameForTimestamp(nowMs)
-	const targetPath = join(journalDir, fileName)
-	const lockPath = join(journalDir, LOCK_FILENAME)
-
-	await mkdir(journalDir, { recursive: true })
-	const token = await acquireLock(lockPath, lockTimeoutMs, staleLockMs)
-
-	try {
-		const existing = await readOrcaJournal({ ledgerHome })
-		const latestHashByKey = new Map<string, string>()
-		for (const entry of existing.entries) {
-			latestHashByKey.set(recordKey(entry.kind, entry.id), entry.hash)
-		}
-
-		const linesToAppend: string[] = []
-		let unchanged = 0
-
-		for (const rawRecord of records) {
-			const clean = sanitizePayload(rawRecord)
-			const hash = hashJournalPayload(clean)
-			const key = recordKey(clean.kind, clean.id)
-			if (latestHashByKey.get(key) === hash) {
-				unchanged += 1
-				continue
-			}
-
-			const entry: OrcaJournalEntry = {
-				...clean,
-				hash,
-				observed_at: nowMs,
-			}
-			linesToAppend.push(JSON.stringify(entry))
-			latestHashByKey.set(key, hash)
-		}
-
-		if (linesToAppend.length > 0) {
-			await appendFile(targetPath, `${linesToAppend.join('\n')}\n`, 'utf8')
-		}
-
-		return {
-			journalFile: fileName,
-			appended: linesToAppend.length,
-			unchanged,
-			totalSeen: records.length,
-		}
-	} finally {
-		await releaseLock(lockPath, token)
-	}
+	const { written } = await appendOrcaJournalFromSnapshot(() => ({ records }), options)
+	return written
 }
 
 function sessionRefToThreadId(ref: ProviderSessionRef | null): ThreadId | null {
@@ -570,7 +717,6 @@ export function projectDispatches(entries: readonly OrcaJournalEntry[]): Dispatc
 		const existing = byId.get(entry.id)
 		const firstSeen = existing ? Math.min(existing.firstSeen, entry.observed_at) : entry.observed_at
 		const lastSeen = existing ? Math.max(existing.lastSeen, entry.observed_at) : entry.observed_at
-		const coordinatorRef = entry.coordinator_session ?? entry.creator_session
 
 		byId.set(entry.id, {
 			id: entry.id,
@@ -581,7 +727,7 @@ export function projectDispatches(entries: readonly OrcaJournalEntry[]): Dispatc
 			retryOf: entry.retry_of_dispatch_id,
 			originRef: entry.origin_ref,
 			worker: sessionRefToThreadId(entry.worker_session),
-			coordinator: sessionRefToThreadId(coordinatorRef),
+			coordinator: sessionRefToThreadId(entry.coordinator_session),
 			join: 'exact',
 			firstSeen,
 			lastSeen,

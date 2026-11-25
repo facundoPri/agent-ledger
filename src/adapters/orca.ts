@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -69,18 +70,42 @@ const BOT_WORK_ALLOWLIST = ['id', 'bot_id', 'task_id', 'dispatch_id', 'created_a
 
 type SqlRow = Record<string, unknown>
 
+function resolveOrcaDirInfo(
+	options?: OrcaAdapterOptions,
+	env: NodeJS.ProcessEnv = process.env,
+): { readonly dir: string; readonly explicit: boolean } {
+	if (options?.orcaDir !== undefined) {
+		const trimmed = options.orcaDir.trim()
+		if (trimmed.length === 0) {
+			const error = new Error('Configured Orca directory is empty')
+			error.name = 'OrcaDirNotFoundError'
+			throw error
+		}
+		return { dir: resolve(trimmed), explicit: true }
+	}
+	if (env.AGENT_LEDGER_ORCA_DIR !== undefined) {
+		const trimmed = env.AGENT_LEDGER_ORCA_DIR.trim()
+		if (trimmed.length === 0) {
+			const error = new Error('Configured Orca directory is empty')
+			error.name = 'OrcaDirNotFoundError'
+			throw error
+		}
+		return { dir: resolve(trimmed), explicit: true }
+	}
+	return { dir: join(homedir(), 'Library', 'Application Support', 'orca'), explicit: false }
+}
+
 export function resolveOrcaDir(
 	options?: OrcaAdapterOptions,
 	env: NodeJS.ProcessEnv = process.env,
 ): string {
-	if (options?.orcaDir && options.orcaDir.trim().length > 0) {
-		return resolve(options.orcaDir)
-	}
-	const configured = env.AGENT_LEDGER_ORCA_DIR?.trim()
-	if (configured && configured.length > 0) {
-		return resolve(configured)
-	}
-	return join(homedir(), 'Library', 'Application Support', 'orca')
+	return resolveOrcaDirInfo(options, env).dir
+}
+
+export function openOrcaDatabaseReadOnly(dbPath: string): DatabaseSync {
+	const db = new DatabaseSync(dbPath, { readOnly: true })
+	db.exec('PRAGMA busy_timeout = 5000')
+	return db
 }
 
 function toErrorName(error: unknown): string {
@@ -102,12 +127,6 @@ function asTimestamp(value: unknown): number | string | null {
 	if (typeof value === 'number' && Number.isFinite(value)) return value
 	if (typeof value === 'string' && value.length > 0) return value
 	return null
-}
-
-function openReadOnlyDb(dbPath: string): DatabaseSync {
-	const db = new DatabaseSync(dbPath, { readOnly: true })
-	db.exec('PRAGMA busy_timeout = 5000')
-	return db
 }
 
 function tableExists(db: DatabaseSync, tableName: string): boolean {
@@ -139,6 +158,14 @@ function selectAllowlistedRows(
 	if (selected.length === 0) return []
 	const projection = selected.map((col) => `"${col}"`).join(', ')
 	return db.prepare(`SELECT ${projection} FROM "${tableName}"`).all() as SqlRow[]
+}
+
+function makeItemLinkId(itemUid: string | null, linkKind: string, ref: string): string {
+	const digest = createHash('sha256')
+		.update(JSON.stringify([itemUid, linkKind, ref]))
+		.digest('hex')
+		.slice(0, 24)
+	return `item_link_${digest}`
 }
 
 function extractProviderSession(parsed: unknown): ProviderSessionRef | null {
@@ -176,7 +203,7 @@ function readProviderSessionMap(
 
 	let db: DatabaseSync | undefined
 	try {
-		db = openReadOnlyDb(dbPath)
+		db = openOrcaDatabaseReadOnly(dbPath)
 		if (!tableExists(db, 'agent_session_records')) return map
 		const rows = db
 			.prepare('SELECT "session_id", "record_json" FROM "agent_session_records"')
@@ -239,7 +266,7 @@ function readOrchestrationDb(
 
 	let db: DatabaseSync | undefined
 	try {
-		db = openReadOnlyDb(dbPath)
+		db = openOrcaDatabaseReadOnly(dbPath)
 
 		const runCoordinatorById = new Map<string, string | null>()
 		for (const row of selectAllowlistedRows(db, 'runs', RUN_ALLOWLIST)) {
@@ -332,7 +359,7 @@ function readBotDb(dbPath: string): {
 
 	let db: DatabaseSync | undefined
 	try {
-		db = openReadOnlyDb(dbPath)
+		db = openOrcaDatabaseReadOnly(dbPath)
 
 		for (const row of selectAllowlistedRows(db, 'item_links', ITEM_LINK_ALLOWLIST)) {
 			const linkKind = asString(row.kind)
@@ -340,10 +367,9 @@ function readBotDb(dbPath: string): {
 			if (!linkKind || !ref) continue
 
 			const itemUid = asString(row.item_uid)
-			const id = itemUid ? `item_link:${itemUid}:${linkKind}:${ref}` : `item_link:${linkKind}:${ref}`
 			itemLinks.push({
 				kind: 'item_link',
-				id,
+				id: makeItemLinkId(itemUid, linkKind, ref),
 				item_uid: itemUid,
 				link_kind: linkKind,
 				ref,
@@ -376,9 +402,16 @@ function readBotDb(dbPath: string): {
 }
 
 export function readOrcaSnapshot(options?: OrcaAdapterOptions): OrcaSnapshot {
-	const orcaDir = resolveOrcaDir(options)
-	const parseErrors: ParseErrorRecord[] = []
+	const { dir: orcaDir, explicit } = resolveOrcaDirInfo(options)
+	if (explicit) {
+		if (!existsSync(orcaDir) || !statSync(orcaDir).isDirectory()) {
+			const error = new Error('Configured Orca directory does not exist')
+			error.name = 'OrcaDirNotFoundError'
+			throw error
+		}
+	}
 
+	const parseErrors: ParseErrorRecord[] = []
 	const sessionMap = readProviderSessionMap(join(orcaDir, SESSION_DOMAIN_DB), parseErrors)
 	const { runs, dispatches, tasks } = readOrchestrationDb(
 		join(orcaDir, ORCHESTRATION_DB),

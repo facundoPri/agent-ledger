@@ -1,6 +1,6 @@
 import { readOrcaSnapshot, type OrcaAdapterOptions, type OrcaSnapshotStats } from './adapters/orca.ts'
 import type { ParseErrorRecord } from './domain.ts'
-import { appendOrcaJournal, type JournalOptions } from './store.ts'
+import { appendOrcaJournalFromSnapshot, type JournalOptions } from './store.ts'
 
 export interface SyncOrcaOptions extends OrcaAdapterOptions, JournalOptions {}
 
@@ -14,8 +14,10 @@ export interface OrcaSyncResult {
 }
 
 export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResult> {
-	const snapshot = readOrcaSnapshot(options)
-	const written = await appendOrcaJournal(snapshot.records, options)
+	const { snapshot, written } = await appendOrcaJournalFromSnapshot(
+		() => readOrcaSnapshot(options),
+		options,
+	)
 
 	return {
 		journalFile: written.journalFile,

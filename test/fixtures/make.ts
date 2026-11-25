@@ -519,19 +519,29 @@ function buildBotItemsDb(dbPath: string): void {
 	}
 }
 
-export function updateDispatchStatus(orcaDir: string, dispatchId: string, status: string): void {
-	const db = new DatabaseSync(join(orcaDir, 'orchestration.db'))
+export function updateDispatchStatus(params: {
+	readonly orcaDir: string
+	readonly dispatchId: string
+	readonly status: string
+}): void {
+	const db = new DatabaseSync(join(params.orcaDir, 'orchestration.db'))
 	try {
-		db.prepare('UPDATE dispatch_contexts SET status = ? WHERE id = ?').run(status, dispatchId)
+		db.prepare('UPDATE dispatch_contexts SET status = ? WHERE id = ?').run(
+			params.status,
+			params.dispatchId,
+		)
 	} finally {
 		db.close()
 	}
 }
 
-export function deleteDispatch(orcaDir: string, dispatchId: string): void {
-	const db = new DatabaseSync(join(orcaDir, 'orchestration.db'))
+export function deleteDispatch(params: {
+	readonly orcaDir: string
+	readonly dispatchId: string
+}): void {
+	const db = new DatabaseSync(join(params.orcaDir, 'orchestration.db'))
 	try {
-		db.prepare('DELETE FROM dispatch_contexts WHERE id = ?').run(dispatchId)
+		db.prepare('DELETE FROM dispatch_contexts WHERE id = ?').run(params.dispatchId)
 	} finally {
 		db.close()
 	}

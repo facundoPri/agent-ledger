@@ -112,6 +112,11 @@ export const JOURNAL_ENVELOPE_KEYS = ['kind', 'id', 'hash', 'observed_at'] as co
 
 export const PROVIDER_SESSION_KEYS = ['provider', 'sessionId', 'threadId'] as const
 
+type PayloadFieldKey<K extends OrcaJournalKind> = Exclude<
+	keyof Extract<OrcaJournalPayload, { readonly kind: K }>,
+	'kind' | 'id'
+>
+
 export const JOURNAL_PAYLOAD_KEYS = {
 	dispatch: [
 		'task_id',
@@ -138,4 +143,17 @@ export const JOURNAL_PAYLOAD_KEYS = {
 	run: ['coordinator_orca_session_id', 'coordinator_session', 'created_at', 'updated_at'],
 	item_link: ['item_uid', 'link_kind', 'ref'],
 	bot_work: ['bot_id', 'task_id', 'dispatch_id', 'created_at', 'closed_at'],
-} as const satisfies Record<OrcaJournalKind, readonly string[]>
+} as const satisfies { readonly [K in OrcaJournalKind]: readonly PayloadFieldKey<K>[] }
+
+type AssertPayloadKeysExact<T extends { readonly [K in OrcaJournalKind]: readonly string[] }> = {
+	[K in OrcaJournalKind]: Exclude<PayloadFieldKey<K>, T[K][number]> extends never
+		? Exclude<T[K][number], PayloadFieldKey<K>> extends never
+			? true
+			: never
+		: never
+}
+
+type RequireExactKeys<T extends Record<OrcaJournalKind, true>> = T
+export type JournalPayloadKeysExactCheck = RequireExactKeys<
+	AssertPayloadKeysExact<typeof JOURNAL_PAYLOAD_KEYS>
+>

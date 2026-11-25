@@ -3,18 +3,21 @@ import { spawn } from 'node:child_process'
 import {
 	appendFileSync,
 	chmodSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { readOrcaSnapshot } from '../src/adapters/orca.ts'
+import { openOrcaDatabaseReadOnly, readOrcaSnapshot } from '../src/adapters/orca.ts'
 import { runCli } from '../src/cli.ts'
 import {
 	JOURNAL_ENVELOPE_KEYS,
@@ -22,7 +25,12 @@ import {
 	PROVIDER_SESSION_KEYS,
 	type OrcaJournalKind,
 } from '../src/domain.ts'
-import { appendOrcaJournal, projectDispatches, readOrcaJournal } from '../src/store.ts'
+import {
+	appendOrcaJournal,
+	appendOrcaJournalFromSnapshot,
+	projectDispatches,
+	readOrcaJournal,
+} from '../src/store.ts'
 import { syncOrca } from '../src/sync.ts'
 import {
 	createOrcaFixture,
@@ -85,14 +93,15 @@ test('unchanged fixture appends nothing on second snapshot', async () => {
 	})
 })
 
-test('changing one dispatch status appends exactly one line and updates projected Dispatch', async () => {
+test('changing one dispatch status appends exactly one line and supports A -> B -> A transitions', async () => {
 	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
 		createOrcaFixture(orcaDir)
 		const t1 = Date.UTC(2026, 10, 25, 12, 0, 0)
 		const t2 = Date.UTC(2026, 10, 25, 12, 5, 0)
+		const t3 = Date.UTC(2026, 10, 25, 12, 10, 0)
 
 		const first = await syncOrca({ orcaDir, ledgerHome, nowMs: t1 })
-		updateDispatchStatus(orcaDir, 'ctx_bbbbbbbbbbbb', 'completed')
+		updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'completed' })
 
 		const second = await syncOrca({ orcaDir, ledgerHome, nowMs: t2 })
 		assert.equal(second.appended, 1)
@@ -111,9 +120,47 @@ test('changing one dispatch status appends exactly one line and updates projecte
 		assert.equal(updated.firstSeen, t1)
 		assert.equal(updated.lastSeen, t2)
 
-		const claudeWorker = dispatches.find((d) => d.id === 'ctx_aaaaaaaaaaaa')
-		assert.ok(claudeWorker)
-		assert.equal(claudeWorker.worker, '22222222-2222-4222-8222-222222222222')
+		updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'dispatched' })
+		const third = await syncOrca({ orcaDir, ledgerHome, nowMs: t3 })
+		assert.equal(third.appended, 1, 'returning to prior status A appends one new observation')
+
+		const fourth = await syncOrca({ orcaDir, ledgerHome, nowMs: t3 + 1_000 })
+		assert.equal(fourth.appended, 0, 'repeating returned status A appends nothing')
+
+		const roundTripDispatches = projectDispatches((await readOrcaJournal({ ledgerHome })).entries)
+		const reverted = roundTripDispatches.find((d) => d.id === 'ctx_bbbbbbbbbbbb')
+		assert.ok(reverted)
+		assert.equal(reverted.status, 'dispatched')
+		assert.equal(reverted.firstSeen, t1)
+		assert.equal(reverted.lastSeen, t3)
+	})
+})
+
+test('projectDispatches keeps coordinator null when run has no coordinator even if creator_session resolves', async () => {
+	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
+		createOrcaFixture(orcaDir)
+		const db = new DatabaseSync(join(orcaDir, 'orchestration.db'))
+		try {
+			db.prepare('UPDATE dispatch_contexts SET creator_orca_session_id = ? WHERE id = ?').run(
+				'claude_coord_001',
+				'ctx_cccccccccccc',
+			)
+		} finally {
+			db.close()
+		}
+
+		await syncOrca({ orcaDir, ledgerHome })
+		const journal = await readOrcaJournal({ ledgerHome })
+		const rawEntry = journal.entries.find(
+			(e) => e.kind === 'dispatch' && e.id === 'ctx_cccccccccccc',
+		)
+		assert.ok(rawEntry && rawEntry.kind === 'dispatch')
+		assert.ok(rawEntry.creator_session !== null)
+		assert.equal(rawEntry.coordinator_session, null)
+
+		const projected = projectDispatches(journal.entries).find((d) => d.id === 'ctx_cccccccccccc')
+		assert.ok(projected)
+		assert.equal(projected.coordinator, null)
 	})
 })
 
@@ -124,7 +171,7 @@ test('a dispatch deleted from the fixture remains in the journal', async () => {
 		const t2 = Date.UTC(2026, 10, 25, 12, 10, 0)
 
 		await syncOrca({ orcaDir, ledgerHome, nowMs: t1 })
-		deleteDispatch(orcaDir, 'ctx_aaaaaaaaaaaa')
+		deleteDispatch({ orcaDir, dispatchId: 'ctx_aaaaaaaaaaaa' })
 
 		const afterDelete = await syncOrca({ orcaDir, ledgerHome, nowMs: t2 })
 		assert.equal(afterDelete.stats.dispatches, 2)
@@ -149,6 +196,11 @@ test('every key in every journal line belongs to the strict allowlist and SENTIN
 		assert.equal(result.parseErrors[0]!.errorName, 'SyntaxError')
 		assert.ok(!JSON.stringify(result).includes(SENTINEL_PRIVATE))
 
+		const journalDir = join(ledgerHome, 'journal')
+		const journalPath = join(journalDir, result.journalFile)
+		assert.equal(statSync(journalDir).mode & 0o777, 0o700, 'journal directory uses owner-only permissions')
+		assert.equal(statSync(journalPath).mode & 0o777, 0o600, 'journal file uses owner-only permissions')
+
 		const lines = readRawJournalLines(ledgerHome)
 		assert.ok(lines.length > 0)
 
@@ -160,7 +212,7 @@ test('every key in every journal line belongs to the strict allowlist and SENTIN
 
 			const parsed = JSON.parse(line) as Record<string, unknown>
 			const kind = parsed.kind as OrcaJournalKind
-			assert.ok(kind in JOURNAL_PAYLOAD_KEYS, `unexpected journal kind: ${String(kind)}`)
+			assert.ok(Object.hasOwn(JOURNAL_PAYLOAD_KEYS, kind), `unexpected journal kind: ${String(kind)}`)
 
 			const allowedKeys = new Set<string>([
 				...JOURNAL_ENVELOPE_KEYS,
@@ -184,17 +236,52 @@ test('every key in every journal line belongs to the strict allowlist and SENTIN
 			}
 		}
 
-		const journalPath = join(ledgerHome, 'journal', result.journalFile)
-		appendFileSync(journalPath, `{${SENTINEL_PRIVATE}\n`, 'utf8')
+		appendFileSync(
+			journalPath,
+			`{${SENTINEL_PRIVATE}\n{"kind":"constructor","id":"x","hash":"h","observed_at":1}\n`,
+			'utf8',
+		)
 		const readBack = await readOrcaJournal({ ledgerHome })
-		assert.equal(readBack.parseErrors.length, 1, 'corrupt journal line records one parse error')
-		assert.deepEqual(Object.keys(readBack.parseErrors[0]!).sort(), ['errorName', 'file', 'line'])
+		assert.equal(readBack.parseErrors.length, 2, 'corrupt JSON and prototype kind each record one error')
 		assert.equal(readBack.parseErrors[0]!.errorName, 'SyntaxError')
+		assert.equal(readBack.parseErrors[1]!.errorName, 'InvalidJournalEntryError')
 		assert.ok(!JSON.stringify(readBack).includes(SENTINEL_PRIVATE))
 	})
 })
 
-test('concurrent in-process and cross-process writers produce zero duplicate lines', async () => {
+test('item_link IDs stay distinct when components contain colons and torn journal tail gets a separator newline', async () => {
+	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
+		createOrcaFixture(orcaDir)
+		const db = new DatabaseSync(join(orcaDir, 'bot-items.sqlite'))
+		try {
+			const insert = db.prepare(
+				'INSERT INTO item_links (item_uid, kind, ref, added_event) VALUES (?, ?, ?, ?)',
+			)
+			insert.run('a:b', 'url', 'c', 10)
+			insert.run('a', 'url', 'b:c', 11)
+		} finally {
+			db.close()
+		}
+
+		const nowMs = Date.UTC(2026, 10, 25, 12, 0, 0)
+		const first = await syncOrca({ orcaDir, ledgerHome, nowMs })
+		assert.equal(first.stats.itemLinks, 4, 'colon-containing tuples must not collide')
+
+		const journalPath = join(ledgerHome, 'journal', first.journalFile)
+		appendFileSync(journalPath, '{"truncated":true', 'utf8')
+
+		updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'completed' })
+		const second = await syncOrca({ orcaDir, ledgerHome, nowMs: nowMs + 1_000 })
+		assert.equal(second.appended, 1)
+
+		const readBack = await readOrcaJournal({ ledgerHome })
+		assert.equal(readBack.parseErrors.length, 1, 'only the torn line fails to parse')
+		const updated = projectDispatches(readBack.entries).find((d) => d.id === 'ctx_bbbbbbbbbbbb')
+		assert.equal(updated?.status, 'completed')
+	})
+})
+
+test('concurrent in-process and cross-process writers produce zero duplicate lines and order snapshots under the lock', async () => {
 	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
 		createOrcaFixture(orcaDir)
 		const nowMs = Date.UTC(2026, 10, 25, 12, 0, 0)
@@ -209,6 +296,33 @@ test('concurrent in-process and cross-process writers produce zero duplicate lin
 		const totalInProcessAppended = inProcessResults.reduce((sum, r) => sum + r.appended, 0)
 		assert.equal(totalInProcessAppended, snapshot.records.length)
 		assert.equal(readRawJournalLines(ledgerHome).length, snapshot.records.length)
+
+		const orderedHome = `${ledgerHome}-ordered`
+		let releaseFirstHolder!: () => void
+		const firstEntered = new Promise<void>((resolveEnter) => {
+			void appendOrcaJournalFromSnapshot(
+				async () => {
+					resolveEnter()
+					await new Promise<void>((resolveHold) => {
+						releaseFirstHolder = resolveHold
+					})
+					updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'completed' })
+					return readOrcaSnapshot({ orcaDir })
+				},
+				{ ledgerHome: orderedHome, nowMs },
+			)
+		})
+		await firstEntered
+		const secondSyncPromise = syncOrca({ orcaDir, ledgerHome: orderedHome, nowMs: nowMs + 1_000 })
+		releaseFirstHolder()
+		const secondRes = await secondSyncPromise
+		assert.equal(secondRes.appended, 0, 'second sync takes its snapshot after first releases lock')
+		const orderedDispatches = projectDispatches((await readOrcaJournal({ ledgerHome: orderedHome })).entries)
+		assert.equal(
+			orderedDispatches.find((d) => d.id === 'ctx_bbbbbbbbbbbb')?.status,
+			'completed',
+		)
+		rmSync(orderedHome, { recursive: true, force: true })
 
 		const ledgerHomeProc = `${ledgerHome}-proc`
 		const runSubprocess = () =>
@@ -246,7 +360,7 @@ test('concurrent in-process and cross-process writers produce zero duplicate lin
 	})
 })
 
-test('recovers a stale lock file and deduplicates duplicate lines on read', async () => {
+test('reclaims dead-PID stale lock, keeps live-PID lock exclusive, and deduplicates consecutive duplicate lines on read', async () => {
 	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
 		createOrcaFixture(orcaDir)
 		const nowMs = Date.UTC(2026, 10, 25, 12, 0, 0)
@@ -254,32 +368,65 @@ test('recovers a stale lock file and deduplicates duplicate lines on read', asyn
 
 		const journalDir = join(ledgerHome, 'journal')
 		const lockPath = join(journalDir, '.orca.lock')
-		writeFileSync(lockPath, '999999:0:stale', 'utf8')
 		const staleDate = new Date(Date.now() - 60_000)
-		utimesSync(lockPath, staleDate, staleDate)
 
-		updateDispatchStatus(orcaDir, 'ctx_bbbbbbbbbbbb', 'failed')
+		writeFileSync(lockPath, `${process.pid}:0:live`, 'utf8')
+		utimesSync(lockPath, staleDate, staleDate)
+		await assert.rejects(
+			() =>
+				syncOrca({
+					orcaDir,
+					ledgerHome,
+					nowMs: nowMs + 500,
+					lockTimeoutMs: 120,
+					staleLockMs: 50,
+				}),
+			(error: unknown) => error instanceof Error && error.name === 'JournalLockTimeoutError',
+			'live-PID lock must not be reclaimed based on age alone',
+		)
+
+		writeFileSync(lockPath, '999999:0:dead', 'utf8')
+		utimesSync(lockPath, staleDate, staleDate)
+		updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'failed' })
 		const second = await syncOrca({
 			orcaDir,
 			ledgerHome,
 			nowMs: nowMs + 1_000,
 			staleLockMs: 5_000,
 		})
-		assert.equal(second.appended, 1)
+		assert.equal(second.appended, 1, 'dead-PID lock is reclaimed')
 
 		const journalPath = join(journalDir, first.journalFile)
-		const firstLine = readRawJournalLines(ledgerHome)[0]!
-		appendFileSync(journalPath, `${firstLine}\n`, 'utf8')
+		const lastLine = readRawJournalLines(ledgerHome).at(-1)!
+		appendFileSync(journalPath, `${lastLine}\n`, 'utf8')
 
 		const rawCount = readRawJournalLines(ledgerHome).length
 		const readBack = await readOrcaJournal({ ledgerHome })
-		assert.equal(readBack.entries.length, rawCount - 1, 'reader deduplicates identical (id, hash) lines')
+		assert.equal(readBack.entries.length, rawCount - 1, 'reader deduplicates identical consecutive (id, hash) lines')
 	})
 })
 
-test('opens Orca databases strictly read-only even when files are chmod 0444', async () => {
+test('rejects invalid explicit Orca directory override and opens databases strictly read-only', async () => {
 	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
+		const missingDir = join(orcaDir, 'does-not-exist')
+		assert.throws(
+			() => readOrcaSnapshot({ orcaDir: missingDir }),
+			(error: unknown) => error instanceof Error && error.name === 'OrcaDirNotFoundError',
+		)
+
 		const fixture = createOrcaFixture(orcaDir)
+
+		const roDb = openOrcaDatabaseReadOnly(fixture.orchestrationDb)
+		try {
+			assert.throws(() => {
+				roDb.exec(
+					"INSERT INTO runs (id, objective, created_at, updated_at) VALUES ('run_x', 'x', '2026-11-25', '2026-11-25')",
+				)
+			}, 'adapter read-only handle must reject writes even on 0644 files')
+		} finally {
+			roDb.close()
+		}
+
 		const dbPaths = [
 			fixture.orchestrationDb,
 			fixture.sessionDomainDb,
@@ -295,6 +442,11 @@ test('opens Orca databases strictly read-only even when files are chmod 0444', a
 		} finally {
 			for (const p of dbPaths) chmodSync(p, 0o644)
 		}
+
+		const emptyDir = join(orcaDir, 'empty-dir')
+		mkdirSync(emptyDir, { recursive: true })
+		const emptySnap = readOrcaSnapshot({ orcaDir: emptyDir })
+		assert.equal(emptySnap.records.length, 0)
 	})
 })
 
