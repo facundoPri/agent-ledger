@@ -11,9 +11,11 @@ import {
 } from '../sync.ts'
 import {
 	buildCacheView,
+	buildSkillsView,
 	buildSummaryView,
 	buildToolsView,
 	type CacheView,
+	type SkillsView,
 	type SummaryView,
 	type ToolsView,
 } from '../views.ts'
@@ -36,6 +38,7 @@ interface WorkerRuntime {
 	lastSummary: SummaryView | null
 	lastCache: CacheView | null
 	lastTools: Readonly<Record<ToolsGroupBy, ToolsView>> | null
+	lastSkills: { readonly all: SkillsView; readonly unused: SkillsView } | null
 	claudeErrorName: string | null
 	orcaInFlight: Promise<void> | null
 	claudeInFlight: Promise<void> | null
@@ -177,14 +180,37 @@ function runBackgroundClaudeSync(
 					generatedAt,
 				}),
 			}
+			const skillsAll = buildSkillsView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				catalogs: synced.catalogs,
+				invocations: synced.skillInvocations,
+				snapshots: synced.snapshots,
+				unusedOnly: false,
+				ledger,
+				generatedAt,
+			})
+			const skillsUnused = buildSkillsView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				catalogs: synced.catalogs,
+				invocations: synced.skillInvocations,
+				snapshots: synced.snapshots,
+				unusedOnly: true,
+				ledger,
+				generatedAt,
+			})
 			runtime.lastSummary = summary
 			runtime.lastCache = cache
 			runtime.lastTools = toolsByMode
+			runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
 			runtime.claudeErrorName = null
 			updatedAt = generatedAt
 			shouldNotify = true
 			orca.log(
-				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results (${synced.durationMs}ms)`,
+				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs (${synced.durationMs}ms)`,
 			)
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
@@ -213,7 +239,7 @@ function runBackgroundClaudeSync(
 }
 
 function isSupportedViewName(value: unknown): value is ViewName {
-	return value === 'summary' || value === 'cache' || value === 'tools'
+	return value === 'summary' || value === 'cache' || value === 'tools' || value === 'skills'
 }
 
 function isSupportedToolsGroupBy(value: unknown): value is ToolsGroupBy {
@@ -223,6 +249,10 @@ function isSupportedToolsGroupBy(value: unknown): value is ToolsGroupBy {
 function getCachedView(runtime: WorkerRuntime, input: ViewRequestInput): LedgerView | null {
 	if (input.name === 'summary') return runtime.lastSummary
 	if (input.name === 'cache') return runtime.lastCache
+	if (input.name === 'skills') {
+		if (!runtime.lastSkills) return null
+		return input.unusedOnly === true ? runtime.lastSkills.unused : runtime.lastSkills.all
+	}
 	const by: ToolsGroupBy = input.by ?? 'tool'
 	return runtime.lastTools ? runtime.lastTools[by] : null
 }
@@ -237,6 +267,9 @@ function handleViewRequest(
 	}
 	if (input.by !== undefined && !isSupportedToolsGroupBy(input.by)) {
 		throw makeHostError('invalid_params', 'Unsupported tools grouping')
+	}
+	if (input.unusedOnly !== undefined && typeof input.unusedOnly !== 'boolean') {
+		throw makeHostError('invalid_params', 'Unsupported unusedOnly filter')
 	}
 
 	const cached = getCachedView(runtime, input)
@@ -271,6 +304,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastSummary: null,
 		lastCache: null,
 		lastTools: null,
+		lastSkills: null,
 		claudeErrorName: null,
 		orcaInFlight: null,
 		claudeInFlight: null,

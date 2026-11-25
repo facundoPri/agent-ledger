@@ -1,16 +1,17 @@
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import type { RuntimeProbe } from '../runtime.ts'
-import type { CacheView, SummaryView, ToolsView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
 
-export type ViewName = 'summary' | 'cache' | 'tools'
+export type ViewName = 'summary' | 'cache' | 'tools' | 'skills'
 
-export type LedgerView = SummaryView | CacheView | ToolsView
+export type LedgerView = SummaryView | CacheView | ToolsView | SkillsView
 
 export interface ViewRequestInput {
 	readonly name: ViewName
 	readonly by?: ToolsGroupBy
+	readonly unusedOnly?: boolean
 	readonly refresh?: boolean
 }
 

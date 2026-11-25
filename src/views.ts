@@ -1,5 +1,6 @@
 import type {
 	Addition,
+	Catalog,
 	ClaudeThreadClass,
 	CostStateObservation,
 	MetricBasis,
@@ -9,6 +10,8 @@ import type {
 	Provider,
 	Request,
 	RequestId,
+	SkillCatalogStats,
+	SkillInvocation,
 	Thread,
 	ThreadId,
 	TokenCounts,
@@ -39,6 +42,14 @@ import {
 	type LedgerAnalysis,
 	type LedgerClosureSummary,
 } from './engine/ledger.ts'
+import {
+	analyzeSkills,
+	type SkillNameMatchSummary,
+	type SkillRow,
+	type SkillsRecommendation,
+	type SkillsThreadClassSplit,
+	type SkillsTotals,
+} from './engine/skills.ts'
 import {
 	analyzeTools,
 	type PersistedOutputsSummary,
@@ -122,6 +133,18 @@ export interface SummaryView {
 	readonly byThreadClass: readonly SummaryThreadClassRow[]
 }
 
+export interface DoctorSkillsSummary {
+	readonly basis: MetricBasis
+	readonly distinctCatalogs: number
+	readonly listingsSeen: number
+	readonly parsedEntries: number
+	readonly expectedNames: number
+	readonly mismatchedListings: number
+	readonly mismatchedEntries: number
+	readonly entryMatchRatio: number
+	readonly nameMatch: SkillNameMatchSummary
+}
+
 export interface DoctorView {
 	readonly view: 'doctor'
 	readonly generatedAt: number
@@ -150,6 +173,7 @@ export interface DoctorView {
 	readonly priceCheck: CostStateCheckResult
 	readonly ledgerClosure: LedgerClosureSummary
 	readonly ratios: readonly FittedRatio[]
+	readonly skills: DoctorSkillsSummary
 	readonly parseErrors: {
 		readonly basis: MetricBasis
 		readonly count: number
@@ -547,6 +571,9 @@ export function buildDoctorView(params: {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
 	readonly additions?: readonly Addition[]
+	readonly catalogs?: readonly Catalog[]
+	readonly skillInvocations?: readonly SkillInvocation[]
+	readonly skillCatalogStats?: SkillCatalogStats
 	readonly ledger?: LedgerAnalysis
 	readonly costStates: readonly CostStateObservation[]
 	readonly parseErrors: readonly ParseErrorRecord[]
@@ -557,14 +584,39 @@ export function buildDoctorView(params: {
 	const generatedAt = params.generatedAt ?? Date.now()
 	const latestAvailableSnapshotId = latestSnapshotId(snapshots)
 	const usedSnapshots = new Set<string>()
+	const additions = params.additions ?? []
+	const catalogs = params.catalogs ?? []
+	const skillInvocations = params.skillInvocations ?? []
 	const ledger =
 		params.ledger ??
 		analyzeLedger({
 			threads,
 			requests,
-			additions: params.additions ?? [],
+			additions,
 			snapshots,
 		})
+	const skillsAnalysis = analyzeSkills({
+		threads,
+		requests,
+		additions,
+		catalogs,
+		invocations: skillInvocations,
+		snapshots,
+		ledger,
+	})
+	const catalogStats: SkillCatalogStats = params.skillCatalogStats ?? {
+		listingsSeen: 0,
+		distinctCatalogs: catalogs.length,
+		parsedEntries: catalogs.reduce((sum, c) => sum + c.entries.length, 0),
+		expectedNames: 0,
+		mismatchedListings: 0,
+		mismatchedEntries: 0,
+	}
+	const entryMatchDenom = Math.max(catalogStats.expectedNames, catalogStats.parsedEntries)
+	const entryMatchRatio =
+		entryMatchDenom > 0
+			? Math.max(0, entryMatchDenom - catalogStats.mismatchedEntries) / entryMatchDenom
+			: 1
 
 	let mainThreads = 0
 	let subagentThreads = 0
@@ -667,6 +719,17 @@ export function buildDoctorView(params: {
 		priceCheck,
 		ledgerClosure: ledger.closure,
 		ratios: ledger.ratios,
+		skills: {
+			basis: 'exact',
+			distinctCatalogs: Math.max(catalogStats.distinctCatalogs, catalogs.length),
+			listingsSeen: catalogStats.listingsSeen,
+			parsedEntries: catalogStats.parsedEntries,
+			expectedNames: catalogStats.expectedNames,
+			mismatchedListings: catalogStats.mismatchedListings,
+			mismatchedEntries: catalogStats.mismatchedEntries,
+			entryMatchRatio,
+			nameMatch: skillsAnalysis.nameMatch,
+		},
 		parseErrors: {
 			basis: 'exact',
 			count: parseErrors.length,
@@ -844,5 +907,65 @@ export function buildToolsView(params: {
 		toolSummary: analysis.toolSummary,
 		topResults: analysis.topResults,
 		persisted: analysis.persisted,
+	}
+}
+
+export const SKILLS_VIEW_MAX_ROWS = 200
+
+export interface SkillsView {
+	readonly view: 'skills'
+	readonly unusedOnly: boolean
+	readonly generatedAt: number
+	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
+	readonly spanDays: number | null
+	readonly totalRows: number
+	readonly recommendation: SkillsRecommendation
+	readonly totals: SkillsTotals
+	readonly byThreadClass: readonly SkillsThreadClassSplit[]
+	readonly nameMatch: SkillNameMatchSummary
+	readonly rows: readonly SkillRow[]
+}
+
+export function buildSkillsView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly invocations?: readonly SkillInvocation[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly unusedOnly?: boolean
+	readonly ledger?: LedgerAnalysis
+	readonly generatedAt?: number
+}): SkillsView {
+	const generatedAt = params.generatedAt ?? Date.now()
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const analysis = analyzeSkills({
+		threads: params.threads,
+		requests: params.requests,
+		additions: params.additions,
+		catalogs: params.catalogs,
+		invocations: params.invocations,
+		snapshots: params.snapshots,
+		unusedOnly: params.unusedOnly,
+		ledger: params.ledger,
+	})
+	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+
+	return {
+		view: 'skills',
+		unusedOnly: analysis.unusedOnly,
+		generatedAt,
+		priceSnapshotId,
+		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
+		spanDays: analysis.spanDays,
+		totalRows: analysis.totalRows,
+		recommendation: analysis.recommendation,
+		totals: analysis.totals,
+		byThreadClass: analysis.byThreadClass,
+		nameMatch: analysis.nameMatch,
+		rows: analysis.rows.slice(0, SKILLS_VIEW_MAX_ROWS),
 	}
 }

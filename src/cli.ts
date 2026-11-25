@@ -16,11 +16,13 @@ import {
 	buildCacheView,
 	buildDoctorView,
 	buildExplainBreakView,
+	buildSkillsView,
 	buildSummaryView,
 	buildToolsView,
 	type CacheView,
 	type DoctorView,
 	type ExplainBreakView,
+	type SkillsView,
 	type SummaryView,
 	type ToolsView,
 } from './views.ts'
@@ -35,6 +37,7 @@ export type CliCommand =
 	| { readonly kind: 'summary'; readonly format: CliOutputFormat }
 	| { readonly kind: 'cache'; readonly format: CliOutputFormat }
 	| { readonly kind: 'tools'; readonly by: ToolsGroupBy; readonly format: CliOutputFormat }
+	| { readonly kind: 'skills'; readonly unusedOnly: boolean; readonly format: CliOutputFormat }
 	| { readonly kind: 'explain-break'; readonly requestId: RequestId; readonly format: CliOutputFormat }
 	| { readonly kind: 'sync'; readonly format: CliOutputFormat }
 	| { readonly kind: 'sync-orca'; readonly format: CliOutputFormat }
@@ -168,6 +171,27 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			return { kind: 'error', message: `Unknown option for tools: ${token}` }
 		}
 		return { kind: 'tools', by, format: format ?? 'text' }
+	}
+
+	if (command === 'skills') {
+		let format: CliOutputFormat | null = null
+		let unusedOnly = false
+		for (const flag of rest) {
+			if (flag === '--unused') {
+				unusedOnly = true
+				continue
+			}
+			const parsed = parseFormatFlag(flag, format)
+			if (parsed.conflict) {
+				return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			}
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			return { kind: 'error', message: `Unknown option for skills: ${flag}` }
+		}
+		return { kind: 'skills', unusedOnly, format: format ?? 'text' }
 	}
 
 	if (command === 'explain') {
@@ -414,6 +438,15 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 		`ledger_closure: ${cl.ok ? 'ok' : 'fail'} (cost=${(cl.costClosureRatio * 100).toFixed(2)}% tokens=${(cl.tokenClosureRatio * 100).toFixed(2)}% threshold=${(cl.threshold * 100).toFixed(0)}% max_drift=${formatUsd(cl.maxRequestConservationErrorUsd)} ${cl.basis})`,
 	)
 
+	const sk = view.skills
+	const nm = sk.nameMatch
+	lines.push(
+		`skill_catalogs: distinct=${sk.distinctCatalogs} listings=${sk.listingsSeen} parsed=${sk.parsedEntries} expected=${sk.expectedNames} mismatches=${sk.mismatchedListings} entries_mismatched=${sk.mismatchedEntries} match=${(sk.entryMatchRatio * 100).toFixed(2)}% (${sk.basis})`,
+	)
+	lines.push(
+		`skill_name_match: matched=${nm.matchedPairs}/${nm.invokedPairs} (${formatPct(nm.matchRatio)} unlisted_threads=${nm.unlistedThreadPairs} unmatched=${nm.unmatchedPairs} ${nm.basis})`,
+	)
+
 	if (view.ratios.length > 0) {
 		lines.push('ratio_fits:')
 		for (const r of view.ratios) {
@@ -642,6 +675,61 @@ export function formatToolsView(view: ToolsView, format: CliOutputFormat): strin
 	return lines.join('\n')
 }
 
+export function formatSkillsView(view: SkillsView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const t = view.totals
+	const rec = view.recommendation
+	const nm = view.nameMatch
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
+
+	const lines = [
+		`filter: ${view.unusedOnly ? 'unused' : 'all'}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${t.countsBasis}`,
+		`distinct_catalogs: ${t.distinctCatalogs}`,
+		`threads_with_catalog: ${t.threadsWithCatalog} (main=${t.mainThreadsWithCatalog} subagent=${t.subagentThreadsWithCatalog} workflow=${t.workflowThreadsWithCatalog})`,
+		`skills: total=${t.totalSkills} listed=${t.listedSkills} invoked=${t.invokedSkills} unused=${t.unusedSkills} dead_weight=${t.deadWeightSkills} invocations=${t.invocations}`,
+		`catalog_context_tokens: ${Math.round(t.catalogCarriedTokens)} / ${Math.round(t.totalContextTokens)} (${formatPct(t.catalogContextShare)})`,
+		`catalog_thread_split: main=${formatPct(t.catalogMainShare)} subagent=${formatPct(t.catalogSubagentShare)} cost=${formatUsd(t.catalogCarryCostUsd)} (${t.catalogCarryBasis})`,
+		`unused_skill_context_tax: tokens=${Math.round(t.taxTokens)} usd=${formatUsd(t.taxCostUsd)} (main=${formatUsd(t.mainTaxCostUsd)} subagent=${formatUsd(t.subagentTaxCostUsd)} workflow=${formatUsd(t.workflowTaxCostUsd)} ${t.taxBasis})`,
+		`dead_weight_tax: skills=${t.deadWeightSkills} tokens=${Math.round(t.deadWeightTaxTokens)} usd=${formatUsd(t.deadWeightTaxCostUsd)} (${t.deadWeightTaxBasis})`,
+		`body_carry: own=${Math.round(t.bodyCarryOwnTokens)} carried=${Math.round(t.bodyCarryTokens)} usd=${formatUsd(t.bodyCarryCostUsd)} (${t.bodyCarryBasis})`,
+		`work_under_skills: requests=${t.workRequests} usd=${formatUsd(t.workCostUsd)} (${t.workBasis})`,
+		`entry_chars_distribution: p10=${Math.round(t.entryCharsP10)} p50=${Math.round(t.entryCharsP50)} p90=${Math.round(t.entryCharsP90)}`,
+		`name_match: matched=${nm.matchedPairs}/${nm.invokedPairs} (${formatPct(nm.matchRatio)} unlisted_threads=${nm.unlistedThreadPairs} unmatched=${nm.unmatchedPairs} ${nm.basis})`,
+		`recommendation: ${rec.kind} dead_weight=${rec.deadWeightSkills} unused=${rec.unusedSkills} threads=${rec.affectedThreads} gross=${formatUsd(rec.grossUsd)} net=${formatUsd(rec.netUsd)} (${rec.basis})`,
+		`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`,
+	]
+
+	if (view.byThreadClass.length > 0) {
+		lines.push('by_thread_class:')
+		for (const row of view.byThreadClass) {
+			lines.push(
+				`  ${row.threadClass}: threads=${row.threadsWithCatalog} catalog_tokens=${Math.round(row.catalogCarriedTokens)} (${formatPct(row.catalogShareOfCatalog)} of catalog, ${formatPct(row.catalogContextShare)} of context) catalog_usd=${formatUsd(row.catalogCarryCostUsd)} tax_usd=${formatUsd(row.taxCostUsd)} (${row.basis})`,
+			)
+		}
+	}
+
+	if (format === 'summary') {
+		return lines.join('\n')
+	}
+
+	lines.push(view.unusedOnly ? 'unused_skills:' : 'skills_rows:')
+	for (const row of view.rows) {
+		const status = row.deadWeight ? 'dead_weight' : row.invocations === 0 ? 'unused' : 'active'
+		lines.push(
+			`  ${sanitizeTerminalLabel(row.name)}: status=${status} threads=${row.listedThreads} (main=${row.mainThreads} subagent=${row.subagentThreads}) invocations=${row.invocations} work=${formatUsd(row.workCostUsd)} (${row.workBasis}) body_carry=${formatUsd(row.bodyCarryCostUsd)} (${row.bodyCarryBasis}) tax=${formatUsd(row.taxCostUsd)} (main=${formatUsd(row.mainTaxCostUsd)} subagent=${formatUsd(row.subagentTaxCostUsd)} ${row.taxBasis})`,
+		)
+	}
+
+	return lines.join('\n')
+}
+
 const USAGE = [
 	'Usage:',
 	'  agent-ledger --version',
@@ -649,6 +737,7 @@ const USAGE = [
 	'  agent-ledger summary [--json|--summary]',
 	'  agent-ledger cache [--json|--summary]',
 	'  agent-ledger tools [--by tool|program|mcp] [--json|--summary]',
+	'  agent-ledger skills [--unused] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--json|--summary]',
 	'  agent-ledger doctor [--runtime] [--json|--summary]',
 ].join('\n')
@@ -683,6 +772,9 @@ export async function runCli(
 				threads: synced.threads,
 				requests: synced.requests,
 				additions: synced.additions,
+				catalogs: synced.catalogs,
+				skillInvocations: synced.skillInvocations,
+				skillCatalogStats: synced.skillCatalogStats,
 				costStates: synced.costStates,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
@@ -721,6 +813,20 @@ export async function runCli(
 				by: command.by,
 			})
 			io.stdout(formatToolsView(view, command.format))
+			return 0
+		}
+		case 'skills': {
+			const synced = await syncClaude(syncOptions)
+			const view = buildSkillsView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				catalogs: synced.catalogs,
+				invocations: synced.skillInvocations,
+				snapshots: synced.snapshots,
+				unusedOnly: command.unusedOnly,
+			})
+			io.stdout(formatSkillsView(view, command.format))
 			return 0
 		}
 		case 'explain-break': {
