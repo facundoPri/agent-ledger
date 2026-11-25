@@ -2,6 +2,7 @@ node_modules/
 dist/
 build/
 .orca/
+*.png
 *.db
 *.db-wal
 *.db-shm
