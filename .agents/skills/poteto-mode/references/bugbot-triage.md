@@ -1,6 +1,6 @@
-# Bugbot triage
+# Bot comment triage
 
-Use this reference when the Babysit playbook (`../playbooks/babysit.md`) handles Bugbot or review-automation comments. The goal is not to ignore Bugbot by default. The goal is to stop treating every comment as a required code change.
+Use this reference when the Babysit playbook (`../playbooks/babysit.md`) handles comments from a review bot (Bugbot, an agentic security review, or any other). A bot comment is an ordinary review comment. Triage it against the code on the current head and give it no special status. Do not wait for a bot, count its quota, or track which head it reviewed. A comment left on an older commit stays open until it is fixed, dismissed with a reason, or shown stale against the head. The goal is not to ignore bots by default. The goal is to stop treating every comment as a required code change.
 
 ## Decision rubric
 

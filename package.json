@@ -10,6 +10,7 @@
 		"node": ">=24"
 	},
 	"scripts": {
+		"prepare": "git config core.hooksPath .githooks || true",
 		"pretypecheck": "orca plugin types src",
 		"typecheck": "tsc -p .",
 		"test": "node --test \"test/**/*.test.ts\"",

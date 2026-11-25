@@ -40,8 +40,6 @@ const options = {
   timeout: 0,
   maxQueryErrors: 5,
   allowDraft: false,
-  coderabbitWait: 720,
-  requireCoderabbit: false,
 } satisfies PollingOptions;
 
 describe("readiness truth table", () => {

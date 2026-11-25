@@ -15,9 +15,6 @@ const REQUIRED_IMPLEMENTATION = [
 	'one_pr_per_ticket',
 	'no_merge',
 	'babysit',
-	'coderabbit',
-	'coderabbit_cap',
-	'claude_review_if_risky',
 	'status_before_wait',
 	'worker_done_draft',
 	'linear_ticket',
@@ -28,9 +25,6 @@ const EN: Record<string, string> = {
 	one_pr_per_ticket: 'Open one PR per ticket.',
 	no_merge: 'Do not merge it.',
 	babysit: 'Babysit the PR until merge-ready.',
-	coderabbit: 'CodeRabbit is the base review.',
-	coderabbit_cap: 'CodeRabbit wait cap: 12 minutes per round.',
-	claude_review_if_risky: 'Ask for a Claude review only when the PR is risky.',
 	status_before_wait: 'Send a status line before any long wait.',
 	worker_done_draft: 'Keep a worker_done draft in the scratchpad.',
 	linear_ticket: 'Ticket FAC-12.',
@@ -41,9 +35,6 @@ const ES: Record<string, string> = {
 	one_pr_per_ticket: 'Un PR por ticket.',
 	no_merge: 'Sin mergear.',
 	babysit: 'Sos dueño del PR hasta que esté listo para merge.',
-	coderabbit: 'CodeRabbit es el review base.',
-	coderabbit_cap: 'Esperá a CodeRabbit con un tope de 12 minutos.',
-	claude_review_if_risky: 'Review de Claude solo si el PR es riesgoso.',
 	status_before_wait: 'Avisá antes de esperar.',
 	worker_done_draft: 'Llevá el borrador de worker_done en el scratchpad.',
 	linear_ticket: 'Ticket FAC-12.',
@@ -56,10 +47,12 @@ function spec(sentences: Record<string, string>, omit: readonly string[] = []): 
 		.join('\n')
 }
 
-test('table: required clauses of implementation, with gpt_review and small_tier not required', () => {
+test('table: required clauses of implementation, with the historical clauses and small_tier not required', () => {
 	const required = table.filter((clause) => clause.classes.includes('implementation')).map((clause) => clause.id)
 	assert.deepEqual(required, REQUIRED_IMPLEMENTATION)
-	assert.ok(table.some((clause) => clause.id === 'gpt_review' && clause.classes.length === 0))
+	for (const id of ['gpt_review', 'coderabbit', 'coderabbit_cap', 'claude_review_if_risky']) {
+		assert.ok(table.some((clause) => clause.id === id && clause.classes.length === 0))
+	}
 	assert.ok(table.some((clause) => clause.id === 'small_tier' && clause.classes.length === 0))
 })
 
@@ -70,18 +63,13 @@ for (const [label, sentences] of [['English', EN], ['Spanish', ES]] as const) {
 		assert.deepEqual(result.present, REQUIRED_IMPLEMENTATION)
 	})
 
-	// coderabbit_cap restates coderabbit, so removing only the cap sentence cannot drop coderabbit.
-	for (const id of REQUIRED_IMPLEMENTATION.filter((entry) => entry !== 'coderabbit')) {
+	for (const id of REQUIRED_IMPLEMENTATION) {
 		test(`${label} spec without ${id} lacks exactly that clause`, () => {
 			const result = lintSpec(spec(sentences, [id]), table, 'implementation')
 			assert.deepEqual(result.missing, [id])
 		})
 	}
 
-	test(`${label} spec without the CodeRabbit sentences lacks both CodeRabbit clauses`, () => {
-		const result = lintSpec(spec(sentences, ['coderabbit', 'coderabbit_cap']), table, 'implementation')
-		assert.deepEqual(result.missing, ['coderabbit', 'coderabbit_cap'])
-	})
 }
 
 test('an empty spec lacks every required clause; arena and retro require none yet', () => {
@@ -110,15 +98,13 @@ test('"no merge conflicts" is not a merge prohibition, but a real prohibition st
 test('a soft line wrap does not break a clause, but a list item boundary does', () => {
 	const wrapped = spec({
 		...EN,
-		coderabbit_cap: 'CodeRabbit\nwait cap: 12 minutes per round.',
-		claude_review_if_risky: 'Ask for a Claude review\nonly when the PR is risky.',
+		status_before_wait: 'Send a status line\nbefore any long wait.',
 		worker_done_draft: 'Keep a worker_done\ndraft in the scratchpad.',
 	})
 	assert.deepEqual(lintSpec(wrapped, table, 'implementation').missing, [])
-	const separate = lintSpec('- CodeRabbit\n- cap 12 minutes', table, 'implementation')
-	assert.ok(separate.missing.includes('coderabbit_cap'))
-	assert.ok(lintSpec('## CodeRabbit\ncap: 12 minutes', table, 'implementation').missing.includes('coderabbit_cap'))
-	assert.ok(lintSpec('CodeRabbit\n\ncap 12 minutes', table, 'implementation').missing.includes('coderabbit_cap'))
+	assert.ok(lintSpec('- worker_done\n- draft in the scratchpad', table, 'implementation').missing.includes('worker_done_draft'))
+	assert.ok(lintSpec('## worker_done\ndraft', table, 'implementation').missing.includes('worker_done_draft'))
+	assert.ok(lintSpec('worker_done\n\ndraft', table, 'implementation').missing.includes('worker_done_draft'))
 })
 
 test('extra reports non-required clauses found, and lint is stateless across calls', () => {
@@ -162,13 +148,13 @@ test('CLI: full spec exits 0 for each class; a spec missing one clause exits 1 a
 		}
 		const ok = await capture(['spec', 'lint', full, '--json'])
 		assert.equal(ok.code, 0)
-		assert.equal(JSON.parse(ok.stdout).present.length, 10)
+		assert.equal(JSON.parse(ok.stdout).present.length, 7)
 		const bad = await capture(['spec', 'lint', partial, '--json'])
 		assert.equal(bad.code, 1)
 		assert.deepEqual(JSON.parse(bad.stdout).missing, ['status_before_wait'])
 		const text = await capture(['spec', 'lint', partial])
 		assert.match(text.stdout, /^missing: status_before_wait$/m)
-		assert.match(text.stdout, /^present: 9\/10$/m)
+		assert.match(text.stdout, /^present: 6\/7$/m)
 	})
 })
 

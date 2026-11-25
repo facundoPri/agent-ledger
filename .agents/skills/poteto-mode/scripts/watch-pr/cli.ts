@@ -75,8 +75,6 @@ interface RawOptions {
   readonly sweepInterval: number;
   readonly timeout: number;
   readonly maxQueryErrors: number;
-  readonly coderabbitWait: number;
-  readonly requireCoderabbit: boolean;
   readonly statusOnly: boolean;
   readonly allowDraft: boolean;
   readonly pretty: boolean;
@@ -128,17 +126,6 @@ export function parseArgs(
       positiveInteger,
       5
     )
-    .option(
-      "--coderabbit-wait <seconds>",
-      "wait this long for the CodeRabbit status on the head before reporting it did not review; 0 disables",
-      nonNegativeNumber,
-      720
-    )
-    .option(
-      "--require-coderabbit",
-      "also wait while no CodeRabbit status exists on the head yet",
-      false
-    )
     .option("--status-only", "print one status table and exit 0", false)
     .option("--allow-draft", "do not treat a draft as a merge gate", false)
     .option("--pretty", "render human text instead of JSON", false);
@@ -160,8 +147,6 @@ export function parseArgs(
       timeout: raw.timeout,
       maxQueryErrors: raw.maxQueryErrors,
       allowDraft: raw.allowDraft,
-      coderabbitWait: raw.coderabbitWait,
-      requireCoderabbit: raw.requireCoderabbit,
     },
   };
 }

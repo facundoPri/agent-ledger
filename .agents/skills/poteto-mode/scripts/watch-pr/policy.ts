@@ -414,33 +414,6 @@ async function pollUntilTerminal<V>(args: {
     }
   }
 }
-const isCoderabbit = (check: T.Check): boolean =>
-  /coderabbit/i.test(check.name);
-/**
- * CodeRabbit posts its status after the head is pushed, so a ready-looking
- * head can simply not have the status yet. `pending` always counts. `missing`
- * counts only when the caller says this repo uses CodeRabbit.
- */
-export function coderabbitState(
-  rows: readonly T.PrSnapshot[],
-  requireCoderabbit: boolean
-): { readonly state: "pending" | "missing"; readonly pr: T.PrContext } | null {
-  let missing: T.PrContext | null = null;
-  for (const row of rows) {
-    if (row.kind !== "open") continue;
-    const checks = row.ci.all.filter(isCoderabbit);
-    if (checks.length === 0) missing ??= row.context;
-    else if (checks.some((check) => check.kind === "pending"))
-      return { state: "pending", pr: row.context };
-  }
-  return missing !== null && requireCoderabbit
-    ? { state: "missing", pr: missing }
-    : null;
-}
-/** Other pending checks keep their own wait, so a slow CI is never reported as CodeRabbit not reviewing. */
-const onlyCoderabbitPending = (decision: T.PrDecision | T.StackDecision) =>
-  decision.kind !== "waiting" ||
-  decision.pending.every(isCoderabbit);
 export async function runSimple(args: {
   readonly dependencies: RunDependencies;
   readonly contexts: T.NonEmpty<T.PrContext>;
@@ -449,7 +422,6 @@ export async function runSimple(args: {
   readonly options: T.PollingOptions;
 }): Promise<T.TerminalVerdict> {
   const stamp = verdictFactory(args.dependencies.clock, args.mode);
-  const startedAt = args.dependencies.clock.now();
   const step = async (): Promise<StepResult<T.TerminalVerdict>> => {
     const rows: T.PrSnapshot[] = [];
     for (const context of args.contexts)
@@ -492,37 +464,6 @@ export async function runSimple(args: {
         kind: "terminal",
         verdict: blockerVerdict(stamp, decision.blocker),
       };
-    const review =
-      args.options.coderabbitWait > 0 && onlyCoderabbitPending(decision)
-        ? coderabbitState(rows, args.options.requireCoderabbit)
-        : null;
-    if (review !== null) {
-      const notReviewed = (): T.TerminalVerdict =>
-        stamp({
-          kind: "TIMEOUT",
-          terminal: true,
-          exitCode: 5,
-          reason: { kind: "coderabbit-not-reviewed" },
-        });
-      if (
-        args.dependencies.clock.now() - startedAt >=
-        args.options.coderabbitWait
-      )
-        return { kind: "terminal", verdict: notReviewed() };
-      args.dependencies.emit(
-        stamp({
-          kind: "WAITING",
-          terminal: false,
-          frontier: decision.kind === "waiting" ? decision.frontier : review.pr,
-          reason: { kind: "coderabbit", state: review.state },
-        })
-      );
-      return {
-        kind: "sleep",
-        seconds: args.options.interval,
-        onDeadline: notReviewed,
-      };
-    }
     if (decision.kind === "ready" || decision.kind === "merged")
       return {
         kind: "terminal",
