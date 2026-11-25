@@ -34,8 +34,8 @@
     {
       "id": "coderabbit",
       "patterns": [{ "source": "code\\s?rabbit", "flags": "i" }],
-      "classes": ["implementation"],
-      "why": "CodeRabbit is the base review, so the spec says to wait for it on the head."
+      "classes": [],
+      "why": "Historical: CodeRabbit was the base review until 2026-11-25. It is no longer required; review is the Claude review phase of poteto-mode."
     },
     {
       "id": "coderabbit_cap",
@@ -45,8 +45,8 @@
           "flags": "i"
         }
       ],
-      "classes": ["implementation"],
-      "why": "An explicit wait cap for CodeRabbit keeps a worker from waiting on a bot that never answers."
+      "classes": [],
+      "why": "Historical: a CodeRabbit wait cap applied until 2026-11-25. It is no longer required."
     },
     {
       "id": "gpt_review",
@@ -62,8 +62,8 @@
         { "source": "(claude[^\\n]{0,120}(riesg|risky)|(riesg|risky)[^\\n]{0,120}claude)", "flags": "i" },
         { "source": "(code\\s?rabbit[^\\n]{0,160}(no revis|not review|skipped)[^\\n]{0,160}claude|claude[^\\n]{0,160}(no revis|not review|skipped)[^\\n]{0,160}code\\s?rabbit)", "flags": "i" }
       ],
-      "classes": ["implementation"],
-      "why": "A Claude review runs only when the PR is risky or CodeRabbit did not review the head, so the worker knows when to ask for one."
+      "classes": [],
+      "why": "Historical: Claude reviewed only risky PRs until 2026-11-25. It is no longer required; Claude reviews every PR in the session."
     },
     {
       "id": "status_before_wait",

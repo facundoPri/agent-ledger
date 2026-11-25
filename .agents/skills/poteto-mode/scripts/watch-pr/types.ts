@@ -289,11 +289,7 @@ export type ProgressVerdict =
             readonly kind: "pending-checks";
             readonly pending: NonEmpty<PendingCheck>;
           }
-        | { readonly kind: "merge-queue"; readonly unmergedCount: number }
-        | {
-            readonly kind: "coderabbit";
-            readonly state: "pending" | "missing";
-          };
+        | { readonly kind: "merge-queue"; readonly unmergedCount: number };
     })
   | (Progress<"ADVANCE", "queued-stack"> & {
       readonly merged: PrContext;
@@ -341,7 +337,6 @@ export type TimeoutVerdict = Terminal<"TIMEOUT", 5> & {
         readonly pending: NonEmpty<PendingCheck>;
       }
     | { readonly kind: "status-unavailable"; readonly failure: QueryFailure }
-    | { readonly kind: "coderabbit-not-reviewed" }
     | {
         readonly kind: "queued-stack";
         readonly frontier: PrContext;
@@ -415,8 +410,4 @@ export interface PollingOptions {
   readonly timeout: number;
   readonly maxQueryErrors: number;
   readonly allowDraft: boolean;
-  /** Seconds to wait for the CodeRabbit status on the head; 0 disables the gate. */
-  readonly coderabbitWait: number;
-  /** Treat a missing CodeRabbit status as unreviewed, not as absent from the repo. */
-  readonly requireCoderabbit: boolean;
 }
