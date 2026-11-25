@@ -49,7 +49,7 @@ Not useful: `stats-cache.json` (stale), `metrics/`, `cost-tracker.log` (2 lines 
 
 ### 1.3 Gemini and Antigravity (`~/.gemini`)
 
-18 transcript files, 2.7 MB in total. Usage exists on 114 planner steps, and only 24 of those name a model [M]. There is no cwd or branch in the transcript. This source is deferred until its volume grows.
+18 transcript files, 2.7 MB in total. Usage exists on 114 planner steps, and only 24 of those name a model [M]. There is no cwd or branch in the transcript. P8 (`docs/process/003-tools-plan.md`) now reads it: `src/adapters/antigravity.ts` turns each `brain/<conversation>/.system_generated/logs/transcript.jsonl` into one thread with requests, estimated tool spans, wakes, and `quota_rejected` events from `log/*.log`. The workspace comes from `conversation_summaries.db` when present, and project and branch come from the Orca join. `AGENT_LEDGER_GEMINI_DIR` or `geminiDir` overrides `~/.gemini`. A sync that sets an explicit Claude directory skips `~/.gemini` unless a Gemini directory is also set.
 
 ### 1.4 Orca (`~/Library/Application Support/orca`, `~/.orca`)
 

@@ -10,6 +10,8 @@ import { groupSessions, resolveSessionPrefix } from './engine/session-view.ts'
 import { readRepoRoots } from './repo-roots.ts'
 import { formatSessionsView, formatSessionView } from './session-format.ts'
 import { loadOrcaMailCoverage } from './mail-coverage.ts'
+import { loadAntigravityDoctor } from './antigravity-doctor.ts'
+import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -682,11 +684,20 @@ export function formatSummaryView(view: SummaryView, format: CliOutputFormat): s
 	return lines.join('\n')
 }
 
-function formatDoctorWithOrcaMail(view: DoctorView, orcaMail: OrcaMailCoverage, format: CliOutputFormat): string {
+function formatDoctorWithOrcaMail(
+	view: DoctorView,
+	orcaMail: OrcaMailCoverage,
+	format: CliOutputFormat,
+	antigravity: AntigravityDoctor | null,
+): string {
 	if (format === 'json') {
-		return JSON.stringify({ ...view, orcaMail }, null, 2)
+		return JSON.stringify({ ...view, orcaMail, antigravity }, null, 2)
 	}
-	return [formatDoctorView(view, format), ...formatOrcaMailCoverage(orcaMail)].join('\n')
+	return [
+		formatDoctorView(view, format),
+		...formatOrcaMailCoverage(orcaMail),
+		...(antigravity === null ? [] : formatAntigravityDoctor(antigravity)),
+	].join('\n')
 }
 
 export function formatDoctorView(view: DoctorView, format: CliOutputFormat): string {
@@ -1206,7 +1217,8 @@ export async function runCli(
 				nowMs,
 			})
 			const orcaMail = await loadOrcaMailCoverage(syncOptions)
-			io.stdout(formatDoctorWithOrcaMail(view, orcaMail, command.format))
+			const antigravity = command.noCache ? null : loadAntigravityDoctor(syncOptions ?? {}, command.range)
+			io.stdout(formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity))
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
