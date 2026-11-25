@@ -529,11 +529,11 @@ test('CLI sync --orca supports --summary, --json, and rejects missing --orca', a
 
 		const errLines: string[] = []
 		const code3 = await runCli(
-			['sync'],
+			['sync', '--unknown-flag'],
 			{ stdout: () => {}, stderr: (line) => errLines.push(line) },
 			{ orcaDir, ledgerHome },
 		)
 		assert.equal(code3, 2)
-		assert.match(errLines.join('\n'), /sync --orca/)
+		assert.match(errLines.join('\n'), /Unknown option for sync/)
 	})
 })

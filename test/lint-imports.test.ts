@@ -232,3 +232,39 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 	assert.ok(visited.has(PANEL_ENTRY), 'expected panel entry to be traversed')
 	assert.deepEqual(violations, [])
 })
+
+test('src/engine/* stays 100% pure across its full transitive import graph (no node:* or orca imports)', () => {
+	const engineDir = resolve(SRC_ROOT, 'engine')
+	const entryFiles = listSourceFiles(engineDir)
+	assert.ok(entryFiles.length > 0, 'expected source files under src/engine/')
+
+	const visited = new Set<string>()
+	const queue = [...entryFiles]
+	const violations: string[] = []
+
+	while (queue.length > 0) {
+		const current = queue.shift()!
+		if (visited.has(current)) continue
+		visited.add(current)
+
+		const relCurrent = relative(REPO_ROOT, current)
+		const source = readFileSync(current, 'utf8')
+		for (const imp of extractImports(source)) {
+			if (isNodeSpecifier(imp.specifier) || isOrcaSpecifier(imp.specifier)) {
+				violations.push(`${relCurrent} reaches impure module: ${imp.specifier}`)
+				continue
+			}
+
+			if (imp.specifier.startsWith('.') || imp.specifier.startsWith('/')) {
+				const target = resolve(dirname(current), imp.specifier)
+				if (!isInsideSrc(target)) {
+					violations.push(`${relCurrent} reaches outside src/: ${imp.specifier}`)
+					continue
+				}
+				queue.push(target)
+			}
+		}
+	}
+
+	assert.deepEqual(violations, [])
+})

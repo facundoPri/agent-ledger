@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -12,6 +12,7 @@ let worker: TestWorker | undefined
 let tempRoot: string | undefined
 let prevLedgerHome: string | undefined
 let prevOrcaDir: string | undefined
+let prevClaudeDir: string | undefined
 
 function createMinimalOrcaFixture(orcaDir: string): void {
 	const orch = new DatabaseSync(join(orcaDir, 'orchestration.db'))
@@ -106,6 +107,39 @@ function createMinimalOrcaFixture(orcaDir: string): void {
 	}
 }
 
+function createMinimalClaudeFixture(claudeDir: string): void {
+	const projectDir = join(claudeDir, 'projects', 'proj-worker')
+	mkdirSync(projectDir, { recursive: true })
+	const lines = [
+		JSON.stringify({
+			parentUuid: null,
+			sessionId: 'sess-worker-001',
+			cwd: '/tmp/synthetic-worker',
+			gitBranch: 'main',
+			timestamp: '2026-11-25T00:00:00.000Z',
+			message: {
+				id: 'msg_worker_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5[1m]',
+				content: [{ type: 'text', text: SENTINEL }],
+				usage: {
+					input_tokens: 1000,
+					cache_read_input_tokens: 50000,
+					cache_creation_input_tokens: 10000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 10000,
+						ephemeral_1h_input_tokens: 0,
+					},
+					output_tokens: 500,
+				},
+			},
+			type: 'assistant',
+		}),
+	]
+	writeFileSync(join(projectDir, 'sess-worker-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+}
+
 async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
 	const deadline = Date.now() + timeoutMs
 	while (!predicate()) {
@@ -119,27 +153,27 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
 beforeEach(() => {
 	prevLedgerHome = process.env.AGENT_LEDGER_HOME
 	prevOrcaDir = process.env.AGENT_LEDGER_ORCA_DIR
+	prevClaudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR
 	tempRoot = mkdtempSync(join(tmpdir(), 'agent-ledger-worker-test-'))
 	const orcaDir = join(tempRoot, 'orca')
+	const claudeDir = join(tempRoot, 'claude')
 	const ledgerHome = join(tempRoot, 'ledger')
 	mkdirSync(orcaDir, { recursive: true })
+	mkdirSync(claudeDir, { recursive: true })
 	process.env.AGENT_LEDGER_HOME = ledgerHome
 	process.env.AGENT_LEDGER_ORCA_DIR = orcaDir
+	process.env.AGENT_LEDGER_CLAUDE_DIR = claudeDir
 })
 
 afterEach(async () => {
 	await worker?.deactivate()
 	worker = undefined
-	if (prevLedgerHome === undefined) {
-		delete process.env.AGENT_LEDGER_HOME
-	} else {
-		process.env.AGENT_LEDGER_HOME = prevLedgerHome
-	}
-	if (prevOrcaDir === undefined) {
-		delete process.env.AGENT_LEDGER_ORCA_DIR
-	} else {
-		process.env.AGENT_LEDGER_ORCA_DIR = prevOrcaDir
-	}
+	if (prevLedgerHome === undefined) delete process.env.AGENT_LEDGER_HOME
+	else process.env.AGENT_LEDGER_HOME = prevLedgerHome
+	if (prevOrcaDir === undefined) delete process.env.AGENT_LEDGER_ORCA_DIR
+	else process.env.AGENT_LEDGER_ORCA_DIR = prevOrcaDir
+	if (prevClaudeDir === undefined) delete process.env.AGENT_LEDGER_CLAUDE_DIR
+	else process.env.AGENT_LEDGER_CLAUDE_DIR = prevClaudeDir
 	if (tempRoot) {
 		rmSync(tempRoot, { recursive: true, force: true })
 		tempRoot = undefined
@@ -160,22 +194,41 @@ test('answers ledger.ping with a passing runtime probe', async () => {
 	assert.deepEqual(worker.refusals, [])
 })
 
-test('registers ledger.summary command and syncs Orca journal off the request path on activate', async () => {
+test('syncs Orca journal and Claude summary off the request path, answers view, and posts ledger.changed', async () => {
 	const orcaDir = process.env.AGENT_LEDGER_ORCA_DIR!
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
 	const ledgerHome = process.env.AGENT_LEDGER_HOME!
-	mkdirSync(orcaDir, { recursive: true })
 	createMinimalOrcaFixture(orcaDir)
+	createMinimalClaudeFixture(claudeDir)
 
 	worker = await mountWorker(workerModule)
 
-	const immediateSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
-	assert.equal(typeof immediateSummary, 'string')
-	assert.ok(String(immediateSummary).length > 0)
+	// Calling view immediately must not block on sync
+	const initial = await worker.request('view', { name: 'summary' })
+	assert.ok(initial.status === 'syncing' || initial.status === 'ready')
 
-	await waitFor(() => worker!.logs.some((line) => line.includes('orca journal synced:')))
+	await waitFor(
+		() =>
+			worker!.logs.some((line) => line.includes('orca journal synced:')) &&
+			worker!.logs.some((line) => line.includes('claude synced:')),
+	)
+
+	assert.ok(worker.posts.some((p) => p.event === 'ledger.changed'))
+
+	const ready = await worker.request('view', { name: 'summary' })
+	assert.equal(ready.status, 'ready')
+	assert.equal(ready.view.totals.requests, 1)
+	assert.equal(ready.view.totals.claudeFamilyRequests, 1)
+	// Opus 5.5: (1000*4 + 50000*0.2 + 10000*5 + 500*20) / 1e6 = 0.074
+	assert.ok(ready.view.totals.claudeFamilyCostUsd !== null)
+	assert.ok(Math.abs(ready.view.totals.claudeFamilyCostUsd - 0.074) < 1e-9)
+	assert.ok(!JSON.stringify(ready).includes(SENTINEL))
 
 	const syncedSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
-	assert.equal(syncedSummary, 'Agent Ledger: 1 Orca dispatches (1 joined)')
+	assert.equal(
+		syncedSummary,
+		'Agent Ledger: $0.07 API-equiv (1 Claude requests) · 1 Orca dispatches (1 joined)',
+	)
 	assert.deepEqual(worker.refusals, [])
 
 	for (const logLine of worker.logs) {
@@ -188,4 +241,39 @@ test('registers ledger.summary command and syncs Orca journal off the request pa
 	const content = readFileSync(join(journalDir, files[0]!), 'utf8')
 	assert.ok(content.includes('ctx_worker_test'))
 	assert.ok(!content.includes(SENTINEL))
+})
+
+test('rejects unsupported view names with invalid_params', async () => {
+	worker = await mountWorker(workerModule)
+	await assert.rejects(
+		() => worker!.request('view', { name: 'unknown' as 'summary' }),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+})
+
+test('notifies open panels with ledger.changed when initial Claude scan fails and returns error view state', async () => {
+	process.env.AGENT_LEDGER_CLAUDE_DIR = join(tempRoot!, 'does-not-exist-claude')
+	worker = await mountWorker(workerModule)
+
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude sync failed')))
+	assert.ok(worker.posts.some((p) => p.event === 'ledger.changed'))
+
+	const response = await worker.request('view', { name: 'summary' })
+	assert.equal(response.status, 'error')
+	assert.equal(response.errorName, 'ClaudeDirNotFoundError')
+	assert.equal(response.view, null)
+
+	// Fix directory and send refresh: true -> starts background retry immediately and recovers
+	const recoveredDir = join(tempRoot!, 'does-not-exist-claude')
+	createMinimalClaudeFixture(recoveredDir)
+	const retryRes = await worker.request('view', { name: 'summary', refresh: true })
+	assert.equal(retryRes.status, 'syncing')
+
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const recovered = await worker.request('view', { name: 'summary' })
+	assert.equal(recovered.status, 'ready')
+	assert.equal(recovered.view.totals.requests, 1)
 })
