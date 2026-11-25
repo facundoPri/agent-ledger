@@ -272,9 +272,12 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 	const p = view.priceCheck
 	const snapshotsUsed =
 		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
+	const checkSnapshotsUsed =
+		p.priceSnapshotIdsUsed.length > 0 ? p.priceSnapshotIdsUsed.join(',') : 'none'
 	const lines = [
 		`status: ${view.ok ? 'ok' : 'error'}`,
 		`price_snapshot_used: ${snapshotsUsed}`,
+		`price_check_snapshots_used: ${checkSnapshotsUsed}`,
 		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
 		`counts_basis: ${c.countsBasis}`,
 		`threads: ${c.threads} (main=${c.mainThreads} subagent=${c.subagentThreads} workflow=${c.workflowThreads})`,

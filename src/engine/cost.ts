@@ -66,6 +66,7 @@ export interface CostStateCheckResult {
 	readonly checkedObservations: number
 	readonly skippedUnsplit: number
 	readonly unpricedObservations: number
+	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly models: readonly CostStateModelCheck[]
 }
 
@@ -316,6 +317,7 @@ export function checkCostStatePrices(
 	observations: readonly CostStateObservation[],
 ): CostStateCheckResult {
 	const ratiosByModel = new Map<ModelId, number[]>()
+	const usedSnapshots = new Set<string>()
 	let checkedObservations = 0
 	let skippedUnsplit = 0
 	let unpricedObservations = 0
@@ -358,6 +360,7 @@ export function checkCostStatePrices(
 		const ratio = calculatedUsd / obs.costUsd
 		if (!Number.isFinite(ratio)) continue
 
+		usedSnapshots.add(snapshot.asOf)
 		checkedObservations += 1
 		const list = ratiosByModel.get(obs.model)
 		if (list) {
@@ -404,6 +407,7 @@ export function checkCostStatePrices(
 		checkedObservations,
 		skippedUnsplit,
 		unpricedObservations,
+		priceSnapshotIdsUsed: [...usedSnapshots].sort((a, b) => a.localeCompare(b)),
 		models,
 	}
 }

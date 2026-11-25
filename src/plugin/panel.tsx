@@ -90,12 +90,12 @@ function getErrorCode(error: unknown): string {
 	return 'action_failed'
 }
 
-async function fetchSummary(signal?: AbortSignal): Promise<void> {
+async function fetchSummary(signal?: AbortSignal, refresh = false): Promise<void> {
 	const seq = ++latestViewSeq
 	try {
 		const response = await plugin.request(
 			'view',
-			{ name: 'summary' },
+			refresh ? { name: 'summary', refresh: true } : { name: 'summary' },
 			signal ? { signal } : undefined,
 		)
 		if (signal?.aborted || seq !== latestViewSeq) return
@@ -274,7 +274,11 @@ export default function LedgerPanel() {
 					<Text>Worker request failed with code: {state.code}.</Text>
 				</Callout>
 				<Row>
-					<Button variant="outline" icon="refresh" onPress={() => void fetchSummary(activeSignal)}>
+					<Button
+						variant="outline"
+						icon="refresh"
+						onPress={() => void fetchSummary(activeSignal, true)}
+					>
 						Retry
 					</Button>
 				</Row>
@@ -297,7 +301,7 @@ export default function LedgerPanel() {
 					variant="ghost"
 					size="sm"
 					icon="refresh"
-					onPress={() => void fetchSummary(activeSignal)}
+					onPress={() => void fetchSummary(activeSignal, true)}
 				>
 					Refresh
 				</Button>

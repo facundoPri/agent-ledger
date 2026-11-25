@@ -153,9 +153,19 @@ function runBackgroundClaudeSync(
 	runtime.claudeInFlight = job
 }
 
-function handleViewRequest(runtime: WorkerRuntime, input: ViewRequestInput): ViewResponse {
+function handleViewRequest(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	input: ViewRequestInput,
+): ViewResponse {
 	if (typeof input !== 'object' || input === null || input.name !== 'summary') {
 		throw makeHostError('invalid_params', 'Unsupported view name')
+	}
+
+	if (input.refresh === true && !runtime.disposed && runtime.claudeInFlight === null) {
+		runtime.claudeErrorName = null
+		runBackgroundClaudeSync(runtime, orca)
+		return { status: 'syncing', view: runtime.lastSummary }
 	}
 
 	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
@@ -193,7 +203,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 	runtime.disposables = [
 		orca.panels.handle('ledger.ping', () => probe()),
-		orca.panels.handle('view', (input) => handleViewRequest(runtime, input)),
+		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
 		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => formatWorkerSummary(runtime)),
 	]
 

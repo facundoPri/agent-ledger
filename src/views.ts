@@ -590,7 +590,10 @@ export function buildDoctorView(params: {
 
 	const priceCheck = checkCostStatePrices(snapshots, costStates)
 	const priceSnapshotIdsUsed = [...usedSnapshots].sort((a, b) => a.localeCompare(b))
-	const priceSnapshotId = priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+	const priceSnapshotId =
+		priceSnapshotIdsUsed.at(-1) ??
+		priceCheck.priceSnapshotIdsUsed.at(-1) ??
+		latestAvailableSnapshotId
 
 	return {
 		view: 'doctor',

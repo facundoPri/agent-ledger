@@ -265,4 +265,15 @@ test('notifies open panels with ledger.changed when initial Claude scan fails an
 	assert.equal(response.status, 'error')
 	assert.equal(response.errorName, 'ClaudeDirNotFoundError')
 	assert.equal(response.view, null)
+
+	// Fix directory and send refresh: true -> starts background retry immediately and recovers
+	const recoveredDir = join(tempRoot!, 'does-not-exist-claude')
+	createMinimalClaudeFixture(recoveredDir)
+	const retryRes = await worker.request('view', { name: 'summary', refresh: true })
+	assert.equal(retryRes.status, 'syncing')
+
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const recovered = await worker.request('view', { name: 'summary' })
+	assert.equal(recovered.status, 'ready')
+	assert.equal(recovered.view.totals.requests, 1)
 })

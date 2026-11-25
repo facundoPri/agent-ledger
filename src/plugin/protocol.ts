@@ -7,6 +7,7 @@ export type ViewName = 'summary'
 
 export interface ViewRequestInput {
 	readonly name: ViewName
+	readonly refresh?: boolean
 }
 
 export type ViewResponse =

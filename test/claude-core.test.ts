@@ -428,6 +428,35 @@ test('doctor fails with exit code 1 when cost-state ratio drifts outside 0.99-1.
 		assert.equal(unsplitCheck.checkedObservations, 0)
 		assert.equal(unsplitCheck.status, 'unchecked')
 		assert.equal(unsplitCheck.ok, false)
+		assert.deepEqual(unsplitCheck.priceSnapshotIdsUsed, [])
+
+		// Doctor reports cost-state check snapshots distinctly even when there are 0 requests
+		const doctorOnlyCostState = buildDoctorView({
+			threads: [],
+			requests: [],
+			costStates: [
+				{
+					model: 'claude-opus-5-5' as ModelId,
+					at: Date.UTC(2026, 10, 25),
+					tokens: {
+						uncached: 1_000,
+						cacheRead: 0,
+						cacheWrite5m: 0,
+						cacheWrite1h: 0,
+						output: 100,
+						reasoning: 0,
+					},
+					costUsd: 0.006,
+					hasWriteSplit: true,
+					webSearchRequests: 0,
+				},
+			],
+			parseErrors: [],
+			snapshots,
+		})
+		assert.deepEqual(doctorOnlyCostState.priceSnapshotIdsUsed, [])
+		assert.deepEqual(doctorOnlyCostState.priceCheck.priceSnapshotIdsUsed, ['2026-11-25'])
+		assert.equal(doctorOnlyCostState.priceSnapshotId, '2026-11-25')
 	})
 })
 
