@@ -5,8 +5,8 @@ import type { RequestId } from './domain.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
+	loadClaudeFromCache,
 	syncAll,
-	syncClaude,
 	syncOrca,
 	type FullSyncResult,
 	type OrcaSyncResult,
@@ -33,13 +33,28 @@ export type CliCommand =
 	| { readonly kind: 'version' }
 	| { readonly kind: 'help' }
 	| { readonly kind: 'doctor-runtime'; readonly format: CliOutputFormat }
-	| { readonly kind: 'doctor'; readonly format: CliOutputFormat }
-	| { readonly kind: 'summary'; readonly format: CliOutputFormat }
-	| { readonly kind: 'cache'; readonly format: CliOutputFormat }
-	| { readonly kind: 'tools'; readonly by: ToolsGroupBy; readonly format: CliOutputFormat }
-	| { readonly kind: 'skills'; readonly unusedOnly: boolean; readonly format: CliOutputFormat }
-	| { readonly kind: 'explain-break'; readonly requestId: RequestId; readonly format: CliOutputFormat }
-	| { readonly kind: 'sync'; readonly format: CliOutputFormat }
+	| { readonly kind: 'doctor'; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| { readonly kind: 'summary'; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| { readonly kind: 'cache'; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| {
+			readonly kind: 'tools'
+			readonly by: ToolsGroupBy
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'skills'
+			readonly unusedOnly: boolean
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'explain-break'
+			readonly requestId: RequestId
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| { readonly kind: 'sync'; readonly rebuild: boolean; readonly format: CliOutputFormat }
 	| { readonly kind: 'sync-orca'; readonly format: CliOutputFormat }
 	| { readonly kind: 'error'; readonly message: string }
 
@@ -87,11 +102,16 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 	const [command, ...rest] = argv
 	if (command === 'doctor') {
 		let runtime = false
+		let noCache = false
 		let format: CliOutputFormat | null = null
 
 		for (const flag of rest) {
 			if (flag === '--runtime') {
 				runtime = true
+				continue
+			}
+			if (flag === '--no-cache') {
+				noCache = true
 				continue
 			}
 			const parsed = parseFormatFlag(flag, format)
@@ -105,15 +125,24 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			return { kind: 'error', message: `Unknown option for doctor: ${flag}` }
 		}
 
+		if (runtime && noCache) {
+			return { kind: 'error', message: 'Cannot combine --runtime and --no-cache' }
+		}
+
 		const resolvedFormat: CliOutputFormat = format ?? 'text'
 		return runtime
 			? { kind: 'doctor-runtime', format: resolvedFormat }
-			: { kind: 'doctor', format: resolvedFormat }
+			: { kind: 'doctor', noCache, format: resolvedFormat }
 	}
 
 	if (command === 'summary') {
+		let noCache = false
 		let format: CliOutputFormat | null = null
 		for (const flag of rest) {
+			if (flag === '--no-cache') {
+				noCache = true
+				continue
+			}
 			const parsed = parseFormatFlag(flag, format)
 			if (parsed.conflict) {
 				return { kind: 'error', message: 'Cannot combine --json and --summary' }
@@ -124,12 +153,17 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			}
 			return { kind: 'error', message: `Unknown option for summary: ${flag}` }
 		}
-		return { kind: 'summary', format: format ?? 'text' }
+		return { kind: 'summary', noCache, format: format ?? 'text' }
 	}
 
 	if (command === 'cache') {
+		let noCache = false
 		let format: CliOutputFormat | null = null
 		for (const flag of rest) {
+			if (flag === '--no-cache') {
+				noCache = true
+				continue
+			}
 			const parsed = parseFormatFlag(flag, format)
 			if (parsed.conflict) {
 				return { kind: 'error', message: 'Cannot combine --json and --summary' }
@@ -140,14 +174,19 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			}
 			return { kind: 'error', message: `Unknown option for cache: ${flag}` }
 		}
-		return { kind: 'cache', format: format ?? 'text' }
+		return { kind: 'cache', noCache, format: format ?? 'text' }
 	}
 
 	if (command === 'tools') {
+		let noCache = false
 		let format: CliOutputFormat | null = null
 		let by: ToolsGroupBy = 'tool'
 		for (let i = 0; i < rest.length; i += 1) {
 			const token = rest[i]!
+			if (token === '--no-cache') {
+				noCache = true
+				continue
+			}
 			const parsed = parseFormatFlag(token, format)
 			if (parsed.conflict) {
 				return { kind: 'error', message: 'Cannot combine --json and --summary' }
@@ -170,15 +209,20 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			}
 			return { kind: 'error', message: `Unknown option for tools: ${token}` }
 		}
-		return { kind: 'tools', by, format: format ?? 'text' }
+		return { kind: 'tools', by, noCache, format: format ?? 'text' }
 	}
 
 	if (command === 'skills') {
+		let noCache = false
 		let format: CliOutputFormat | null = null
 		let unusedOnly = false
 		for (const flag of rest) {
 			if (flag === '--unused') {
 				unusedOnly = true
+				continue
+			}
+			if (flag === '--no-cache') {
+				noCache = true
 				continue
 			}
 			const parsed = parseFormatFlag(flag, format)
@@ -191,13 +235,18 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			}
 			return { kind: 'error', message: `Unknown option for skills: ${flag}` }
 		}
-		return { kind: 'skills', unusedOnly, format: format ?? 'text' }
+		return { kind: 'skills', unusedOnly, noCache, format: format ?? 'text' }
 	}
 
 	if (command === 'explain') {
+		let noCache = false
 		let format: CliOutputFormat | null = null
 		const positionals: string[] = []
 		for (const token of rest) {
+			if (token === '--no-cache') {
+				noCache = true
+				continue
+			}
 			const parsed = parseFormatFlag(token, format)
 			if (parsed.conflict) {
 				return { kind: 'error', message: 'Cannot combine --json and --summary' }
@@ -225,16 +274,21 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 		if (extra.length > 0) {
 			return { kind: 'error', message: `Unexpected extra argument for explain break: ${extra[0]}` }
 		}
-		return { kind: 'explain-break', requestId: id as RequestId, format: format ?? 'text' }
+		return { kind: 'explain-break', requestId: id as RequestId, noCache, format: format ?? 'text' }
 	}
 
 	if (command === 'sync') {
 		let orca = false
+		let rebuild = false
 		let format: CliOutputFormat | null = null
 
 		for (const flag of rest) {
 			if (flag === '--orca') {
 				orca = true
+				continue
+			}
+			if (flag === '--rebuild') {
+				rebuild = true
 				continue
 			}
 			const parsed = parseFormatFlag(flag, format)
@@ -248,10 +302,14 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			return { kind: 'error', message: `Unknown option for sync: ${flag}` }
 		}
 
+		if (orca && rebuild) {
+			return { kind: 'error', message: 'Cannot combine --orca and --rebuild' }
+		}
+
 		const resolvedFormat: CliOutputFormat = format ?? 'text'
 		return orca
 			? { kind: 'sync-orca', format: resolvedFormat }
-			: { kind: 'sync', format: resolvedFormat }
+			: { kind: 'sync', rebuild, format: resolvedFormat }
 	}
 
 	return { kind: 'error', message: `Unknown command: ${command}` }
@@ -333,6 +391,13 @@ export function formatFullSync(result: FullSyncResult, format: CliOutputFormat):
 	}
 
 	const lines = [
+		`cache_mode: ${result.cache.mode}`,
+		`cache_schema_version: ${result.cache.schemaVersion}`,
+		`cache_files_changed: ${result.cache.filesChanged}`,
+		`cache_files_unchanged: ${result.cache.filesUnchanged}`,
+		`cache_files_removed: ${result.cache.filesRemoved}`,
+		`cache_journal_files_synced: ${result.cache.journalFilesSynced}`,
+		`cache_dispatches: ${result.cache.dispatchesCached}`,
 		`claude_files: ${result.claude.filesScanned}`,
 		`claude_threads: ${result.claude.threads}`,
 		`claude_requests: ${result.claude.requests}`,
@@ -740,13 +805,13 @@ export function formatSkillsView(view: SkillsView, format: CliOutputFormat): str
 const USAGE = [
 	'Usage:',
 	'  agent-ledger --version',
-	'  agent-ledger sync [--orca] [--json|--summary]',
-	'  agent-ledger summary [--json|--summary]',
-	'  agent-ledger cache [--json|--summary]',
-	'  agent-ledger tools [--by tool|program|mcp] [--json|--summary]',
-	'  agent-ledger skills [--unused] [--json|--summary]',
-	'  agent-ledger explain break <requestId> [--json|--summary]',
-	'  agent-ledger doctor [--runtime] [--json|--summary]',
+	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
+	'  agent-ledger summary [--no-cache] [--json|--summary]',
+	'  agent-ledger cache [--no-cache] [--json|--summary]',
+	'  agent-ledger tools [--by tool|program|mcp] [--no-cache] [--json|--summary]',
+	'  agent-ledger skills [--unused] [--no-cache] [--json|--summary]',
+	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
+	'  agent-ledger doctor [--runtime|--no-cache] [--json|--summary]',
 ].join('\n')
 
 export async function runCli(
@@ -774,7 +839,10 @@ export async function runCli(
 			return result.ok ? 0 : 1
 		}
 		case 'doctor': {
-			const synced = await syncClaude(syncOptions)
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+			})
 			const view = buildDoctorView({
 				threads: synced.threads,
 				requests: synced.requests,
@@ -790,7 +858,16 @@ export async function runCli(
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
-			const synced = await syncClaude(syncOptions)
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: false,
+				includeCatalogs: false,
+				includePrefixMutations: false,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
 			const view = buildSummaryView({
 				threads: synced.threads,
 				requests: synced.requests,
@@ -800,7 +877,16 @@ export async function runCli(
 			return 0
 		}
 		case 'cache': {
-			const synced = await syncClaude(syncOptions)
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: false,
+				includeCatalogs: false,
+				includePrefixMutations: true,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
 			const view = buildCacheView({
 				threads: synced.threads,
 				requests: synced.requests,
@@ -811,7 +897,16 @@ export async function runCli(
 			return 0
 		}
 		case 'tools': {
-			const synced = await syncClaude(syncOptions)
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: false,
+				includePrefixMutations: false,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
 			const view = buildToolsView({
 				threads: synced.threads,
 				requests: synced.requests,
@@ -823,7 +918,16 @@ export async function runCli(
 			return 0
 		}
 		case 'skills': {
-			const synced = await syncClaude(syncOptions)
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: true,
+				includePrefixMutations: false,
+				includeSkillInvocations: true,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
 			const view = buildSkillsView({
 				threads: synced.threads,
 				requests: synced.requests,
@@ -837,7 +941,16 @@ export async function runCli(
 			return 0
 		}
 		case 'explain-break': {
-			const synced = await syncClaude(syncOptions)
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: false,
+				includeCatalogs: false,
+				includePrefixMutations: true,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
 			const view = buildExplainBreakView({
 				threads: synced.threads,
 				requests: synced.requests,
@@ -854,7 +967,7 @@ export async function runCli(
 			return 0
 		}
 		case 'sync': {
-			const result = await syncAll(syncOptions)
+			const result = await syncAll({ ...syncOptions, rebuild: command.rebuild })
 			io.stdout(formatFullSync(result, command.format))
 			return 0
 		}

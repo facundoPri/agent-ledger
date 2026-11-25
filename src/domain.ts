@@ -3,6 +3,28 @@ export type ThreadId = Brand<string, 'ThreadId'>
 export type RequestId = Brand<string, 'RequestId'>
 export type ModelId = Brand<string, 'ModelId'>
 export type Provider = 'claude' | 'codex' | 'gemini'
+export type SourceProvider = Provider | 'orca_journal'
+
+export type WorkRef = `ticket:${string}` | `pr:${string}` | `item:${string}`
+
+export const EVIDENCE_SOURCES = [
+	'orca_item_link',
+	'dispatch_origin',
+	'worktree_meta',
+	'pr_link',
+	'branch',
+	'commit_trailer',
+] as const
+
+export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number]
+
+/** FACT. A ranked link from a thread to a unit of work. */
+export interface Evidence {
+	readonly thread: ThreadId
+	readonly fromSeq: number
+	readonly ref: WorkRef
+	readonly source: EvidenceSource
+}
 
 export type MetricBasis = 'exact' | 'allocated' | 'estimated'
 export type UsageTrust = 'exact' | 'partial'
@@ -73,16 +95,32 @@ export interface SkillInvocation {
 	readonly toolUseId: string | null
 }
 
-/** FACT. Aggregate parser verification counts for skill_listing attachments vs attachment.names[]. */
-export interface SkillCatalogStats {
+/** FACT. Per-file parser verification counts for skill_listing attachments vs attachment.names[]. */
+export interface FileSkillCatalogStats {
 	readonly listingsSeen: number
 	readonly comparedListings: number
-	readonly distinctCatalogs: number
 	readonly parsedEntries: number
 	readonly expectedNames: number
 	readonly comparedEntries: number
 	readonly mismatchedListings: number
 	readonly mismatchedEntries: number
+}
+
+/** FACT. Aggregate parser verification counts for skill_listing attachments vs attachment.names[]. */
+export interface SkillCatalogStats extends FileSkillCatalogStats {
+	readonly distinctCatalogs: number
+}
+
+/** FACT. Tracked source file state in the local cache database. */
+export interface SourceFileRecord {
+	readonly path: string
+	readonly provider: SourceProvider
+	readonly size: number
+	readonly mtime: number
+	readonly metaSize: number | null
+	readonly metaMtime: number | null
+	readonly parsedAt: number
+	readonly catalogStats: FileSkillCatalogStats
 }
 
 export interface TokenCounts {

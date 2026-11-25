@@ -725,6 +725,7 @@ test('counterfactual withholds TTL advice when incomplete, accounts writes after
 test('CLI cache and explain break work across text, json, and summary without leaking private data or SENTINEL-PRIVATE', async () => {
 	await withTempDir(async (root) => {
 		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger')
 		const fixture = createCacheBreakFixture(claudeDir)
 
 		const runCapture = async (argv: string[]) => {
@@ -733,7 +734,7 @@ test('CLI cache and explain break work across text, json, and summary without le
 			const code = await runCli(
 				argv,
 				{ stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) },
-				{ claudeDir },
+				{ claudeDir, ledgerHome },
 			)
 			return { code, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
 		}

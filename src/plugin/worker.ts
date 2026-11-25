@@ -2,11 +2,13 @@ import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { analyzeLedger } from '../engine/ledger.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from '../engine/tools.ts'
 import { probe } from '../runtime.ts'
+import { CacheStore } from '../store.ts'
 import {
-	syncClaude,
+	loadClaudeFromCache,
+	syncCache,
 	syncOrca,
 	type OrcaSyncResult,
-	type SyncClaudeOptions,
+	type SyncCacheOptions,
 	type SyncOrcaOptions,
 } from '../sync.ts'
 import {
@@ -34,6 +36,8 @@ const SUMMARY_PLACEHOLDER = 'Agent Ledger: ready (no data synced yet)'
 
 interface WorkerRuntime {
 	disposed: boolean
+	cacheStore: CacheStore
+	lastCacheIdentity: string | null
 	lastOrcaSync: OrcaSyncResult | null
 	lastSummary: SummaryView | null
 	lastCache: CacheView | null
@@ -114,10 +118,17 @@ function runBackgroundOrcaSync(
 	runtime.orcaInFlight = job
 }
 
+function formatCacheIdentity(store: CacheStore): string | null {
+	const id = store.getHandleIdentity()
+	if (!id) return null
+	return `${id.dev}:${id.ino}:${id.dataVersion}:${id.writeGeneration}:${id.schemaVersion}`
+}
+
 function runBackgroundClaudeSync(
 	runtime: WorkerRuntime,
 	orca: OrcaWorkerApi,
-	syncOptions?: SyncClaudeOptions,
+	syncOptions?: SyncCacheOptions,
+	forceReload = false,
 ): void {
 	if (runtime.disposed || runtime.claudeInFlight !== null) return
 
@@ -128,7 +139,37 @@ function runBackgroundClaudeSync(
 		let shouldNotify = false
 		let updatedAt = Date.now()
 		try {
-			const synced = await syncClaude({ ...syncOptions, signal: controller.signal })
+			const cacheSync = await syncCache({
+				...syncOptions,
+				store: runtime.cacheStore,
+				signal: controller.signal,
+				includeJournal: true,
+			})
+			if (runtime.disposed || controller.signal.aborted) return
+
+			const nextIdentity = formatCacheIdentity(runtime.cacheStore)
+			const unchanged =
+				!forceReload &&
+				runtime.lastSummary !== null &&
+				runtime.claudeErrorName === null &&
+				cacheSync.mode === 'incremental' &&
+				cacheSync.filesChanged === 0 &&
+				cacheSync.filesRemoved === 0 &&
+				nextIdentity !== null &&
+				nextIdentity === runtime.lastCacheIdentity
+
+			if (unchanged) {
+				return
+			}
+
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				store: runtime.cacheStore,
+				skipSync: true,
+				signal: controller.signal,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
 			if (runtime.disposed || controller.signal.aborted) return
 
 			const generatedAt = Date.now()
@@ -206,11 +247,12 @@ function runBackgroundClaudeSync(
 			runtime.lastCache = cache
 			runtime.lastTools = toolsByMode
 			runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
+			runtime.lastCacheIdentity = nextIdentity
 			runtime.claudeErrorName = null
 			updatedAt = generatedAt
 			shouldNotify = true
 			orca.log(
-				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs (${synced.durationMs}ms)`,
+				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
 			)
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
@@ -281,7 +323,7 @@ function handleViewRequest(
 
 	if (input.refresh === true && !runtime.disposed && runtime.claudeInFlight === null) {
 		runtime.claudeErrorName = null
-		runBackgroundClaudeSync(runtime, orca)
+		runBackgroundClaudeSync(runtime, orca, undefined, true)
 		return { status: 'syncing', view: cached }
 	}
 
@@ -305,6 +347,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 	const runtime: WorkerRuntime = {
 		disposed: false,
+		cacheStore: new CacheStore(),
+		lastCacheIdentity: null,
 		lastOrcaSync: null,
 		lastSummary: null,
 		lastCache: null,
@@ -378,4 +422,5 @@ export async function deactivate(): Promise<void> {
 	if (pending.length > 0) {
 		await Promise.allSettled(pending)
 	}
+	runtime.cacheStore.close()
 }

@@ -754,13 +754,14 @@ test('deduplicates shared skill_listing by hash, parses qualifiers/multiline ent
 		assert.ok(!JSON.stringify(doctorView).includes(SENTINEL_PRIVATE))
 
 		// CLI checks: skills --summary must contain ZERO skill names, paths, or private sentinel
+		const ledgerHome = join(claudeDir, '.test-ledger-home')
 		const run = async (args: string[]) => {
 			const out: string[] = []
 			const err: string[] = []
 			const code = await runCli(
 				args,
 				{ stdout: (l) => out.push(l), stderr: (l) => err.push(l) },
-				{ claudeDir },
+				{ claudeDir, ledgerHome },
 			)
 			return { code, stdout: out.join('\n'), stderr: err.join('\n') }
 		}

@@ -1,4 +1,10 @@
-import { readClaudeCorpus, type ClaudeAdapterOptions } from './adapters/claude.ts'
+import {
+	discoverClaudeFiles,
+	parseClaudeFile,
+	readClaudeCorpus,
+	type ClaudeAdapterOptions,
+	type DiscoveredClaudeFile,
+} from './adapters/claude.ts'
 import { readOrcaSnapshot, type OrcaAdapterOptions, type OrcaSnapshotStats } from './adapters/orca.ts'
 import type {
 	Addition,
@@ -9,12 +15,26 @@ import type {
 	Request,
 	SkillCatalogStats,
 	SkillInvocation,
+	SourceFileRecord,
 	Thread,
 } from './domain.ts'
 import type { PriceSnapshot } from './engine/cost.ts'
 import { dedupeRequests } from './engine/dedupe.ts'
 import { loadPriceSnapshots } from './prices/load.ts'
-import { appendOrcaJournalFromSnapshot, type JournalOptions } from './store.ts'
+import {
+	appendOrcaJournalFromSnapshot,
+	CACHE_SCHEMA_VERSION,
+	CacheSchemaMismatchError,
+	CacheStore,
+	discoverJournalFiles,
+	projectDispatches,
+	readOrcaJournal,
+	type CacheClaudeStats,
+	type CacheStoreOptions,
+	type DiscoveredJournalFile,
+	type JournalOptions,
+	type LoadClaudeDataOptions,
+} from './store.ts'
 
 export interface SyncOrcaOptions extends OrcaAdapterOptions, JournalOptions {}
 
@@ -22,7 +42,18 @@ export interface SyncClaudeOptions extends ClaudeAdapterOptions {
 	readonly pricesDir?: string
 }
 
-export interface SyncAllOptions extends SyncOrcaOptions, SyncClaudeOptions {}
+export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions {
+	readonly rebuild?: boolean
+	readonly includeJournal?: boolean
+	readonly store?: CacheStore
+}
+
+export interface LoadClaudeFromCacheOptions extends SyncCacheOptions, LoadClaudeDataOptions {
+	readonly noCache?: boolean
+	readonly skipSync?: boolean
+}
+
+export interface SyncAllOptions extends SyncOrcaOptions, SyncCacheOptions {}
 
 export interface OrcaSyncResult {
 	readonly journalFile: string
@@ -49,7 +80,31 @@ export interface ClaudeSyncResult {
 	readonly durationMs: number
 }
 
+export type CacheSyncMode = 'incremental' | 'rebuild' | 'schema_rebuild'
+
+export interface CacheSyncResult {
+	readonly mode: CacheSyncMode
+	readonly schemaVersion: number
+	readonly filesScanned: number
+	readonly filesChanged: number
+	readonly filesUnchanged: number
+	readonly filesRemoved: number
+	readonly journalFilesSynced: number
+	readonly dispatchesCached: number
+	readonly stats: CacheClaudeStats
+	readonly durationMs: number
+}
+
 export interface FullSyncResult {
+	readonly cache: {
+		readonly mode: CacheSyncMode
+		readonly schemaVersion: number
+		readonly filesChanged: number
+		readonly filesUnchanged: number
+		readonly filesRemoved: number
+		readonly journalFilesSynced: number
+		readonly dispatchesCached: number
+	}
 	readonly claude: {
 		readonly filesScanned: number
 		readonly threads: number
@@ -60,6 +115,137 @@ export interface FullSyncResult {
 		readonly durationMs: number
 	}
 	readonly orca: OrcaSyncResult
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+	if (signal?.aborted) {
+		const abortError = new Error('Sync aborted')
+		abortError.name = 'AbortError'
+		throw abortError
+	}
+}
+
+function yieldToEventLoop(): Promise<void> {
+	return new Promise((resolveYield) => {
+		setImmediate(resolveYield)
+	})
+}
+
+function isClaudeFileUnchanged(
+	discovered: DiscoveredClaudeFile,
+	cached: SourceFileRecord | undefined,
+): boolean {
+	if (!cached) return false
+	// Negative metaSize marks an unreadable sidecar from a previous sync and must always retry.
+	if (cached.metaSize !== null && cached.metaSize < 0) return false
+	if (discovered.metaSize !== null && discovered.metaSize < 0) return false
+	return (
+		cached.size === discovered.size &&
+		cached.mtime === discovered.mtimeMs &&
+		cached.metaSize === discovered.metaSize &&
+		cached.metaMtime === discovered.metaMtimeMs
+	)
+}
+
+function isJournalChanged(
+	discovered: readonly DiscoveredJournalFile[],
+	cached: ReadonlyMap<string, SourceFileRecord>,
+): boolean {
+	if (discovered.length !== cached.size) return true
+	for (const file of discovered) {
+		const prev = cached.get(file.sourcePath)
+		if (!prev || prev.size !== file.size || prev.mtime !== file.mtimeMs) {
+			return true
+		}
+	}
+	return false
+}
+
+function diffClaudeFiles(
+	discovered: readonly DiscoveredClaudeFile[],
+	cached: ReadonlyMap<string, SourceFileRecord>,
+): {
+	readonly changed: readonly DiscoveredClaudeFile[]
+	readonly unchangedCount: number
+	readonly removedPaths: readonly string[]
+} {
+	const changed: DiscoveredClaudeFile[] = []
+	const discoveredPaths = new Set<string>()
+	let unchangedCount = 0
+
+	for (const file of discovered) {
+		discoveredPaths.add(file.relPath)
+		if (isClaudeFileUnchanged(file, cached.get(file.relPath))) {
+			unchangedCount += 1
+		} else {
+			changed.push(file)
+		}
+	}
+
+	const removedPaths: string[] = []
+	for (const cachedPath of cached.keys()) {
+		if (!discoveredPaths.has(cachedPath)) {
+			removedPaths.push(cachedPath)
+		}
+	}
+
+	return { changed, unchangedCount, removedPaths }
+}
+
+async function runFullRebuild(
+	store: CacheStore,
+	discoveredClaude: readonly DiscoveredClaudeFile[],
+	discoveredJournal: readonly DiscoveredJournalFile[],
+	includeJournal: boolean,
+	mode: 'rebuild' | 'schema_rebuild',
+	started: number,
+	signal?: AbortSignal,
+): Promise<CacheSyncResult> {
+	let parsedFiles = 0
+	let journalFilesSynced = 0
+
+	await store.rebuildWith(
+		async (writer) => {
+			for (let i = 0; i < discoveredClaude.length; i += 1) {
+				throwIfAborted(signal)
+				const parsed = await parseClaudeFile(discoveredClaude[i]!, signal)
+				if (parsed !== null) {
+					writer.replaceClaudeFile(parsed)
+					parsedFiles += 1
+				}
+				if ((i + 1) % 16 === 0) {
+					await yieldToEventLoop()
+				}
+			}
+
+			if (includeJournal) {
+				throwIfAborted(signal)
+				const journal = await readOrcaJournal({ ledgerHome: store.ledgerHome })
+				const dispatches = projectDispatches(journal.entries)
+				writer.replaceOrcaJournal({
+					files: discoveredJournal,
+					dispatches,
+					parseErrors: journal.parseErrors,
+				})
+				journalFilesSynced = discoveredJournal.length
+			}
+		},
+		{ signal },
+	)
+
+	const stats = store.getClaudeStats()
+	return {
+		mode,
+		schemaVersion: CACHE_SCHEMA_VERSION,
+		filesScanned: discoveredClaude.length,
+		filesChanged: parsedFiles,
+		filesUnchanged: 0,
+		filesRemoved: 0,
+		journalFilesSynced,
+		dispatchesCached: stats.dispatches,
+		stats,
+		durationMs: Math.round(performance.now() - started),
+	}
 }
 
 export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResult> {
@@ -78,6 +264,7 @@ export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResul
 	}
 }
 
+/** Pure in-memory Claude scan used by --no-cache and unit tests. */
 export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyncResult> {
 	const corpus = await readClaudeCorpus(options)
 	const deduped = dedupeRequests(corpus.threads, corpus.requests)
@@ -100,28 +287,306 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 	}
 }
 
+export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncResult> {
+	const started = performance.now()
+	throwIfAborted(options?.signal)
+	const includeJournal = options?.includeJournal ?? true
+	const ownStore = options?.store === undefined
+	const store = options?.store ?? new CacheStore(options)
+
+	try {
+		const [discoveredClaude, discoveredJournal] = await Promise.all([
+			discoverClaudeFiles(options),
+			includeJournal ? discoverJournalFiles({ ledgerHome: store.ledgerHome }) : Promise.resolve([]),
+		])
+		throwIfAborted(options?.signal)
+
+		const state = store.inspect()
+		if (options?.rebuild === true || state.kind === 'missing') {
+			return await runFullRebuild(
+				store,
+				discoveredClaude,
+				discoveredJournal,
+				includeJournal,
+				'rebuild',
+				started,
+				options?.signal,
+			)
+		}
+		if (state.kind === 'schema_mismatch') {
+			return await runFullRebuild(
+				store,
+				discoveredClaude,
+				discoveredJournal,
+				includeJournal,
+				'schema_rebuild',
+				started,
+				options?.signal,
+			)
+		}
+
+		let cachedClaude: Map<string, SourceFileRecord>
+		let cachedJournal: Map<string, SourceFileRecord>
+		try {
+			cachedClaude = store.getSourceFiles('claude')
+			cachedJournal = includeJournal ? store.getSourceFiles('orca_journal') : new Map()
+		} catch (error) {
+			if (error instanceof CacheSchemaMismatchError) {
+				return await runFullRebuild(
+					store,
+					discoveredClaude,
+					discoveredJournal,
+					includeJournal,
+					'schema_rebuild',
+					started,
+					options?.signal,
+				)
+			}
+			throw error
+		}
+
+		const initialDiff = diffClaudeFiles(discoveredClaude, cachedClaude)
+		const initialJournalChanged =
+			includeJournal && isJournalChanged(discoveredJournal, cachedJournal)
+
+		if (
+			initialDiff.changed.length === 0 &&
+			initialDiff.removedPaths.length === 0 &&
+			!initialJournalChanged
+		) {
+			let stats: CacheClaudeStats
+			try {
+				stats = store.getClaudeStats()
+			} catch (error) {
+				if (error instanceof CacheSchemaMismatchError) {
+					return await runFullRebuild(
+						store,
+						discoveredClaude,
+						discoveredJournal,
+						includeJournal,
+						'schema_rebuild',
+						started,
+						options?.signal,
+					)
+				}
+				throw error
+			}
+			return {
+				mode: 'incremental',
+				schemaVersion: CACHE_SCHEMA_VERSION,
+				filesScanned: discoveredClaude.length,
+				filesChanged: 0,
+				filesUnchanged: initialDiff.unchangedCount,
+				filesRemoved: 0,
+				journalFilesSynced: 0,
+				dispatchesCached: stats.dispatches,
+				stats,
+				durationMs: Math.round(performance.now() - started),
+			}
+		}
+
+		let filesScanned = discoveredClaude.length
+		let filesChanged = 0
+		let filesUnchanged = 0
+		let filesRemoved = 0
+		let journalFilesSynced = 0
+
+		try {
+			await store.withWriteLock(async (writer) => {
+				// Refresh discovery under the write lock so rows cached concurrently by another sync are not removed.
+				const [lockedClaude, lockedJournal] = await Promise.all([
+					discoverClaudeFiles(options),
+					includeJournal
+						? discoverJournalFiles({ ledgerHome: store.ledgerHome })
+						: Promise.resolve([]),
+				])
+				filesScanned = lockedClaude.length
+
+				const freshClaude = writer.getSourceFiles('claude')
+				const freshDiff = diffClaudeFiles(lockedClaude, freshClaude)
+				filesUnchanged = freshDiff.unchangedCount
+
+				const vanishedPaths: string[] = []
+				for (let i = 0; i < freshDiff.changed.length; i += 1) {
+					throwIfAborted(options?.signal)
+					const item = freshDiff.changed[i]!
+					const parsed = await parseClaudeFile(item, options?.signal)
+					if (parsed === null) {
+						if (freshClaude.has(item.relPath)) {
+							vanishedPaths.push(item.relPath)
+						}
+					} else {
+						writer.replaceClaudeFile(parsed)
+						filesChanged += 1
+					}
+					if ((i + 1) % 16 === 0) {
+						await yieldToEventLoop()
+					}
+				}
+
+				const toRemove = [...freshDiff.removedPaths, ...vanishedPaths]
+				if (toRemove.length > 0) {
+					filesRemoved = writer.removeSourceFiles(toRemove)
+				}
+				if (filesChanged > 0 || filesRemoved > 0) {
+					writer.pruneOrphanCatalogs()
+				}
+
+				if (includeJournal) {
+					const freshJournal = writer.getSourceFiles('orca_journal')
+					if (isJournalChanged(lockedJournal, freshJournal)) {
+						throwIfAborted(options?.signal)
+						const journal = await readOrcaJournal({ ledgerHome: store.ledgerHome })
+						const dispatches = projectDispatches(journal.entries)
+						writer.replaceOrcaJournal({
+							files: lockedJournal,
+							dispatches,
+							parseErrors: journal.parseErrors,
+						})
+						journalFilesSynced = lockedJournal.length
+					}
+				}
+			})
+		} catch (error) {
+			if (error instanceof CacheSchemaMismatchError) {
+				const latestClaude = await discoverClaudeFiles(options)
+				const latestJournal = includeJournal
+					? await discoverJournalFiles({ ledgerHome: store.ledgerHome })
+					: []
+				return await runFullRebuild(
+					store,
+					latestClaude,
+					latestJournal,
+					includeJournal,
+					'schema_rebuild',
+					started,
+					options?.signal,
+				)
+			}
+			throw error
+		}
+
+		let stats: CacheClaudeStats
+		try {
+			stats = store.getClaudeStats()
+		} catch (error) {
+			if (error instanceof CacheSchemaMismatchError) {
+				const latestClaude = await discoverClaudeFiles(options)
+				const latestJournal = includeJournal
+					? await discoverJournalFiles({ ledgerHome: store.ledgerHome })
+					: []
+				return await runFullRebuild(
+					store,
+					latestClaude,
+					latestJournal,
+					includeJournal,
+					'schema_rebuild',
+					started,
+					options?.signal,
+				)
+			}
+			throw error
+		}
+		return {
+			mode: 'incremental',
+			schemaVersion: CACHE_SCHEMA_VERSION,
+			filesScanned,
+			filesChanged,
+			filesUnchanged,
+			filesRemoved,
+			journalFilesSynced,
+			dispatchesCached: stats.dispatches,
+			stats,
+			durationMs: Math.round(performance.now() - started),
+		}
+	} finally {
+		if (ownStore) {
+			store.close()
+		}
+	}
+}
+
+export async function loadClaudeFromCache(
+	options?: LoadClaudeFromCacheOptions,
+): Promise<ClaudeSyncResult> {
+	if (options?.noCache === true) {
+		return syncClaude(options)
+	}
+
+	const started = performance.now()
+	const ownStore = options?.store === undefined
+	const store = options?.store ?? new CacheStore(options)
+
+	try {
+		let filesScanned = 0
+		if (options?.skipSync !== true) {
+			const synced = await syncCache({
+				...options,
+				store,
+				includeJournal: options?.includeJournal ?? true,
+			})
+			filesScanned = synced.filesScanned
+		}
+
+		const cached = store.loadClaudeData({
+			includeAdditions: options?.includeAdditions,
+			includeCatalogs: options?.includeCatalogs,
+			includePrefixMutations: options?.includePrefixMutations,
+			includeSkillInvocations: options?.includeSkillInvocations,
+			includeCostStates: options?.includeCostStates,
+			includeParseErrors: options?.includeParseErrors,
+		})
+		const deduped = dedupeRequests(cached.threads, cached.requests)
+		const snapshots = loadPriceSnapshots(options?.pricesDir)
+
+		return {
+			threads: cached.threads,
+			requests: deduped.requests,
+			additions: cached.additions,
+			catalogs: cached.catalogs,
+			skillInvocations: cached.skillInvocations,
+			skillCatalogStats: cached.skillCatalogStats,
+			prefixMutations: cached.prefixMutations,
+			replayCount: deduped.replayCount,
+			costStates: cached.costStates,
+			parseErrors: cached.parseErrors,
+			snapshots,
+			filesScanned: filesScanned || cached.threads.length,
+			durationMs: Math.round(performance.now() - started),
+		}
+	} finally {
+		if (ownStore) {
+			store.close()
+		}
+	}
+}
+
 export async function syncAll(options?: SyncAllOptions): Promise<FullSyncResult> {
-	const [claudeSettled, orcaSettled] = await Promise.allSettled([
-		syncClaude(options),
-		syncOrca(options),
-	])
-	if (claudeSettled.status === 'rejected') {
-		throw claudeSettled.reason
-	}
-	if (orcaSettled.status === 'rejected') {
-		throw orcaSettled.reason
-	}
-	const claude = claudeSettled.value
-	const orca = orcaSettled.value
+	// Snapshot Orca to the append-only journal before syncing the cache so cache.db reads the newest journal rows.
+	const orca = await syncOrca(options)
+	const cache = await syncCache({
+		...options,
+		includeJournal: true,
+	})
+
 	return {
+		cache: {
+			mode: cache.mode,
+			schemaVersion: cache.schemaVersion,
+			filesChanged: cache.filesChanged,
+			filesUnchanged: cache.filesUnchanged,
+			filesRemoved: cache.filesRemoved,
+			journalFilesSynced: cache.journalFilesSynced,
+			dispatchesCached: cache.dispatchesCached,
+		},
 		claude: {
-			filesScanned: claude.filesScanned,
-			threads: claude.threads.length,
-			requests: claude.requests.length - claude.replayCount,
-			replays: claude.replayCount,
-			costStateObservations: claude.costStates.length,
-			parseErrors: claude.parseErrors.length,
-			durationMs: claude.durationMs,
+			filesScanned: cache.filesScanned,
+			threads: cache.stats.threads,
+			requests: cache.stats.requests,
+			replays: cache.stats.replays,
+			costStateObservations: cache.stats.costStateObservations,
+			parseErrors: cache.stats.parseErrors,
+			durationMs: cache.durationMs,
 		},
 		orca,
 	}
