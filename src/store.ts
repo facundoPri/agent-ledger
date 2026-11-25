@@ -2385,14 +2385,22 @@ export class CacheStore {
 				throw new CacheSchemaMismatchError(state.foundVersion, state.expectedVersion)
 			}
 			const db = this.db!
-			ensureWalJournalMode(db, this.dbPath)
-			enforceDbSidecarModes(this.dbPath)
-			const writer = createBatchWriter(db, () => {
-				this.writeGeneration += 1
-			})
-			const result = await fn(writer)
-			enforceDbSidecarModes(this.dbPath)
-			return result
+			try {
+				ensureWalJournalMode(db, this.dbPath)
+				enforceDbSidecarModes(this.dbPath)
+				const writer = createBatchWriter(db, () => {
+					this.writeGeneration += 1
+				})
+				const result = await fn(writer)
+				enforceDbSidecarModes(this.dbPath)
+				return result
+			} catch (error) {
+				if (isSchemaOrCorruptionError(error)) {
+					this.close()
+					throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
+				}
+				throw error
+			}
 		} finally {
 			await releaseLock(lock)
 		}

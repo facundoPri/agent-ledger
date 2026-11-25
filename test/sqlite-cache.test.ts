@@ -632,7 +632,22 @@ test('schema_version mismatch or corrupt cache.db triggers automatic rebuild wit
 		assert.equal(recoveredMissingTable.stats.threads, 4)
 		await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
 
-		// 3) Simulate corrupted cache.db bytes
+		// 3) Simulate missing data table when a transcript ALSO changed -> write-lock boundary recovers via schema_rebuild
+		const forkPath = join(claudeDir, 'projects', 'proj-alpha', 'sess-fork-002.jsonl')
+		appendFileSync(forkPath, '\n', 'utf8')
+		const dropDb2 = new DatabaseSync(dbPath)
+		try {
+			dropDb2.exec('PRAGMA foreign_keys = OFF')
+			dropDb2.exec('DROP TABLE request')
+		} finally {
+			dropDb2.close()
+		}
+		const recoveredWritePath = await syncCache({ claudeDir, ledgerHome })
+		assert.equal(recoveredWritePath.mode, 'schema_rebuild')
+		assert.equal(recoveredWritePath.stats.threads, 4)
+		await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
+
+		// 4) Simulate corrupted cache.db bytes
 		writeFileSync(dbPath, 'not-a-valid-sqlite-database', 'utf8')
 		const recoveredCorrupt = await syncCache({ claudeDir, ledgerHome })
 		assert.equal(recoveredCorrupt.mode, 'schema_rebuild')
@@ -640,7 +655,7 @@ test('schema_version mismatch or corrupt cache.db triggers automatic rebuild wit
 	})
 })
 
-test('unreadable subagent meta.json records per-file error and retries once permissions are restored', async () => {
+test('unreadable subagent meta.json records per-file error and retries once permissions are restored', async (t) => {
 	await withTempDir(async (root) => {
 		const claudeDir = join(root, 'claude')
 		const ledgerHome = join(root, 'ledger-home')
@@ -656,6 +671,17 @@ test('unreadable subagent meta.json records per-file error and retries once perm
 		)
 		chmodSync(metaPath, 0o000)
 		try {
+			let denied = false
+			try {
+				readFileSync(metaPath, 'utf8')
+			} catch (error) {
+				denied = (error as NodeJS.ErrnoException).code === 'EACCES'
+			}
+			if (!denied) {
+				t.skip('environment bypasses 0o000 read denial (e.g. root or CAP_DAC_OVERRIDE)')
+				return
+			}
+
 			const first = await syncCache({ claudeDir, ledgerHome, rebuild: true })
 			assert.equal(first.stats.threads, 4)
 			await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
