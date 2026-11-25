@@ -16,6 +16,7 @@ import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigr
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { CacheStore } from './store.ts'
+import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
 	loadClaudeFromCache,
@@ -29,19 +30,23 @@ import {
 	buildCacheView,
 	buildDoctorView,
 	buildExplainBreakView,
+	buildExplainRefView,
 	buildSkillsView,
 	buildSessionsView,
 	buildSessionView,
 	buildSummaryView,
 	buildToolsView,
 	buildWasteView,
+	buildWorkView,
 	type CacheView,
 	type DoctorView,
 	type ExplainBreakView,
+	type ExplainRefView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
 	type WasteView,
+	type WorkView,
 } from './views.ts'
 import { buildWaitingView } from './views.ts'
 import { formatWaitingView, loadWaitingNow } from './waiting.ts'
@@ -91,8 +96,22 @@ export type CliCommand =
 			readonly format: CliOutputFormat
 	  }
 	| {
+			readonly kind: 'work'
+			readonly filterRef: WorkRowKey | null
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
 			readonly kind: 'explain-break'
 			readonly requestId: RequestId
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'explain-ref'
+			readonly ref: WorkRowKey
+			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
 	  }
@@ -382,43 +401,127 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		}
 	}
 
-	if (command === 'explain') {
-		let noCache = false
-		let format: CliOutputFormat | null = null
+	if (command === 'work') {
+		const flagTokens: string[] = []
 		const positionals: string[] = []
-		for (const token of rest) {
-			if (token === '--no-cache') {
-				noCache = true
-				continue
-			}
-			const parsed = parseFormatFlag(token, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
-			if (parsed.matched) {
-				format = parsed.format
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--since' || token === '--until') {
+				flagTokens.push(token)
+				if (i + 1 < rest.length) {
+					flagTokens.push(rest[i + 1]!)
+					i += 1
+				}
 				continue
 			}
 			if (token.startsWith('-')) {
-				return { kind: 'error', message: `Unknown option for explain: ${token}` }
+				flagTokens.push(token)
+				continue
+			}
+			positionals.push(token)
+		}
+		if (positionals.length > 1) {
+			return { kind: 'error', message: `Unexpected extra argument for work: ${positionals[1]}` }
+		}
+		const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'work', nowMs })
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
+		}
+		let filterRef: WorkRowKey | null = null
+		if (positionals.length === 1) {
+			const normalized = normalizeCliWorkRef(positionals[0]!)
+			if (normalized === null) {
+				return {
+					kind: 'error',
+					message: `Invalid work ref: ${positionals[0]} (expected ticket:KEY, pr:owner/repo#N, item:UID, or unattributed)`,
+				}
+			}
+			filterRef = normalized
+		}
+		return {
+			kind: 'work',
+			filterRef,
+			range: parsed.range,
+			noCache: parsed.noCache,
+			format: parsed.format,
+		}
+	}
+
+	if (command === 'explain') {
+		const flagTokens: string[] = []
+		const positionals: string[] = []
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--since' || token === '--until') {
+				flagTokens.push(token)
+				if (i + 1 < rest.length) {
+					flagTokens.push(rest[i + 1]!)
+					i += 1
+				}
+				continue
+			}
+			if (token.startsWith('-')) {
+				flagTokens.push(token)
+				continue
 			}
 			positionals.push(token)
 		}
 
 		if (positionals.length === 0) {
-			return { kind: 'error', message: 'Missing explain target (expected: explain break <requestId>)' }
+			return {
+				kind: 'error',
+				message: 'Missing explain target (expected: explain break <requestId> | explain ref <ref>)',
+			}
 		}
 		const [target, id, ...extra] = positionals
-		if (target !== 'break') {
-			return { kind: 'error', message: `Unsupported explain target: ${target}` }
+		if (target === 'break') {
+			const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'explain', nowMs })
+			if (!parsed.ok) {
+				return { kind: 'error', message: parsed.message }
+			}
+			if (parsed.hasRangeFlags) {
+				return { kind: 'error', message: 'Cannot combine explain break with --since or --until' }
+			}
+			if (!id || id.length === 0) {
+				return { kind: 'error', message: 'Missing requestId for explain break' }
+			}
+			if (extra.length > 0) {
+				return { kind: 'error', message: `Unexpected extra argument for explain break: ${extra[0]}` }
+			}
+			return {
+				kind: 'explain-break',
+				requestId: id as RequestId,
+				noCache: parsed.noCache,
+				format: parsed.format,
+			}
 		}
-		if (!id || id.length === 0) {
-			return { kind: 'error', message: 'Missing requestId for explain break' }
+		if (target === 'ref') {
+			const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'explain', nowMs })
+			if (!parsed.ok) {
+				return { kind: 'error', message: parsed.message }
+			}
+			if (!id || id.length === 0) {
+				return { kind: 'error', message: 'Missing ref for explain ref' }
+			}
+			if (extra.length > 0) {
+				return { kind: 'error', message: `Unexpected extra argument for explain ref: ${extra[0]}` }
+			}
+			const normalized = normalizeCliWorkRef(id)
+			if (normalized === null) {
+				return {
+					kind: 'error',
+					message: `Invalid work ref: ${id} (expected ticket:KEY, pr:owner/repo#N, item:UID, or unattributed)`,
+				}
+			}
+			return {
+				kind: 'explain-ref',
+				ref: normalized,
+				range: parsed.range,
+				noCache: parsed.noCache,
+				format: parsed.format,
+			}
 		}
-		if (extra.length > 0) {
-			return { kind: 'error', message: `Unexpected extra argument for explain break: ${extra[0]}` }
-		}
-		return { kind: 'explain-break', requestId: id as RequestId, noCache, format: format ?? 'text' }
+		return { kind: 'error', message: `Unsupported explain target: ${target}` }
 	}
 
 	if (command === 'sessions') {
@@ -1172,6 +1275,131 @@ export function formatSpecClauses(table: readonly SpecClause[], workerClass: Wor
 	return clauses.map((clause) => `${clause.id}: ${clause.why}`).join('\n')
 }
 
+export function formatWorkView(view: WorkView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const t = view.totals
+	const rec = view.recommendation
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
+
+	const lines = [
+		`range: ${view.range.label}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${t.countsBasis}`,
+		`refs: total=${t.totalRefs} exact=${t.exactRefs} inferred=${t.inferredRefs} mixed=${t.mixedRefs} conflicts=${t.conflictRefs}`,
+		`threads: ${t.threads}`,
+		`requests: ${t.requests} (priced=${t.pricedRequests} unpriced=${t.unpricedRequests} exact=${t.exactRequests} inferred=${t.inferredRequests} unattributed=${t.unattributedRequests})`,
+		`total_api_equivalent_usd: ${formatUsd(t.totalCostUsd)} (${t.totalCostBasis})`,
+		`exact_usd: ${formatUsd(t.exactCostUsd)} (${formatPct(t.exactShare)})`,
+		`inferred_usd: ${formatUsd(t.inferredCostUsd)} (${formatPct(t.inferredShare)})`,
+		`unattributed_usd: ${formatUsd(t.unattributedCostUsd)} (${formatPct(t.unattributedShare)})`,
+		`cache_waste_usd: ${formatUsd(t.cacheWasteUsd)} (breaks=${t.cacheBreaks} ${t.cacheWasteBasis})`,
+		`recommendation: ${rec.kind} non_exact=${formatPct(rec.nonExactShare)} unattributed=${formatPct(rec.unattributedShare)} conflicts=${rec.conflictRefs} (${rec.basis})`,
+		`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`,
+	]
+
+	if (format === 'summary') {
+		return lines.join('\n')
+	}
+
+	if (view.filterRef !== null) {
+		lines.push(`filter_ref: ${sanitizeTerminalLabel(view.filterRef)}`)
+	}
+	if (view.totalRows > view.rows.length) {
+		lines.push(`showing: ${view.rows.length} of ${view.totalRows} rows`)
+	}
+
+	lines.push('by_ref:')
+	for (const row of view.rows) {
+		const sourcesLabel = row.sources.length > 0 ? row.sources.join(',') : 'none'
+		const conflictTag = row.conflict ? ' conflict=yes' : ''
+		lines.push(
+			`  ${sanitizeTerminalLabel(row.ref)}: total=${formatUsd(row.totalCostUsd)} (${formatPct(row.costShare)}) exact=${formatUsd(row.exactCostUsd)} inferred=${formatUsd(row.inferredCostUsd)} threads=${row.threads} subagent=${formatPct(row.subagentShare)} coord=${formatPct(row.coordinationShare)} cache_waste=${formatUsd(row.cacheWasteUsd)} sources=${sourcesLabel}${conflictTag} (${row.basis})`,
+		)
+	}
+
+	return lines.join('\n')
+}
+
+export function formatExplainRefView(view: ExplainRefView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const res = view.result
+	if (res.status === 'not_found') {
+		const lines = ['status: not_found']
+		if (format === 'text') {
+			lines.push(`ref: ${sanitizeTerminalLabel(res.ref)}`)
+		}
+		return lines.join('\n')
+	}
+
+	const row = res.row
+	const lines = ['status: found', `range: ${view.range.label}`]
+	if (format === 'text') {
+		lines.push(`ref: ${sanitizeTerminalLabel(res.ref)}`)
+	}
+	lines.push(
+		`total_usd: ${formatUsd(row.totalCostUsd)} (${row.basis})`,
+		`exact_usd: ${formatUsd(row.exactCostUsd)}`,
+		`inferred_usd: ${formatUsd(row.inferredCostUsd)}`,
+		`unattributed_usd: ${formatUsd(row.unattributedCostUsd)}`,
+		`requests: ${row.requests} (exact=${row.exactRequests} inferred=${row.inferredRequests} unpriced=${row.unpricedRequests})`,
+		`threads: ${row.threads} (subagent=${row.subagentThreads} coord=${row.coordinationThreads})`,
+		`subagent_share: ${formatPct(row.subagentShare)}`,
+		`coordination_share: ${formatPct(row.coordinationShare)}`,
+		`cache_waste_usd: ${formatUsd(row.cacheWasteUsd)} (breaks=${row.cacheBreaks} ${row.cacheWasteBasis})`,
+		`sources: ${row.sources.length > 0 ? row.sources.join(',') : 'none'}`,
+		`conflict: ${row.conflict ? 'yes' : 'no'} (details=${res.conflicts.length})`,
+		`evidence_items: ${res.evidenceChain.length}`,
+		`price_snapshot_used: ${view.priceSnapshotId ?? 'none'}`,
+	)
+
+	if (format === 'summary') {
+		return lines.join('\n')
+	}
+
+	if (res.conflicts.length > 0) {
+		lines.push('conflicts:')
+		for (const c of res.conflicts) {
+			lines.push(
+				`  thread=${sanitizeTerminalLabel(c.thread)} seq=${c.seq} winner=${sanitizeTerminalLabel(c.winnerRef)} (${c.winnerSource}) vs ${sanitizeTerminalLabel(c.otherRef)} (${c.otherSource})`,
+			)
+		}
+	}
+
+	if (res.threads.length > 0) {
+		lines.push('threads_breakdown:')
+		for (const t of res.threads) {
+			const role = t.isCoordination ? 'coord' : t.threadClass
+			lines.push(
+				`  ${sanitizeTerminalLabel(t.thread)} [${role}] reqs=${t.requests} total=${formatUsd(t.totalCostUsd)} exact=${formatUsd(t.exactCostUsd)} inferred=${formatUsd(t.inferredCostUsd)} cache_waste=${formatUsd(t.cacheWasteUsd)} sources=${t.sources.join(',') || 'none'} (${t.basis})`,
+			)
+		}
+	}
+
+	if (res.evidenceChain.length > 0) {
+		lines.push('evidence_chain:')
+		for (const item of res.evidenceChain) {
+			const inheritTag =
+				item.inheritedFrom !== null
+					? ` inherited_from=${sanitizeTerminalLabel(item.inheritedFrom)}@${item.spawnSeq ?? 0}`
+					: ''
+			const stateTag = item.conflicting ? ' [conflict]' : item.active ? ' [active]' : ''
+			lines.push(
+				`  rank=${item.rank} (${item.basis}) ${item.source} from_seq=${item.fromSeq} ref=${sanitizeTerminalLabel(item.ref)} thread=${sanitizeTerminalLabel(item.thread)}${inheritTag}${stateTag}`,
+			)
+		}
+	}
+
+	return lines.join('\n')
+}
+
 const USAGE = [
 	'Usage:',
 	'  agent-ledger [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1183,12 +1411,14 @@ const USAGE = [
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger work [REF] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
 	'  agent-ledger sessions [--project <name>] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger session <id-prefix> [--no-cache] [--json]',
 	'  agent-ledger spec lint <file> [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger spec clauses [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger waits --now [--at <ISO>] [--json|--summary]',
+	'  agent-ledger explain ref <ref> [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger doctor --runtime [--json|--summary]',
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
@@ -1232,6 +1462,8 @@ export async function runCli(
 				includeSkillInvocations: true,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildWasteView({
 				threads: synced.threads,
@@ -1252,6 +1484,9 @@ export async function runCli(
 				...syncOptions,
 				noCache: command.noCache,
 				includeTimeline: true,
+				includeParseErrors: true,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildDoctorView({
 				threads: synced.threads,
@@ -1283,6 +1518,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildSummaryView({
 				threads: synced.threads,
@@ -1303,6 +1540,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildCacheView({
 				threads: synced.threads,
@@ -1325,6 +1564,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildToolsView({
 				threads: synced.threads,
@@ -1348,6 +1589,8 @@ export async function runCli(
 				includeSkillInvocations: true,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildSkillsView({
 				threads: synced.threads,
@@ -1363,6 +1606,34 @@ export async function runCli(
 			io.stdout(formatSkillsView(view, command.format))
 			return 0
 		}
+		case 'work': {
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: false,
+				includePrefixMutations: true,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeEvidence: true,
+				includeDispatches: true,
+			})
+			const view = buildWorkView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				evidence: synced.evidence,
+				dispatches: synced.dispatches,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				filterRef: command.filterRef,
+				range: command.range,
+				nowMs,
+			})
+			io.stdout(formatWorkView(view, command.format))
+			return 0
+		}
 		case 'explain-break': {
 			const synced = await loadClaudeFromCache({
 				...syncOptions,
@@ -1373,6 +1644,8 @@ export async function runCli(
 				includeSkillInvocations: false,
 				includeCostStates: false,
 				includeParseErrors: false,
+				includeEvidence: false,
+				includeDispatches: false,
 			})
 			const view = buildExplainBreakView({
 				threads: synced.threads,
@@ -1382,6 +1655,34 @@ export async function runCli(
 				requestId: command.requestId,
 			})
 			io.stdout(formatExplainBreakView(view, command.format))
+			return view.result.status === 'not_found' ? 1 : 0
+		}
+		case 'explain-ref': {
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: false,
+				includePrefixMutations: true,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeEvidence: true,
+				includeDispatches: true,
+			})
+			const view = buildExplainRefView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				evidence: synced.evidence,
+				dispatches: synced.dispatches,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				ref: command.ref,
+				range: command.range,
+				nowMs,
+			})
+			io.stdout(formatExplainRefView(view, command.format))
 			return view.result.status === 'not_found' ? 1 : 0
 		}
 		case 'sync-orca': {

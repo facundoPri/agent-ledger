@@ -1089,3 +1089,268 @@ test('P5: a session whose item is in Needs you shows in the status bar count and
 	assert.ok(!JSON.stringify(calls).includes(SENTINEL))
 	assert.deepEqual(worker.refusals, [])
 })
+
+test('answers view name work with exact/inferred/unattributed rows, workspace filtering, and paging under 1 MiB', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const orcaDir = process.env.AGENT_LEDGER_ORCA_DIR!
+	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
+
+	mkdirSync(join(orcaDir, 'profiles', 'local-default'), { recursive: true })
+	writeFileSync(
+		join(orcaDir, 'profiles', 'local-default', 'orca-data.json'),
+		JSON.stringify({
+			worktreeMeta: {
+				'proj-1::/tmp/ws-ticket-exact': {
+					hostId: 'local',
+					displayName: SENTINEL,
+					linkedLinearIssue: 'syn-777',
+				},
+			},
+		}),
+		'utf8',
+	)
+
+	const projectDir = join(claudeDir, 'projects', 'proj-work-worker')
+	mkdirSync(projectDir, { recursive: true })
+	writeFileSync(
+		join(projectDir, 'sess-work-exact.jsonl'),
+		JSON.stringify({
+			parentUuid: null,
+			sessionId: 'sess-work-exact',
+			cwd: '/tmp/ws-ticket-exact',
+			gitBranch: `feat/syn-777-${SENTINEL}`,
+			timestamp: new Date(baseAtMs).toISOString(),
+			message: {
+				id: 'msg_work_exact_1',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5',
+				content: [{ type: 'text', text: SENTINEL }],
+				usage: {
+					input_tokens: 0,
+					cache_read_input_tokens: 100_000,
+					cache_creation_input_tokens: 20_000,
+					cache_creation: { ephemeral_5m_input_tokens: 20_000, ephemeral_1h_input_tokens: 0 },
+					output_tokens: 1_000,
+				},
+			},
+			type: 'assistant',
+		}) + '\n',
+		'utf8',
+	)
+	writeFileSync(
+		join(projectDir, 'sess-work-unattr.jsonl'),
+		JSON.stringify({
+			parentUuid: null,
+			sessionId: 'sess-work-unattr',
+			cwd: '/tmp/ws-other',
+			gitBranch: 'main',
+			timestamp: new Date(baseAtMs + 10_000).toISOString(),
+			message: {
+				id: 'msg_work_unattr_1',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5',
+				content: [{ type: 'text', text: SENTINEL }],
+				usage: {
+					input_tokens: 0,
+					cache_read_input_tokens: 100_000,
+					cache_creation_input_tokens: 20_000,
+					cache_creation: { ephemeral_5m_input_tokens: 20_000, ephemeral_1h_input_tokens: 0 },
+					output_tokens: 1_000,
+				},
+			},
+			type: 'assistant',
+		}) + '\n',
+		'utf8',
+	)
+
+	const host = mockHost({
+		results: {
+			'workspace.list': {
+				workspaces: [
+					{
+						id: 'ws-exact',
+						kind: 'worktree',
+						name: 'exact',
+						project: 'repo-a',
+						projectId: 'p1',
+						path: '/tmp/ws-ticket-exact',
+						branch: 'main',
+						hostId: 'local',
+					},
+				],
+				truncated: false,
+			},
+		},
+	})
+
+	worker = await mountWorker(workerModule, { host })
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const res = await worker.request('view', { name: 'work', limit: 10 })
+	assert.equal(res.status, 'ready')
+	assert.equal(res.view.view, 'work')
+	if (res.view.view !== 'work') throw new Error('Expected work view')
+	assert.equal(res.view.totals.totalRefs, 1)
+	assert.equal(res.view.totals.exactRequests, 1)
+	assert.equal(res.view.totals.unattributedRequests, 1)
+	assert.ok(res.view.rows.some((r) => r.ref === 'ticket:SYN-777' && r.basis === 'exact'))
+	assert.ok(res.view.rows.some((r) => r.ref === 'unattributed' && r.requests === 1))
+	assert.ok(Buffer.byteLength(JSON.stringify(res), 'utf8') < MAX_VIEW_RESPONSE_BYTES)
+	assert.ok(!JSON.stringify(res).includes(SENTINEL))
+
+	const scoped = await worker.request('view', { name: 'work', workspaceId: 'ws-exact' })
+	assert.equal(scoped.status, 'ready')
+	assert.equal(scoped.view.view, 'work')
+	if (scoped.view.view !== 'work') throw new Error('Expected work view')
+	assert.equal(scoped.view.totals.exactRequests, 1)
+	assert.equal(scoped.view.totals.unattributedRequests, 0)
+	assert.deepEqual(worker.refusals, [])
+})
+
+test('workspace-scoped work view preserves inherited parent ticket attribution for child thread in its own workspace', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const orcaDir = process.env.AGENT_LEDGER_ORCA_DIR!
+	const baseAtMs = Date.now() - 60_000
+
+	mkdirSync(join(orcaDir, 'profiles', 'local-default'), { recursive: true })
+	writeFileSync(
+		join(orcaDir, 'profiles', 'local-default', 'orca-data.json'),
+		JSON.stringify({
+			worktreeMeta: {
+				'proj-1::/tmp/ws-parent-root': {
+					hostId: 'local',
+					linkedLinearIssue: 'SYN-888',
+				},
+			},
+		}),
+		'utf8',
+	)
+
+	const projectDir = join(claudeDir, 'projects', 'proj-inherit-scope')
+	const subagentDir = join(projectDir, 'sess-parent-scope', 'subagents')
+	mkdirSync(subagentDir, { recursive: true })
+
+	writeFileSync(
+		join(projectDir, 'sess-parent-scope.jsonl'),
+		[
+			JSON.stringify({
+				parentUuid: null,
+				sessionId: 'sess-parent-scope',
+				cwd: '/tmp/ws-parent-root',
+				gitBranch: 'main',
+				timestamp: new Date(baseAtMs).toISOString(),
+				message: {
+					id: 'msg_parent_scope_0',
+					type: 'message',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [
+						{
+							type: 'tool_use',
+							id: 'toolu_spawn_child',
+							name: 'Agent',
+							input: { prompt: 'do work' },
+						},
+					],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 100_000,
+						cache_creation_input_tokens: 20_000,
+						cache_creation: { ephemeral_5m_input_tokens: 20_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 1_000,
+					},
+				},
+				type: 'assistant',
+			}),
+			JSON.stringify({
+				parentUuid: 'msg_parent_scope_0',
+				sessionId: 'sess-parent-scope',
+				cwd: '/tmp/ws-parent-root',
+				timestamp: new Date(baseAtMs + 5_000).toISOString(),
+				type: 'user',
+				message: {
+					role: 'user',
+					content: [
+						{
+							type: 'tool_result',
+							tool_use_id: 'toolu_spawn_child',
+							content: 'done',
+						},
+					],
+				},
+				toolUseResult: { agentId: 'child-scope-1' },
+			}),
+		].join('\n') + '\n',
+		'utf8',
+	)
+	writeFileSync(
+		join(subagentDir, 'agent-child-scope-1.meta.json'),
+		JSON.stringify({
+			agentType: 'Explore',
+			description: 'child work',
+			toolUseId: 'toolu_spawn_child',
+		}),
+		'utf8',
+	)
+	writeFileSync(
+		join(subagentDir, 'agent-child-scope-1.jsonl'),
+		JSON.stringify({
+			parentUuid: null,
+			sessionId: 'sess-parent-scope',
+			cwd: '/tmp/ws-child-only',
+			gitBranch: 'main',
+			timestamp: new Date(baseAtMs + 2_000).toISOString(),
+			message: {
+				id: 'msg_child_scope_0',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5',
+				content: [{ type: 'text', text: 'child done' }],
+				usage: {
+					input_tokens: 0,
+					cache_read_input_tokens: 100_000,
+					cache_creation_input_tokens: 20_000,
+					cache_creation: { ephemeral_5m_input_tokens: 20_000, ephemeral_1h_input_tokens: 0 },
+					output_tokens: 1_000,
+				},
+			},
+			type: 'assistant',
+		}) + '\n',
+		'utf8',
+	)
+
+	const host = mockHost({
+		results: {
+			'workspace.list': {
+				workspaces: [
+					{
+						id: 'ws-child',
+						kind: 'worktree',
+						name: 'child-only',
+						project: 'repo-a',
+						projectId: 'p1',
+						path: '/tmp/ws-child-only',
+						branch: 'main',
+						hostId: 'local',
+					},
+				],
+				truncated: false,
+			},
+		},
+	})
+
+	worker = await mountWorker(workerModule, { host })
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const scoped = await worker.request('view', { name: 'work', workspaceId: 'ws-child' })
+	assert.equal(scoped.status, 'ready')
+	assert.equal(scoped.view.view, 'work')
+	if (scoped.view.view !== 'work') throw new Error('Expected work view')
+	assert.equal(scoped.view.totals.requests, 1)
+	assert.equal(scoped.view.totals.exactRequests, 1)
+	assert.equal(scoped.view.totals.unattributedRequests, 0)
+	assert.ok(scoped.view.rows.some((r) => r.ref === 'ticket:SYN-888' && r.basis === 'exact'))
+	assert.deepEqual(worker.refusals, [])
+})

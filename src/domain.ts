@@ -3,7 +3,12 @@ export type ThreadId = Brand<string, 'ThreadId'>
 export type RequestId = Brand<string, 'RequestId'>
 export type ModelId = Brand<string, 'ModelId'>
 export type Provider = 'claude' | 'codex' | 'gemini'
-export type SourceProvider = Provider | 'orca_journal'
+export type SourceProvider =
+	| Provider
+	| 'orca_journal'
+	| 'orca_evidence'
+	| 'orca_worktree'
+	| 'git_trailer'
 
 export type WorkRef = `ticket:${string}` | `pr:${string}` | `item:${string}`
 
@@ -22,6 +27,8 @@ export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number]
 export interface Evidence {
 	readonly thread: ThreadId
 	readonly fromSeq: number
+	/** Inclusive upper request seq when this source explicitly transitions away mid-thread. */
+	readonly untilSeq?: number | null
 	readonly ref: WorkRef
 	readonly source: EvidenceSource
 }
@@ -160,6 +167,7 @@ export interface SourceFileRecord {
 	readonly mtime: number
 	readonly metaSize: number | null
 	readonly metaMtime: number | null
+	readonly revision?: string | null
 	readonly parsedAt: number
 	readonly catalogStats: FileSkillCatalogStats
 }

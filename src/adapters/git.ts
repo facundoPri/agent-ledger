@@ -1,0 +1,596 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { promisify } from 'node:util'
+import type { Evidence, Request, Thread, ThreadId, WorkRef } from '../domain.ts'
+import { extractTicketRefsFromCommitMessage } from '../engine/work.ts'
+import { normalizePathPrefix } from '../engine/workspace.ts'
+
+const execFileAsync = promisify(execFile)
+
+const GIT_LOG_TIMEOUT_MS = 5_000
+const GIT_REV_PARSE_TIMEOUT_MS = 2_000
+const GIT_LOG_MAX_BUFFER_BYTES = 4 * 1024 * 1024
+const GIT_LOG_PAGE_SIZE = 500
+const GIT_LOG_MAX_PAGES = 20
+const GIT_CONCURRENCY = 8
+const THREAD_WINDOW_BEFORE_MS = 60_000
+const THREAD_WINDOW_AFTER_MS = 60_000
+
+interface CommitTicketObservation {
+	readonly atMs: number
+	readonly refs: readonly WorkRef[]
+}
+
+export interface ThreadCwdSpan {
+	readonly threadId: ThreadId
+	readonly minAt: number
+	readonly maxAt: number
+	readonly firstSeq: number
+	readonly lastSeq: number
+	readonly hasLaterDifferentCwd: boolean
+	readonly requests: readonly { readonly seq: number; readonly at: number }[]
+}
+
+export interface GitCwdEvidenceBatch {
+	readonly cwd: string
+	readonly sourcePath: string
+	readonly status: 'ok' | 'benign_skip' | 'incomplete'
+	readonly revision: string | null
+	readonly spansDigest: string
+	readonly evidence: readonly Evidence[]
+}
+
+export function gitTrailerSourcePathForCwd(cwd: string): string {
+	const normalized = normalizePathPrefix(cwd)
+	const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 24)
+	return `git/${digest}`
+}
+
+export function computeCwdSpansDigest(spans: readonly ThreadCwdSpan[]): string {
+	const parts = spans
+		.map((s) => {
+			const reqPairs = s.requests.map((r) => `${r.seq}@${r.at}`).join(',')
+			return `${s.threadId}:${s.firstSeq}-${s.lastSeq}:${s.minAt}-${s.maxAt}:${s.hasLaterDifferentCwd ? 1 : 0}:${reqPairs}`
+		})
+		.sort((a, b) => a.localeCompare(b))
+	return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 24)
+}
+
+function readErrorCode(error: unknown): string | null {
+	if (typeof error !== 'object' || error === null || !('code' in error)) return null
+	return typeof error.code === 'string' ? error.code : null
+}
+
+async function checkExistingDirectory(
+	dirPath: string,
+): Promise<'ok' | 'benign_skip' | 'incomplete'> {
+	try {
+		const info = await stat(dirPath)
+		return info.isDirectory() ? 'ok' : 'benign_skip'
+	} catch (error) {
+		const code = readErrorCode(error)
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
+			return 'benign_skip'
+		}
+		return 'incomplete'
+	}
+}
+
+function classifyGitError(error: unknown): 'benign_skip' | 'incomplete' {
+	if (typeof error !== 'object' || error === null) return 'incomplete'
+	const name = 'name' in error && typeof error.name === 'string' ? error.name : ''
+	const killed = 'killed' in error && typeof error.killed === 'boolean' ? error.killed : false
+	const code = 'code' in error && typeof error.code === 'string' ? error.code : ''
+	const stderr =
+		'stderr' in error && typeof error.stderr === 'string' ? error.stderr.toLowerCase() : ''
+
+	if (name === 'AbortError' || killed) return 'incomplete'
+	if (code === 'ETIMEDOUT' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+		return 'incomplete'
+	}
+	if (code === 'ENOENT') return 'benign_skip'
+	if (
+		stderr.includes('not a git repository') ||
+		stderr.includes('does not have any commits yet') ||
+		stderr.includes('needed a single revision') ||
+		stderr.includes('unknown revision')
+	) {
+		return 'benign_skip'
+	}
+	return 'incomplete'
+}
+
+function isUnsupportedSinceAsFilterError(error: unknown): boolean {
+	if (typeof error !== 'object' || error === null) return false
+	const stderr =
+		'stderr' in error && typeof error.stderr === 'string' ? error.stderr.toLowerCase() : ''
+	return (
+		stderr.includes('since-as-filter') &&
+		(stderr.includes('unrecognized') || stderr.includes('unknown option') || stderr.includes('usage:'))
+	)
+}
+
+let sinceAsFilterSupported: boolean | null = null
+
+export async function readGitHeadSha(
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<
+	| { readonly status: 'ok'; readonly head: string; readonly shallowTag: string }
+	| { readonly status: 'benign_skip' }
+	| { readonly status: 'incomplete' }
+> {
+	if (signal?.aborted) return { status: 'incomplete' }
+	const dirStatus = await checkExistingDirectory(cwd)
+	if (dirStatus !== 'ok') return { status: dirStatus }
+
+	try {
+		const { stdout } = await execFileAsync('git', ['rev-parse', '--git-path', 'shallow', 'HEAD^{commit}'], {
+			cwd,
+			encoding: 'utf8',
+			timeout: GIT_REV_PARSE_TIMEOUT_MS,
+			maxBuffer: 64 * 1024,
+			signal,
+			windowsHide: true,
+		})
+		const lines = stdout
+			.replace(/\r\n/g, '\n')
+			.trimEnd()
+			.split('\n')
+		if (lines.length < 2) return { status: 'benign_skip' }
+		const head = lines[lines.length - 1]!.trim()
+		if (!/^[0-9a-f]{40,}$/i.test(head)) return { status: 'benign_skip' }
+		const rawShallowPath = lines.slice(0, -1).join('\n').trim()
+		let shallowTag = 'full'
+		if (rawShallowPath.length > 0) {
+			try {
+				const content = await readFile(resolve(cwd, rawShallowPath), 'utf8')
+				shallowTag = `shallow:${content.trim()}`
+			} catch (shallowErr) {
+				const code = readErrorCode(shallowErr)
+				if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+					return { status: 'incomplete' }
+				}
+			}
+		}
+		return { status: 'ok', head, shallowTag }
+	} catch (error) {
+		return { status: classifyGitError(error) }
+	}
+}
+
+export interface GitCwdRevisionInfo {
+	readonly status: 'ok' | 'benign_skip' | 'incomplete'
+	readonly revision: string | null
+	readonly spansDigest: string
+	readonly headSha: string | null
+}
+
+export async function computeGitCwdRevision(
+	cwd: string,
+	spans: readonly ThreadCwdSpan[],
+	signal?: AbortSignal,
+): Promise<GitCwdRevisionInfo> {
+	const spansDigest = computeCwdSpansDigest(spans)
+	const headRes = await readGitHeadSha(cwd, signal)
+	if (headRes.status === 'incomplete') {
+		return { status: 'incomplete', revision: null, spansDigest, headSha: null }
+	}
+	const historyKey = headRes.status === 'ok' ? `${headRes.head}\0${headRes.shallowTag}` : 'nogit'
+	const headDigest = createHash('sha256').update(historyKey).digest('hex').slice(0, 24)
+	const revision = `${spansDigest}:${headDigest}`
+	return {
+		status: headRes.status,
+		revision,
+		spansDigest,
+		headSha: headRes.status === 'ok' ? headRes.head : null,
+	}
+}
+
+export async function computeGitRevisionsByCwd(
+	byCwd: ReadonlyMap<string, readonly ThreadCwdSpan[]>,
+	signal?: AbortSignal,
+): Promise<Map<string, GitCwdRevisionInfo>> {
+	const cwds = [...byCwd.keys()].sort((a, b) => a.localeCompare(b))
+	const out = new Map<string, GitCwdRevisionInfo>()
+	for (let i = 0; i < cwds.length; i += GIT_CONCURRENCY) {
+		if (signal?.aborted) break
+		const chunk = cwds.slice(i, i + GIT_CONCURRENCY)
+		const settled = await Promise.all(
+			chunk.map(async (cwd) => {
+				const spans = byCwd.get(cwd)!
+				const rev = await computeGitCwdRevision(cwd, spans, signal)
+				return [cwd, rev] as const
+			}),
+		)
+		for (const [cwd, rev] of settled) {
+			out.set(cwd, rev)
+		}
+	}
+	return out
+}
+
+function parseGitLogRecords(stdout: string): {
+	readonly totalRecords: number
+	readonly observations: readonly CommitTicketObservation[]
+} {
+	if (stdout.length === 0) return { totalRecords: 0, observations: [] }
+	const observations: CommitTicketObservation[] = []
+	const records = stdout.split('\x1e')
+	let totalRecords = 0
+
+	for (const record of records) {
+		const trimmed = record.trim()
+		if (trimmed.length === 0) continue
+		const sepIdx = trimmed.indexOf('\x1f')
+		if (sepIdx === -1) continue
+		totalRecords += 1
+
+		const rawEpoch = trimmed.slice(0, sepIdx).trim()
+		const epochSeconds = Number.parseInt(rawEpoch, 10)
+		if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) continue
+
+		const rawMessage = trimmed.slice(sepIdx + 1)
+		const refs = extractTicketRefsFromCommitMessage(rawMessage)
+		if (refs.length === 0) continue
+
+		observations.push({
+			atMs: epochSeconds * 1000,
+			refs,
+		})
+	}
+
+	return { totalRecords, observations }
+}
+
+interface TimeInterval {
+	readonly sinceMs: number
+	readonly untilMs: number
+}
+
+function mergeSessionWindows(spans: readonly ThreadCwdSpan[]): readonly TimeInterval[] {
+	if (spans.length === 0) return []
+	const raw = spans
+		.map((s): TimeInterval => ({
+			sinceMs: s.minAt - THREAD_WINDOW_BEFORE_MS,
+			untilMs: s.maxAt + THREAD_WINDOW_AFTER_MS,
+		}))
+		.sort((a, b) => a.sinceMs - b.sinceMs || a.untilMs - b.untilMs)
+
+	const merged: TimeInterval[] = [raw[0]!]
+	for (let i = 1; i < raw.length; i += 1) {
+		const next = raw[i]!
+		const prev = merged[merged.length - 1]!
+		if (next.sinceMs <= prev.untilMs) {
+			merged[merged.length - 1] = {
+				sinceMs: prev.sinceMs,
+				untilMs: Math.max(prev.untilMs, next.untilMs),
+			}
+		} else {
+			merged.push(next)
+		}
+	}
+	return merged
+}
+
+async function readGitCommitTicketsForIntervals(params: {
+	readonly cwd: string
+	readonly headSha: string
+	readonly intervals: readonly TimeInterval[]
+	readonly timeoutMs?: number
+	readonly signal?: AbortSignal
+}): Promise<
+	| { readonly status: 'ok'; readonly commits: readonly CommitTicketObservation[] }
+	| { readonly status: 'incomplete' }
+> {
+	if (params.signal?.aborted) return { status: 'incomplete' }
+	// HEAD was already resolved for this CWD; disappearance during the pinned scan must be treated as incomplete so the resolved revision is never cached with empty evidence.
+	const dirStatus = await checkExistingDirectory(params.cwd)
+	if (dirStatus !== 'ok') return { status: 'incomplete' }
+
+	const allObservations: CommitTicketObservation[] = []
+
+	for (const interval of params.intervals) {
+		const sinceSec = Math.max(0, Math.floor(interval.sinceMs / 1000))
+		const untilSec = Math.max(sinceSec, Math.ceil(interval.untilMs / 1000))
+
+		for (let page = 0; page < GIT_LOG_MAX_PAGES; page += 1) {
+			if (params.signal?.aborted) return { status: 'incomplete' }
+			const skip = page * GIT_LOG_PAGE_SIZE
+			const buildArgs = (useSinceAsFilter: boolean): string[] => [
+				'log',
+				params.headSha,
+				'--no-show-signature',
+				useSinceAsFilter ? `--since-as-filter=@${sinceSec}` : `--since=@${sinceSec}`,
+				`--until=@${untilSec}`,
+				`--max-count=${GIT_LOG_PAGE_SIZE}`,
+				...(skip > 0 ? [`--skip=${skip}`] : []),
+				'--format=%ct%x1f%B%x1e',
+			]
+
+			const execOptions = {
+				cwd: params.cwd,
+				encoding: 'utf8' as const,
+				timeout: params.timeoutMs ?? GIT_LOG_TIMEOUT_MS,
+				maxBuffer: GIT_LOG_MAX_BUFFER_BYTES,
+				signal: params.signal,
+				windowsHide: true,
+			}
+
+			let stdout: string
+			const tryFilter = sinceAsFilterSupported !== false
+			try {
+				const res = await execFileAsync('git', buildArgs(tryFilter), execOptions)
+				stdout = res.stdout
+				if (tryFilter && sinceAsFilterSupported === null) {
+					sinceAsFilterSupported = true
+				}
+			} catch (error) {
+				if (tryFilter && isUnsupportedSinceAsFilterError(error)) {
+					sinceAsFilterSupported = false
+					try {
+						const fallbackRes = await execFileAsync('git', buildArgs(false), execOptions)
+						stdout = fallbackRes.stdout
+					} catch {
+						return { status: 'incomplete' }
+					}
+				} else {
+					return { status: 'incomplete' }
+				}
+			}
+
+			const parsed = parseGitLogRecords(stdout)
+			for (const obs of parsed.observations) {
+				allObservations.push(obs)
+			}
+			if (parsed.totalRecords < GIT_LOG_PAGE_SIZE) {
+				break
+			}
+			if (page === GIT_LOG_MAX_PAGES - 1) {
+				return { status: 'incomplete' }
+			}
+		}
+	}
+
+	allObservations.sort((a, b) => a.atMs - b.atMs)
+	return { status: 'ok', commits: allObservations }
+}
+
+function mapCommitsToThreadEvidence(
+	span: ThreadCwdSpan,
+	commits: readonly CommitTicketObservation[],
+): readonly Evidence[] {
+	const matching = commits.filter(
+		(c) =>
+			c.atMs >= span.minAt - THREAD_WINDOW_BEFORE_MS &&
+			c.atMs <= span.maxAt + THREAD_WINDOW_AFTER_MS,
+	)
+	if (matching.length === 0) return []
+
+	const out: Evidence[] = []
+	const seen = new Set<string>()
+	const spanUntilSeq = span.hasLaterDifferentCwd ? span.lastSeq : undefined
+	let prevCommitAt: number | null = null
+	let lastRefs: ReadonlySet<WorkRef> | null = null
+
+	for (const commit of matching) {
+		let fromSeq = span.firstSeq
+		if (prevCommitAt !== null) {
+			let nextAfterPrev: number | null = null
+			for (const req of span.requests) {
+				if (req.at > prevCommitAt) {
+					nextAfterPrev = req.seq
+					break
+				}
+			}
+			fromSeq = nextAfterPrev ?? span.lastSeq
+		}
+
+		for (const ref of commit.refs) {
+			if (lastRefs !== null && lastRefs.has(ref)) {
+				continue
+			}
+			const dedupeKey = `${fromSeq}\0${spanUntilSeq ?? ''}\0${ref}`
+			if (!seen.has(dedupeKey)) {
+				seen.add(dedupeKey)
+				out.push({
+					thread: span.threadId,
+					fromSeq,
+					...(spanUntilSeq !== undefined ? { untilSeq: spanUntilSeq } : {}),
+					ref,
+					source: 'commit_trailer',
+				})
+			}
+		}
+
+		lastRefs = new Set(commit.refs)
+		prevCommitAt = commit.atMs
+	}
+
+	return out
+}
+
+export function groupThreadSpansByCwd(
+	threads: readonly Thread[],
+	requests: readonly Request[],
+	filterCwds?: ReadonlySet<string>,
+): Map<string, ThreadCwdSpan[]> {
+	const threadIds = new Set<ThreadId>()
+	for (const t of threads) {
+		if (t.parent === null) {
+			threadIds.add(t.id)
+		}
+	}
+
+	const reqsByThread = new Map<ThreadId, Request[]>()
+	for (const req of requests) {
+		if (!threadIds.has(req.thread)) continue
+		const list = reqsByThread.get(req.thread)
+		if (list) list.push(req)
+		else reqsByThread.set(req.thread, [req])
+	}
+
+	const byCwd = new Map<string, ThreadCwdSpan[]>()
+	for (const [threadId, threadReqs] of reqsByThread.entries()) {
+		threadReqs.sort((a, b) => a.seq - b.seq)
+
+		// Split a thread into contiguous CWD runs even if a later request lacks a timestamp,
+		// so switching CWDs always closes the preceding span.
+		const runs: { readonly cwd: string; readonly reqs: { seq: number; at: number }[] }[] = []
+		for (const req of threadReqs) {
+			if (!req.cwd) continue
+			const cwd = normalizePathPrefix(req.cwd)
+			if (cwd.length === 0) continue
+			const current = runs[runs.length - 1]
+			if (current && current.cwd === cwd) {
+				current.reqs.push({ seq: req.seq, at: req.at })
+			} else {
+				runs.push({ cwd, reqs: [{ seq: req.seq, at: req.at }] })
+			}
+		}
+
+		for (let i = 0; i < runs.length; i += 1) {
+			const run = runs[i]!
+			if (filterCwds && !filterCwds.has(run.cwd)) continue
+			const timedReqs = run.reqs.filter((r) => r.at > 0)
+			if (timedReqs.length === 0) continue
+			let minAt = Number.POSITIVE_INFINITY
+			let maxAt = 0
+			for (const req of timedReqs) {
+				if (req.at < minAt) minAt = req.at
+				if (req.at > maxAt) maxAt = req.at
+			}
+			if (!Number.isFinite(minAt) || maxAt <= 0) continue
+
+			const span: ThreadCwdSpan = {
+				threadId,
+				minAt,
+				maxAt,
+				firstSeq: run.reqs[0]!.seq,
+				lastSeq: run.reqs[run.reqs.length - 1]!.seq,
+				hasLaterDifferentCwd: i < runs.length - 1,
+				requests: timedReqs,
+			}
+			const list = byCwd.get(run.cwd)
+			if (list) list.push(span)
+			else byCwd.set(run.cwd, [span])
+		}
+	}
+
+	return byCwd
+}
+
+export async function collectGitTrailerEvidenceByCwd(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly filterCwds?: ReadonlySet<string>
+	readonly timeoutMs?: number
+	readonly signal?: AbortSignal
+}): Promise<readonly GitCwdEvidenceBatch[]> {
+	const byCwd = groupThreadSpansByCwd(params.threads, params.requests, params.filterCwds)
+	const cwds = [...byCwd.keys()].sort((a, b) => a.localeCompare(b))
+	if (cwds.length === 0) return []
+
+	const results: GitCwdEvidenceBatch[] = []
+	for (let i = 0; i < cwds.length; i += GIT_CONCURRENCY) {
+		if (params.signal?.aborted) break
+		const chunk = cwds.slice(i, i + GIT_CONCURRENCY)
+		const settled = await Promise.all(
+			chunk.map(async (cwd): Promise<GitCwdEvidenceBatch> => {
+				const spans = byCwd.get(cwd)!
+				const sourcePath = gitTrailerSourcePathForCwd(cwd)
+				const revInfo = await computeGitCwdRevision(cwd, spans, params.signal)
+				if (revInfo.status === 'incomplete') {
+					return {
+						cwd,
+						sourcePath,
+						status: 'incomplete',
+						revision: null,
+						spansDigest: revInfo.spansDigest,
+						evidence: [],
+					}
+				}
+				if (revInfo.status === 'benign_skip' || revInfo.headSha === null) {
+					return {
+						cwd,
+						sourcePath,
+						status: 'benign_skip',
+						revision: revInfo.revision,
+						spansDigest: revInfo.spansDigest,
+						evidence: [],
+					}
+				}
+
+				const intervals = mergeSessionWindows(spans)
+				const gitRes = await readGitCommitTicketsForIntervals({
+					cwd,
+					headSha: revInfo.headSha,
+					intervals,
+					timeoutMs: params.timeoutMs,
+					signal: params.signal,
+				})
+				if (gitRes.status === 'incomplete') {
+					return {
+						cwd,
+						sourcePath,
+						status: 'incomplete',
+						revision: null,
+						spansDigest: revInfo.spansDigest,
+						evidence: [],
+					}
+				}
+
+				const after = await computeGitCwdRevision(cwd, spans, params.signal)
+				if (after.status !== 'ok' || after.revision !== revInfo.revision) {
+					return {
+						cwd,
+						sourcePath,
+						status: 'incomplete',
+						revision: null,
+						spansDigest: revInfo.spansDigest,
+						evidence: [],
+					}
+				}
+
+				const evidence: Evidence[] = []
+				for (const span of spans) {
+					for (const ev of mapCommitsToThreadEvidence(span, gitRes.commits)) {
+						evidence.push(ev)
+					}
+				}
+				return {
+					cwd,
+					sourcePath,
+					status: 'ok',
+					revision: revInfo.revision,
+					spansDigest: revInfo.spansDigest,
+					evidence,
+				}
+			}),
+		)
+		for (const batch of settled) {
+			results.push(batch)
+		}
+	}
+
+	return results
+}
+
+export async function collectGitTrailerEvidence(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly timeoutMs?: number
+	readonly signal?: AbortSignal
+}): Promise<readonly Evidence[]> {
+	const batches = await collectGitTrailerEvidenceByCwd(params)
+	const all: Evidence[] = []
+	for (const batch of batches) {
+		if (batch.status !== 'ok') continue
+		for (const ev of batch.evidence) {
+			all.push(ev)
+		}
+	}
+	return all
+}

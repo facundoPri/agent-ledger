@@ -2,16 +2,16 @@ import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { RuntimeProbe } from '../runtime.ts'
-import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView, WorkView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
 export const ALL_WORKSPACES_ID = 'all'
 
-export type ViewName = 'waste' | 'summary' | 'cache' | 'tools' | 'skills'
+export type ViewName = 'waste' | 'summary' | 'cache' | 'tools' | 'skills' | 'work'
 
 export type ViewRangeParam = TimeRangePreset | TimeRangeInput
 
-export type LedgerView = WasteView | SummaryView | CacheView | ToolsView | SkillsView
+export type LedgerView = WasteView | SummaryView | CacheView | ToolsView | SkillsView | WorkView
 
 export interface ViewPageInfo {
 	readonly offset: number
@@ -41,6 +41,9 @@ export type ViewRequestInput =
 	| (ViewRequestBase & {
 			readonly name: 'skills'
 			readonly unusedOnly?: boolean
+	  })
+	| (ViewRequestBase & {
+			readonly name: 'work'
 	  })
 
 interface ViewResponseMeta {
