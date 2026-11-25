@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {
 	appendFileSync,
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -618,11 +619,82 @@ test('schema_version mismatch or corrupt cache.db triggers automatic rebuild wit
 			reader.close()
 		}
 
-		// 2) Simulate corrupted cache.db bytes
+		// 2) Simulate missing data table with valid schema_version -> unchanged sync path recovers via schema_rebuild
+		const dropDb = new DatabaseSync(dbPath)
+		try {
+			dropDb.exec('PRAGMA foreign_keys = OFF')
+			dropDb.exec('DROP TABLE request')
+		} finally {
+			dropDb.close()
+		}
+		const recoveredMissingTable = await syncCache({ claudeDir, ledgerHome })
+		assert.equal(recoveredMissingTable.mode, 'schema_rebuild')
+		assert.equal(recoveredMissingTable.stats.threads, 4)
+		await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
+
+		// 3) Simulate corrupted cache.db bytes
 		writeFileSync(dbPath, 'not-a-valid-sqlite-database', 'utf8')
 		const recoveredCorrupt = await syncCache({ claudeDir, ledgerHome })
 		assert.equal(recoveredCorrupt.mode, 'schema_rebuild')
 		await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
+	})
+})
+
+test('unreadable subagent meta.json records per-file error and retries once permissions are restored', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+
+		const metaPath = join(
+			claudeDir,
+			'projects',
+			'proj-alpha',
+			'sess-main-001',
+			'subagents',
+			'agent-sub01.meta.json',
+		)
+		chmodSync(metaPath, 0o000)
+		try {
+			const first = await syncCache({ claudeDir, ledgerHome, rebuild: true })
+			assert.equal(first.stats.threads, 4)
+			await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
+
+			const store = new CacheStore({ ledgerHome })
+			try {
+				const before = store.loadClaudeData({ includeAdditions: false })
+				const sub = before.threads.find((t) => t.source === 'subagent')
+				assert.ok(sub)
+				assert.equal(sub.parent, null)
+				assert.ok(before.parseErrors.some((e) => e.file.endsWith('agent-sub01.meta.json')))
+			} finally {
+				store.close()
+			}
+
+			// Restore read permissions without modifying content (size and mtime stay unchanged)
+			chmodSync(metaPath, 0o644)
+			const retry = await syncCache({ claudeDir, ledgerHome })
+			assert.equal(retry.mode, 'incremental')
+			assert.equal(retry.filesChanged, 1)
+
+			const storeAfter = new CacheStore({ ledgerHome })
+			try {
+				const after = storeAfter.loadClaudeData({ includeAdditions: false })
+				const sub = after.threads.find((t) => t.source === 'subagent')
+				assert.ok(sub)
+				assert.equal(sub.parent?.toolUseId, 'toolu_sub_001')
+				assert.equal(sub.agentType, 'Explore')
+				assert.equal(
+					after.parseErrors.some((e) => e.file.endsWith('agent-sub01.meta.json')),
+					false,
+				)
+			} finally {
+				storeAfter.close()
+			}
+			await assertAllViewsMatchNoCache({ claudeDir, ledgerHome })
+		} finally {
+			chmodSync(metaPath, 0o644)
+		}
 	})
 })
 
@@ -724,9 +796,23 @@ test('SENTINEL-PRIVATE never appears in any cache.db row, journal line, view out
 			db.close()
 		}
 
-		// Also inspect raw database file bytes to ensure sentinel is nowhere on disk in cache.db
+		// Also inspect raw database file bytes and journal NDJSON files to ensure sentinel is nowhere on disk
 		const rawDbText = readFileSync(dbPath, 'latin1')
 		assert.ok(!rawDbText.includes(SENTINEL_PRIVATE), 'SENTINEL-PRIVATE found in raw cache.db bytes')
+
+		const journalDir = join(ledgerHome, 'journal')
+		const journalFiles = readdirSync(journalDir).filter((name) => name.endsWith('.ndjson'))
+		assert.ok(journalFiles.length >= 1, 'expected at least one Orca journal file')
+		let journalBytes = 0
+		for (const journalFile of journalFiles) {
+			const content = readFileSync(join(journalDir, journalFile), 'utf8')
+			journalBytes += content.length
+			assert.ok(
+				!content.includes(SENTINEL_PRIVATE),
+				`SENTINEL-PRIVATE leaked into journal file ${journalFile}`,
+			)
+		}
+		assert.ok(journalBytes > 0, 'expected non-empty Orca journal output')
 
 		// Verify CLI flag validation for new PR 7 options
 		const badSync = await captureCli(['sync', '--orca', '--rebuild'], {

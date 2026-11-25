@@ -136,6 +136,9 @@ function isClaudeFileUnchanged(
 	cached: SourceFileRecord | undefined,
 ): boolean {
 	if (!cached) return false
+	// Negative metaSize marks an unreadable sidecar from a previous sync and must always retry.
+	if (cached.metaSize !== null && cached.metaSize < 0) return false
+	if (discovered.metaSize !== null && discovered.metaSize < 0) return false
 	return (
 		cached.size === discovered.size &&
 		cached.mtime === discovered.mtimeMs &&
@@ -351,7 +354,23 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 			initialDiff.removedPaths.length === 0 &&
 			!initialJournalChanged
 		) {
-			const stats = store.getClaudeStats()
+			let stats: CacheClaudeStats
+			try {
+				stats = store.getClaudeStats()
+			} catch (error) {
+				if (error instanceof CacheSchemaMismatchError) {
+					return await runFullRebuild(
+						store,
+						discoveredClaude,
+						discoveredJournal,
+						includeJournal,
+						'schema_rebuild',
+						started,
+						options?.signal,
+					)
+				}
+				throw error
+			}
 			return {
 				mode: 'incremental',
 				schemaVersion: CACHE_SCHEMA_VERSION,
@@ -366,6 +385,7 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 			}
 		}
 
+		let filesScanned = discoveredClaude.length
 		let filesChanged = 0
 		let filesUnchanged = 0
 		let filesRemoved = 0
@@ -373,9 +393,17 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 
 		try {
 			await store.withWriteLock(async (writer) => {
-				// Re-read cached metadata under the write lock so concurrent writers do not duplicate work.
+				// Refresh discovery under the write lock so rows cached concurrently by another sync are not removed.
+				const [lockedClaude, lockedJournal] = await Promise.all([
+					discoverClaudeFiles(options),
+					includeJournal
+						? discoverJournalFiles({ ledgerHome: store.ledgerHome })
+						: Promise.resolve([]),
+				])
+				filesScanned = lockedClaude.length
+
 				const freshClaude = writer.getSourceFiles('claude')
-				const freshDiff = diffClaudeFiles(discoveredClaude, freshClaude)
+				const freshDiff = diffClaudeFiles(lockedClaude, freshClaude)
 				filesUnchanged = freshDiff.unchangedCount
 
 				const vanishedPaths: string[] = []
@@ -406,25 +434,29 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 
 				if (includeJournal) {
 					const freshJournal = writer.getSourceFiles('orca_journal')
-					if (isJournalChanged(discoveredJournal, freshJournal)) {
+					if (isJournalChanged(lockedJournal, freshJournal)) {
 						throwIfAborted(options?.signal)
 						const journal = await readOrcaJournal({ ledgerHome: store.ledgerHome })
 						const dispatches = projectDispatches(journal.entries)
 						writer.replaceOrcaJournal({
-							files: discoveredJournal,
+							files: lockedJournal,
 							dispatches,
 							parseErrors: journal.parseErrors,
 						})
-						journalFilesSynced = discoveredJournal.length
+						journalFilesSynced = lockedJournal.length
 					}
 				}
 			})
 		} catch (error) {
 			if (error instanceof CacheSchemaMismatchError) {
+				const latestClaude = await discoverClaudeFiles(options)
+				const latestJournal = includeJournal
+					? await discoverJournalFiles({ ledgerHome: store.ledgerHome })
+					: []
 				return await runFullRebuild(
 					store,
-					discoveredClaude,
-					discoveredJournal,
+					latestClaude,
+					latestJournal,
 					includeJournal,
 					'schema_rebuild',
 					started,
@@ -434,11 +466,31 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 			throw error
 		}
 
-		const stats = store.getClaudeStats()
+		let stats: CacheClaudeStats
+		try {
+			stats = store.getClaudeStats()
+		} catch (error) {
+			if (error instanceof CacheSchemaMismatchError) {
+				const latestClaude = await discoverClaudeFiles(options)
+				const latestJournal = includeJournal
+					? await discoverJournalFiles({ ledgerHome: store.ledgerHome })
+					: []
+				return await runFullRebuild(
+					store,
+					latestClaude,
+					latestJournal,
+					includeJournal,
+					'schema_rebuild',
+					started,
+					options?.signal,
+				)
+			}
+			throw error
+		}
 		return {
 			mode: 'incremental',
 			schemaVersion: CACHE_SCHEMA_VERSION,
-			filesScanned: discoveredClaude.length,
+			filesScanned,
 			filesChanged,
 			filesUnchanged,
 			filesRemoved,

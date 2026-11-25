@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, statSync, type Dirent } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -958,22 +958,43 @@ async function discoverClaudeTranscripts(
 	return discovered
 }
 
+interface ReadAgentMetaResult {
+	readonly toolUseId: string | null
+	readonly agentType: string | null
+	readonly metaSize: number | null
+	readonly metaMtimeMs: number | null
+}
+
+// Sentinel fingerprint stored when a sidecar exists but could not be read (e.g. EACCES),
+// forcing the next incremental sync to retry even if chmod does not alter size or mtime.
+const RETRYABLE_META_FINGERPRINT = -1
+
 async function readAgentMeta(
 	metaFullPath: string | null,
 	metaRelPath: string | null,
 	parseErrors: ParseErrorRecord[],
 	signal?: AbortSignal,
-): Promise<{ readonly toolUseId: string | null; readonly agentType: string | null }> {
+): Promise<ReadAgentMetaResult> {
 	if (!metaFullPath || !metaRelPath) {
-		return { toolUseId: null, agentType: null }
+		return { toolUseId: null, agentType: null, metaSize: null, metaMtimeMs: null }
 	}
 
 	let rawText: string
+	let metaSize: number
+	let metaMtimeMs: number
 	try {
-		rawText = await readFile(metaFullPath, { encoding: 'utf8', signal })
+		const handle = await open(metaFullPath, 'r')
+		try {
+			const info = await handle.stat()
+			metaSize = info.size
+			metaMtimeMs = info.mtimeMs
+			rawText = await handle.readFile({ encoding: 'utf8', signal })
+		} finally {
+			await handle.close()
+		}
 	} catch (error) {
 		if (getErrnoCode(error) === 'ENOENT') {
-			return { toolUseId: null, agentType: null }
+			return { toolUseId: null, agentType: null, metaSize: null, metaMtimeMs: null }
 		}
 		if (toErrorName(error) === 'AbortError' || signal?.aborted) {
 			throw error
@@ -983,7 +1004,12 @@ async function readAgentMeta(
 			line: 1,
 			errorName: getErrnoCode(error) ?? toErrorName(error),
 		})
-		return { toolUseId: null, agentType: null }
+		return {
+			toolUseId: null,
+			agentType: null,
+			metaSize: RETRYABLE_META_FINGERPRINT,
+			metaMtimeMs: RETRYABLE_META_FINGERPRINT,
+		}
 	}
 
 	let parsed: unknown
@@ -995,16 +1021,18 @@ async function readAgentMeta(
 			line: 1,
 			errorName: toErrorName(error),
 		})
-		return { toolUseId: null, agentType: null }
+		return { toolUseId: null, agentType: null, metaSize, metaMtimeMs }
 	}
 
 	if (!isRecord(parsed)) {
-		return { toolUseId: null, agentType: null }
+		return { toolUseId: null, agentType: null, metaSize, metaMtimeMs }
 	}
 
 	return {
 		toolUseId: asNonEmptyString(parsed.toolUseId),
 		agentType: asNonEmptyString(parsed.agentType),
+		metaSize,
+		metaMtimeMs,
 	}
 }
 
@@ -1144,10 +1172,9 @@ interface MutableCatalogStats {
 
 const STAT_BATCH_SIZE = 64
 
-async function statOptionalFile(
-	filePath: string | null,
+async function statRequiredTranscript(
+	filePath: string,
 ): Promise<{ readonly size: number; readonly mtimeMs: number } | null> {
-	if (!filePath) return null
 	try {
 		const info = await stat(filePath)
 		return { size: info.size, mtimeMs: info.mtimeMs }
@@ -1156,6 +1183,22 @@ async function statOptionalFile(
 			return null
 		}
 		throw error
+	}
+}
+
+async function statOptionalSidecar(
+	filePath: string | null,
+): Promise<{ readonly size: number | null; readonly mtimeMs: number | null; readonly unreadable: boolean }> {
+	if (!filePath) return { size: null, mtimeMs: null, unreadable: false }
+	try {
+		const info = await stat(filePath)
+		return { size: info.size, mtimeMs: info.mtimeMs, unreadable: false }
+	} catch (error) {
+		if (getErrnoCode(error) === 'ENOENT') {
+			return { size: null, mtimeMs: null, unreadable: false }
+		}
+		// Keep optional sidecar stat failures (e.g. EACCES symlink traversal) as per-file diagnostics during parse.
+		return { size: null, mtimeMs: null, unreadable: true }
 	}
 }
 
@@ -1183,16 +1226,16 @@ export async function discoverClaudeFiles(
 		const statted = await Promise.all(
 			batch.map(async (item): Promise<DiscoveredClaudeFile | null> => {
 				const [mainStat, metaStat] = await Promise.all([
-					statOptionalFile(item.fullPath),
-					statOptionalFile(item.metaFullPath),
+					statRequiredTranscript(item.fullPath),
+					statOptionalSidecar(item.metaFullPath),
 				])
 				if (!mainStat) return null
 				return {
 					...item,
 					size: mainStat.size,
 					mtimeMs: mainStat.mtimeMs,
-					metaSize: metaStat?.size ?? null,
-					metaMtimeMs: metaStat?.mtimeMs ?? null,
+					metaSize: metaStat.unreadable ? RETRYABLE_META_FINGERPRINT : metaStat.size,
+					metaMtimeMs: metaStat.unreadable ? RETRYABLE_META_FINGERPRINT : metaStat.mtimeMs,
 				}
 			}),
 		)
@@ -1214,7 +1257,7 @@ export async function parseClaudeFile(
 	const parseErrors: ParseErrorRecord[] = []
 
 	let content: string
-	let meta: { readonly toolUseId: string | null; readonly agentType: string | null }
+	let meta: ReadAgentMetaResult
 	try {
 		;[content, meta] = await Promise.all([
 			readFile(item.fullPath, { encoding: 'utf8', signal }),
@@ -1754,8 +1797,8 @@ export async function parseClaudeFile(
 		sourcePath: item.relPath,
 		size: item.size,
 		mtimeMs: item.mtimeMs,
-		metaSize: item.metaSize,
-		metaMtimeMs: item.metaMtimeMs,
+		metaSize: meta.metaSize,
+		metaMtimeMs: meta.metaMtimeMs,
 		thread,
 		requests,
 		additions,

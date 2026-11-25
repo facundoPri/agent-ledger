@@ -1264,10 +1264,14 @@ function readDataVersionFromDb(db: DatabaseSync): number {
 	return typeof row?.data_version === 'number' ? row.data_version : 0
 }
 
-function ensureWalJournalMode(db: DatabaseSync): void {
+function ensureWalJournalMode(db: DatabaseSync, dbPath: string): void {
 	const row = db.prepare('PRAGMA journal_mode').get() as { journal_mode?: unknown } | undefined
 	const current = typeof row?.journal_mode === 'string' ? row.journal_mode.toLowerCase() : ''
 	if (current !== 'wal') {
+		// While the DB is in DELETE mode, any leftover -wal/-shm on disk belongs to a prior replaced inode.
+		// Remove those orphans before transitioning this inode to WAL so SQLite cannot replay stale WAL frames.
+		unlinkIfExists(`${dbPath}-wal`)
+		unlinkIfExists(`${dbPath}-shm`)
 		db.exec('PRAGMA journal_mode = WAL')
 	}
 	db.exec('PRAGMA synchronous = NORMAL')
@@ -1899,8 +1903,12 @@ export class CacheStore {
 							continue
 						}
 					} catch {
-						// Fall through and rethrow original error.
+						// Fall through to error classification.
 					}
+				}
+				if (isSchemaOrCorruptionError(error)) {
+					this.close()
+					throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
 				}
 				throw error
 			}
@@ -2377,7 +2385,7 @@ export class CacheStore {
 				throw new CacheSchemaMismatchError(state.foundVersion, state.expectedVersion)
 			}
 			const db = this.db!
-			ensureWalJournalMode(db)
+			ensureWalJournalMode(db, this.dbPath)
 			enforceDbSidecarModes(this.dbPath)
 			const writer = createBatchWriter(db, () => {
 				this.writeGeneration += 1
@@ -2430,17 +2438,17 @@ export class CacheStore {
 			const lockPath = join(this.ledgerHome, CACHE_LOCK_FILENAME)
 			const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs)
 			try {
+				await verifyLockOwnership(lock)
 				if (options?.signal?.aborted) {
 					const abortError = new Error('Cache rebuild aborted')
 					abortError.name = 'AbortError'
 					throw abortError
 				}
-				await verifyLockOwnership(lock)
 				this.close()
-				// Remove any stale WAL/SHM from the prior inode before and after atomic rename.
-				// tmpPath uses DELETE journal mode until reopened below, so readers cannot replay a stale WAL onto it.
-				unlinkIfExists(`${this.dbPath}-wal`)
-				unlinkIfExists(`${this.dbPath}-shm`)
+				// Publish tmpPath (built in DELETE mode) atomically BEFORE touching any WAL/SHM sidecars.
+				// If renameSync fails or the process stops before rename, the live DB and its WAL stay intact.
+				// Once renamed, the new inode has DELETE journal mode, so SQLite ignores any leftover sidecars
+				// from the old inode until ensureWalJournalMode removes them and enables WAL on the new inode.
 				renameSync(tmpPath, this.dbPath)
 				swapped = true
 				unlinkIfExists(`${this.dbPath}-wal`)
@@ -2451,7 +2459,7 @@ export class CacheStore {
 				if (reopened.kind !== 'ready' || this.db === null) {
 					throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
 				}
-				ensureWalJournalMode(this.db)
+				ensureWalJournalMode(this.db, this.dbPath)
 				enforceDbSidecarModes(this.dbPath)
 				this.writeGeneration += 1
 				sweepStaleTempFiles(this.ledgerHome)

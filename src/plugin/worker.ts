@@ -247,7 +247,7 @@ function runBackgroundClaudeSync(
 			runtime.lastCache = cache
 			runtime.lastTools = toolsByMode
 			runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
-			runtime.lastCacheIdentity = formatCacheIdentity(runtime.cacheStore)
+			runtime.lastCacheIdentity = nextIdentity
 			runtime.claudeErrorName = null
 			updatedAt = generatedAt
 			shouldNotify = true

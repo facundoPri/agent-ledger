@@ -805,13 +805,13 @@ export function formatSkillsView(view: SkillsView, format: CliOutputFormat): str
 const USAGE = [
 	'Usage:',
 	'  agent-ledger --version',
-	'  agent-ledger sync [--rebuild] [--orca] [--json|--summary]',
+	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
 	'  agent-ledger summary [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--no-cache] [--json|--summary]',
 	'  agent-ledger tools [--by tool|program|mcp] [--no-cache] [--json|--summary]',
 	'  agent-ledger skills [--unused] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
-	'  agent-ledger doctor [--runtime] [--no-cache] [--json|--summary]',
+	'  agent-ledger doctor [--runtime|--no-cache] [--json|--summary]',
 ].join('\n')
 
 export async function runCli(
