@@ -3,6 +3,8 @@ import type {
 	Catalog,
 	ClaudeThreadClass,
 	CostStateObservation,
+	Dispatch,
+	Evidence,
 	MetricBasis,
 	ModelId,
 	ParseErrorRecord,
@@ -73,6 +75,15 @@ import {
 	type WasteDriver,
 	type WasteTotals,
 } from './engine/waste.ts'
+import {
+	analyzeWork,
+	explainRef,
+	type ExplainRefResult,
+	type WorkRecommendation,
+	type WorkRow,
+	type WorkRowKey,
+	type WorkTotals,
+} from './engine/work.ts'
 
 export type SummaryThreadClass = ClaudeThreadClass | 'other'
 
@@ -1261,5 +1272,142 @@ export function buildWaitingView(params: { readonly waiting: WaitingNow; readonl
 			idleDone: waiting.idleDone,
 		},
 		rows: waiting.rows,
+	}
+}
+
+export const WORK_VIEW_MAX_ROWS = 200
+
+export interface WorkView {
+	readonly view: 'work'
+	readonly filterRef: WorkRowKey | null
+	readonly generatedAt: number
+	readonly range: TimeRange
+	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
+	readonly spanDays: number | null
+	readonly spanWeeks: number | null
+	readonly totalRows: number
+	readonly recommendation: WorkRecommendation
+	readonly totals: WorkTotals
+	readonly unattributed: WorkRow
+	readonly rows: readonly WorkRow[]
+}
+
+export interface ExplainRefView {
+	readonly view: 'explain_ref'
+	readonly generatedAt: number
+	readonly range: TimeRange
+	readonly priceSnapshotId: string | null
+	readonly latestAvailableSnapshotId: string | null
+	readonly result: ExplainRefResult
+}
+
+export function buildWorkView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions?: readonly Addition[]
+	readonly evidence: readonly Evidence[]
+	readonly dispatches?: readonly Dispatch[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly filterRef?: WorkRowKey | null
+	readonly scopeThreadIds?: ReadonlySet<ThreadId> | null
+	readonly range?: TimeRange
+	readonly nowMs?: number
+	readonly generatedAt?: number
+	readonly maxRows?: number
+}): WorkView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
+	const maxRows = params.maxRows ?? WORK_VIEW_MAX_ROWS
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const analysis = analyzeWork({
+		threads: params.threads,
+		requests: params.requests,
+		additions: params.additions,
+		evidence: params.evidence,
+		dispatches: params.dispatches,
+		prefixMutations: params.prefixMutations,
+		snapshots: params.snapshots,
+		filterRef: params.filterRef ?? null,
+		scopeThreadIds: params.scopeThreadIds ?? null,
+		range,
+		nowMs,
+	})
+	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+
+	let rows: readonly WorkRow[] = analysis.rows
+	if (Number.isFinite(maxRows) && analysis.rows.length > maxRows) {
+		if (analysis.filterRef === null && maxRows >= 1) {
+			const attributed = analysis.rows.filter((r) => !r.isUnattributed).slice(0, maxRows - 1)
+			rows = [...attributed, analysis.unattributed]
+		} else {
+			rows = analysis.rows.slice(0, maxRows)
+		}
+	}
+
+	return {
+		view: 'work',
+		filterRef: analysis.filterRef,
+		generatedAt,
+		range: analysis.range,
+		priceSnapshotId,
+		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
+		spanDays: analysis.spanDays,
+		spanWeeks: analysis.spanWeeks,
+		totalRows: analysis.rows.length,
+		recommendation: analysis.recommendation,
+		totals: analysis.totals,
+		unattributed: analysis.unattributed,
+		rows,
+	}
+}
+
+export function buildExplainRefView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions?: readonly Addition[]
+	readonly evidence: readonly Evidence[]
+	readonly dispatches?: readonly Dispatch[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly ref: WorkRowKey
+	readonly range?: TimeRange
+	readonly nowMs?: number
+	readonly generatedAt?: number
+}): ExplainRefView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const result = explainRef(
+		{
+			threads: params.threads,
+			requests: params.requests,
+			additions: params.additions,
+			evidence: params.evidence,
+			dispatches: params.dispatches,
+			prefixMutations: params.prefixMutations,
+			snapshots: params.snapshots,
+			range,
+			nowMs,
+		},
+		params.ref,
+	)
+	const priceSnapshotId =
+		result.status === 'found'
+			? (result.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId)
+			: null
+
+	return {
+		view: 'explain_ref',
+		generatedAt,
+		range,
+		priceSnapshotId,
+		latestAvailableSnapshotId,
+		result,
 	}
 }

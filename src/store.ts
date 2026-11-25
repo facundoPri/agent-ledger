@@ -36,6 +36,7 @@ import {
 	type Evidence,
 	type EvidenceSource,
 	type FileSkillCatalogStats,
+	type ItemLinkJournalPayload,
 	type ModelId,
 	type OrcaJournalEntry,
 	type OrcaJournalKind,
@@ -95,7 +96,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 3
+export const CACHE_SCHEMA_VERSION = 4
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -980,6 +981,21 @@ function latestEntries<K extends OrcaJournalKind>(
 	return [...byId.values()]
 }
 
+export function projectItemLinks(entries: readonly OrcaJournalEntry[]): ItemLinkJournalPayload[] {
+	const byId = new Map<string, ItemLinkJournalPayload>()
+	for (const entry of entries) {
+		if (entry.kind !== 'item_link') continue
+		byId.set(entry.id, {
+			kind: 'item_link',
+			id: entry.id,
+			item_uid: entry.item_uid,
+			link_kind: entry.link_kind,
+			ref: entry.ref,
+		})
+	}
+	return [...byId.values()]
+}
+
 export function projectItemEvents(entries: readonly OrcaJournalEntry[]): ItemEvent[] {
 	return latestEntries(entries, 'item_event')
 		.map(({ entry, firstSeen }) => ({
@@ -1126,6 +1142,23 @@ export interface CacheJournalInput {
 	readonly parseErrors: readonly ParseErrorRecord[]
 }
 
+export interface CacheDerivedEvidenceInput {
+	readonly sourcePath: string
+	readonly provider: SourceProvider
+	readonly size: number
+	readonly mtimeMs: number
+	readonly revision?: string | null
+	readonly evidence: readonly Evidence[]
+	readonly parseErrors?: readonly ParseErrorRecord[]
+}
+
+export interface CacheDerivedReadFailureInput {
+	readonly sourcePath: string
+	readonly provider: SourceProvider
+	readonly revision?: string | null
+	readonly parseErrors: readonly ParseErrorRecord[]
+}
+
 export interface LoadClaudeDataOptions {
 	readonly includeAdditions?: boolean
 	readonly includeCatalogs?: boolean
@@ -1135,6 +1168,8 @@ export interface LoadClaudeDataOptions {
 	readonly includeParseErrors?: boolean
 	/** P3. Off by default: the facts run to tens of thousands of rows. */
 	readonly includeTimeline?: boolean
+	readonly includeEvidence?: boolean
+	readonly includeDispatches?: boolean
 }
 
 export interface CachedClaudeData {
@@ -1145,6 +1180,8 @@ export interface CachedClaudeData {
 	readonly skillInvocations: readonly SkillInvocation[]
 	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly evidence: readonly Evidence[]
+	readonly dispatches: readonly Dispatch[]
 	readonly costStates: readonly CostStateObservation[]
 	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
@@ -1165,6 +1202,13 @@ export interface CacheBatchWriter {
 	replaceClaudeFile(input: CacheClaudeFileInput, parsedAt?: number): void
 	removeSourceFiles(paths: readonly string[]): number
 	replaceOrcaJournal(input: CacheJournalInput, parsedAt?: number): void
+	replaceDerivedEvidence(input: CacheDerivedEvidenceInput, parsedAt?: number): void
+	recordDerivedReadFailure(input: CacheDerivedReadFailureInput, parsedAt?: number): void
+	removeDerivedSourceFiles(provider: SourceProvider, keepPaths?: ReadonlySet<string>): number
+	loadThreadAndRequestHints(): {
+		readonly threads: readonly Thread[]
+		readonly requests: readonly Request[]
+	}
 	pruneOrphanCatalogs(): number
 }
 
@@ -1182,6 +1226,7 @@ CREATE TABLE source_file (
 	mtime REAL NOT NULL,
 	meta_size INTEGER,
 	meta_mtime REAL,
+	revision TEXT,
 	parsed_at INTEGER NOT NULL,
 	listings_seen INTEGER NOT NULL DEFAULT 0,
 	compared_listings INTEGER NOT NULL DEFAULT 0,
@@ -1371,10 +1416,11 @@ CREATE TABLE parse_error (
 CREATE TABLE evidence (
 	thread TEXT NOT NULL,
 	from_seq INTEGER NOT NULL,
+	until_seq INTEGER NOT NULL DEFAULT -1,
 	ref TEXT NOT NULL,
 	source TEXT NOT NULL,
 	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
-	PRIMARY KEY (thread, from_seq, ref, source)
+	PRIMARY KEY (thread, from_seq, until_seq, ref, source, source_path)
 );
 CREATE INDEX idx_evidence_source_path ON evidence(source_path);
 
@@ -1567,6 +1613,8 @@ function sweepStaleTempFiles(ledgerHome: string): void {
 interface PreparedWriteStatements {
 	readonly deleteSourceFile: StatementSync
 	readonly insertSourceFile: StatementSync
+	readonly updateSourceFileFailure: StatementSync
+	readonly deleteParseErrorsForSource: StatementSync
 	readonly insertThread: StatementSync
 	readonly insertRequest: StatementSync
 	readonly insertAddition: StatementSync
@@ -1595,11 +1643,15 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 		deleteSourceFile: db.prepare('DELETE FROM source_file WHERE path = ?'),
 		insertSourceFile: db.prepare(`
 			INSERT INTO source_file (
-				path, provider, size, mtime, meta_size, meta_mtime, parsed_at,
+				path, provider, size, mtime, meta_size, meta_mtime, revision, parsed_at,
 				listings_seen, compared_listings, parsed_entries, expected_names,
 				compared_entries, mismatched_listings, mismatched_entries
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
+		updateSourceFileFailure: db.prepare(
+			'UPDATE source_file SET size = -1, mtime = -1, revision = ?, parsed_at = ? WHERE path = ?',
+		),
+		deleteParseErrorsForSource: db.prepare('DELETE FROM parse_error WHERE source_path = ?'),
 		insertThread: db.prepare(`
 			INSERT INTO thread (
 				id, source_path, provider, session_id, parent_thread, parent_tool_use_id,
@@ -1659,7 +1711,7 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 			'INSERT INTO parse_error (source_path, ord, file, line, error_name) VALUES (?, ?, ?, ?, ?)',
 		),
 		insertEvidence: db.prepare(
-			'INSERT OR REPLACE INTO evidence (thread, from_seq, ref, source, source_path) VALUES (?, ?, ?, ?, ?)',
+			'INSERT OR REPLACE INTO evidence (thread, from_seq, until_seq, ref, source, source_path) VALUES (?, ?, ?, ?, ?, ?)',
 		),
 		insertWindowSample: db.prepare(`
 			INSERT INTO window_sample (
@@ -1704,6 +1756,7 @@ function querySourceFilesFromDb(
 			mtime: row.mtime as number,
 			metaSize: (row.meta_size as number | null) ?? null,
 			metaMtime: (row.meta_mtime as number | null) ?? null,
+			revision: (row.revision as string | null) ?? null,
 			parsedAt: row.parsed_at as number,
 			catalogStats: {
 				listingsSeen: row.listings_seen as number,
@@ -1791,6 +1844,96 @@ function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): Tim
 	return { toolSpans, wakes, compactions, errors, outOfOrder }
 }
 
+function queryThreadAndRequestHintsFromDb(db: DatabaseSync): {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+} {
+	const threadRows = db
+		.prepare("SELECT * FROM thread WHERE provider = 'claude' ORDER BY file ASC")
+		.all() as Record<string, unknown>[]
+	const threads: Thread[] = threadRows.map((row): Thread => {
+		const parentThread = row.parent_thread as ThreadId | null
+		const parentToolUseId = row.parent_tool_use_id as string | null
+		return {
+			id: row.id as ThreadId,
+			provider: row.provider as Provider,
+			sessionId: row.session_id as string,
+			parent:
+				parentThread !== null && parentToolUseId !== null
+					? { thread: parentThread, toolUseId: parentToolUseId }
+					: null,
+			agentType: (row.agent_type as string | null) ?? null,
+			source: row.source as string,
+			startedAt: row.started_at as number,
+			file: row.file as string,
+		}
+	})
+
+	const reqRows = db
+		.prepare(`
+			SELECT thread, seq, id, segment, at, model, usage_trust, cwd
+			FROM request
+			WHERE thread IN (SELECT id FROM thread WHERE provider = 'claude')
+			ORDER BY thread ASC, seq ASC
+		`)
+		.all() as Record<string, unknown>[]
+	const zeroTokens = {
+		uncached: 0,
+		cacheRead: 0,
+		cacheWrite5m: 0,
+		cacheWrite1h: 0,
+		output: 0,
+		reasoning: 0,
+	}
+	const requests: Request[] = reqRows.map((row): Request => ({
+		id: row.id as RequestId,
+		thread: row.thread as ThreadId,
+		seq: row.seq as number,
+		segment: row.segment as number,
+		at: row.at as number,
+		model: row.model as ModelId,
+		tokens: zeroTokens,
+		usageTrust: row.usage_trust as UsageTrust,
+		skill: null,
+		branch: null,
+		cwd: (row.cwd as string | null) ?? null,
+		replayOf: null,
+		window: null,
+	}))
+
+	return { threads, requests }
+}
+
+function queryDeduplicatedEvidenceFromDb(db: DatabaseSync): Evidence[] {
+	const evRows = db
+		.prepare(
+			'SELECT thread, from_seq, until_seq, ref, source FROM evidence ORDER BY thread ASC, from_seq ASC, until_seq ASC, source ASC, ref ASC',
+		)
+		.all() as {
+			thread: ThreadId
+			from_seq: number
+			until_seq: number
+			ref: WorkRef
+			source: EvidenceSource
+		}[]
+	const seen = new Set<string>()
+	const evidence: Evidence[] = []
+	for (const row of evRows) {
+		const normalizedUntil = row.until_seq >= 0 ? row.until_seq : null
+		const key = `${row.thread}\0${row.from_seq}\0${normalizedUntil ?? ''}\0${row.source}\0${row.ref}`
+		if (seen.has(key)) continue
+		seen.add(key)
+		evidence.push({
+			thread: row.thread,
+			fromSeq: row.from_seq,
+			...(normalizedUntil !== null ? { untilSeq: normalizedUntil } : {}),
+			ref: row.ref,
+			source: row.source,
+		})
+	}
+	return evidence
+}
+
 function createBatchWriter(
 	db: DatabaseSync,
 	onWrite?: () => void,
@@ -1812,6 +1955,7 @@ function createBatchWriter(
 					input.mtimeMs,
 					input.metaSize,
 					input.metaMtimeMs,
+					null,
 					parsedAt,
 					input.catalogStats.listingsSeen,
 					input.catalogStats.comparedListings,
@@ -1966,7 +2110,14 @@ function createBatchWriter(
 
 				if (input.evidence) {
 					for (const ev of input.evidence) {
-						stmts.insertEvidence.run(ev.thread, ev.fromSeq, ev.ref, ev.source, input.sourcePath)
+						stmts.insertEvidence.run(
+							ev.thread,
+							ev.fromSeq,
+							ev.untilSeq ?? -1,
+							ev.ref,
+							ev.source,
+							input.sourcePath,
+						)
 					}
 				}
 
@@ -2024,6 +2175,7 @@ function createBatchWriter(
 						file.mtimeMs,
 						null,
 						null,
+						null,
 						parsedAt,
 						0,
 						0,
@@ -2060,6 +2212,106 @@ function createBatchWriter(
 				}
 			})
 			onWrite?.()
+		},
+
+		replaceDerivedEvidence(input: CacheDerivedEvidenceInput, parsedAt = Date.now()): void {
+			runImmediateTransaction(db, () => {
+				stmts.deleteSourceFile.run(input.sourcePath)
+				stmts.insertSourceFile.run(
+					input.sourcePath,
+					input.provider,
+					input.size,
+					input.mtimeMs,
+					null,
+					null,
+					input.revision ?? null,
+					parsedAt,
+					0,
+					0,
+					0,
+					0,
+					0,
+					0,
+					0,
+				)
+				for (const ev of input.evidence) {
+					stmts.insertEvidence.run(
+						ev.thread,
+						ev.fromSeq,
+						ev.untilSeq ?? -1,
+						ev.ref,
+						ev.source,
+						input.sourcePath,
+					)
+				}
+				if (input.parseErrors) {
+					for (let ord = 0; ord < input.parseErrors.length; ord += 1) {
+						const err = input.parseErrors[ord]!
+						stmts.insertParseError.run(input.sourcePath, ord, err.file, err.line, err.errorName)
+					}
+				}
+			})
+			onWrite?.()
+		},
+
+		recordDerivedReadFailure(input: CacheDerivedReadFailureInput, parsedAt = Date.now()): void {
+			const revision = input.revision ?? null
+			runImmediateTransaction(db, () => {
+				const updated = stmts.updateSourceFileFailure.run(revision, parsedAt, input.sourcePath)
+				if (Number(updated.changes) === 0) {
+					stmts.insertSourceFile.run(
+						input.sourcePath,
+						input.provider,
+						-1,
+						-1,
+						null,
+						null,
+						revision,
+						parsedAt,
+						0,
+						0,
+						0,
+						0,
+						0,
+						0,
+						0,
+					)
+				}
+				stmts.deleteParseErrorsForSource.run(input.sourcePath)
+				for (let ord = 0; ord < input.parseErrors.length; ord += 1) {
+					const err = input.parseErrors[ord]!
+					stmts.insertParseError.run(input.sourcePath, ord, err.file, err.line, err.errorName)
+				}
+			})
+			onWrite?.()
+		},
+
+		removeDerivedSourceFiles(provider: SourceProvider, keepPaths?: ReadonlySet<string>): number {
+			const existing = querySourceFilesFromDb(db, provider)
+			const toRemove: string[] = []
+			for (const path of existing.keys()) {
+				if (!keepPaths || !keepPaths.has(path)) {
+					toRemove.push(path)
+				}
+			}
+			if (toRemove.length === 0) return 0
+			const removed = runImmediateTransaction(db, () => {
+				let total = 0
+				for (const path of toRemove) {
+					const res = stmts.deleteSourceFile.run(path)
+					total += Number(res.changes)
+				}
+				return total
+			})
+			if (removed > 0) onWrite?.()
+			return removed
+		},
+
+		loadThreadAndRequestHints(): {
+			readonly threads: readonly Thread[]
+			readonly requests: readonly Request[]
+		} {
+			return queryThreadAndRequestHintsFromDb(db)
 		},
 
 		pruneOrphanCatalogs(): number {
@@ -2305,6 +2557,13 @@ export class CacheStore {
 		return this.withReadSnapshot((db) => querySourceFilesFromDb(db, provider))
 	}
 
+	loadThreadAndRequestHints(): {
+		readonly threads: readonly Thread[]
+		readonly requests: readonly Request[]
+	} {
+		return this.withReadSnapshot((db) => queryThreadAndRequestHintsFromDb(db))
+	}
+
 	getClaudeStats(): CacheClaudeStats {
 		return this.withReadSnapshot((db) => {
 			const fileRow = db
@@ -2363,6 +2622,8 @@ export class CacheStore {
 		const includeCostStates = options?.includeCostStates ?? true
 		const includeParseErrors = options?.includeParseErrors ?? true
 		const includeTimeline = options?.includeTimeline ?? false
+		const includeEvidence = options?.includeEvidence ?? true
+		const includeDispatches = options?.includeDispatches ?? true
 
 		return this.withReadSnapshot((db) => {
 			const threadRows = db
@@ -2663,26 +2924,66 @@ export class CacheStore {
 			const parseErrors: ParseErrorRecord[] = []
 			if (includeParseErrors) {
 				const peBuckets: ParseErrorRecord[][] = Array.from({ length: threads.length }, () => [])
+				const derivedParseErrors: ParseErrorRecord[] = []
 				const peRows = db
 					.prepare(`
-						SELECT pe.source_path, pe.file, pe.line, pe.error_name
+						SELECT sf.provider, pe.source_path, pe.file, pe.line, pe.error_name
 						FROM parse_error pe
 						JOIN source_file sf ON sf.path = pe.source_path
-						WHERE sf.provider = 'claude'
+						WHERE sf.provider IN ('claude', 'orca_worktree')
 						ORDER BY pe.source_path ASC, pe.ord ASC
 					`)
-					.all() as { source_path: string; file: string; line: number; error_name: string }[]
+					.all() as {
+						provider: SourceProvider
+						source_path: string
+						file: string
+						line: number
+						error_name: string
+					}[]
 				for (const row of peRows) {
-					const bucketIdx = sourceIndexByPath.get(row.source_path)
-					if (bucketIdx === undefined) continue
-					peBuckets[bucketIdx]!.push({
+					const record: ParseErrorRecord = {
 						file: row.file,
 						line: row.line,
 						errorName: row.error_name,
-					})
+					}
+					if (row.provider === 'claude') {
+						const bucketIdx = sourceIndexByPath.get(row.source_path)
+						if (bucketIdx === undefined) continue
+						peBuckets[bucketIdx]!.push(record)
+					} else {
+						derivedParseErrors.push(record)
+					}
 				}
 				for (const bucket of peBuckets) {
 					for (const item of bucket) parseErrors.push(item)
+				}
+				for (const item of derivedParseErrors) {
+					parseErrors.push(item)
+				}
+			}
+
+			const evidence: Evidence[] = includeEvidence ? queryDeduplicatedEvidenceFromDb(db) : []
+
+			const dispatches: Dispatch[] = []
+			if (includeDispatches) {
+				const dispatchRows = db
+					.prepare('SELECT * FROM dispatch ORDER BY first_seen ASC, id ASC')
+					.all() as Record<string, unknown>[]
+				for (const row of dispatchRows) {
+					dispatches.push({
+						id: row.id as string,
+						task: row.task as string,
+						run: (row.run as string | null) ?? null,
+						status: row.status as string,
+						failures: row.failures as number,
+						retryOf: (row.retry_of as string | null) ?? null,
+						originRef: (row.origin_ref as string | null) ?? null,
+						worker: (row.worker as ThreadId | null) ?? null,
+						coordinator: (row.coordinator as ThreadId | null) ?? null,
+						join: row.join_basis as DispatchJoin,
+						firstSeen: row.first_seen as number,
+						lastSeen: row.last_seen as number,
+					})
 				}
 			}
 
@@ -2694,6 +2995,8 @@ export class CacheStore {
 				skillInvocations,
 				skillCatalogStats,
 				prefixMutations,
+				evidence,
+				dispatches,
 				costStates,
 				timeline: includeTimeline ? readTimelineFacts(db) : EMPTY_TIMELINE,
 				parseErrors,
@@ -2781,17 +3084,7 @@ export class CacheStore {
 	}
 
 	loadEvidence(): readonly Evidence[] {
-		return this.withReadSnapshot((db) => {
-			const rows = db
-				.prepare('SELECT thread, from_seq, ref, source FROM evidence ORDER BY thread ASC, from_seq ASC')
-				.all() as { thread: ThreadId; from_seq: number; ref: WorkRef; source: EvidenceSource }[]
-			return rows.map((row): Evidence => ({
-				thread: row.thread,
-				fromSeq: row.from_seq,
-				ref: row.ref,
-				source: row.source,
-			}))
-		})
+		return this.withReadSnapshot((db) => queryDeduplicatedEvidenceFromDb(db))
 	}
 
 	loadWindowSamples(): readonly WindowSample[] {

@@ -24,6 +24,8 @@ function totalRowsOfView(view: LedgerView): number {
 			return view.rows.length
 		case 'skills':
 			return view.rows.length
+		case 'work':
+			return view.rows.length
 	}
 }
 
@@ -39,6 +41,8 @@ function slicePrimaryRows(view: LedgerView, offset: number, count: number): Ledg
 		case 'tools':
 			return { ...view, rows: view.rows.slice(offset, end) }
 		case 'skills':
+			return { ...view, rows: view.rows.slice(offset, end) }
+		case 'work':
 			return { ...view, rows: view.rows.slice(offset, end) }
 	}
 }
