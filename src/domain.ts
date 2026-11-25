@@ -573,3 +573,14 @@ export type Slice = {
 	| { readonly state: 'model' | 'tool'; readonly wake: null }
 	| { readonly state: 'wait_input'; readonly wake: Wake }
 )
+
+// P4: one session is every thread that shares a session id: the main file, its subagents, and its workflow files.
+
+export interface SessionFacts {
+	readonly sessionId: string
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly timeline: TimelineFacts
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+}
