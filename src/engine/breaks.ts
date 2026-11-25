@@ -9,6 +9,7 @@ import {
 	type RequestId,
 	type Thread,
 	type ThreadId,
+	type TimeRange,
 	type WriteTier,
 } from '../domain.ts'
 import {
@@ -17,6 +18,7 @@ import {
 	type PriceSnapshot,
 	type PriceTier,
 } from './cost.ts'
+import { computeEffectiveSpan, isInTimeRange, scaleUsdPerWeek } from './range.ts'
 
 export const BREAK_MIN_LOSS_TOKENS = 2_000
 export const BREAK_MIN_LOSS_RATIO = 0.05
@@ -26,7 +28,6 @@ export const TTL_LOW_CONFIDENCE_WINDOW_MS = 60 * 1_000
 export const IDLE_RESUME_MIN_GAP_MS = TTL_1H_MS
 
 const TOKENS_PER_MILLION = 1_000_000
-const MS_PER_DAY = 24 * 60 * 60 * 1_000
 
 export const BREAK_CAUSES = [
 	'compaction',
@@ -207,6 +208,7 @@ export interface CacheRecommendation {
 export interface CacheBreaksAnalysis {
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 	readonly totals: {
 		readonly countsBasis: MetricBasis
 		readonly pairs: number
@@ -265,6 +267,8 @@ export interface AnalyzeCacheBreaksParams {
 	readonly requests: readonly Request[]
 	readonly prefixMutations?: readonly PrefixMutationEvent[]
 	readonly snapshots: readonly PriceSnapshot[]
+	readonly range?: TimeRange
+	readonly nowMs?: number
 }
 
 interface MutableCauseBucket {
@@ -608,10 +612,9 @@ function finalizeCounterfactual(
 function buildRecommendation(
 	ttlCounterfactual: readonly TtlCounterfactualRow[],
 	idleResume: IdleResumeSummary,
-	spanDays: number | null,
+	spanWeeks: number | null,
 ): CacheRecommendation {
-	const scalePerWeek = (usd: number): number | null =>
-		spanDays !== null && spanDays >= 1 ? (usd / spanDays) * 7 : null
+	const scalePerWeek = (usd: number): number | null => scaleUsdPerWeek(usd, spanWeeks)
 
 	let bestTtl: TtlCounterfactualRow | null = null
 	for (const row of ttlCounterfactual) {
@@ -679,7 +682,7 @@ function buildRecommendation(
 			grossUsd: 0,
 			premiumUsd: 0,
 			netUsd: 0,
-			netPerWeekUsd: spanDays !== null && spanDays >= 1 ? 0 : null,
+			netPerWeekUsd: scalePerWeek(0),
 			basis: 'estimated',
 		}
 	}
@@ -691,7 +694,7 @@ function buildRecommendation(
 		grossUsd: 0,
 		premiumUsd: 0,
 		netUsd: 0,
-		netPerWeekUsd: spanDays !== null && spanDays >= 1 ? 0 : null,
+		netPerWeekUsd: scalePerWeek(0),
 		basis: 'exact',
 	}
 }
@@ -792,11 +795,12 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 			const stepGapMs = prevForGap !== null ? computeGapMs(prevForGap.at, curr.at) : null
 			const currObservedTier = observedWriteTier(curr)
 			const isReplay = curr.replayOf !== null
+			const inRange = isInTimeRange(curr.at, params.range)
 			const w5 = curr.tokens.cacheWrite5m
 			const w1 = curr.tokens.cacheWrite1h
 			const wTotal = w5 + w1
 
-			if (isReplay) {
+			if (isReplay || !inRange) {
 				advancePrefixState(curr, currObservedTier, stepGapMs)
 				continue
 			}
@@ -1190,16 +1194,19 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 		action: 'Compact or start a fresh thread before resuming a main thread idle for more than 1h.',
 	}
 
-	const spanDays =
-		Number.isFinite(earliestAt) && latestAt > earliestAt
-			? (latestAt - earliestAt) / MS_PER_DAY
-			: null
+	const span = computeEffectiveSpan({
+		range: params.range,
+		earliestObservedAt: Number.isFinite(earliestAt) ? earliestAt : null,
+		latestObservedAt: latestAt > 0 ? latestAt : null,
+		nowMs: params.nowMs,
+	})
 
-	const recommendation = buildRecommendation(ttlCounterfactual, idleResumeTotals, spanDays)
+	const recommendation = buildRecommendation(ttlCounterfactual, idleResumeTotals, span.spanWeeks)
 
 	return {
 		priceSnapshotIdsUsed: [...usedSnapshots].sort((a, b) => a.localeCompare(b)),
-		spanDays,
+		spanDays: span.spanDays,
+		spanWeeks: span.spanWeeks,
 		totals: {
 			countsBasis: 'exact',
 			pairs: totalPairs,

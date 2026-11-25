@@ -7,9 +7,11 @@ import type {
 	SkillInvocation,
 	Thread,
 	ThreadId,
+	TimeRange,
 } from '../domain.ts'
 import { priceRequest, type PriceSnapshot } from './cost.ts'
 import { analyzeLedger, type LedgerAnalysis } from './ledger.ts'
+import { isBoundedTimeRange, isInTimeRange, scaleUsdPerWeek } from './range.ts'
 
 export const DEAD_WEIGHT_MIN_THREADS = 20
 
@@ -133,6 +135,7 @@ export interface SkillsAnalysis {
 	readonly unusedOnly: boolean
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 	readonly totals: SkillsTotals
 	readonly byThreadClass: readonly SkillsThreadClassSplit[]
 	readonly nameMatch: SkillNameMatchSummary
@@ -150,6 +153,8 @@ export interface AnalyzeSkillsParams {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly ledger?: LedgerAnalysis
 	readonly unusedOnly?: boolean
+	readonly range?: TimeRange
+	readonly nowMs?: number
 }
 
 interface MutableClassTaxBucket {
@@ -332,10 +337,9 @@ function buildRecommendation(params: {
 	readonly unusedTaxCostUsd: number | null
 	readonly unusedTaxBasis: MetricBasis
 	readonly unusedThreads: number
-	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 }): SkillsRecommendation {
-	const scalePerWeek = (usd: number): number | null =>
-		params.spanDays !== null && params.spanDays >= 1 ? (usd / params.spanDays) * 7 : null
+	const scalePerWeek = (usd: number): number | null => scaleUsdPerWeek(usd, params.spanWeeks)
 
 	if (
 		params.deadWeightSkills > 0 &&
@@ -390,13 +394,14 @@ function buildRecommendation(params: {
 		grossUsd: 0,
 		premiumUsd: 0,
 		netUsd: 0,
-		netPerWeekUsd: params.spanDays !== null && params.spanDays >= 1 ? 0 : null,
+		netPerWeekUsd: scalePerWeek(0),
 		basis: 'exact',
 	}
 }
 
 export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const unusedOnly = params.unusedOnly === true
+	const boundedRange = isBoundedTimeRange(params.range)
 	const invocations = params.invocations ?? []
 	const ledger =
 		params.ledger ??
@@ -405,6 +410,8 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 			requests: params.requests,
 			additions: params.additions,
 			snapshots: params.snapshots,
+			range: params.range,
+			nowMs: params.nowMs,
 		})
 
 	const threadById = new Map<ThreadId, Thread>()
@@ -419,6 +426,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 	const usedSnapshots = new Set<string>(ledger.priceSnapshotIdsUsed)
 	const replaySeqsByThread = new Map<ThreadId, Set<number>>()
+	const requestAtByThreadSeq = new Map<string, number>()
 	const activeThreadIds = new Set<ThreadId>()
 	// All skills invoked in a thread (including replayed prefix) suppress Unused Skill Context Tax on forked continuations.
 	const invokedSkillsByThread = new Map<ThreadId, Set<string>>()
@@ -445,6 +453,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	let totalWorkPartial = 0
 
 	for (const request of params.requests) {
+		requestAtByThreadSeq.set(`${request.thread}\u0000${request.seq}`, request.at)
 		if (request.skill !== null) {
 			addToThreadSetMap(invokedSkillsByThread, request.thread, request.skill)
 		}
@@ -455,6 +464,10 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 				replaySeqsByThread.set(request.thread, seqs)
 			}
 			seqs.add(request.seq)
+			continue
+		}
+
+		if (!isInTimeRange(request.at, params.range)) {
 			continue
 		}
 
@@ -496,6 +509,12 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		addToThreadSetMap(invokedSkillsByThread, inv.thread, inv.name)
 		const isReplay = replaySeqsByThread.get(inv.thread)?.has(inv.seq) === true
 		if (isReplay) continue
+		if (boundedRange) {
+			const invAt = requestAtByThreadSeq.get(`${inv.thread}\u0000${inv.seq}`)
+			if (invAt === undefined || !isInTimeRange(invAt, params.range)) {
+				continue
+			}
+		}
 		addToThreadSetMap(nonReplayInvokedSkillsByThread, inv.thread, inv.name)
 		if (inv.toolUseId !== null) {
 			if (countedToolUseIds.has(inv.toolUseId)) continue
@@ -529,11 +548,12 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 		if (skillName !== null) {
 			addToThreadSetMap(invokedSkillsByThread, entry.addition.thread, skillName)
-			if (!entry.introducedOnReplay) {
+			if (!entry.introducedOnReplay && entry.introducedInRange) {
 				addToThreadSetMap(nonReplayInvokedSkillsByThread, entry.addition.thread, skillName)
 			}
 			if (
 				!entry.introducedOnReplay &&
+				entry.introducedInRange &&
 				entry.addition.toolUseId !== null &&
 				!countedToolUseIds.has(entry.addition.toolUseId)
 			) {
@@ -548,7 +568,9 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 			}
 		}
 
-		if (!entry.introducedOnReplay) {
+		if (!entry.introducedInRange && entry.carryRequests === 0) continue
+
+		if (!entry.introducedOnReplay && entry.introducedInRange) {
 			totalBodyOwnTokens += entry.ownTokens
 		}
 		totalBodyCarryTokens += entry.carriedTokens
@@ -565,7 +587,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 		if (skillName !== null) {
 			const bucket = getBucket(skillName)
-			if (!entry.introducedOnReplay) {
+			if (!entry.introducedOnReplay && entry.introducedInRange) {
 				bucket.bodyCarryOwnTokens += entry.ownTokens
 			}
 			bucket.bodyCarryTokens += entry.carriedTokens
@@ -1006,16 +1028,19 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		unusedTaxCostUsd,
 		unusedTaxBasis,
 		unusedThreads: unusedThreadSet.size,
-		spanDays: ledger.spanDays,
+		spanWeeks: ledger.spanWeeks,
 	})
 
 	return {
 		unusedOnly,
 		priceSnapshotIdsUsed: [...usedSnapshots].sort((a, b) => a.localeCompare(b)),
 		spanDays: ledger.spanDays,
+		spanWeeks: ledger.spanWeeks,
 		totals: {
 			countsBasis: 'exact',
-			distinctCatalogs: Math.max(params.catalogs.length, seenCatalogHashes.size),
+			distinctCatalogs: boundedRange
+				? seenCatalogHashes.size
+				: Math.max(params.catalogs.length, seenCatalogHashes.size),
 			threadsWithCatalog: threadsWithCatalog.size,
 			mainThreadsWithCatalog: mainCls.threads.size,
 			subagentThreadsWithCatalog: subCls.threads.size,

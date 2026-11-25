@@ -1,6 +1,7 @@
-import type { Addition, MetricBasis, Request, Thread, ThreadId } from '../domain.ts'
+import type { Addition, MetricBasis, Request, Thread, ThreadId, TimeRange } from '../domain.ts'
 import type { PriceSnapshot } from './cost.ts'
 import { analyzeLedger, type AdditionLedgerEntry, type LedgerAnalysis } from './ledger.ts'
+import { scaleUsdPerWeek } from './range.ts'
 
 export const TOOLS_GROUP_BY_VALUES = ['tool', 'program', 'mcp'] as const
 export type ToolsGroupBy = (typeof TOOLS_GROUP_BY_VALUES)[number]
@@ -144,6 +145,7 @@ export interface ToolsAnalysis {
 	readonly by: ToolsGroupBy
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 	readonly totals: ToolsTotals
 	readonly rows: readonly ToolGroupRow[]
 	readonly toolSummary: readonly ToolSummaryRow[]
@@ -159,6 +161,8 @@ export interface AnalyzeToolsParams {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly by?: ToolsGroupBy
 	readonly ledger?: LedgerAnalysis
+	readonly range?: TimeRange
+	readonly nowMs?: number
 }
 
 interface LogicalToolResult {
@@ -271,6 +275,7 @@ function mergeLogicalToolResults(entries: readonly AdditionLedgerEntry[]): Logic
 		const entry = entries[i]!
 		if (entry.addition.kind !== 'tool_result') continue
 		if (entry.introducedOnReplay) continue
+		if (!entry.introducedInRange) continue
 
 		const logical: LogicalToolResult = {
 			index: i,
@@ -294,11 +299,12 @@ function mergeLogicalToolResults(entries: readonly AdditionLedgerEntry[]): Logic
 		}
 	}
 
-	// Credit fork-replay carry to the matching original logical result so counts, unpriced calls, and topResults stay consistent.
+	// Credit fork-replay and pre-range carried results to their logical original (or as carry-only) so in-range carry stays exact.
 	for (let i = 0; i < entries.length; i += 1) {
 		const entry = entries[i]!
 		if (entry.addition.kind !== 'tool_result') continue
-		if (!entry.introducedOnReplay || entry.carryRequests === 0) continue
+		const isCarryOnly = entry.introducedOnReplay || !entry.introducedInRange
+		if (!isCarryOnly || entry.carryRequests === 0) continue
 
 		const target =
 			entry.addition.toolUseId !== null ? primaryByToolUseId.get(entry.addition.toolUseId) : undefined
@@ -350,10 +356,9 @@ function logicalCarryBasis(item: LogicalToolResult): MetricBasis {
 
 function buildRecommendation(
 	logicalResults: readonly LogicalToolResult[],
-	spanDays: number | null,
+	spanWeeks: number | null,
 ): ToolsRecommendation {
-	const scalePerWeek = (usd: number): number | null =>
-		spanDays !== null && spanDays >= 1 ? (usd / spanDays) * 7 : null
+	const scalePerWeek = (usd: number): number | null => scaleUsdPerWeek(usd, spanWeeks)
 
 	let largeBashCalls = 0
 	let largeBashCarryUsd = 0
@@ -450,7 +455,7 @@ function buildRecommendation(
 		grossUsd: 0,
 		premiumUsd: 0,
 		netUsd: 0,
-		netPerWeekUsd: spanDays !== null && spanDays >= 1 ? 0 : null,
+		netPerWeekUsd: scalePerWeek(0),
 		basis: 'exact',
 	}
 }
@@ -464,6 +469,8 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			requests: params.requests,
 			additions: params.additions,
 			snapshots: params.snapshots,
+			range: params.range,
+			nowMs: params.nowMs,
 		})
 
 	const totalContextTokens = ledger.closure.totalPromptTokens
@@ -770,6 +777,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 		by,
 		priceSnapshotIdsUsed: ledger.priceSnapshotIdsUsed,
 		spanDays: ledger.spanDays,
+		spanWeeks: ledger.spanWeeks,
 		totals: {
 			countsBasis: 'exact',
 			calls: totalCalls,
@@ -808,6 +816,6 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			carryCostUsd: persistedCarryCostUsd,
 			basis: combineBasis(totalPersistedHasEstimated, totalPersistedHasAllocated),
 		},
-		recommendation: buildRecommendation(logicalResults, ledger.spanDays),
+		recommendation: buildRecommendation(logicalResults, ledger.spanWeeks),
 	}
 }
