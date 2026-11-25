@@ -4,12 +4,27 @@ import type {
 	MetricBasis,
 	ModelId,
 	ParseErrorRecord,
+	PrefixMutationEvent,
 	Provider,
 	Request,
+	RequestId,
 	Thread,
 	ThreadId,
 	TokenCounts,
 } from './domain.ts'
+import {
+	analyzeCacheBreaks,
+	explainCacheBreak,
+	type CacheBreakEvent,
+	type CacheCauseRow,
+	type CacheRecommendation,
+	type CacheThreadClassRow,
+	type ExplainBreakResult,
+	type IdleResumeSummary,
+	type IdleResumeThread,
+	type TtlCounterfactualRow,
+	type WriteSplitSummary,
+} from './engine/breaks.ts'
 import {
 	checkCostStatePrices,
 	priceRequest,
@@ -626,5 +641,119 @@ export function buildDoctorView(params: {
 			count: parseErrors.length,
 			records: parseErrors,
 		},
+	}
+}
+
+export const CACHE_VIEW_WORST_LIMIT = 20
+export const CACHE_VIEW_IDLE_RESUME_LIMIT = 20
+
+export interface CacheView {
+	readonly view: 'cache'
+	readonly generatedAt: number
+	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
+	readonly spanDays: number | null
+	readonly recommendation: CacheRecommendation
+	readonly totals: {
+		readonly countsBasis: MetricBasis
+		readonly pairs: number
+		readonly breaks: number
+		readonly partialBreaks: number
+		readonly fullBreaks: number
+		readonly partialCountShare: number
+		readonly partialWasteShare: number | null
+		readonly rewriteTokens: number
+		readonly wasteUsd: number | null
+		readonly wasteBasis: MetricBasis
+		readonly unpricedBreaks: number
+		readonly lowConfidenceBreaks: number
+		readonly skippedPartialUsageRequests: number
+	}
+	readonly byCause: readonly CacheCauseRow[]
+	readonly byThreadClass: readonly CacheThreadClassRow[]
+	readonly writeSplit: WriteSplitSummary
+	readonly ttlCounterfactual: readonly TtlCounterfactualRow[]
+	readonly idleResume: {
+		readonly totals: IdleResumeSummary
+		readonly threads: readonly IdleResumeThread[]
+	}
+	readonly worstBreaks: readonly CacheBreakEvent[]
+}
+
+export interface ExplainBreakView {
+	readonly view: 'explain_break'
+	readonly generatedAt: number
+	readonly priceSnapshotId: string | null
+	readonly latestAvailableSnapshotId: string | null
+	readonly result: ExplainBreakResult
+}
+
+export function buildCacheView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly generatedAt?: number
+}): CacheView {
+	const generatedAt = params.generatedAt ?? Date.now()
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const analysis = analyzeCacheBreaks({
+		threads: params.threads,
+		requests: params.requests,
+		prefixMutations: params.prefixMutations,
+		snapshots: params.snapshots,
+	})
+	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+
+	return {
+		view: 'cache',
+		generatedAt,
+		priceSnapshotId,
+		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
+		spanDays: analysis.spanDays,
+		recommendation: analysis.recommendation,
+		totals: analysis.totals,
+		byCause: analysis.byCause,
+		byThreadClass: analysis.byThreadClass,
+		writeSplit: analysis.writeSplit,
+		ttlCounterfactual: analysis.ttlCounterfactual,
+		idleResume: {
+			totals: analysis.idleResumeTotals,
+			threads: analysis.idleResumeThreads.slice(0, CACHE_VIEW_IDLE_RESUME_LIMIT),
+		},
+		worstBreaks: analysis.breaks.slice(0, CACHE_VIEW_WORST_LIMIT),
+	}
+}
+
+export function buildExplainBreakView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly requestId: RequestId
+	readonly generatedAt?: number
+}): ExplainBreakView {
+	const generatedAt = params.generatedAt ?? Date.now()
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const result = explainCacheBreak(
+		{
+			threads: params.threads,
+			requests: params.requests,
+			prefixMutations: params.prefixMutations,
+			snapshots: params.snapshots,
+		},
+		params.requestId,
+	)
+
+	const priceSnapshotId = result.status === 'break' ? result.event.priceSnapshotId : null
+
+	return {
+		view: 'explain_break',
+		generatedAt,
+		priceSnapshotId,
+		latestAvailableSnapshotId,
+		result,
 	}
 }

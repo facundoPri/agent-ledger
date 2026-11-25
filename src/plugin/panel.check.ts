@@ -1,7 +1,7 @@
 import { defineCheck, hostError } from 'orca/testing'
-import type { ModelId } from '../domain.ts'
-import type { SummaryView } from '../views.ts'
-import type { ViewResponse } from './protocol.ts'
+import type { ModelId, RequestId, ThreadId } from '../domain.ts'
+import type { CacheView, SummaryView } from '../views.ts'
+import type { ViewRequestInput, ViewResponse } from './protocol.ts'
 
 const READY_SUMMARY: SummaryView = {
 	view: 'summary',
@@ -191,6 +191,244 @@ const READY_SUMMARY: SummaryView = {
 	],
 }
 
+const READY_CACHE: CacheView = {
+	view: 'cache',
+	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: ['2026-11-25'],
+	latestAvailableSnapshotId: '2026-11-25',
+	spanDays: 7,
+	recommendation: {
+		kind: 'idle_resume',
+		title: 'Compact or start fresh before resuming idle main threads',
+		action:
+			'1 main-thread resumes after >1h idle wasted $0.39 (~$0.39/week) across 1 thread(s). Compact or start a new thread before resuming a large idle session. Keep current TTL defaults.',
+		grossUsd: 0.39,
+		premiumUsd: 0,
+		netUsd: 0.39,
+		netPerWeekUsd: 0.39,
+		basis: 'estimated',
+	},
+	totals: {
+		countsBasis: 'exact',
+		pairs: 12,
+		breaks: 2,
+		partialBreaks: 1,
+		fullBreaks: 1,
+		partialCountShare: 0.5,
+		partialWasteShare: 0.65,
+		rewriteTokens: 80_000,
+		wasteUsd: 0.6,
+		wasteBasis: 'exact',
+		unpricedBreaks: 0,
+		lowConfidenceBreaks: 0,
+		skippedPartialUsageRequests: 0,
+	},
+	byCause: [
+		{
+			cause: 'ttl_expiry',
+			countsBasis: 'exact',
+			breaks: 1,
+			partialBreaks: 1,
+			fullBreaks: 0,
+			lowConfidenceBreaks: 0,
+			rewriteTokens: 50_000,
+			wasteUsd: 0.39,
+			wasteShare: 0.65,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+		{
+			cause: 'compaction',
+			countsBasis: 'exact',
+			breaks: 1,
+			partialBreaks: 0,
+			fullBreaks: 1,
+			lowConfidenceBreaks: 0,
+			rewriteTokens: 30_000,
+			wasteUsd: 0.21,
+			wasteShare: 0.35,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+		{
+			cause: 'model_switch',
+			countsBasis: 'exact',
+			breaks: 0,
+			partialBreaks: 0,
+			fullBreaks: 0,
+			lowConfidenceBreaks: 0,
+			rewriteTokens: 0,
+			wasteUsd: 0,
+			wasteShare: 0,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+		{
+			cause: 'prefix_mutation',
+			countsBasis: 'exact',
+			breaks: 0,
+			partialBreaks: 0,
+			fullBreaks: 0,
+			lowConfidenceBreaks: 0,
+			rewriteTokens: 0,
+			wasteUsd: 0,
+			wasteShare: 0,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+		{
+			cause: 'unexplained',
+			countsBasis: 'exact',
+			breaks: 0,
+			partialBreaks: 0,
+			fullBreaks: 0,
+			lowConfidenceBreaks: 0,
+			rewriteTokens: 0,
+			wasteUsd: 0,
+			wasteShare: 0,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+	],
+	byThreadClass: [
+		{
+			threadClass: 'main',
+			countsBasis: 'exact',
+			pairs: 8,
+			breaks: 2,
+			partialBreaks: 1,
+			fullBreaks: 1,
+			rewriteTokens: 80_000,
+			wasteUsd: 0.6,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+		{
+			threadClass: 'subagent',
+			countsBasis: 'exact',
+			pairs: 4,
+			breaks: 0,
+			partialBreaks: 0,
+			fullBreaks: 0,
+			rewriteTokens: 0,
+			wasteUsd: 0,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+		{
+			threadClass: 'workflow',
+			countsBasis: 'exact',
+			pairs: 0,
+			breaks: 0,
+			partialBreaks: 0,
+			fullBreaks: 0,
+			rewriteTokens: 0,
+			wasteUsd: 0,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+		},
+	],
+	writeSplit: {
+		coldStartTokens: 20_000,
+		growthTokens: 100_000,
+		rewriteTokens: 80_000,
+		totalWriteTokens: 200_000,
+		coldStartShare: 0.1,
+		growthShare: 0.5,
+		rewriteShare: 0.4,
+		basis: 'exact',
+	},
+	ttlCounterfactual: [
+		{
+			threadClass: 'main',
+			currentTier: '1h',
+			candidateTier: '5m',
+			eligibleEvents: 2,
+			grossSavingUsd: 0.3,
+			premiumUsd: 0.8,
+			netSavingUsd: -0.5,
+			incomplete: false,
+			recommendChange: false,
+			unpricedEvents: 0,
+			basis: 'estimated',
+		},
+		{
+			threadClass: 'subagent',
+			currentTier: '5m',
+			candidateTier: '1h',
+			eligibleEvents: 0,
+			grossSavingUsd: 0,
+			premiumUsd: 0.2,
+			netSavingUsd: -0.2,
+			incomplete: false,
+			recommendChange: false,
+			unpricedEvents: 0,
+			basis: 'estimated',
+		},
+	],
+	idleResume: {
+		totals: {
+			threads: 1,
+			breaks: 1,
+			rewriteTokens: 50_000,
+			wasteUsd: 0.39,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+			action:
+				'Compact or start a fresh thread before resuming a main thread idle for more than 1h.',
+		},
+		threads: [
+			{
+				thread: 'proj/sess-check-001' as ThreadId,
+				sessionId: 'sess-check-001',
+				breaks: 1,
+				maxGapMs: 7_200_000,
+				rewriteTokens: 50_000,
+				wasteUsd: 0.39,
+				wasteBasis: 'exact',
+				worstRequestId: 'msg_break_001' as RequestId,
+			},
+		],
+	},
+	worstBreaks: [
+		{
+			requestId: 'msg_break_001' as RequestId,
+			prevRequestId: 'msg_prev_001' as RequestId,
+			thread: 'proj/sess-check-001' as ThreadId,
+			sessionId: 'sess-check-001',
+			threadClass: 'main',
+			seq: 2,
+			prevSeq: 1,
+			at: Date.UTC(2026, 10, 25, 11, 0, 0),
+			prevAt: Date.UTC(2026, 10, 25, 9, 0, 0),
+			prevSegment: 0,
+			currSegment: 0,
+			prevModel: 'claude-opus-5-5' as ModelId,
+			currModel: 'claude-opus-5-5' as ModelId,
+			kind: 'partial',
+			cause: 'ttl_expiry',
+			confidence: 'high',
+			prevPromptTokens: 70_000,
+			cacheReadTokens: 20_000,
+			cacheWrite5mTokens: 0,
+			cacheWrite1hTokens: 55_000,
+			uncachedTokens: 100,
+			lossTokens: 50_000,
+			lossRatio: 50_000 / 70_000,
+			rewriteTokens: 50_000,
+			wasteUsd: 0.39,
+			wasteBasis: 'exact',
+			priceSnapshotId: '2026-11-25',
+			gapMs: 7_200_000,
+			prevTier: '1h',
+			prevTtlMs: 3_600_000,
+			currTier: '1h',
+			signals: [],
+		},
+	],
+}
+
 const EMPTY_SUMMARY: SummaryView = {
 	view: 'summary',
 	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
@@ -227,19 +465,83 @@ const EMPTY_SUMMARY: SummaryView = {
 	byThreadClass: [],
 }
 
-const readyResponse: ViewResponse = { status: 'ready', view: READY_SUMMARY }
-const emptyResponse: ViewResponse = { status: 'ready', view: EMPTY_SUMMARY }
+const EMPTY_CACHE: CacheView = {
+	view: 'cache',
+	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: [],
+	latestAvailableSnapshotId: '2026-11-25',
+	spanDays: null,
+	recommendation: {
+		kind: 'keep_defaults',
+		title: 'Keep current cache TTL defaults',
+		action:
+			'No cache TTL change has positive net savings, and no idle main-thread resume waste was detected.',
+		grossUsd: 0,
+		premiumUsd: 0,
+		netUsd: 0,
+		netPerWeekUsd: null,
+		basis: 'exact',
+	},
+	totals: {
+		countsBasis: 'exact',
+		pairs: 0,
+		breaks: 0,
+		partialBreaks: 0,
+		fullBreaks: 0,
+		partialCountShare: 0,
+		partialWasteShare: null,
+		rewriteTokens: 0,
+		wasteUsd: 0,
+		wasteBasis: 'exact',
+		unpricedBreaks: 0,
+		lowConfidenceBreaks: 0,
+		skippedPartialUsageRequests: 0,
+	},
+	byCause: [],
+	byThreadClass: [],
+	writeSplit: {
+		coldStartTokens: 0,
+		growthTokens: 0,
+		rewriteTokens: 0,
+		totalWriteTokens: 0,
+		coldStartShare: 0,
+		growthShare: 0,
+		rewriteShare: 0,
+		basis: 'exact',
+	},
+	ttlCounterfactual: [],
+	idleResume: {
+		totals: {
+			threads: 0,
+			breaks: 0,
+			rewriteTokens: 0,
+			wasteUsd: 0,
+			wasteBasis: 'exact',
+			unpricedBreaks: 0,
+			action:
+				'Compact or start a fresh thread before resuming a main thread idle for more than 1h.',
+		},
+		threads: [],
+	},
+	worstBreaks: [],
+}
+
+function respondFor(input: ViewRequestInput, summary: SummaryView, cache: CacheView): ViewResponse {
+	return { status: 'ready', view: input.name === 'cache' ? cache : summary }
+}
+
 const syncingResponse: ViewResponse = { status: 'syncing', view: null }
 
 export default defineCheck({
 	ready: {
 		requests: {
-			view: () => readyResponse,
+			view: (input) => respondFor(input, READY_SUMMARY, READY_CACHE),
 		},
 	},
 	empty: {
 		requests: {
-			view: () => emptyResponse,
+			view: (input) => respondFor(input, EMPTY_SUMMARY, EMPTY_CACHE),
 		},
 	},
 	syncing: {

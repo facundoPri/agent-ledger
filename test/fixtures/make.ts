@@ -395,6 +395,279 @@ export function createClaudeFixture(
 	}
 }
 
+export interface CacheBreakFixtureInfo {
+	readonly claudeDir: string
+	readonly ids: {
+		readonly hitRequestId: string
+		readonly coldStartRequestId: string
+		readonly ttl5mPartialRequestId: string
+		readonly ttl1hHitRequestId: string
+		readonly ttl1hIdleResumeRequestId: string
+		readonly ttlLowConfidenceRequestId: string
+		readonly compactionRequestId: string
+		readonly modelSwitchRequestId: string
+		readonly prefixMutationRequestId: string
+		readonly unexplainedRequestId: string
+		readonly unpricedBreakRequestId: string
+	}
+}
+
+function assistantLine(params: {
+	readonly sessionId: string
+	readonly id: string
+	readonly model: string
+	readonly timestamp: string
+	readonly uncached: number
+	readonly cacheRead: number
+	readonly cacheWrite5m?: number
+	readonly cacheWrite1h?: number
+	readonly output?: number
+}): string {
+	const w5 = params.cacheWrite5m ?? 0
+	const w1 = params.cacheWrite1h ?? 0
+	return JSON.stringify({
+		parentUuid: null,
+		sessionId: params.sessionId,
+		cwd: '/tmp/synthetic-cache-workspace',
+		gitBranch: 'main',
+		timestamp: params.timestamp,
+		message: {
+			id: params.id,
+			type: 'message',
+			role: 'assistant',
+			model: params.model,
+			content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+			usage: {
+				input_tokens: params.uncached,
+				cache_read_input_tokens: params.cacheRead,
+				cache_creation_input_tokens: w5 + w1,
+				cache_creation: {
+					ephemeral_5m_input_tokens: w5,
+					ephemeral_1h_input_tokens: w1,
+				},
+				output_tokens: params.output ?? 200,
+			},
+		},
+		type: 'assistant',
+	})
+}
+
+export function createCacheBreakFixture(claudeDir: string): CacheBreakFixtureInfo {
+	const projectDir = join(claudeDir, 'projects', 'proj-cache')
+	const mainSubagentsDir = join(projectDir, 'sess-cache-main', 'subagents')
+	mkdirSync(mainSubagentsDir, { recursive: true })
+
+	// 1) Main thread on 1h tier:
+	//    - req0 cold start (P=100,000, W1h=100,000)
+	//    - req1 clean hit after 1 min (cacheRead=100,000, W1h=5,000 -> P=105,000)
+	//    - req2 clean hit after 20 min on 1h tier (MUST NOT break! cacheRead=105,000, W1h=5,000 -> P=110,000)
+	//    - req3 idle resume after 2h gap on 1h tier (partial TTL break: cacheRead=30,000, W1h=85,000, uncached=500)
+	//      L=80,000, rewrite=80,000, waste = 80,000 * (8 - 0.2) / 1e6 = $0.624
+	//    - compact_boundary + req4 compaction break even with 2h gap (compaction > ttl_expiry)
+	//      prev P=115,500, cacheRead=0 (full break), W1h=40,000, uncached=500 -> L=115,500, rewrite=40,500
+	//      waste = 40,500 * (8 - 0.2) / 1e6 = $0.3159
+	//    - req5 model_switch from opus-5-5 to sonnet-5-5 (even with 2h gap, model_switch > ttl_expiry)
+	//      prev P=40,500, cacheRead=0 (full break), W1h=42,000, uncached=200 -> L=40,500, rewrite=40,500
+	//      sonnet-5-5: waste = 40,500 * (4 - 0.1) / 1e6 = $0.15795
+	//    - attachment deferred_tools_delta (carrying SENTINEL_PRIVATE) + req6 prefix_mutation break after 1 min
+	//      prev P=42,200, cacheRead=10,000 (partial), W1h=35,000, uncached=100 -> L=32,200, rewrite=32,200
+	//      sonnet-5-5: waste = 32,200 * (4 - 0.1) / 1e6 = $0.12558
+	//    - req7 unexplained break after 1 min (same segment, same model, no prefix signal)
+	//      prev P=45,100, cacheRead=20,000 (partial), W1h=26,000, uncached=100 -> L=25,100, rewrite=25,100
+	//      sonnet-5-5: waste = 25,100 * (4 - 0.1) / 1e6 = $0.09789
+	const mainLines = [
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_cold',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:00:00.000Z',
+			uncached: 0,
+			cacheRead: 0,
+			cacheWrite1h: 100_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_hit',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:01:00.000Z',
+			uncached: 0,
+			cacheRead: 100_000,
+			cacheWrite1h: 5_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_1h_hit_20m',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:21:00.000Z',
+			uncached: 0,
+			cacheRead: 105_000,
+			cacheWrite1h: 5_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_1h_idle_2h',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T12:21:00.000Z',
+			uncached: 500,
+			cacheRead: 30_000,
+			cacheWrite1h: 85_000,
+		}),
+		JSON.stringify({
+			type: 'system',
+			subtype: 'compact_boundary',
+			sessionId: 'sess-cache-main',
+			timestamp: '2026-11-24T14:20:00.000Z',
+			content: SENTINEL_PRIVATE,
+			compactMetadata: { trigger: 'auto', preTokens: 115_500, postTokens: 40_500 },
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_compaction',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T14:21:00.000Z',
+			uncached: 500,
+			cacheRead: 0,
+			cacheWrite1h: 40_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_model_switch',
+			model: 'claude-sonnet-5-5',
+			timestamp: '2026-11-24T16:21:00.000Z',
+			uncached: 200,
+			cacheRead: 0,
+			cacheWrite1h: 42_000,
+		}),
+		JSON.stringify({
+			type: 'attachment',
+			sessionId: 'sess-cache-main',
+			timestamp: '2026-11-24T16:21:30.000Z',
+			attachment: {
+				type: 'deferred_tools_delta',
+				addedNames: [SENTINEL_PRIVATE],
+				addedLines: [SENTINEL_PRIVATE],
+			},
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_prefix_mut',
+			model: 'claude-sonnet-5-5',
+			timestamp: '2026-11-24T16:22:00.000Z',
+			uncached: 100,
+			cacheRead: 10_000,
+			cacheWrite1h: 35_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_cache_unexplained',
+			model: 'claude-sonnet-5-5',
+			timestamp: '2026-11-24T16:23:00.000Z',
+			uncached: 100,
+			cacheRead: 20_000,
+			cacheWrite1h: 26_000,
+		}),
+	]
+	writeFileSync(join(projectDir, 'sess-cache-main.jsonl'), `${mainLines.join('\n')}\n`, 'utf8')
+
+	// 2) Subagent thread on 5m tier:
+	//    - req0 cold start (P=60,000, W5m=60,000)
+	//    - req1 partial TTL break after 20 min (cacheRead=20,000, W5m=45,000, uncached=0)
+	//      L=40,000, rewrite=40,000, growth=5,000; opus-5-5: waste = 40,000 * (5 - 0.2) / 1e6 = $0.192
+	//    - req2 partial TTL break at 5m59s (359s = 59s past 5m TTL -> confidence: 'low'!)
+	//      prev P=65,000, cacheRead=35,000, W5m=35,000 -> L=30,000, rewrite=30,000, growth=5,000
+	//      opus-5-5: waste = 30,000 * (5 - 0.2) / 1e6 = $0.144
+	//    - req3 large growth hit after 1m so subagent 5m -> 1h counterfactual has negative net!
+	//      prev P=70,000, cacheRead=70,000, W5m=200,000 (premium for 270k non-rewrite 5m writes = 270k * 3 / 1e6 = $0.81 > gross $0.336)
+	const subLines = [
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_sub_cold',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:00:00.000Z',
+			uncached: 0,
+			cacheRead: 0,
+			cacheWrite5m: 60_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_sub_ttl_20m',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:20:00.000Z',
+			uncached: 0,
+			cacheRead: 20_000,
+			cacheWrite5m: 45_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_sub_ttl_5m59s',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:25:59.000Z',
+			uncached: 0,
+			cacheRead: 35_000,
+			cacheWrite5m: 35_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-main',
+			id: 'msg_sub_growth_hit',
+			model: 'claude-opus-5-5',
+			timestamp: '2026-11-24T10:26:30.000Z',
+			uncached: 0,
+			cacheRead: 70_000,
+			cacheWrite5m: 200_000,
+		}),
+	]
+	writeFileSync(join(mainSubagentsDir, 'agent-subcache01.jsonl'), `${subLines.join('\n')}\n`, 'utf8')
+	writeFileSync(
+		join(mainSubagentsDir, 'agent-subcache01.meta.json'),
+		JSON.stringify({ agentType: 'Explore', toolUseId: 'toolu_cache_01', description: SENTINEL_PRIVATE }),
+		'utf8',
+	)
+
+	// 3) Unpriced Claude model thread (claude-opus-4-6): wasteUsd MUST be null, never 0
+	const unpricedLines = [
+		assistantLine({
+			sessionId: 'sess-cache-unpriced',
+			id: 'msg_unpriced_cold',
+			model: 'claude-opus-4-6',
+			timestamp: '2026-11-24T11:00:00.000Z',
+			uncached: 0,
+			cacheRead: 0,
+			cacheWrite5m: 50_000,
+		}),
+		assistantLine({
+			sessionId: 'sess-cache-unpriced',
+			id: 'msg_unpriced_break',
+			model: 'claude-opus-4-6',
+			timestamp: '2026-11-24T11:20:00.000Z',
+			uncached: 0,
+			cacheRead: 0,
+			cacheWrite5m: 50_000,
+		}),
+	]
+	writeFileSync(
+		join(projectDir, 'sess-cache-unpriced.jsonl'),
+		`${unpricedLines.join('\n')}\n`,
+		'utf8',
+	)
+
+	return {
+		claudeDir,
+		ids: {
+			coldStartRequestId: 'msg_cache_cold',
+			hitRequestId: 'msg_cache_hit',
+			ttl1hHitRequestId: 'msg_cache_1h_hit_20m',
+			ttl1hIdleResumeRequestId: 'msg_cache_1h_idle_2h',
+			compactionRequestId: 'msg_cache_compaction',
+			modelSwitchRequestId: 'msg_cache_model_switch',
+			prefixMutationRequestId: 'msg_cache_prefix_mut',
+			unexplainedRequestId: 'msg_cache_unexplained',
+			ttl5mPartialRequestId: 'msg_sub_ttl_20m',
+			ttlLowConfidenceRequestId: 'msg_sub_ttl_5m59s',
+			unpricedBreakRequestId: 'msg_unpriced_break',
+		},
+	}
+}
+
 export interface OrcaFixtureOptions {
 	readonly includeCorruptSessionJson?: boolean
 }

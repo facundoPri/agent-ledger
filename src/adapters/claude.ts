@@ -2,17 +2,20 @@ import { existsSync, statSync, type Dirent } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type {
-	ClaudeThreadClass,
-	CostStateObservation,
-	ModelId,
-	ParseErrorRecord,
-	Request,
-	RequestId,
-	Thread,
-	ThreadId,
-	TokenCounts,
-	UsageTrust,
+import {
+	PREFIX_MUTATION_SIGNALS,
+	type ClaudeThreadClass,
+	type CostStateObservation,
+	type ModelId,
+	type ParseErrorRecord,
+	type PrefixMutationEvent,
+	type PrefixMutationSignal,
+	type Request,
+	type RequestId,
+	type Thread,
+	type ThreadId,
+	type TokenCounts,
+	type UsageTrust,
 } from '../domain.ts'
 
 export interface ClaudeAdapterOptions {
@@ -23,6 +26,7 @@ export interface ClaudeAdapterOptions {
 export interface ClaudeCorpusResult {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
+	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly filesScanned: number
@@ -43,6 +47,7 @@ interface DiscoveredTranscript {
 interface RequestDraft {
 	readonly id: RequestId
 	readonly seq: number
+	readonly segment: number
 	at: number
 	model: ModelId
 	tokens: TokenCounts
@@ -58,6 +63,7 @@ const SYNTHETIC_MODEL = '<synthetic>'
 const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
+const PREFIX_MUTATION_SIGNAL_SET: ReadonlySet<string> = new Set(PREFIX_MUTATION_SIGNALS)
 
 const SKIPPED_PREFIX_TYPES: ReadonlySet<string> = new Set([
 	'api-request',
@@ -472,6 +478,7 @@ async function parseTranscriptFile(
 ): Promise<{
 	readonly thread: Thread
 	readonly requests: readonly Request[]
+	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
 }> {
 	const [content, fileInfo, meta] = await Promise.all([
@@ -482,7 +489,10 @@ async function parseTranscriptFile(
 	throwIfAborted(signal)
 
 	const draftsByMsgId = new Map<string, RequestDraft>()
+	const prefixMutations: PrefixMutationEvent[] = []
+	const pendingPrefixSignals = new Set<PrefixMutationSignal>()
 	let nextSeq = 0
+	let currentSegment = 0
 	let earliestAt = Number.POSITIVE_INFINITY
 	let latestAt = 0
 	let lastCostStateRecord: Record<string, unknown> | null = null
@@ -540,6 +550,25 @@ async function parseTranscriptFile(
 			continue
 		}
 
+		if (parsed.type === 'system') {
+			if (parsed.subtype === 'compact_boundary') {
+				currentSegment += 1
+			}
+			continue
+		}
+
+		if (parsed.type === 'attachment') {
+			const attachment = parsed.attachment
+			if (
+				isRecord(attachment) &&
+				typeof attachment.type === 'string' &&
+				PREFIX_MUTATION_SIGNAL_SET.has(attachment.type)
+			) {
+				pendingPrefixSignals.add(attachment.type as PrefixMutationSignal)
+			}
+			continue
+		}
+
 		if (parsed.type !== 'assistant') continue
 
 		const message = parsed.message
@@ -580,9 +609,20 @@ async function parseTranscriptFile(
 			if (existing.branch === null && branch !== null) existing.branch = branch
 			if (existing.cwd === null && cwd !== null) existing.cwd = cwd
 		} else {
+			if (pendingPrefixSignals.size > 0) {
+				for (const signalName of pendingPrefixSignals) {
+					prefixMutations.push({
+						thread: item.threadId,
+						seq: nextSeq,
+						signal: signalName,
+					})
+				}
+				pendingPrefixSignals.clear()
+			}
 			draftsByMsgId.set(msgId, {
 				id: msgId as RequestId,
 				seq: nextSeq,
+				segment: currentSegment,
 				at,
 				model,
 				tokens,
@@ -604,7 +644,7 @@ async function parseTranscriptFile(
 			id: draft.id,
 			thread: item.threadId,
 			seq: draft.seq,
-			segment: 0,
+			segment: draft.segment,
 			at: draft.at,
 			model: draft.model,
 			tokens: draft.tokens,
@@ -635,7 +675,7 @@ async function parseTranscriptFile(
 		? extractCostStateObservations(lastCostStateRecord, latestAt > 0 ? latestAt : fallbackTime)
 		: []
 
-	return { thread, requests, costStates }
+	return { thread, requests, prefixMutations, costStates }
 }
 
 function yieldToEventLoop(): Promise<void> {
@@ -664,6 +704,7 @@ export async function readClaudeCorpus(
 
 	const threads: Thread[] = []
 	const requests: Request[] = []
+	const prefixMutations: PrefixMutationEvent[] = []
 	const costStates: CostStateObservation[] = []
 	const parseErrors: ParseErrorRecord[] = []
 
@@ -674,6 +715,9 @@ export async function readClaudeCorpus(
 		threads.push(parsed.thread)
 		for (const req of parsed.requests) {
 			requests.push(req)
+		}
+		for (const mutation of parsed.prefixMutations) {
+			prefixMutations.push(mutation)
 		}
 		for (const cs of parsed.costStates) {
 			costStates.push(cs)
@@ -689,6 +733,7 @@ export async function readClaudeCorpus(
 	return {
 		threads,
 		requests,
+		prefixMutations,
 		costStates,
 		parseErrors,
 		filesScanned: discovered.length,
