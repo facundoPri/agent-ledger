@@ -32,52 +32,115 @@ function listSourceFiles(dir: string): string[] {
 	return files
 }
 
-function stripComments(source: string): string {
-	let out = ''
-	let i = 0
+interface MaskedSource {
+	readonly masked: string
+	readonly literals: readonly string[]
+}
+
+function maskLiteralsAndStripComments(source: string): MaskedSource {
+	const literals: string[] = []
 	const len = source.length
+	let i = 0
+	let out = ''
 
-	while (i < len) {
-		const ch = source[i]
-		const next = source[i + 1]
+	const scan = (stopOnClosingBrace: boolean): void => {
+		let braceDepth = 0
 
-		if (ch === "'" || ch === '"' || ch === '`') {
-			const quote = ch
-			out += ch
-			i += 1
-			while (i < len) {
-				const c = source[i]
-				out += c
-				i += 1
-				if (c === '\\' && i < len) {
-					out += source[i]
-					i += 1
-				} else if (c === quote) {
-					break
+		while (i < len) {
+			const ch = source[i]
+			const next = source[i + 1]
+
+			if (stopOnClosingBrace) {
+				if (ch === '{') {
+					braceDepth += 1
+				} else if (ch === '}') {
+					if (braceDepth === 0) {
+						i += 1
+						return
+					}
+					braceDepth -= 1
 				}
 			}
-			continue
-		}
 
-		if (ch === '/' && next === '/') {
-			i += 2
-			while (i < len && source[i] !== '\n') i += 1
-			continue
-		}
+			if (ch === "'" || ch === '"') {
+				const quote = ch
+				i += 1
+				const contentStart = i
+				while (i < len) {
+					const c = source[i]
+					if (c === '\\' && i + 1 < len) {
+						i += 2
+						continue
+					}
+					if (c === quote) break
+					i += 1
+				}
+				const content = source.slice(contentStart, i)
+				if (i < len && source[i] === quote) i += 1
+				const index = literals.length
+				literals.push(content)
+				out += `${quote}__LIT_${index}__${quote}`
+				continue
+			}
 
-		if (ch === '/' && next === '*') {
-			i += 2
-			while (i + 1 < len && !(source[i] === '*' && source[i + 1] === '/')) i += 1
-			i += 2
-			out += ' '
-			continue
-		}
+			if (ch === '`') {
+				i += 1
+				const chunkStart = i
+				let hasSubstitution = false
+				while (i < len) {
+					const c = source[i]
+					if (c === '\\' && i + 1 < len) {
+						i += 2
+						continue
+					}
+					if (c === '`') {
+						if (!hasSubstitution) {
+							const content = source.slice(chunkStart, i)
+							const index = literals.length
+							literals.push(content)
+							out += `\`__LIT_${index}__\``
+						}
+						i += 1
+						break
+					}
+					if (c === '$' && source[i + 1] === '{') {
+						hasSubstitution = true
+						i += 2
+						out += ' '
+						scan(true)
+						out += ' '
+						continue
+					}
+					i += 1
+				}
+				continue
+			}
 
-		out += ch
-		i += 1
+			if (ch === '/' && next === '/') {
+				i += 2
+				while (i < len && source[i] !== '\n') i += 1
+				continue
+			}
+
+			if (ch === '/' && next === '*') {
+				i += 2
+				let sawNewline = false
+				while (i + 1 < len && !(source[i] === '*' && source[i + 1] === '/')) {
+					if (source[i] === '\n') sawNewline = true
+					i += 1
+				}
+				i += 2
+				out += sawNewline ? '\n' : ' '
+				continue
+			}
+
+			out += ch
+			i += 1
+		}
 	}
 
-	return out
+	scan(false)
+	return { masked: out, literals }
 }
 
 function isNamedClauseAllTypeOnly(clause: string): boolean {
@@ -93,37 +156,39 @@ function isNamedClauseAllTypeOnly(clause: string): boolean {
 }
 
 function extractImports(source: string): ParsedImport[] {
-	const cleaned = stripComments(source)
+	const { masked, literals } = maskLiteralsAndStripComments(source)
 	const found: ParsedImport[] = []
+	const literalAt = (indexText: string | undefined): string =>
+		indexText !== undefined ? (literals[Number(indexText)] ?? '') : ''
 
 	const importFromPattern =
-		/(?:^|[;\n])[ \t]*import\b(?:\s+(type)\b)?\s*(\*\s+as\s+[\w$]+|\{[^;{}]*\}|[\w$]+(?:\s*,\s*(?:\*\s+as\s+[\w$]+|\{[^;{}]*\}))?)\s*\bfrom\b\s*(['"])([^'"]+)\3/g
-	for (const match of cleaned.matchAll(importFromPattern)) {
+		/(?:^|[;\n])[ \t]*import\b(?:\s+(type)\b)?\s*(\*\s+as\s+[\w$]+|\{[^;{}]*\}|[\w$]+(?:\s*,\s*(?:\*\s+as\s+[\w$]+|\{[^;{}]*\}))?)\s*\bfrom\b\s*(['"])__LIT_(\d+)__\3/g
+	for (const match of masked.matchAll(importFromPattern)) {
 		const isTypeKeyword = Boolean(match[1])
 		const clause = match[2] ?? ''
-		const specifier = match[4] ?? ''
+		const specifier = literalAt(match[4])
 		const typeOnly = isTypeKeyword || isNamedClauseAllTypeOnly(clause)
 		found.push({ specifier, typeOnly })
 	}
 
 	const exportFromPattern =
-		/(?:^|[;\n])[ \t]*export\b(?:\s+(type)\b)?\s*(\*(?:\s+as\s+[\w$]+)?|\{[^;{}]*\})\s*\bfrom\b\s*(['"])([^'"]+)\3/g
-	for (const match of cleaned.matchAll(exportFromPattern)) {
+		/(?:^|[;\n])[ \t]*export\b(?:\s+(type)\b)?\s*(\*(?:\s+as\s+[\w$]+)?|\{[^;{}]*\})\s*\bfrom\b\s*(['"])__LIT_(\d+)__\3/g
+	for (const match of masked.matchAll(exportFromPattern)) {
 		const isTypeKeyword = Boolean(match[1])
 		const clause = match[2] ?? ''
-		const specifier = match[4] ?? ''
+		const specifier = literalAt(match[4])
 		const typeOnly = isTypeKeyword || isNamedClauseAllTypeOnly(clause)
 		found.push({ specifier, typeOnly })
 	}
 
-	const sideEffectPattern = /(?:^|[;\n])[ \t]*import\b\s*(['"])([^'"]+)\1/g
-	for (const match of cleaned.matchAll(sideEffectPattern)) {
-		found.push({ specifier: match[2] ?? '', typeOnly: false })
+	const sideEffectPattern = /(?:^|[;\n])[ \t]*import\b\s*(['"])__LIT_(\d+)__\1/g
+	for (const match of masked.matchAll(sideEffectPattern)) {
+		found.push({ specifier: literalAt(match[2]), typeOnly: false })
 	}
 
-	const callPattern = /\b(?:import|require)\s*\(\s*(['"])([^'"]+)\1(?:\s*,|\s*\))/g
-	for (const match of cleaned.matchAll(callPattern)) {
-		found.push({ specifier: match[2] ?? '', typeOnly: false })
+	const callPattern = /(?<![.\w$])(?:import|require)\s*\(\s*(['"`])__LIT_(\d+)__\1(?:\s*,|\s*\))/g
+	for (const match of masked.matchAll(callPattern)) {
+		found.push({ specifier: literalAt(match[2]), typeOnly: false })
 	}
 
 	return found
@@ -217,9 +282,11 @@ function findEngineImportViolations(
 	return violations
 }
 
-test('extractImports distinguishes runtime imports, type-only imports, and comments', () => {
+test('extractImports distinguishes runtime imports, type-only imports, comments, string literals, and template literals', () => {
 	const sample = [
 		"// import { readFileSync } from 'node:fs'",
+		`const stringLiteral = "import('node:fs', {})"`,
+		"const templateLiteral = `import('node:fs', {})`",
 		"import type { Foo } from '../runtime.ts'",
 		"import { type Bar, type Baz } from './types.ts'",
 		'export type Alias = string',
@@ -232,6 +299,8 @@ test('extractImports distinguishes runtime imports, type-only imports, and comme
 		"from './runtime-types.ts'",
 		"import { probe } from './runtime.ts'",
 		"const mod = await import('node:os')",
+		"const withOpts = await import('node:crypto', {})",
+		'const tmpl = await import(`node:url`)',
 	].join('\n')
 
 	const parsed = extractImports(sample)
@@ -244,6 +313,8 @@ test('extractImports distinguishes runtime imports, type-only imports, and comme
 		{ specifier: './runtime.ts', typeOnly: false },
 		{ specifier: './runtime-types.ts', typeOnly: true },
 		{ specifier: 'node:os', typeOnly: false },
+		{ specifier: 'node:crypto', typeOnly: false },
+		{ specifier: 'node:url', typeOnly: false },
 	])
 })
 
@@ -309,16 +380,19 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 	assert.deepEqual(violations, [])
 })
 
-test('findEngineImportViolations rejects node:*, orca, dynamic import options, unresolved imports, and impure layers', () => {
+test('findEngineImportViolations rejects node:*, orca, dynamic import options, template-literal imports, unresolved imports, and impure layers while ignoring strings', () => {
 	const fakeRoot = resolve(REPO_ROOT, '__fake_engine_test__')
 	const fakeSrc = resolve(fakeRoot, 'src')
+	const cleanFile = resolve(fakeSrc, 'engine/clean.ts')
 	const costFile = resolve(fakeSrc, 'engine/cost.ts')
 	const domainFile = resolve(fakeSrc, 'domain.ts')
 	const pricesFile = resolve(fakeSrc, 'prices/2026-11-25.json')
 	const helperFile = resolve(fakeSrc, 'engine/helper.ts')
+	const templateFile = resolve(fakeSrc, 'engine/template.ts')
 	const badFile = resolve(fakeSrc, 'engine/bad.ts')
 
 	const files = new Map<string, string>([
+		[cleanFile, `export const example = "import('node:fs', {})"`],
 		[
 			costFile,
 			[
@@ -330,6 +404,7 @@ test('findEngineImportViolations rejects node:*, orca, dynamic import options, u
 		[domainFile, 'export interface Request { id: string }'],
 		[pricesFile, '{}'],
 		[helperFile, "const fsMod = await import('node:fs', {})"],
+		[templateFile, 'const fsTmpl = await import(`node:fs`)'],
 		[
 			badFile,
 			[
@@ -342,13 +417,14 @@ test('findEngineImportViolations rejects node:*, orca, dynamic import options, u
 	])
 
 	const violations = findEngineImportViolations(
-		[costFile, badFile],
+		[cleanFile, costFile, templateFile, badFile],
 		(filePath) => files.get(filePath) ?? null,
 		fakeRoot,
 		fakeSrc,
 	)
 
 	assert.deepEqual(violations, [
+		'src/engine/template.ts reaches Node built-in: node:fs',
 		'src/engine/bad.ts reaches Orca module: orca',
 		'src/engine/bad.ts reaches impure layer: ../adapters/orca.ts',
 		'src/engine/bad.ts reaches impure layer: ../store.ts',

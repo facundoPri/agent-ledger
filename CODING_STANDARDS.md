@@ -6,7 +6,7 @@ Read this file before reviewing a PR or changing locking, storage, or adapter bo
 
 - Publish lock and state files atomically. Write and close a private temp file, then publish it with `link()` for exclusive creation or `rename()` for replacement so no peer observes an empty or half-written file.
 - Hold the lock across the full read-and-write critical section. For snapshots that append to a log, read the source snapshot inside the lock so concurrent writers cannot append stale state out of order.
-- Bind ownership and reclamation to file identity. Verify inode and owner token before writing or unlinking a lock, and check PID liveness (`process.kill(pid, 0)`) instead of reclaiming a live writer by file age alone.
+- Serialize dead-lock verification and removal with every lock-path change, including acquisition. Verify inode, owner token, and PID liveness (`process.kill(pid, 0)`) instead of reclaiming a live writer by file age alone, but never rely on a separate inode or owner-token check before `unlink()` alone because another reclaimer and a new writer can interleave before the unlink runs.
 - Keep retry timers referenced when a CLI process depends on them. Calling `timer.unref()` lets Node exit early while waiting on a lock.
 - Derive dead PIDs in tests from an exited child process verified with `ESRCH`. Never hardcode a high PID literal that may exist on Linux CI.
 
