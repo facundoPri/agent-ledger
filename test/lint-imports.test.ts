@@ -96,7 +96,7 @@ function extractImports(source: string): ParsedImport[] {
 	const found: ParsedImport[] = []
 
 	const importFromPattern =
-		/(?:^|[;\n])[ \t]*import[ \t]+(type[ \t]+)?(\*[ \t]+as[ \t]+[\w$]+|\{[^;{}]*\}|[\w$]+(?:[ \t]*,[ \t]*(?:\*[ \t]+as[ \t]+[\w$]+|\{[^;{}]*\}))?)[ \t]+from[ \t]+(['"])([^'"]+)\3/g
+		/(?:^|[;\n])[ \t]*import\b(?:\s+(type)\b)?\s*(\*\s+as\s+[\w$]+|\{[^;{}]*\}|[\w$]+(?:\s*,\s*(?:\*\s+as\s+[\w$]+|\{[^;{}]*\}))?)\s*\bfrom\b\s*(['"])([^'"]+)\3/g
 	for (const match of cleaned.matchAll(importFromPattern)) {
 		const isTypeKeyword = Boolean(match[1])
 		const clause = match[2] ?? ''
@@ -106,7 +106,7 @@ function extractImports(source: string): ParsedImport[] {
 	}
 
 	const exportFromPattern =
-		/(?:^|[;\n])[ \t]*export[ \t]+(type[ \t]+)?(\*(?:[ \t]+as[ \t]+[\w$]+)?|\{[^;{}]*\})[ \t]+from[ \t]+(['"])([^'"]+)\3/g
+		/(?:^|[;\n])[ \t]*export\b(?:\s+(type)\b)?\s*(\*(?:\s+as\s+[\w$]+)?|\{[^;{}]*\})\s*\bfrom\b\s*(['"])([^'"]+)\3/g
 	for (const match of cleaned.matchAll(exportFromPattern)) {
 		const isTypeKeyword = Boolean(match[1])
 		const clause = match[2] ?? ''
@@ -115,7 +115,7 @@ function extractImports(source: string): ParsedImport[] {
 		found.push({ specifier, typeOnly })
 	}
 
-	const sideEffectPattern = /(?:^|[;\n])[ \t]*import[ \t]+(['"])([^'"]+)\1/g
+	const sideEffectPattern = /(?:^|[;\n])[ \t]*import\b\s*(['"])([^'"]+)\1/g
 	for (const match of cleaned.matchAll(sideEffectPattern)) {
 		found.push({ specifier: match[2] ?? '', typeOnly: false })
 	}
@@ -148,8 +148,14 @@ test('extractImports distinguishes runtime imports, type-only imports, and comme
 		"import { type Bar, type Baz } from './types.ts'",
 		'export type Alias = string',
 		"import { readFileSync } from 'node:fs'",
+		'import { join }',
+		"from 'node:path'",
+		'export { probe }',
+		"from './runtime.ts'",
+		'export type { RuntimeProbe }',
+		"from './runtime-types.ts'",
 		"import { probe } from './runtime.ts'",
-		"const mod = await import('node:path')",
+		"const mod = await import('node:os')",
 	].join('\n')
 
 	const parsed = extractImports(sample)
@@ -157,8 +163,11 @@ test('extractImports distinguishes runtime imports, type-only imports, and comme
 		{ specifier: '../runtime.ts', typeOnly: true },
 		{ specifier: './types.ts', typeOnly: true },
 		{ specifier: 'node:fs', typeOnly: false },
-		{ specifier: './runtime.ts', typeOnly: false },
 		{ specifier: 'node:path', typeOnly: false },
+		{ specifier: './runtime.ts', typeOnly: false },
+		{ specifier: './runtime.ts', typeOnly: false },
+		{ specifier: './runtime-types.ts', typeOnly: true },
+		{ specifier: 'node:os', typeOnly: false },
 	])
 })
 
