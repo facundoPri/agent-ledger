@@ -991,10 +991,15 @@ export function projectItemEvents(entries: readonly OrcaJournalEntry[]): ItemEve
 }
 
 export function projectMessages(entries: readonly OrcaJournalEntry[]): OrcaMessage[] {
-	return latestEntries(entries, 'message')
+	const latest = latestEntries(entries, 'message')
+	const askIds = new Set(latest.filter(({ entry }) => entry.message_type === 'ask').map(({ entry }) => entry.id))
+	return latest
 		.map(({ entry, firstSeen }) => ({
 			id: entry.id,
-			type: entry.message_type,
+			type:
+				entry.message_type === 'status' && entry.thread_id !== null && askIds.has(entry.thread_id)
+					? 'reply'
+					: entry.message_type,
 			at: entry.at,
 			deliveredAt: entry.delivered_at,
 			from: entry.from,

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import type { ItemEventJournalPayload, MessageJournalPayload } from '../domain.ts'
+import type { ItemEventJournalPayload, MessageJournalPayload, ParseErrorRecord } from '../domain.ts'
 import { openOrcaDatabaseReadOnly, readOrcaSnapshot, resolveOrcaDir, type OrcaAdapterOptions, type OrcaSnapshot } from './orca.ts'
 
 // P2: bot item events and orchestration messages. The SQL projections below are the allowlist. Text
@@ -50,15 +50,20 @@ function textChars(keys: readonly string[]): string {
 const EDITED_CHARS = `(SELECT coalesce(sum(length(t.value)), 0) FROM json_tree(e.data, '$.fields') t
 	WHERE t.type = 'text' AND (t.fullkey LIKE '%.to' OR t.fullkey LIKE '%.to.%' OR t.fullkey LIKE '%.to[%'))`
 
+/** `json_extract` returns an object or array as JSON text, so only a JSON string counts as a value. */
+function textAt(source: string, path: string): string {
+	return `CASE WHEN json_type(${source}, '${path}') = 'text' THEN json_extract(${source}, '${path}') END`
+}
+
 const ITEM_EVENT_SQL = `SELECT e.id AS id, e.item_uid AS item_uid, e.kind AS raw_kind, e.created_at AS created_at,
 	json_extract(e.actor, '$.kind') AS actor_kind,
-	json_extract(e.data, '$.status') AS data_status,
-	json_extract(e.data, '$.from') AS data_from,
-	json_extract(e.data, '$.to') AS data_to,
-	json_extract(e.data, '$.cause') AS data_cause,
-	json_extract(e.data, '$.answers') AS data_answers,
+	${textAt('e.data', '$.status')} AS data_status,
+	${textAt('e.data', '$.from')} AS data_from,
+	${textAt('e.data', '$.to')} AS data_to,
+	${textAt('e.data', '$.cause')} AS data_cause,
+	${textAt('e.data', '$.answers')} AS data_answers,
 	json_type(e.data, '$.ask') IS NOT NULL AS has_ask,
-	coalesce(length(json_extract(e.data, '$.note')), 0) AS note_chars,
+	coalesce(CASE WHEN json_type(e.data, '$.note') = 'text' THEN length(json_extract(e.data, '$.note')) END, 0) AS note_chars,
 	json_extract(e.data, '$.links') AS data_links,
 	CASE e.kind
 		WHEN 'made' THEN ${textChars(['title', 'description', 'doneMeans'])}
@@ -92,7 +97,7 @@ function itemEventKind(rawKind: string, actor: string, hasAsk: boolean): string 
 
 /** Only structural refs are kept. A `url` or `file` link can name a private path. */
 function isStructuralRef(ref: string): boolean {
-	return ref.startsWith('dispatch:') || ref.startsWith('pr:')
+	return ref.startsWith('dispatch:') || ref.startsWith('pr:') || ref.startsWith('automation:')
 }
 
 function parseLinks(raw: unknown): string[] {
@@ -183,17 +188,19 @@ function dispatchOfEndpoint(endpoint: string): string | null {
 	return endpoint.startsWith('dispatch:') ? endpoint.slice('dispatch:'.length) : null
 }
 
-/** `status` threaded onto a `question` is a reply. */
-function messageType(rawType: string, answersQuestion: boolean): string {
-	if (rawType === 'question') return 'ask'
-	return rawType === 'status' && answersQuestion ? 'reply' : rawType
+/**
+ * A `status` threaded onto a `question` is a reply, but that needs the question row, which Orca may
+ * prune first. `projectMessages` decides it from the journal, so the journaled type stays the raw one.
+ */
+function messageType(rawType: string): string {
+	return rawType === 'question' ? 'ask' : rawType
 }
 
 function messageSql(columns: ReadonlySet<string>, hasProvenance: boolean): string {
 	const column = (name: string, fallback = 'NULL') => (columns.has(name) ? `m.${name}` : fallback)
 	const payload = columns.has('payload')
-	const payloadField = (path: string) =>
-		payload ? `json_extract(CASE WHEN json_valid(m.payload) THEN m.payload ELSE '{}' END, '$.${path}')` : 'NULL'
+	const safePayload = "CASE WHEN json_valid(m.payload) THEN m.payload ELSE '{}' END"
+	const payloadField = (path: string) => (payload ? textAt(safePayload, `$.${path}`) : 'NULL')
 	const provenance = (name: string) => (hasProvenance ? `p.${name}` : 'NULL')
 	return `SELECT m.id AS id, m.type AS type, m.created_at AS created_at, ${column('delivered_at')} AS delivered_at,
 		m.from_handle AS from_handle, m.to_handle AS to_handle, ${column('thread_id')} AS thread_id,
@@ -214,7 +221,6 @@ const OUTCOME_COLUMN: Readonly<Record<string, 'outcome' | 'escalation_reason'>> 
 }
 
 export function mapMessageRows(rows: readonly SqlRow[]): MessageJournalPayload[] {
-	const questionIds = new Set(rows.filter((row) => row.type === 'question').map((row) => str(row.id)))
 	const messages: MessageJournalPayload[] = []
 	for (const row of rows) {
 		const id = str(row.id)
@@ -230,7 +236,7 @@ export function mapMessageRows(rows: readonly SqlRow[]): MessageJournalPayload[]
 		messages.push({
 			kind: 'message',
 			id,
-			message_type: messageType(rawType, threadId !== null && questionIds.has(threadId)),
+			message_type: messageType(rawType),
 			at,
 			delivered_at: parseOrcaTime(row.delivered_at),
 			from: fromKind === 'other' ? null : from,
@@ -269,16 +275,30 @@ export interface OrcaFullSnapshot extends OrcaSnapshot {
 /** The core snapshot plus both mail families. `readOrcaSnapshot` validates an explicit directory first. */
 export function readOrcaFullSnapshot(options?: OrcaAdapterOptions): OrcaFullSnapshot {
 	const base = readOrcaSnapshot(options)
-	const mail = readOrcaMail(resolveOrcaDir(options))
+	const parseErrors = [...base.parseErrors]
+	const mail = readOrcaMail(resolveOrcaDir(options), parseErrors)
 	return {
 		...base,
 		records: [...base.records, ...mail.itemEvents, ...mail.messages],
+		parseErrors,
 		mail: { itemEvents: mail.itemEvents.length, messages: mail.messages.length },
 	}
 }
 
-function readOrcaMail(orcaDir: string): OrcaMailSnapshot {
-	return { itemEvents: readItemEvents(orcaDir), messages: readMessages(orcaDir) }
+/** A schema change in one mail database must not stop dispatch, task, and run journaling. */
+function readOrcaMail(orcaDir: string, parseErrors: ParseErrorRecord[]): OrcaMailSnapshot {
+	const guarded = <T>(file: string, read: () => T[]): T[] => {
+		try {
+			return read()
+		} catch (error) {
+			parseErrors.push({ file, line: 0, errorName: error instanceof Error ? error.name : 'Error' })
+			return []
+		}
+	}
+	return {
+		itemEvents: guarded(BOT_ITEMS_DB, () => readItemEvents(orcaDir)),
+		messages: guarded(ORCHESTRATION_DB, () => readMessages(orcaDir)),
+	}
 }
 
 export function readLastPruneAt(orcaDir: string): number | null {

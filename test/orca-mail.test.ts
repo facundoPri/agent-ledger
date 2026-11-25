@@ -135,7 +135,7 @@ test('messages map type, endpoints, outcome, and body length, and never carry th
 			messages.map((m) => [m.id, m.message_type, m.from_kind, m.to_kind, m.chars, m.task_id, m.dispatch_id, m.outcome, m.delivered_at !== null]),
 			[
 				['m1', 'ask', 'session', 'session', S.length + 4, null, null, null, true],
-				['m2', 'reply', 'session', 'session', S.length + 6, 'task_2', 'ctx_2', null, false],
+				['m2', 'status', 'session', 'session', S.length + 6, 'task_2', 'ctx_2', null, false],
 				['m3', 'worker_done', 'dispatch', 'run', S.length, 'task_1', 'ctx_1', 'succeeded', false],
 				['m4', 'escalation', 'session', 'session', S.length, null, 'ctx_9', 'background-wait', false],
 			],
@@ -173,6 +173,7 @@ test('journal lines hold only allowlisted keys, and no sentinel text or text-bea
 		assert.equal(events.find((e) => e.id === 'e5')?.answers, 'e3')
 		assert.equal(messages.find((m) => m.id === 'm3')?.outcome, 'succeeded')
 		assert.equal(messages.find((m) => m.id === 'm1')?.type, 'ask')
+		assert.equal(messages.find((m) => m.id === 'm2')?.type, 'reply', 'reply is derived from the journaled ask')
 	}))
 
 test('a second snapshot appends nothing, one new event appends one line, and deleted rows stay', () =>
@@ -214,6 +215,31 @@ test('a message delivered after the first snapshot appends one revised line and 
 		const journal = await readOrcaJournal({ ledgerHome })
 		const m2 = projectMessages(journal.entries).find((m) => m.id === 'm2')
 		assert.equal(m2?.deliveredAt, Date.UTC(2026, 10, 24, 10, 1, 30))
+	}))
+
+test('object-valued fields and unknown endpoints never reach the journal', () =>
+	withDirs(async ({ orcaDir, ledgerHome }) => {
+		buildFixture(orcaDir)
+		addEvent(orcaDir, 'status', OWNER, { from: { x: S }, to: [S], cause: { detail: S }, note: { text: S } }, T0 + 9000)
+		addEvent(orcaDir, 'commented', OWNER, { text: 'r', answers: { id: S } }, T0 + 9500)
+		addMessage(orcaDir, { id: 'm5', type: 'worker_done', from: `weird-${S}`, to: `other-${S}`, body: 'b', at: '2026-11-24 10:04:00', payload: { outcome: { summary: S }, taskId: { t: S }, dispatchId: [S] } })
+		const result = await syncOrca({ orcaDir, ledgerHome, nowMs: NOW })
+		assert.ok(!JSON.stringify(result).includes(S))
+		assert.ok(journalLines(ledgerHome).every((line) => !line.includes(S)), 'sentinel reached the journal')
+		const m5 = projectMessages((await readOrcaJournal({ ledgerHome })).entries).find((m) => m.id === 'm5')
+		assert.deepEqual([m5?.from, m5?.to, m5?.fromKind, m5?.outcome, m5?.taskId, m5?.dispatchId], [null, null, 'other', null, null, null])
+		assert.equal(projectItemEvents((await readOrcaJournal({ ledgerHome })).entries).filter((e) => e.kind === 'wait_set').length, 1)
+	}))
+
+test('a mail schema change is reported as a parse error and does not stop dispatch journaling', () =>
+	withDirs(async ({ orcaDir, ledgerHome }) => {
+		buildFixture(orcaDir)
+		const items = open(orcaDir, 'bot-items.sqlite')
+		items.exec('ALTER TABLE item_events RENAME COLUMN created_at TO made_at')
+		items.close()
+		const result = await syncOrca({ orcaDir, ledgerHome, nowMs: NOW })
+		assert.deepEqual(result.mail, { itemEvents: 0, messages: 4 })
+		assert.deepEqual(result.parseErrors.map((e) => e.file), ['bot-items.sqlite'])
 	}))
 
 test('malformed JSON columns and missing optional columns do not fail the snapshot', () =>
