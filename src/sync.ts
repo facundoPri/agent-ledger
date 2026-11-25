@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
 	discoverClaudeFiles,
 	parseClaudeFile,
@@ -6,12 +7,30 @@ import {
 	type DiscoveredClaudeFile,
 } from './adapters/claude.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
-import type { OrcaAdapterOptions, OrcaSnapshotStats } from './adapters/orca.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
+import {
+	collectGitTrailerEvidence,
+	collectGitTrailerEvidenceByCwd,
+	computeGitRevisionsByCwd,
+	gitTrailerSourcePathForCwd,
+	groupThreadSpansByCwd,
+	type ThreadCwdSpan,
+} from './adapters/git.ts'
+import {
+	deriveOrcaJournalEvidence,
+	deriveWorktreeMetaEvidence,
+	readOrcaWorktreeMeta,
+	statOrcaWorktreeMeta,
+	type OrcaAdapterOptions,
+	type OrcaSnapshotStats,
+	type OrcaWorktreeMetaStat,
+} from './adapters/orca.ts'
 import type {
 	Addition,
 	Catalog,
 	CostStateObservation,
+	Dispatch,
+	Evidence,
 	ParseErrorRecord,
 	PrefixMutationEvent,
 	Request,
@@ -32,7 +51,9 @@ import {
 	CacheStore,
 	discoverJournalFiles,
 	projectDispatches,
+	projectItemLinks,
 	readOrcaJournal,
+	type CacheBatchWriter,
 	type CacheClaudeStats,
 	type CacheStoreOptions,
 	type DiscoveredJournalFile,
@@ -40,10 +61,17 @@ import {
 	type LoadClaudeDataOptions,
 } from './store.ts'
 
+const ORCA_JOURNAL_EVIDENCE_PATH = 'orca/journal_evidence'
+const ORCA_WORKTREE_META_PATH = 'orca/worktree_meta'
+
 export interface SyncOrcaOptions extends OrcaAdapterOptions, JournalOptions {}
 
-export interface SyncClaudeOptions extends ClaudeAdapterOptions {
+export interface SyncClaudeOptions extends ClaudeAdapterOptions, OrcaAdapterOptions {
 	readonly pricesDir?: string
+	readonly ledgerHome?: string
+	readonly includeParseErrors?: boolean
+	readonly includeEvidence?: boolean
+	readonly includeDispatches?: boolean
 }
 
 export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, AntigravityAdapterOptions {
@@ -78,6 +106,8 @@ export interface ClaudeSyncResult {
 	readonly skillInvocations: readonly SkillInvocation[]
 	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly evidence: readonly Evidence[]
+	readonly dispatches: readonly Dispatch[]
 	readonly replayCount: number
 	readonly costStates: readonly CostStateObservation[]
 	readonly timeline: TimelineFacts
@@ -136,6 +166,158 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolveYield) => {
 		setImmediate(resolveYield)
 	})
+}
+
+function mergeUniqueEvidence(groups: readonly (readonly Evidence[])[]): readonly Evidence[] {
+	const seen = new Set<string>()
+	const merged: Evidence[] = []
+	for (const group of groups) {
+		for (const ev of group) {
+			const key = `${ev.thread}\0${ev.fromSeq}\0${ev.untilSeq ?? ''}\0${ev.source}\0${ev.ref}`
+			if (seen.has(key)) continue
+			seen.add(key)
+			merged.push(ev)
+		}
+	}
+	merged.sort(
+		(a, b) =>
+			a.thread.localeCompare(b.thread) ||
+			a.fromSeq - b.fromSeq ||
+			(a.untilSeq ?? -1) - (b.untilSeq ?? -1) ||
+			a.source.localeCompare(b.source) ||
+			a.ref.localeCompare(b.ref),
+	)
+	return merged
+}
+
+function computeSourceRecordsDigest(records: ReadonlyMap<string, SourceFileRecord>): string {
+	const parts: string[] = []
+	for (const rec of records.values()) {
+		parts.push(
+			`${rec.path}\0${rec.size}\0${rec.mtime}\0${rec.metaSize ?? ''}\0${rec.metaMtime ?? ''}`,
+		)
+	}
+	parts.sort((a, b) => a.localeCompare(b))
+	return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 32)
+}
+
+function computeOrcaEvidenceRevision(claudeDigest: string, journalDigest: string): string {
+	return createHash('sha256').update(`${claudeDigest}\0${journalDigest}`).digest('hex').slice(0, 32)
+}
+
+function computeWorktreeMetaRevision(
+	claudeDigest: string,
+	statInfo: Extract<OrcaWorktreeMetaStat, { readonly kind: 'exists' }>,
+): string {
+	const metaHash = createHash('sha256')
+		.update(`${statInfo.size}\0${statInfo.mtimeMs}`)
+		.digest('hex')
+		.slice(0, 24)
+	return `${claudeDigest}:${worktreeMetaSourceId(statInfo.fullPath)}:${metaHash}`
+}
+
+function worktreeMetaSourceId(fullPath: string): string {
+	return createHash('sha256').update(fullPath).digest('hex').slice(0, 16)
+}
+
+function recordWorktreeReadFailureWithInputCheck(
+	writer: CacheBatchWriter,
+	prevRecord: SourceFileRecord | undefined,
+	claudeDigest: string,
+	metaFullPath: string,
+	parseErrors: readonly ParseErrorRecord[],
+): void {
+	const sourceId = worktreeMetaSourceId(metaFullPath)
+	const [prevClaudeDigest, prevSourceId] = prevRecord?.revision?.split(':') ?? []
+	if (prevRecord && prevClaudeDigest === claudeDigest && prevSourceId === sourceId) {
+		// Request inputs and the selected metadata source are unchanged; preserve prior worktree intervals and keep revision stale for retry.
+		writer.recordDerivedReadFailure({
+			sourcePath: ORCA_WORKTREE_META_PATH,
+			provider: 'orca_worktree',
+			revision: `${claudeDigest}:${sourceId}:failed`,
+			parseErrors,
+		})
+		return
+	}
+	// Request inputs changed (or no prior cache); clear stale intervals while keeping the read retryable.
+	writer.replaceDerivedEvidence({
+		sourcePath: ORCA_WORKTREE_META_PATH,
+		provider: 'orca_worktree',
+		size: -1,
+		mtimeMs: -1,
+		revision: null,
+		evidence: [],
+		parseErrors,
+	})
+}
+
+function isOrcaEvidenceStale(
+	expectedRevision: string,
+	cached: ReadonlyMap<string, SourceFileRecord>,
+): boolean {
+	const prev = cached.get(ORCA_JOURNAL_EVIDENCE_PATH)
+	return !prev || prev.revision !== expectedRevision
+}
+
+function isWorktreeMetaStale(
+	statInfo: OrcaWorktreeMetaStat,
+	expectedRevision: string | null,
+	cached: ReadonlyMap<string, SourceFileRecord>,
+): boolean {
+	if (statInfo.kind === 'error') {
+		return true
+	}
+	if (statInfo.kind === 'missing') {
+		return cached.size > 0
+	}
+	const prev = cached.get(ORCA_WORKTREE_META_PATH)
+	if (!prev || prev.revision === null || prev.revision === undefined) return true
+	if (prev.revision.endsWith(':failed')) return true
+	return (
+		prev.size !== statInfo.size ||
+		prev.mtime !== statInfo.mtimeMs ||
+		prev.revision !== expectedRevision
+	)
+}
+
+function findStaleGitCwds(
+	spansByCwd: ReadonlyMap<string, readonly ThreadCwdSpan[]>,
+	revisions: ReadonlyMap<
+		string,
+		{ readonly status: 'ok' | 'benign_skip' | 'incomplete'; readonly revision: string | null }
+	>,
+	cached: ReadonlyMap<string, SourceFileRecord>,
+): {
+	readonly cwdsToScan: Set<string>
+	readonly activeGitPaths: Set<string>
+	readonly hasRemovedPaths: boolean
+} {
+	const cwdsToScan = new Set<string>()
+	const activeGitPaths = new Set<string>()
+	for (const cwd of spansByCwd.keys()) {
+		const pathKey = gitTrailerSourcePathForCwd(cwd)
+		activeGitPaths.add(pathKey)
+		const prev = cached.get(pathKey)
+		const revInfo = revisions.get(cwd)
+		if (
+			!prev ||
+			!prev.revision ||
+			!revInfo ||
+			revInfo.status === 'incomplete' ||
+			revInfo.revision === null ||
+			prev.revision !== revInfo.revision
+		) {
+			cwdsToScan.add(cwd)
+		}
+	}
+	let hasRemovedPaths = false
+	for (const cachedPath of cached.keys()) {
+		if (!activeGitPaths.has(cachedPath)) {
+			hasRemovedPaths = true
+			break
+		}
+	}
+	return { cwdsToScan, activeGitPaths, hasRemovedPaths }
 }
 
 function isClaudeFileUnchanged(
@@ -206,18 +388,26 @@ async function runFullRebuild(
 	includeJournal: boolean,
 	mode: 'rebuild' | 'schema_rebuild',
 	started: number,
-	signal?: AbortSignal,
+	options?: SyncCacheOptions,
 ): Promise<CacheSyncResult> {
+	const signal = options?.signal
 	let parsedFiles = 0
 	let journalFilesSynced = 0
 
 	await store.rebuildWith(
 		async (writer) => {
+			const allThreads: Thread[] = []
+			const allRequests: Request[] = []
+
 			for (let i = 0; i < discoveredClaude.length; i += 1) {
 				throwIfAborted(signal)
 				const parsed = await parseClaudeFile(discoveredClaude[i]!, signal)
 				if (parsed !== null) {
 					writer.replaceClaudeFile(parsed)
+					allThreads.push(parsed.thread)
+					for (const req of parsed.requests) {
+						allRequests.push(req)
+					}
 					parsedFiles += 1
 				}
 				if ((i + 1) % 16 === 0) {
@@ -225,16 +415,96 @@ async function runFullRebuild(
 				}
 			}
 
+			const claudeDigest = computeSourceRecordsDigest(writer.getSourceFiles('claude'))
+
 			if (includeJournal) {
 				throwIfAborted(signal)
 				const journal = await readOrcaJournal({ ledgerHome: store.ledgerHome })
 				const dispatches = projectDispatches(journal.entries)
+				const itemLinks = projectItemLinks(journal.entries)
 				writer.replaceOrcaJournal({
 					files: discoveredJournal,
 					dispatches,
 					parseErrors: journal.parseErrors,
 				})
+				const journalDigest = computeSourceRecordsDigest(writer.getSourceFiles('orca_journal'))
+				const orcaEvidence = deriveOrcaJournalEvidence({
+					threads: allThreads,
+					dispatches,
+					itemLinks,
+				})
+				writer.replaceDerivedEvidence({
+					sourcePath: ORCA_JOURNAL_EVIDENCE_PATH,
+					provider: 'orca_evidence',
+					size: orcaEvidence.length,
+					mtimeMs: Date.now(),
+					revision: computeOrcaEvidenceRevision(claudeDigest, journalDigest),
+					evidence: orcaEvidence,
+				})
 				journalFilesSynced = discoveredJournal.length
+			}
+
+			throwIfAborted(signal)
+			const worktreeStat = statOrcaWorktreeMeta(options)
+			if (worktreeStat.kind === 'exists') {
+				const worktreeMeta = readOrcaWorktreeMeta(options)
+				if (worktreeMeta.kind === 'ok') {
+					const worktreeEvidence = deriveWorktreeMetaEvidence({
+						threads: allThreads,
+						requests: allRequests,
+						worktreeLinks: worktreeMeta.links,
+					})
+					writer.replaceDerivedEvidence({
+						sourcePath: ORCA_WORKTREE_META_PATH,
+						provider: 'orca_worktree',
+						size: worktreeStat.size,
+						mtimeMs: worktreeStat.mtimeMs,
+						revision: computeWorktreeMetaRevision(claudeDigest, worktreeStat),
+						evidence: worktreeEvidence,
+						parseErrors: worktreeMeta.parseErrors,
+					})
+				} else if (worktreeMeta.kind === 'error') {
+					writer.recordDerivedReadFailure({
+						sourcePath: ORCA_WORKTREE_META_PATH,
+						provider: 'orca_worktree',
+						revision: null,
+						parseErrors: worktreeMeta.parseErrors,
+					})
+				}
+				// If worktreeMeta.kind === 'missing', the file vanished between stat and read; skip writing so the next sync retries.
+			} else if (worktreeStat.kind === 'error') {
+				writer.recordDerivedReadFailure({
+					sourcePath: ORCA_WORKTREE_META_PATH,
+					provider: 'orca_worktree',
+					revision: null,
+					parseErrors: [
+						{
+							file: 'profiles/local-default/orca-data.json',
+							line: 1,
+							errorName: worktreeStat.errorName,
+						},
+					],
+				})
+			}
+
+			throwIfAborted(signal)
+			const gitBatches = await collectGitTrailerEvidenceByCwd({
+				threads: allThreads,
+				requests: allRequests,
+				signal,
+			})
+			throwIfAborted(signal)
+			const nowMs = Date.now()
+			for (const batch of gitBatches) {
+				if (batch.status === 'incomplete') continue
+				writer.replaceDerivedEvidence({
+					sourcePath: batch.sourcePath,
+					provider: 'git_trailer',
+					size: batch.evidence.length,
+					mtimeMs: nowMs,
+					revision: batch.revision,
+					evidence: batch.evidence,
+				})
 			}
 		},
 		{ signal },
@@ -278,6 +548,56 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 	const deduped = dedupeRequests(corpus.threads, corpus.requests)
 	const snapshots = loadPriceSnapshots(options?.pricesDir)
 
+	const wantEvidence = options?.includeEvidence === true
+	const wantDispatches = options?.includeDispatches === true
+	const wantParseErrors = options?.includeParseErrors !== false
+	const wantWorktreeDiagnostics = options?.includeParseErrors === true
+
+	let dispatches: readonly Dispatch[] = []
+	let evidence: readonly Evidence[] = []
+	const parseErrors: ParseErrorRecord[] = wantParseErrors ? [...corpus.parseErrors] : []
+
+	const worktreeMeta =
+		wantEvidence || wantWorktreeDiagnostics ? readOrcaWorktreeMeta(options) : null
+	if (worktreeMeta !== null && wantParseErrors) {
+		for (const err of worktreeMeta.parseErrors) {
+			parseErrors.push(err)
+		}
+	}
+
+	if (wantEvidence || wantDispatches) {
+		const journal = await readOrcaJournal({ ledgerHome: options?.ledgerHome })
+		const internalDispatches = projectDispatches(journal.entries)
+		if (wantDispatches) {
+			dispatches = internalDispatches
+		}
+
+		if (wantEvidence) {
+			const itemLinks = projectItemLinks(journal.entries)
+			const orcaEvidence = deriveOrcaJournalEvidence({
+				threads: corpus.threads,
+				dispatches: internalDispatches,
+				itemLinks,
+			})
+			const worktreeEvidence = deriveWorktreeMetaEvidence({
+				threads: corpus.threads,
+				requests: deduped.requests,
+				worktreeLinks: worktreeMeta?.links ?? [],
+			})
+			const gitEvidence = await collectGitTrailerEvidence({
+				threads: corpus.threads,
+				requests: deduped.requests,
+				signal: options?.signal,
+			})
+			evidence = mergeUniqueEvidence([
+				corpus.evidence,
+				orcaEvidence,
+				worktreeEvidence,
+				gitEvidence,
+			])
+		}
+	}
+
 	return {
 		threads: corpus.threads,
 		requests: deduped.requests,
@@ -286,10 +606,12 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 		skillInvocations: corpus.skillInvocations,
 		skillCatalogStats: corpus.skillCatalogStats,
 		prefixMutations: corpus.prefixMutations,
+		evidence,
+		dispatches,
 		replayCount: deduped.replayCount,
 		costStates: corpus.costStates,
 		timeline: corpus.timeline,
-		parseErrors: corpus.parseErrors,
+		parseErrors,
 		snapshots,
 		filesScanned: corpus.filesScanned,
 		durationMs: corpus.durationMs,
@@ -319,7 +641,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 				includeJournal,
 				'rebuild',
 				started,
-				options?.signal,
+				options,
 			)
 		}
 		if (state.kind === 'schema_mismatch') {
@@ -330,15 +652,21 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 				includeJournal,
 				'schema_rebuild',
 				started,
-				options?.signal,
+				options,
 			)
 		}
 
 		let cachedClaude: Map<string, SourceFileRecord>
 		let cachedJournal: Map<string, SourceFileRecord>
+		let cachedOrcaEvidence: Map<string, SourceFileRecord>
+		let cachedWorktree: Map<string, SourceFileRecord>
+		let cachedGit: Map<string, SourceFileRecord>
 		try {
 			cachedClaude = store.getSourceFiles('claude')
 			cachedJournal = includeJournal ? store.getSourceFiles('orca_journal') : new Map()
+			cachedOrcaEvidence = includeJournal ? store.getSourceFiles('orca_evidence') : new Map()
+			cachedWorktree = store.getSourceFiles('orca_worktree')
+			cachedGit = store.getSourceFiles('git_trailer')
 		} catch (error) {
 			if (error instanceof CacheSchemaMismatchError) {
 				return await runFullRebuild(
@@ -348,7 +676,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 					includeJournal,
 					'schema_rebuild',
 					started,
-					options?.signal,
+					options,
 				)
 			}
 			throw error
@@ -357,11 +685,64 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 		const initialDiff = diffClaudeFiles(discoveredClaude, cachedClaude)
 		const initialJournalChanged =
 			includeJournal && isJournalChanged(discoveredJournal, cachedJournal)
+		const initialClaudeDigest = computeSourceRecordsDigest(cachedClaude)
+		const initialJournalDigest = includeJournal ? computeSourceRecordsDigest(cachedJournal) : ''
+		const initialOrcaEvidenceStale =
+			includeJournal &&
+			isOrcaEvidenceStale(
+				computeOrcaEvidenceRevision(initialClaudeDigest, initialJournalDigest),
+				cachedOrcaEvidence,
+			)
+		const initialWorktreeStat = statOrcaWorktreeMeta(options)
+		const initialWorktreeExpectedRev =
+			initialWorktreeStat.kind === 'exists'
+				? computeWorktreeMetaRevision(initialClaudeDigest, initialWorktreeStat)
+				: null
+		const initialWorktreeStale = isWorktreeMetaStale(
+			initialWorktreeStat,
+			initialWorktreeExpectedRev,
+			cachedWorktree,
+		)
+
+		let initialGitStale = true
+		if (
+			initialDiff.changed.length === 0 &&
+			initialDiff.removedPaths.length === 0 &&
+			!initialJournalChanged &&
+			!initialOrcaEvidenceStale &&
+			!initialWorktreeStale
+		) {
+			let initialHints: { readonly threads: readonly Thread[]; readonly requests: readonly Request[] }
+			try {
+				initialHints = store.loadThreadAndRequestHints()
+			} catch (error) {
+				if (error instanceof CacheSchemaMismatchError) {
+					return await runFullRebuild(
+						store,
+						discoveredClaude,
+						discoveredJournal,
+						includeJournal,
+						'schema_rebuild',
+						started,
+						options,
+					)
+				}
+				throw error
+			}
+			const initialSpansByCwd = groupThreadSpansByCwd(initialHints.threads, initialHints.requests)
+			const initialGitRevs = await computeGitRevisionsByCwd(initialSpansByCwd, options?.signal)
+			throwIfAborted(options?.signal)
+			const initialGitCheck = findStaleGitCwds(initialSpansByCwd, initialGitRevs, cachedGit)
+			initialGitStale = initialGitCheck.cwdsToScan.size > 0 || initialGitCheck.hasRemovedPaths
+		}
 
 		if (
 			initialDiff.changed.length === 0 &&
 			initialDiff.removedPaths.length === 0 &&
-			!initialJournalChanged
+			!initialJournalChanged &&
+			!initialOrcaEvidenceStale &&
+			!initialWorktreeStale &&
+			!initialGitStale
 		) {
 			let stats: CacheClaudeStats
 			try {
@@ -375,7 +756,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 						includeJournal,
 						'schema_rebuild',
 						started,
-						options?.signal,
+						options,
 					)
 				}
 				throw error
@@ -441,19 +822,171 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 					writer.pruneOrphanCatalogs()
 				}
 
+				let journalDidSync = false
+				let latestDispatches: Dispatch[] | null = null
+				let latestItemLinks: ReturnType<typeof projectItemLinks> | null = null
 				if (includeJournal) {
 					const freshJournal = writer.getSourceFiles('orca_journal')
 					if (isJournalChanged(lockedJournal, freshJournal)) {
 						throwIfAborted(options?.signal)
 						const journal = await readOrcaJournal({ ledgerHome: store.ledgerHome })
-						const dispatches = projectDispatches(journal.entries)
+						latestDispatches = projectDispatches(journal.entries)
+						latestItemLinks = projectItemLinks(journal.entries)
 						writer.replaceOrcaJournal({
 							files: lockedJournal,
-							dispatches,
+							dispatches: latestDispatches,
 							parseErrors: journal.parseErrors,
 						})
 						journalFilesSynced = lockedJournal.length
+						journalDidSync = true
 					}
+				}
+
+				const lockedClaudeDigest = computeSourceRecordsDigest(writer.getSourceFiles('claude'))
+				const lockedJournalDigest = includeJournal
+					? computeSourceRecordsDigest(writer.getSourceFiles('orca_journal'))
+					: ''
+				const expectedOrcaEvidenceRev = computeOrcaEvidenceRevision(
+					lockedClaudeDigest,
+					lockedJournalDigest,
+				)
+				const orcaEvidenceStale =
+					includeJournal &&
+					(journalDidSync ||
+						isOrcaEvidenceStale(expectedOrcaEvidenceRev, writer.getSourceFiles('orca_evidence')))
+
+				const freshWorktreeStat = statOrcaWorktreeMeta(options)
+				const freshWorktreeCache = writer.getSourceFiles('orca_worktree')
+				const expectedWorktreeRev =
+					freshWorktreeStat.kind === 'exists'
+						? computeWorktreeMetaRevision(lockedClaudeDigest, freshWorktreeStat)
+						: null
+				const worktreeStale = isWorktreeMetaStale(
+					freshWorktreeStat,
+					expectedWorktreeRev,
+					freshWorktreeCache,
+				)
+
+				const hints = writer.loadThreadAndRequestHints()
+				const allSpansByCwd = groupThreadSpansByCwd(hints.threads, hints.requests)
+				const lockedGitRevs = await computeGitRevisionsByCwd(allSpansByCwd, options?.signal)
+				throwIfAborted(options?.signal)
+				const existingGit = writer.getSourceFiles('git_trailer')
+				const gitCheck = findStaleGitCwds(allSpansByCwd, lockedGitRevs, existingGit)
+
+				if (orcaEvidenceStale) {
+					throwIfAborted(options?.signal)
+					if (latestDispatches === null || latestItemLinks === null) {
+						const journal = await readOrcaJournal({ ledgerHome: store.ledgerHome })
+						latestDispatches = projectDispatches(journal.entries)
+						latestItemLinks = projectItemLinks(journal.entries)
+					}
+					const orcaEvidence = deriveOrcaJournalEvidence({
+						threads: hints.threads,
+						dispatches: latestDispatches,
+						itemLinks: latestItemLinks,
+					})
+					writer.replaceDerivedEvidence({
+						sourcePath: ORCA_JOURNAL_EVIDENCE_PATH,
+						provider: 'orca_evidence',
+						size: orcaEvidence.length,
+						mtimeMs: Date.now(),
+						revision: expectedOrcaEvidenceRev,
+						evidence: orcaEvidence,
+					})
+				}
+
+				if (worktreeStale) {
+					const prevWorktree = freshWorktreeCache.get(ORCA_WORKTREE_META_PATH)
+					if (freshWorktreeStat.kind === 'exists') {
+						const worktreeMeta = readOrcaWorktreeMeta(options)
+						if (worktreeMeta.kind === 'ok') {
+							const worktreeEvidence = deriveWorktreeMetaEvidence({
+								threads: hints.threads,
+								requests: hints.requests,
+								worktreeLinks: worktreeMeta.links,
+							})
+							writer.replaceDerivedEvidence({
+								sourcePath: ORCA_WORKTREE_META_PATH,
+								provider: 'orca_worktree',
+								size: freshWorktreeStat.size,
+								mtimeMs: freshWorktreeStat.mtimeMs,
+								revision: expectedWorktreeRev,
+								evidence: worktreeEvidence,
+								parseErrors: worktreeMeta.parseErrors,
+							})
+						} else if (worktreeMeta.kind === 'error') {
+							recordWorktreeReadFailureWithInputCheck(
+								writer,
+								prevWorktree,
+								lockedClaudeDigest,
+								freshWorktreeStat.fullPath,
+								worktreeMeta.parseErrors,
+							)
+						} else {
+							// File vanished between stat and read; do not store expectedWorktreeRev, and invalidate stale intervals if request inputs changed.
+							recordWorktreeReadFailureWithInputCheck(
+								writer,
+								prevWorktree,
+								lockedClaudeDigest,
+								freshWorktreeStat.fullPath,
+								[],
+							)
+						}
+					} else if (freshWorktreeStat.kind === 'error') {
+						recordWorktreeReadFailureWithInputCheck(writer, prevWorktree, lockedClaudeDigest, freshWorktreeStat.fullPath, [
+							{
+								file: 'profiles/local-default/orca-data.json',
+								line: 1,
+								errorName: freshWorktreeStat.errorName,
+							},
+						])
+					} else if (freshWorktreeCache.size > 0) {
+						writer.removeDerivedSourceFiles('orca_worktree')
+					}
+				}
+
+				if (gitCheck.cwdsToScan.size > 0) {
+					throwIfAborted(options?.signal)
+					const batches = await collectGitTrailerEvidenceByCwd({
+						threads: hints.threads,
+						requests: hints.requests,
+						filterCwds: gitCheck.cwdsToScan,
+						signal: options?.signal,
+					})
+					throwIfAborted(options?.signal)
+					const nowMs = Date.now()
+					for (const batch of batches) {
+						if (batch.status === 'incomplete') {
+							const prev = existingGit.get(batch.sourcePath)
+							const prevSpansDigest = prev?.revision?.split(':')[0] ?? null
+							if (prev && prevSpansDigest === batch.spansDigest) {
+								// Request spans are unchanged; preserve prior Git intervals and leave revision stale to retry.
+								continue
+							}
+							// Request spans changed (or no prior batch); drop stale mismatched intervals and leave revision null to retry.
+							writer.replaceDerivedEvidence({
+								sourcePath: batch.sourcePath,
+								provider: 'git_trailer',
+								size: 0,
+								mtimeMs: nowMs,
+								revision: null,
+								evidence: [],
+							})
+							continue
+						}
+						writer.replaceDerivedEvidence({
+							sourcePath: batch.sourcePath,
+							provider: 'git_trailer',
+							size: batch.evidence.length,
+							mtimeMs: nowMs,
+							revision: batch.revision,
+							evidence: batch.evidence,
+						})
+					}
+				}
+				if (gitCheck.hasRemovedPaths) {
+					writer.removeDerivedSourceFiles('git_trailer', gitCheck.activeGitPaths)
 				}
 			})
 		} catch (error) {
@@ -469,7 +1002,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 					includeJournal,
 					'schema_rebuild',
 					started,
-					options?.signal,
+					options,
 				)
 			}
 			throw error
@@ -491,7 +1024,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 					includeJournal,
 					'schema_rebuild',
 					started,
-					options?.signal,
+					options,
 				)
 			}
 			throw error
@@ -541,7 +1074,12 @@ export async function loadClaudeFromCache(
 	options?: LoadClaudeFromCacheOptions,
 ): Promise<ClaudeSyncResult> {
 	if (options?.noCache === true) {
-		return syncClaude(options)
+		return syncClaude({
+			...options,
+			includeParseErrors: options.includeParseErrors ?? true,
+			includeEvidence: options.includeEvidence ?? true,
+			includeDispatches: options.includeDispatches ?? true,
+		})
 	}
 
 	const started = performance.now()
@@ -567,6 +1105,8 @@ export async function loadClaudeFromCache(
 			includeCostStates: options?.includeCostStates,
 			includeParseErrors: options?.includeParseErrors,
 			includeTimeline: options?.includeTimeline,
+			includeEvidence: options?.includeEvidence,
+			includeDispatches: options?.includeDispatches,
 		})
 		const deduped = dedupeRequests(cached.threads, cached.requests)
 		const snapshots = loadPriceSnapshots(options?.pricesDir)
@@ -579,6 +1119,8 @@ export async function loadClaudeFromCache(
 			skillInvocations: cached.skillInvocations,
 			skillCatalogStats: cached.skillCatalogStats,
 			prefixMutations: cached.prefixMutations,
+			evidence: cached.evidence,
+			dispatches: cached.dispatches,
 			replayCount: deduped.replayCount,
 			costStates: cached.costStates,
 			timeline: cached.timeline,

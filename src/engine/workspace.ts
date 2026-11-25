@@ -1,6 +1,8 @@
 import type {
 	Addition,
 	Catalog,
+	Dispatch,
+	Evidence,
 	PrefixMutationEvent,
 	Request,
 	SkillInvocation,
@@ -31,6 +33,8 @@ export interface WorkspaceCorpus {
 	readonly catalogs: readonly Catalog[]
 	readonly skillInvocations: readonly SkillInvocation[]
 	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly evidence?: readonly Evidence[]
+	readonly dispatches?: readonly Dispatch[]
 }
 
 const MAX_WORKSPACE_LABEL_CHARS = 120
@@ -107,6 +111,8 @@ export function filterCorpusByWorkspace<T extends WorkspaceCorpus>(
 			catalogs: [],
 			skillInvocations: [],
 			prefixMutations: [],
+			evidence: [],
+			dispatches: [],
 		}
 	}
 
@@ -143,6 +149,8 @@ export function filterCorpusByWorkspace<T extends WorkspaceCorpus>(
 			catalogs: [],
 			skillInvocations: [],
 			prefixMutations: [],
+			evidence: [],
+			dispatches: [],
 		}
 	}
 
@@ -153,6 +161,10 @@ export function filterCorpusByWorkspace<T extends WorkspaceCorpus>(
 		matchedThreadIds.has(inv.thread),
 	)
 	const prefixMutations = corpus.prefixMutations.filter((pm) => matchedThreadIds.has(pm.thread))
+	const evidence = corpus.evidence
+		? corpus.evidence.filter((ev) => matchedThreadIds.has(ev.thread))
+		: undefined
+	const dispatches = corpus.dispatches
 
 	const referencedCatalogHashes = new Set<string>()
 	for (const addition of additions) {
@@ -169,5 +181,7 @@ export function filterCorpusByWorkspace<T extends WorkspaceCorpus>(
 		catalogs,
 		skillInvocations,
 		prefixMutations,
+		...(evidence !== undefined ? { evidence } : {}),
+		...(dispatches !== undefined ? { dispatches } : {}),
 	}
 }
