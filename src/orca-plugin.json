@@ -38,6 +38,11 @@
 				"id": "ledger.summary",
 				"title": "Agent Ledger: Summary"
 			}
+		],
+		"events": [
+			{
+				"on": "agent.status.changed"
+			}
 		]
 	}
 }

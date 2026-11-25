@@ -1,7 +1,13 @@
 import { defineCheck, hostError } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
 import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
+import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
+
+const CHECK_WORKSPACES: readonly WorkspaceOption[] = [
+	{ id: 'ws-alpha', label: 'alpha (main)', kind: 'worktree', branch: 'main' },
+	{ id: 'ws-beta', label: 'beta (feat/demo)', kind: 'worktree', branch: 'feat/demo' },
+]
 
 const READY_WASTE: WasteView = {
 	view: 'waste',
@@ -1107,42 +1113,125 @@ function respondFor(
 	tools: ToolsView,
 	skills: SkillsView,
 ): ViewResponse {
-	if (input.name === 'waste') return { status: 'ready', view: waste }
-	if (input.name === 'cache') return { status: 'ready', view: cache }
+	const workspaceId =
+		input.workspaceId && input.workspaceId !== 'all' ? input.workspaceId : null
+	const meta = { workspaces: CHECK_WORKSPACES, workspaceId }
+	if (input.name === 'waste') {
+		return {
+			...meta,
+			status: 'ready',
+			view: waste,
+			page: {
+				offset: 0,
+				limit: 50,
+				returned: waste.drivers.length,
+				total: waste.drivers.length,
+				hasMore: false,
+				nextOffset: null,
+			},
+		}
+	}
+	if (input.name === 'cache') {
+		return {
+			...meta,
+			status: 'ready',
+			view: cache,
+			page: {
+				offset: 0,
+				limit: 50,
+				returned: cache.worstBreaks.length,
+				total: cache.worstBreaks.length,
+				hasMore: false,
+				nextOffset: null,
+			},
+		}
+	}
 	if (input.name === 'tools') {
 		const by = input.by ?? 'tool'
-		return { status: 'ready', view: { ...tools, by } }
+		return {
+			...meta,
+			status: 'ready',
+			view: { ...tools, by },
+			page: {
+				offset: 0,
+				limit: 50,
+				returned: tools.rows.length,
+				total: tools.totalGroups,
+				hasMore: false,
+				nextOffset: null,
+			},
+		}
 	}
 	if (input.name === 'skills') {
 		const unusedOnly = input.unusedOnly === true
 		const rows = unusedOnly ? skills.rows.filter((r) => r.invocations === 0) : skills.rows
 		return {
+			...meta,
 			status: 'ready',
 			view: { ...skills, unusedOnly, totalRows: rows.length, rows },
+			page: {
+				offset: 0,
+				limit: 50,
+				returned: rows.length,
+				total: rows.length,
+				hasMore: false,
+				nextOffset: null,
+			},
 		}
 	}
-	return { status: 'ready', view: summary }
+	return {
+		...meta,
+		status: 'ready',
+		view: summary,
+		page: {
+			offset: 0,
+			limit: 50,
+			returned: summary.byModel.length,
+			total: summary.byModel.length,
+			hasMore: false,
+			nextOffset: null,
+		},
+	}
 }
 
-const syncingResponse: ViewResponse = { status: 'syncing', view: null }
+const loadingResponse: ViewResponse = { status: 'syncing', view: null }
+
+const readyRequests = {
+	view: (input: ViewRequestInput) =>
+		respondFor(input, READY_WASTE, READY_SUMMARY, READY_CACHE, READY_TOOLS, READY_SKILLS),
+}
 
 export default defineCheck({
-	ready: {
-		requests: {
-			view: (input) =>
-				respondFor(input, READY_WASTE, READY_SUMMARY, READY_CACHE, READY_TOOLS, READY_SKILLS),
-		},
-	},
 	empty: {
 		requests: {
 			view: (input) =>
 				respondFor(input, EMPTY_WASTE, EMPTY_SUMMARY, EMPTY_CACHE, EMPTY_TOOLS, EMPTY_SKILLS),
 		},
 	},
-	syncing: {
+	loading: {
 		requests: {
-			view: () => syncingResponse,
+			view: () => loadingResponse,
 		},
+	},
+	waste: {
+		persisted: { plugin: { 'ledger:tab': 'waste' } },
+		requests: readyRequests,
+	},
+	summary: {
+		persisted: { plugin: { 'ledger:tab': 'summary' } },
+		requests: readyRequests,
+	},
+	cache: {
+		persisted: { plugin: { 'ledger:tab': 'cache' } },
+		requests: readyRequests,
+	},
+	tools: {
+		persisted: { plugin: { 'ledger:tab': 'tools' } },
+		requests: readyRequests,
+	},
+	skills: {
+		persisted: { plugin: { 'ledger:tab': 'skills' } },
+		requests: readyRequests,
 	},
 	error: {
 		requests: {

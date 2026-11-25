@@ -14,6 +14,8 @@ import {
 	Tabs,
 	Text,
 	atom,
+	files,
+	host,
 	plugin,
 	read,
 	set,
@@ -24,11 +26,12 @@ import {
 	type TableSort,
 	type Tone,
 } from 'orca'
-import type { MetricBasis } from '../domain.ts'
+import { TIME_RANGE_PRESETS, type MetricBasis, type TimeRangePreset } from '../domain.ts'
 import type { CacheBreakEvent, CacheCauseRow, TtlCounterfactualRow } from '../engine/breaks.ts'
 import type { SkillRow } from '../engine/skills.ts'
 import type { ToolGroupRow, ToolsGroupBy, TopToolResultRow } from '../engine/tools.ts'
 import type { WasteDriver } from '../engine/waste.ts'
+import type { WorkspaceOption } from '../engine/workspace.ts'
 import type {
 	CacheView,
 	SkillsView,
@@ -37,13 +40,32 @@ import type {
 	ToolsView,
 	WasteView,
 } from '../views.ts'
-import type { ViewName, ViewRequestInput } from './protocol.ts'
+import {
+	ALL_WORKSPACES_ID,
+	type LedgerView,
+	type ViewName,
+	type ViewPageInfo,
+	type ViewRequestInput,
+} from './protocol.ts'
 
 type ViewLoadState<T> =
 	| { readonly kind: 'loading' }
 	| { readonly kind: 'syncing' }
-	| { readonly kind: 'ready'; readonly data: T; readonly staleErrorCode: string | null }
+	| {
+			readonly kind: 'ready'
+			readonly data: T
+			readonly page: ViewPageInfo | null
+			readonly loadingMore: boolean
+			readonly staleErrorCode: string | null
+	  }
 	| { readonly kind: 'error'; readonly code: string }
+
+interface ExportFeedback {
+	readonly tone: Tone
+	readonly message: string
+}
+
+const VIEW_PAGE_LIMIT = 50
 
 const BASIS_TONE: Readonly<Record<MetricBasis, Tone>> = {
 	exact: 'success',
@@ -51,11 +73,17 @@ const BASIS_TONE: Readonly<Record<MetricBasis, Tone>> = {
 	estimated: 'warning',
 }
 
+const RANGE_OPTIONS: readonly { readonly value: TimeRangePreset; readonly label: string }[] = [
+	{ value: '7d', label: 'Last 7 days' },
+	{ value: '30d', label: 'Last 30 days' },
+	{ value: 'all', label: 'All time' },
+]
+
 const WASTE_DRIVER_COLUMNS: readonly TableColumn[] = [
 	{ key: 'title', label: 'Action', width: 'auto', minWidth: 'md', sortable: true },
-	{ key: 'sourceView', label: 'Source', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'sourceView', label: 'Source', width: 'xs', hideBelow: 'md', sortable: true },
 	{ key: 'evidence', label: 'Evidence', width: 'md', hideBelow: 'md', sortable: true },
-	{ key: 'grossUsd', label: 'Gross', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'grossUsd', label: 'Gross', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
 	{
 		key: 'premiumUsd',
 		label: 'Premium',
@@ -72,7 +100,7 @@ const WASTE_DRIVER_COLUMNS: readonly TableColumn[] = [
 const MODEL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'model', label: 'Model', width: 'auto', minWidth: 'md', sortable: true },
 	{ key: 'requests', label: 'Requests', align: 'end', width: 'xs', sortable: true },
-	{ key: 'prompt', label: 'Prompt', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'prompt', label: 'Prompt', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{
 		key: 'cacheRead',
 		label: 'Cache read',
@@ -89,7 +117,7 @@ const MODEL_COLUMNS: readonly TableColumn[] = [
 		hideBelow: 'md',
 		sortable: true,
 	},
-	{ key: 'output', label: 'Output', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'output', label: 'Output', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{
 		key: 'tokenBasis',
 		label: 'Tokens basis',
@@ -105,8 +133,8 @@ const MODEL_COLUMNS: readonly TableColumn[] = [
 const CAUSE_COLUMNS: readonly TableColumn[] = [
 	{ key: 'cause', label: 'Cause', width: 'auto', minWidth: 'sm', sortable: true },
 	{ key: 'breaks', label: 'Breaks', align: 'end', width: 'xs', sortable: true },
-	{ key: 'partial', label: 'Partial', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
-	{ key: 'rewrite', label: 'Rewrite', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'partial', label: 'Partial', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
+	{ key: 'rewrite', label: 'Rewrite', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{ key: 'wasteUsd', label: 'Waste $', align: 'end', width: 'sm', sortable: true },
 	{ key: 'share', label: 'Share', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
@@ -115,19 +143,19 @@ const CAUSE_COLUMNS: readonly TableColumn[] = [
 const COUNTERFACTUAL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'threadClass', label: 'Class', width: 'sm' },
 	{ key: 'switch', label: 'Switch', width: 'xs' },
-	{ key: 'gross', label: 'Gross', align: 'end', width: 'xs' },
-	{ key: 'premium', label: 'Premium', align: 'end', width: 'xs' },
+	{ key: 'gross', label: 'Gross', align: 'end', width: 'xs', hideBelow: 'md' },
+	{ key: 'premium', label: 'Premium', align: 'end', width: 'xs', hideBelow: 'md' },
 	{ key: 'net', label: 'Net', align: 'end', width: 'xs' },
 	{ key: 'advice', label: 'Advice', width: 'sm' },
-	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs' },
+	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', hideBelow: 'md' },
 ]
 
 const WORST_BREAK_COLUMNS: readonly TableColumn[] = [
 	{ key: 'requestId', label: 'Request', width: 'auto', minWidth: 'sm', sortable: true },
-	{ key: 'threadClass', label: 'Class', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'threadClass', label: 'Class', width: 'xs', hideBelow: 'md', sortable: true },
 	{ key: 'cause', label: 'Cause', width: 'sm', sortable: true },
 	{ key: 'kind', label: 'Kind', width: 'xs', hideBelow: 'md', sortable: true },
-	{ key: 'gap', label: 'Gap', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'gap', label: 'Gap', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
 	{ key: 'rewrite', label: 'Rewrite', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{ key: 'wasteUsd', label: 'Waste $', align: 'end', width: 'sm', sortable: true },
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
@@ -142,9 +170,9 @@ const TOOL_GROUP_OPTIONS: readonly { readonly value: ToolsGroupBy; readonly labe
 const TOOL_GROUP_COLUMNS: readonly TableColumn[] = [
 	{ key: 'key', label: 'Name', width: 'auto', minWidth: 'sm', sortable: true },
 	{ key: 'calls', label: 'Calls', align: 'end', width: 'xs', sortable: true },
-	{ key: 'ownP50', label: 'Own p50', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'ownP50', label: 'Own p50', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
 	{ key: 'ownP90', label: 'Own p90', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
-	{ key: 'carried', label: 'Carried', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'carried', label: 'Carried', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{ key: 'amplification', label: 'Amp', align: 'end', width: 'xs', sortable: true },
 	{ key: 'callCostUsd', label: 'Call $', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
 	{ key: 'carryCostUsd', label: 'Carry $', align: 'end', width: 'sm', sortable: true },
@@ -153,9 +181,9 @@ const TOOL_GROUP_COLUMNS: readonly TableColumn[] = [
 
 const TOP_RESULT_COLUMNS: readonly TableColumn[] = [
 	{ key: 'tool', label: 'Tool', width: 'auto', minWidth: 'sm', sortable: true },
-	{ key: 'program', label: 'Key', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'program', label: 'Key', width: 'sm', hideBelow: 'md', sortable: true },
 	{ key: 'ownTokens', label: 'Own', align: 'end', width: 'xs', sortable: true },
-	{ key: 'carriedTokens', label: 'Carried', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'carriedTokens', label: 'Carried', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{ key: 'amplification', label: 'Amp', align: 'end', width: 'xs', sortable: true },
 	{ key: 'carryCostUsd', label: 'Carry $', align: 'end', width: 'sm', sortable: true },
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
@@ -170,10 +198,10 @@ const SKILLS_FILTER_OPTIONS: readonly { readonly value: SkillsFilter; readonly l
 
 const SKILL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'name', label: 'Skill', width: 'auto', minWidth: 'sm', sortable: true },
-	{ key: 'threads', label: 'Threads (M/S)', align: 'end', width: 'sm', sortable: true },
+	{ key: 'threads', label: 'Threads (M/S)', align: 'end', width: 'sm', hideBelow: 'md', sortable: true },
 	{ key: 'invocations', label: 'Invocations', align: 'end', width: 'xs', sortable: true },
 	{ key: 'status', label: 'Status', width: 'xs', hideBelow: 'md', sortable: true },
-	{ key: 'workCostUsd', label: 'Work $', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'workCostUsd', label: 'Work $', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
 	{
 		key: 'bodyCarryCostUsd',
 		label: 'Body carry $',
@@ -186,42 +214,57 @@ const SKILL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
 ]
 
-const activeTab = atom<ViewName>('ledger.activeTab', 'waste')
-const wasteState = atom<ViewLoadState<WasteView>>('ledger.waste.state', { kind: 'loading' })
-const summaryState = atom<ViewLoadState<SummaryView>>('ledger.summary.state', { kind: 'loading' })
-const cacheState = atom<ViewLoadState<CacheView>>('ledger.cache.state', { kind: 'loading' })
-const toolsState = atom<ViewLoadState<ToolsView>>('ledger.tools.state', { kind: 'loading' })
-const skillsState = atom<ViewLoadState<SkillsView>>('ledger.skills.state', { kind: 'loading' })
-const toolsGroupBy = atom<ToolsGroupBy>('ledger.tools.by', 'tool')
-const skillsFilter = atom<SkillsFilter>('ledger.skills.filter', 'all')
-const wasteSort = atom<TableSort>('ledger.waste.sort', {
-	column: 'netPerWeekUsd',
-	direction: 'desc',
-})
-const modelSort = atom<TableSort>('ledger.summary.sort', {
-	column: 'costUsd',
-	direction: 'desc',
-})
-const causeSort = atom<TableSort>('ledger.cache.causeSort', {
-	column: 'wasteUsd',
-	direction: 'desc',
-})
-const worstBreakSort = atom<TableSort>('ledger.cache.worstSort', {
-	column: 'wasteUsd',
-	direction: 'desc',
-})
-const toolsGroupSort = atom<TableSort>('ledger.tools.groupSort', {
-	column: 'carryCostUsd',
-	direction: 'desc',
-})
-const toolsTopSort = atom<TableSort>('ledger.tools.topSort', {
-	column: 'carryCostUsd',
-	direction: 'desc',
-})
-const skillsTableSort = atom<TableSort>('ledger.skills.sort', {
-	column: 'taxCostUsd',
-	direction: 'desc',
-})
+// Persisted keyed atoms survive hot reloads and panel reopens.
+const activeTab = atom<ViewName>('ledger:tab', 'waste', { persist: 'plugin' })
+const selectedRange = atom<TimeRangePreset>('ledger:range', 'all', { persist: 'plugin' })
+const selectedWorkspace = atom<string>('ledger:workspace', ALL_WORKSPACES_ID, { persist: 'plugin' })
+const toolsGroupBy = atom<ToolsGroupBy>('ledger:tools:by', 'tool', { persist: 'plugin' })
+const skillsFilter = atom<SkillsFilter>('ledger:skills:filter', 'all', { persist: 'plugin' })
+const wasteSort = atom<TableSort>(
+	'ledger:waste:sort',
+	{ column: 'netPerWeekUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+const modelSort = atom<TableSort>(
+	'ledger:summary:sort',
+	{ column: 'costUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+const causeSort = atom<TableSort>(
+	'ledger:cache:causeSort',
+	{ column: 'wasteUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+const worstBreakSort = atom<TableSort>(
+	'ledger:cache:worstSort',
+	{ column: 'wasteUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+const toolsGroupSort = atom<TableSort>(
+	'ledger:tools:groupSort',
+	{ column: 'carryCostUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+const toolsTopSort = atom<TableSort>(
+	'ledger:tools:topSort',
+	{ column: 'carryCostUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+const skillsTableSort = atom<TableSort>(
+	'ledger:skills:sort',
+	{ column: 'taxCostUsd', direction: 'desc' },
+	{ persist: 'plugin' },
+)
+
+// Ephemeral view-load and workspace-list atoms (in memory only).
+const wasteState = atom<ViewLoadState<WasteView>>('ledger:waste:state', { kind: 'loading' })
+const summaryState = atom<ViewLoadState<SummaryView>>('ledger:summary:state', { kind: 'loading' })
+const cacheState = atom<ViewLoadState<CacheView>>('ledger:cache:state', { kind: 'loading' })
+const toolsState = atom<ViewLoadState<ToolsView>>('ledger:tools:state', { kind: 'loading' })
+const skillsState = atom<ViewLoadState<SkillsView>>('ledger:skills:state', { kind: 'loading' })
+const workspaceOptionsAtom = atom<readonly WorkspaceOption[]>('ledger:workspaces', [])
+const panelShellReady = atom<boolean>('ledger:shellReady', false)
+const exportFeedback = atom<ExportFeedback | null>('ledger:export:feedback', null)
 
 const latestViewSeq: Record<ViewName, number> = {
 	waste: 0,
@@ -242,7 +285,7 @@ function getErrorCode(error: unknown): string {
 	return 'action_failed'
 }
 
-function isViewName(value: string): value is ViewName {
+function isViewName(value: unknown): value is ViewName {
 	return (
 		value === 'waste' ||
 		value === 'summary' ||
@@ -252,63 +295,156 @@ function isViewName(value: string): value is ViewName {
 	)
 }
 
-function isToolsGroupBy(value: string): value is ToolsGroupBy {
+function isTimeRangePreset(value: unknown): value is TimeRangePreset {
+	return typeof value === 'string' && (TIME_RANGE_PRESETS as readonly string[]).includes(value)
+}
+
+function isToolsGroupBy(value: unknown): value is ToolsGroupBy {
 	return value === 'tool' || value === 'program' || value === 'mcp'
 }
 
-function isSkillsFilter(value: string): value is SkillsFilter {
+function isSkillsFilter(value: unknown): value is SkillsFilter {
 	return value === 'all' || value === 'unused'
+}
+
+function setViewState(name: ViewName, next: ViewLoadState<LedgerView>): void {
+	if (name === 'waste') {
+		set(wasteState, next as ViewLoadState<WasteView>)
+	} else if (name === 'summary') {
+		set(summaryState, next as ViewLoadState<SummaryView>)
+	} else if (name === 'cache') {
+		set(cacheState, next as ViewLoadState<CacheView>)
+	} else if (name === 'tools') {
+		set(toolsState, next as ViewLoadState<ToolsView>)
+	} else {
+		set(skillsState, next as ViewLoadState<SkillsView>)
+	}
+}
+
+function readViewState(name: ViewName): ViewLoadState<LedgerView> {
+	if (name === 'waste') return read(wasteState)
+	if (name === 'summary') return read(summaryState)
+	if (name === 'cache') return read(cacheState)
+	if (name === 'tools') return read(toolsState)
+	return read(skillsState)
+}
+
+interface FetchViewOptions {
+	readonly by?: ToolsGroupBy
+	readonly unusedOnly?: boolean
+	readonly range?: TimeRangePreset
+	readonly workspaceId?: string
+	readonly offset?: number
+	readonly limit?: number
+}
+
+function buildRequestInput(
+	name: ViewName,
+	refresh: boolean,
+	options: {
+		readonly by?: ToolsGroupBy
+		readonly unusedOnly?: boolean
+		readonly range: TimeRangePreset
+		readonly workspaceId: string
+		readonly offset?: number
+		readonly limit?: number
+	},
+): ViewRequestInput {
+	const workspaceParam = options.workspaceId === ALL_WORKSPACES_ID ? undefined : options.workspaceId
+	const base = {
+		range: options.range,
+		...(workspaceParam !== undefined ? { workspaceId: workspaceParam } : {}),
+		...(options.offset !== undefined ? { offset: options.offset } : {}),
+		...(options.limit !== undefined ? { limit: options.limit } : {}),
+		...(refresh ? { refresh: true as const } : {}),
+	}
+	if (name === 'tools') {
+		return { name, by: options.by ?? 'tool', ...base }
+	}
+	if (name === 'skills') {
+		return { name, unusedOnly: options.unusedOnly === true, ...base }
+	}
+	return { name, ...base }
+}
+
+function mergeUniqueByKey<T>(
+	existing: readonly T[],
+	incoming: readonly T[],
+	keyOf: (item: T) => string,
+): readonly T[] {
+	const seen = new Set(existing.map(keyOf))
+	const merged = existing.slice()
+	for (const item of incoming) {
+		const key = keyOf(item)
+		if (!seen.has(key)) {
+			seen.add(key)
+			merged.push(item)
+		}
+	}
+	return merged
+}
+
+function mergeViewPages(prev: LedgerView, next: LedgerView): LedgerView {
+	if (prev.view !== next.view) return next
+	if (prev.generatedAt !== next.generatedAt) return next
+	if (prev.view === 'waste' && next.view === 'waste') {
+		return { ...next, drivers: mergeUniqueByKey(prev.drivers, next.drivers, (r) => r.id) }
+	}
+	if (prev.view === 'summary' && next.view === 'summary') {
+		return { ...next, byModel: mergeUniqueByKey(prev.byModel, next.byModel, (r) => r.model) }
+	}
+	if (prev.view === 'cache' && next.view === 'cache') {
+		return {
+			...next,
+			worstBreaks: mergeUniqueByKey(prev.worstBreaks, next.worstBreaks, (r) => r.requestId),
+		}
+	}
+	if (prev.view === 'tools' && next.view === 'tools') {
+		return { ...next, rows: mergeUniqueByKey(prev.rows, next.rows, (r) => r.key) }
+	}
+	if (prev.view === 'skills' && next.view === 'skills') {
+		return { ...next, rows: mergeUniqueByKey(prev.rows, next.rows, (r) => r.name) }
+	}
+	return next
+}
+
+function fallbackToAllWorkspaces(signal?: AbortSignal): void {
+	set(selectedWorkspace, ALL_WORKSPACES_ID)
+	set(exportFeedback, null)
+	resetAllViewStates()
+	const currentTab = read(activeTab)
+	void fetchView(currentTab, signal, false, {
+		by: currentTab === 'tools' ? read(toolsGroupBy) : undefined,
+		unusedOnly: currentTab === 'skills' ? read(skillsFilter) === 'unused' : undefined,
+		range: read(selectedRange),
+		workspaceId: ALL_WORKSPACES_ID,
+	})
 }
 
 async function fetchView(
 	name: ViewName,
 	signal?: AbortSignal,
 	refresh = false,
-	options?: { readonly by?: ToolsGroupBy; readonly unusedOnly?: boolean },
+	options?: FetchViewOptions,
 ): Promise<void> {
 	const seq = (latestViewSeq[name] += 1)
-	const updateState = (
-		next:
-			| ViewLoadState<WasteView>
-			| ViewLoadState<SummaryView>
-			| ViewLoadState<CacheView>
-			| ViewLoadState<ToolsView>
-			| ViewLoadState<SkillsView>,
-	) => {
-		if (name === 'waste') {
-			set(wasteState, next as ViewLoadState<WasteView>)
-		} else if (name === 'summary') {
-			set(summaryState, next as ViewLoadState<SummaryView>)
-		} else if (name === 'cache') {
-			set(cacheState, next as ViewLoadState<CacheView>)
-		} else if (name === 'tools') {
-			set(toolsState, next as ViewLoadState<ToolsView>)
-		} else {
-			set(skillsState, next as ViewLoadState<SkillsView>)
-		}
-	}
-
 	const requestedBy: ToolsGroupBy | undefined =
 		name === 'tools' ? (options?.by ?? read(toolsGroupBy)) : undefined
 	const requestedUnusedOnly: boolean | undefined =
 		name === 'skills' ? (options?.unusedOnly ?? read(skillsFilter) === 'unused') : undefined
+	const requestedRange = options?.range ?? read(selectedRange)
+	const requestedWorkspace = options?.workspaceId ?? read(selectedWorkspace)
 
-	const input: ViewRequestInput =
-		name === 'tools'
-			? refresh
-				? { name, by: requestedBy!, refresh: true }
-				: { name, by: requestedBy! }
-			: name === 'skills'
-				? refresh
-					? { name, unusedOnly: requestedUnusedOnly!, refresh: true }
-					: { name, unusedOnly: requestedUnusedOnly! }
-				: refresh
-					? { name, refresh: true }
-					: { name }
+	const input = buildRequestInput(name, refresh, {
+		by: requestedBy,
+		unusedOnly: requestedUnusedOnly,
+		range: requestedRange,
+		workspaceId: requestedWorkspace,
+		offset: options?.offset,
+		limit: options?.limit ?? VIEW_PAGE_LIMIT,
+	})
 
-	const matchesRequestedView = (
-		view: WasteView | SummaryView | CacheView | ToolsView | SkillsView,
-	): boolean => {
+	const matchesRequestedView = (view: LedgerView): boolean => {
 		if (view.view !== name) return false
 		if (view.view === 'tools' && requestedBy !== undefined && view.by !== requestedBy) {
 			return false
@@ -327,45 +463,173 @@ async function fetchView(
 		const response = await plugin.request('view', input, signal ? { signal } : undefined)
 		if (signal?.aborted || seq !== latestViewSeq[name]) return
 
+		if (response.workspaces !== undefined) {
+			set(workspaceOptionsAtom, response.workspaces)
+		}
+		if (requestedWorkspace !== ALL_WORKSPACES_ID && response.workspaceNotFound === true) {
+			fallbackToAllWorkspaces(signal)
+			return
+		}
+
+		const page = response.page ?? null
+
 		if (response.status === 'ready') {
 			if (!matchesRequestedView(response.view)) {
-				updateState({ kind: 'error', code: 'view_mismatch' })
+				setViewState(name, { kind: 'error', code: 'view_mismatch' })
 				return
 			}
-			updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
-				| ViewLoadState<WasteView>
-				| ViewLoadState<SummaryView>
-				| ViewLoadState<CacheView>
-				| ViewLoadState<ToolsView>
-				| ViewLoadState<SkillsView>)
-		} else if (response.status === 'syncing') {
-			if (response.view !== null && matchesRequestedView(response.view)) {
-				updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
-					| ViewLoadState<WasteView>
-					| ViewLoadState<SummaryView>
-					| ViewLoadState<CacheView>
-					| ViewLoadState<ToolsView>
-					| ViewLoadState<SkillsView>)
-			} else {
-				updateState({ kind: 'syncing' })
-			}
-		} else if (response.view !== null && matchesRequestedView(response.view)) {
-			updateState({
+			set(panelShellReady, true)
+			setViewState(name, {
 				kind: 'ready',
 				data: response.view,
+				page,
+				loadingMore: false,
+				staleErrorCode: null,
+			})
+		} else if (response.status === 'syncing') {
+			if (response.view !== null && matchesRequestedView(response.view)) {
+				set(panelShellReady, true)
+				setViewState(name, {
+					kind: 'ready',
+					data: response.view,
+					page,
+					loadingMore: false,
+					staleErrorCode: null,
+				})
+			} else {
+				setViewState(name, { kind: 'syncing' })
+			}
+		} else if (response.view !== null && matchesRequestedView(response.view)) {
+			set(panelShellReady, true)
+			setViewState(name, {
+				kind: 'ready',
+				data: response.view,
+				page,
+				loadingMore: false,
 				staleErrorCode: response.errorName,
-			} as
-				| ViewLoadState<WasteView>
-				| ViewLoadState<SummaryView>
-				| ViewLoadState<CacheView>
-				| ViewLoadState<ToolsView>
-				| ViewLoadState<SkillsView>)
+			})
 		} else {
-			updateState({ kind: 'error', code: response.errorName })
+			setViewState(name, { kind: 'error', code: response.errorName })
 		}
 	} catch (error) {
 		if (signal?.aborted || seq !== latestViewSeq[name]) return
-		updateState({ kind: 'error', code: getErrorCode(error) })
+		setViewState(name, { kind: 'error', code: getErrorCode(error) })
+	}
+}
+
+async function loadMoreView(name: ViewName, signal?: AbortSignal): Promise<void> {
+	const current = readViewState(name)
+	if (
+		current.kind !== 'ready' ||
+		current.loadingMore ||
+		current.page === null ||
+		!current.page.hasMore ||
+		current.page.nextOffset === null
+	) {
+		return
+	}
+
+	const seq = (latestViewSeq[name] += 1)
+	const requestedBy: ToolsGroupBy | undefined =
+		name === 'tools' ? read(toolsGroupBy) : undefined
+	const requestedUnusedOnly: boolean | undefined =
+		name === 'skills' ? read(skillsFilter) === 'unused' : undefined
+	const requestedRange = read(selectedRange)
+	const requestedWorkspace = read(selectedWorkspace)
+
+	setViewState(name, { ...current, loadingMore: true })
+
+	const input = buildRequestInput(name, false, {
+		by: requestedBy,
+		unusedOnly: requestedUnusedOnly,
+		range: requestedRange,
+		workspaceId: requestedWorkspace,
+		offset: current.page.nextOffset,
+		limit: VIEW_PAGE_LIMIT,
+	})
+
+	try {
+		const response = await plugin.request('view', input, signal ? { signal } : undefined)
+		if (signal?.aborted || seq !== latestViewSeq[name]) return
+
+		if (response.workspaces !== undefined) {
+			set(workspaceOptionsAtom, response.workspaces)
+		}
+
+		if (requestedWorkspace !== ALL_WORKSPACES_ID && response.workspaceNotFound === true) {
+			fallbackToAllWorkspaces(signal)
+			return
+		}
+
+		if (response.view !== null && response.view.view === name) {
+			if (response.view.generatedAt !== current.data.generatedAt) {
+				// Generation changed mid-pagination; restart from offset 0 so early rows are never dropped.
+				void fetchView(name, signal, false, {
+					by: requestedBy,
+					unusedOnly: requestedUnusedOnly,
+					range: requestedRange,
+					workspaceId: requestedWorkspace,
+				})
+				return
+			}
+			const merged = mergeViewPages(current.data, response.view)
+			setViewState(name, {
+				kind: 'ready',
+				data: merged,
+				page: response.page ?? null,
+				loadingMore: false,
+				staleErrorCode: response.status === 'error' ? response.errorName : null,
+			})
+		} else if (response.status === 'error') {
+			setViewState(name, {
+				...current,
+				loadingMore: false,
+				staleErrorCode: response.errorName,
+			})
+		} else {
+			setViewState(name, { ...current, loadingMore: false })
+		}
+	} catch (error) {
+		if (signal?.aborted || seq !== latestViewSeq[name]) return
+		setViewState(name, {
+			...current,
+			loadingMore: false,
+			staleErrorCode: getErrorCode(error),
+		})
+	}
+}
+
+async function exportCurrentViewJson(
+	tab: ViewName,
+	range: TimeRangePreset,
+	view: LedgerView | null,
+): Promise<void> {
+	if (view === null) return
+	if (!host.has('files.saveAs')) {
+		set(exportFeedback, {
+			tone: 'warning',
+			message: 'JSON export is unavailable in this Orca version.',
+		})
+		return
+	}
+
+	const suggestedName = `agent-ledger-${tab}-${range}.json`
+	try {
+		const result = await files.saveAs({
+			suggestedName,
+			mimeType: 'application/json',
+			data: JSON.stringify(view, null, 2),
+		})
+		if (result.status === 'saved') {
+			set(exportFeedback, { tone: 'success', message: `Exported ${suggestedName}` })
+		} else {
+			set(exportFeedback, null)
+		}
+	} catch (error) {
+		set(exportFeedback, {
+			tone: 'danger',
+			message: `Export failed (${getErrorCode(error)}).`,
+		})
 	}
 }
 
@@ -949,25 +1213,69 @@ function buildSkillsHeadlineItems(skills: SkillsView): KeyValueItem[] {
 	]
 }
 
-export function setup(ctx: PanelContext): () => void {
-	activeSignal = ctx.signal
-	set(activeTab, 'waste')
-	set(toolsGroupBy, 'tool')
-	set(skillsFilter, 'all')
+function resetAllViewStates(): void {
+	latestViewSeq.waste += 1
+	latestViewSeq.summary += 1
+	latestViewSeq.cache += 1
+	latestViewSeq.tools += 1
+	latestViewSeq.skills += 1
 	set(wasteState, { kind: 'loading' })
 	set(summaryState, { kind: 'loading' })
 	set(cacheState, { kind: 'loading' })
 	set(toolsState, { kind: 'loading' })
 	set(skillsState, { kind: 'loading' })
+}
+
+export function setup(ctx: PanelContext): () => void {
+	activeSignal = ctx.signal
+
+	// Validate persisted UI atoms at the boundary without clobbering valid values.
+	const initialTab = read(activeTab)
+	const validTab: ViewName = isViewName(initialTab) ? initialTab : 'waste'
+	if (initialTab !== validTab) set(activeTab, validTab)
+
+	const initialRange = read(selectedRange)
+	const validRange: TimeRangePreset = isTimeRangePreset(initialRange) ? initialRange : 'all'
+	if (initialRange !== validRange) set(selectedRange, validRange)
+
+	const initialWorkspace = read(selectedWorkspace)
+	const validWorkspace =
+		typeof initialWorkspace === 'string' && initialWorkspace.trim().length > 0
+			? initialWorkspace
+			: ALL_WORKSPACES_ID
+	if (initialWorkspace !== validWorkspace) set(selectedWorkspace, validWorkspace)
+
+	const initialBy = read(toolsGroupBy)
+	const validBy: ToolsGroupBy = isToolsGroupBy(initialBy) ? initialBy : 'tool'
+	if (initialBy !== validBy) set(toolsGroupBy, validBy)
+
+	const initialFilter = read(skillsFilter)
+	const validFilter: SkillsFilter = isSkillsFilter(initialFilter) ? initialFilter : 'all'
+	if (initialFilter !== validFilter) set(skillsFilter, validFilter)
+
+	resetAllViewStates()
+	set(workspaceOptionsAtom, [])
+	set(panelShellReady, false)
+	set(exportFeedback, null)
+
 	const sub = plugin.on('ledger.changed', () => {
 		const tab = read(activeTab)
 		void fetchView(tab, ctx.signal, false, {
 			by: tab === 'tools' ? read(toolsGroupBy) : undefined,
 			unusedOnly: tab === 'skills' ? read(skillsFilter) === 'unused' : undefined,
+			range: read(selectedRange),
+			workspaceId: read(selectedWorkspace),
 		})
 	})
 	ctx.subscriptions.push(sub)
-	void fetchView('waste', ctx.signal)
+
+	void fetchView(validTab, ctx.signal, false, {
+		by: validTab === 'tools' ? validBy : undefined,
+		unusedOnly: validTab === 'skills' ? validFilter === 'unused' : undefined,
+		range: validRange,
+		workspaceId: validWorkspace,
+	})
+
 	return () => {
 		if (activeSignal === ctx.signal) {
 			activeSignal = undefined
@@ -1007,7 +1315,7 @@ function renderWasteTab(state: ViewLoadState<WasteView>, sort: TableSort) {
 		)
 	}
 
-	const { data: waste, staleErrorCode } = state
+	const { data: waste, staleErrorCode, page, loadingMore } = state
 	const { totals, topDriver } = waste
 
 	return (
@@ -1078,6 +1386,9 @@ function renderWasteTab(state: ViewLoadState<WasteView>, sort: TableSort) {
 						columns={WASTE_DRIVER_COLUMNS}
 						rows={toWasteDriverTableRows(waste.drivers, sort)}
 						sort={sort}
+						hasMore={page?.hasMore === true}
+						loading={loadingMore}
+						onLoadMore={() => void loadMoreView('waste', activeSignal)}
 						onSortChange={(next) => set(wasteSort, next)}
 						emptyText="No actionable waste drivers detected in this range."
 					/>
@@ -1087,10 +1398,7 @@ function renderWasteTab(state: ViewLoadState<WasteView>, sort: TableSort) {
 	)
 }
 
-function renderSummaryTab(
-	state: ViewLoadState<SummaryView>,
-	sort: TableSort,
-) {
+function renderSummaryTab(state: ViewLoadState<SummaryView>, sort: TableSort) {
 	if (state.kind === 'loading' || state.kind === 'syncing') {
 		return (
 			<Spinner
@@ -1122,7 +1430,7 @@ function renderSummaryTab(
 		)
 	}
 
-	const { data: summary, staleErrorCode } = state
+	const { data: summary, staleErrorCode, page, loadingMore } = state
 	const { totals } = summary
 
 	return (
@@ -1178,11 +1486,20 @@ function renderSummaryTab(
 						</Callout>
 					)}
 
+					{page !== null && page.total > summary.byModel.length && (
+						<Text size="sm" muted={true}>
+							Showing {summary.byModel.length} of {page.total} models (scroll to load more).
+						</Text>
+					)}
+
 					<Table
 						label="Spend by model"
 						columns={MODEL_COLUMNS}
 						rows={toModelTableRows(summary.byModel, sort)}
 						sort={sort}
+						hasMore={page?.hasMore === true}
+						loading={loadingMore}
+						onLoadMore={() => void loadMoreView('summary', activeSignal)}
 						onSortChange={(next) => set(modelSort, next)}
 						emptyText="No model usage recorded."
 					/>
@@ -1228,7 +1545,7 @@ function renderCacheTab(
 		)
 	}
 
-	const { data: cache, staleErrorCode } = state
+	const { data: cache, staleErrorCode, page, loadingMore } = state
 	const { totals, recommendation } = cache
 
 	return (
@@ -1305,11 +1622,20 @@ function renderCacheTab(
 						emptyText="No TTL counterfactual data."
 					/>
 
+					{page !== null && page.total > cache.worstBreaks.length && (
+						<Text size="sm" muted={true}>
+							Showing {cache.worstBreaks.length} of {page.total} cache breaks (scroll to load more).
+						</Text>
+					)}
+
 					<Table
 						label="Worst cache breaks"
 						columns={WORST_BREAK_COLUMNS}
 						rows={toWorstBreakRows(cache.worstBreaks, worstTableSort)}
 						sort={worstTableSort}
+						hasMore={page?.hasMore === true}
+						loading={loadingMore}
+						onLoadMore={() => void loadMoreView('cache', activeSignal)}
 						onSortChange={(next) => set(worstBreakSort, next)}
 						emptyText="No cache breaks recorded."
 					/>
@@ -1371,7 +1697,7 @@ function renderToolsTab(
 		)
 	}
 
-	const { data: tools, staleErrorCode } = state
+	const { data: tools, staleErrorCode, page, loadingMore } = state
 	const { totals, recommendation } = tools
 	const groupTableLabel =
 		currentBy === 'program'
@@ -1433,11 +1759,21 @@ function renderToolsTab(
 
 					<KeyValue label="Context amplification summary" items={buildToolsHeadlineItems(tools)} />
 
+					{(page?.total ?? tools.totalGroups) > tools.rows.length && (
+						<Text size="sm" muted={true}>
+							Showing {tools.rows.length} of {page?.total ?? tools.totalGroups} groups (sorting
+							applies to displayed rows).
+						</Text>
+					)}
+
 					<Table
 						label={groupTableLabel}
 						columns={TOOL_GROUP_COLUMNS}
 						rows={toToolGroupTableRows(tools.rows, groupSort)}
 						sort={groupSort}
+						hasMore={page?.hasMore === true}
+						loading={loadingMore}
+						onLoadMore={() => void loadMoreView('tools', activeSignal)}
 						onSortChange={(next) => set(toolsGroupSort, next)}
 						emptyText="No tool results matched this grouping."
 					/>
@@ -1510,9 +1846,10 @@ function renderSkillsTab(
 		)
 	}
 
-	const { data: skills, staleErrorCode } = state
+	const { data: skills, staleErrorCode, page, loadingMore } = state
 	const { totals, recommendation } = skills
 	const tableLabel = wantsUnusedOnly ? 'Unused skills (0 invocations)' : 'Skill ROI & dead weight'
+	const totalRowsCount = page?.total ?? skills.totalRows
 
 	return (
 		<Stack gap="md">
@@ -1568,9 +1905,9 @@ function renderSkillsTab(
 
 					<KeyValue label="Skill ROI summary" items={buildSkillsHeadlineItems(skills)} />
 
-					{skills.totalRows > skills.rows.length && (
+					{totalRowsCount > skills.rows.length && (
 						<Text size="sm" muted={true}>
-							Showing {skills.rows.length} of {skills.totalRows} skills (sorting applies to
+							Showing {skills.rows.length} of {totalRowsCount} skills (sorting applies to
 							displayed rows).
 						</Text>
 					)}
@@ -1580,6 +1917,9 @@ function renderSkillsTab(
 						columns={SKILL_COLUMNS}
 						rows={toSkillTableRows(skills.rows, sort)}
 						sort={sort}
+						hasMore={page?.hasMore === true}
+						loading={loadingMore}
+						onLoadMore={() => void loadMoreView('skills', activeSignal)}
 						onSortChange={(next) => set(skillsTableSort, next)}
 						emptyText={
 							wantsUnusedOnly
@@ -1595,6 +1935,11 @@ function renderSkillsTab(
 
 export default function LedgerPanel() {
 	const tab = read(activeTab)
+	const currentRange = read(selectedRange)
+	const currentWorkspace = read(selectedWorkspace)
+	const workspaces = read(workspaceOptionsAtom)
+	const shellReady = read(panelShellReady)
+	const feedback = read(exportFeedback)
 	const waste = read(wasteState)
 	const summary = read(summaryState)
 	const cache = read(cacheState)
@@ -1621,15 +1966,19 @@ export default function LedgerPanel() {
 						? tools
 						: skills
 	const hasAnyReady =
+		shellReady ||
 		waste.kind === 'ready' ||
 		summary.kind === 'ready' ||
 		cache.kind === 'ready' ||
 		tools.kind === 'ready' ||
 		skills.kind === 'ready'
 
-	const viewOptionsFor = (target: ViewName) => ({
+	const viewOptionsFor = (target: ViewName, overrides?: Partial<FetchViewOptions>): FetchViewOptions => ({
 		by: target === 'tools' ? currentBy : undefined,
 		unusedOnly: target === 'skills' ? currentSkillsFilter === 'unused' : undefined,
+		range: currentRange,
+		workspaceId: currentWorkspace,
+		...overrides,
 	})
 
 	if (!hasAnyReady && (activeState.kind === 'loading' || activeState.kind === 'syncing')) {
@@ -1688,25 +2037,89 @@ export default function LedgerPanel() {
 		)
 	}
 
+	const workspaceSelectOptions = [
+		{ value: ALL_WORKSPACES_ID, label: 'All workspaces' },
+		...workspaces.map((ws) => ({ value: ws.id, label: ws.label })),
+	]
+	if (
+		currentWorkspace !== ALL_WORKSPACES_ID &&
+		!workspaceSelectOptions.some((opt) => opt.value === currentWorkspace)
+	) {
+		workspaceSelectOptions.push({ value: currentWorkspace, label: currentWorkspace })
+	}
+
+	const activeReadyView: LedgerView | null = activeState.kind === 'ready' ? activeState.data : null
+
 	const handleTabChange = (next: string) => {
 		if (!isViewName(next)) return
 		set(activeTab, next)
+		set(exportFeedback, null)
 		void fetchView(next, activeSignal, false, viewOptionsFor(next))
+	}
+
+	const handleRangeChange = (next: string) => {
+		if (!isTimeRangePreset(next)) return
+		if (next === read(selectedRange)) return
+		set(selectedRange, next)
+		set(exportFeedback, null)
+		resetAllViewStates()
+		void fetchView(tab, activeSignal, false, viewOptionsFor(tab, { range: next }))
+	}
+
+	const handleWorkspaceChange = (next: string) => {
+		const trimmed = next.trim()
+		if (trimmed.length === 0 || trimmed === read(selectedWorkspace)) return
+		set(selectedWorkspace, trimmed)
+		set(exportFeedback, null)
+		resetAllViewStates()
+		void fetchView(tab, activeSignal, false, viewOptionsFor(tab, { workspaceId: trimmed }))
 	}
 
 	return (
 		<Stack gap="md">
-			<Row justify="between" align="center">
+			<Row justify="between" align="center" wrap={true} gap="xs">
 				<Heading level={2}>Agent Ledger</Heading>
-				<Button
-					variant="ghost"
-					size="sm"
-					icon="refresh"
-					onPress={() => void fetchView(tab, activeSignal, true, viewOptionsFor(tab))}
-				>
-					Refresh
-				</Button>
+				<Row gap="xs" align="center" wrap={true}>
+					<Button
+						variant="outline"
+						size="sm"
+						icon="download"
+						disabled={activeReadyView === null}
+						onPress={() => void exportCurrentViewJson(tab, currentRange, activeReadyView)}
+					>
+						Export JSON
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						icon="refresh"
+						onPress={() => void fetchView(tab, activeSignal, true, viewOptionsFor(tab))}
+					>
+						Refresh
+					</Button>
+				</Row>
 			</Row>
+
+			<Row gap="sm" align="center" wrap={true}>
+				<Select
+					label="Range"
+					value={currentRange}
+					options={RANGE_OPTIONS}
+					onChange={handleRangeChange}
+				/>
+				<Select
+					label="Workspace"
+					value={currentWorkspace}
+					options={workspaceSelectOptions}
+					onChange={handleWorkspaceChange}
+				/>
+			</Row>
+
+			{feedback !== null && (
+				<Text size="sm" tone={feedback.tone}>
+					{feedback.message}
+				</Text>
+			)}
 
 			<Tabs label="Ledger views" value={tab} onChange={handleTabChange}>
 				<Tab value="waste" label="Top Waste Drivers" icon="flag">
