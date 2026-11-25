@@ -281,6 +281,7 @@ export function readOrcaFullSnapshot(options?: OrcaAdapterOptions): OrcaFullSnap
 		...base,
 		records: [...base.records, ...mail.itemEvents, ...mail.messages],
 		parseErrors,
+		stats: { ...base.stats, parseErrors: parseErrors.length },
 		mail: { itemEvents: mail.itemEvents.length, messages: mail.messages.length },
 	}
 }

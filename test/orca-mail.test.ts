@@ -240,6 +240,7 @@ test('a mail schema change is reported as a parse error and does not stop dispat
 		const result = await syncOrca({ orcaDir, ledgerHome, nowMs: NOW })
 		assert.deepEqual(result.mail, { itemEvents: 0, messages: 4 })
 		assert.deepEqual(result.parseErrors.map((e) => e.file), ['bot-items.sqlite'])
+		assert.equal(result.stats.parseErrors, 1)
 	}))
 
 test('malformed JSON columns and missing optional columns do not fail the snapshot', () =>
