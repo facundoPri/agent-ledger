@@ -1,8 +1,18 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+	appendFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, beforeEach, mountWorker, test, type TestWorker } from 'orca/testing'
+import { syncCache } from '../sync.ts'
 import { LEDGER_SUMMARY_COMMAND } from './protocol.ts'
 import * as workerModule from './worker.ts'
 
@@ -441,4 +451,75 @@ test('notifies open panels with ledger.changed when initial Claude scan fails an
 	assert.equal(recoveredCache.view.view, 'cache')
 	if (recoveredCache.view.view !== 'cache') throw new Error('Expected cache view')
 	assert.equal(recoveredCache.view.totals.breaks, 1)
+})
+
+test('worker uses cache.db and cleanly reopens after an external sync --rebuild', async () => {
+	const orcaDir = process.env.AGENT_LEDGER_ORCA_DIR!
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const ledgerHome = process.env.AGENT_LEDGER_HOME!
+	createMinimalOrcaFixture(orcaDir)
+	createMinimalClaudeFixture(claudeDir)
+
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const dbPath = join(ledgerHome, 'cache.db')
+	const initialStat = statSync(dbPath)
+	assert.equal(initialStat.mode & 0o777, 0o600)
+
+	const before = await worker.request('view', { name: 'summary' })
+	assert.equal(before.status, 'ready')
+	assert.equal(before.view.view, 'summary')
+	if (before.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(before.view.totals.requests, 2)
+
+	// Append a third request and trigger an external atomic rebuild while the worker handle is open.
+	const transcriptPath = join(claudeDir, 'projects', 'proj-worker', 'sess-worker-001.jsonl')
+	const extraLine = JSON.stringify({
+		parentUuid: 'u3',
+		sessionId: 'sess-worker-001',
+		cwd: '/tmp/synthetic-worker',
+		gitBranch: 'main',
+		timestamp: '2026-11-25T00:21:00.000Z',
+		message: {
+			id: 'msg_worker_003',
+			type: 'message',
+			role: 'assistant',
+			model: 'claude-opus-5-5[1m]',
+			content: [{ type: 'text', text: SENTINEL }],
+			usage: {
+				input_tokens: 100,
+				cache_read_input_tokens: 61_000,
+				cache_creation_input_tokens: 500,
+				cache_creation: {
+					ephemeral_5m_input_tokens: 500,
+					ephemeral_1h_input_tokens: 0,
+				},
+				output_tokens: 100,
+			},
+		},
+		type: 'assistant',
+	})
+	appendFileSync(transcriptPath, `${extraLine}\n`, 'utf8')
+
+	const rebuilt = await syncCache({ claudeDir, ledgerHome, rebuild: true })
+	assert.equal(rebuilt.mode, 'rebuild')
+	const rebuiltStat = statSync(dbPath)
+	assert.notEqual(rebuiltStat.ino, initialStat.ino)
+
+	const logCountBeforeRefresh = worker.logs.filter((line) => line.includes('claude synced:')).length
+	const refreshRes = await worker.request('view', { name: 'summary', refresh: true })
+	assert.equal(refreshRes.status, 'syncing')
+
+	await waitFor(
+		() =>
+			worker!.logs.filter((line) => line.includes('claude synced:')).length > logCountBeforeRefresh,
+	)
+
+	const after = await worker.request('view', { name: 'summary' })
+	assert.equal(after.status, 'ready')
+	assert.equal(after.view.view, 'summary')
+	if (after.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(after.view.totals.requests, 3)
+	assert.ok(!JSON.stringify(after).includes(SENTINEL))
 })

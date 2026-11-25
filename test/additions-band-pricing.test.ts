@@ -701,13 +701,14 @@ test('Claude adapter extracts all addition kinds, groups tools/programs/mcp, pas
 		assert.equal(byTool.topResults[0]!.tool, 'Bash')
 
 		// Verify CLI tools + doctor across --summary, --json, and text; no SENTINEL-PRIVATE leaks
+		const ledgerHome = join(root, 'ledger')
 		const runCapture = async (argv: string[]) => {
 			const stdout: string[] = []
 			const stderr: string[] = []
 			const code = await runCli(
 				argv,
 				{ stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) },
-				{ claudeDir },
+				{ claudeDir, ledgerHome },
 			)
 			return { code, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
 		}

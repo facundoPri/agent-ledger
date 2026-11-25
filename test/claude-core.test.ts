@@ -396,11 +396,12 @@ test('doctor fails with exit code 1 when cost-state ratio drifts outside 0.99-1.
 		const claudeDir = join(root, 'claude-drift')
 		createClaudeFixture(claudeDir, { driftCostState: true })
 
+		const ledgerHome = join(root, 'ledger-drift')
 		const stdout: string[] = []
 		const code = await runCli(
 			['doctor', '--summary'],
 			{ stdout: (line) => stdout.push(line), stderr: () => {} },
-			{ claudeDir },
+			{ claudeDir, ledgerHome },
 		)
 		assert.equal(code, 1)
 		assert.match(stdout.join('\n'), /^status: error$/m)
