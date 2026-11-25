@@ -232,6 +232,8 @@ function stripGeneratedAt(rawJson: string): unknown {
 }
 
 const VIEW_COMMANDS: readonly (readonly string[])[] = [
+	['--json'],
+	['waste', '--json'],
 	['summary', '--json'],
 	['cache', '--json'],
 	['tools', '--by', 'tool', '--json'],
