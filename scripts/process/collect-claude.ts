@@ -227,7 +227,7 @@ function parseBody(record: JsonObject): RecordBody {
 	return { kind: 'other' }
 }
 
-function parseRecord(raw: unknown): ParsedRecord | null {
+export function parseRecord(raw: unknown): ParsedRecord | null {
 	const record = asObject(raw)
 	if (record === null) return null
 	const timestamp = asString(record.timestamp)
@@ -304,7 +304,7 @@ const WAKE_RULES: readonly WakeRule[] = [
 
 const UNMATCHED_WAKE: WakeRule = { detail: 'unmatched', outcome: 'unknown', test: () => true }
 
-function classifyPrompt(prompt: PromptFacts): WakeRule {
+export function classifyPrompt(prompt: PromptFacts): WakeRule {
 	return WAKE_RULES.find((rule) => rule.test(prompt)) ?? UNMATCHED_WAKE
 }
 
@@ -423,7 +423,7 @@ function firstCommandTokens(segments: readonly (readonly string[])[]): string[] 
 	return null
 }
 
-function bashFacts(input: JsonObject): Partial<ToolCall> {
+export function bashFacts(input: JsonObject): Partial<ToolCall> {
 	const command = asString(input.command)
 	const facts: Partial<ToolCall> = {}
 	if (input.run_in_background === true) facts.background = true
@@ -605,7 +605,7 @@ const API_ERROR_KINDS: readonly { kind: string; test: (error: ApiErrorFacts) => 
 	{ kind: 'api_error', test: () => true },
 ]
 
-async function scanTranscript(path: string, thread: number, isMain: boolean): Promise<FileScan> {
+export async function scanTranscript(path: string, thread: number, isMain: boolean): Promise<FileScan> {
 	const scan: FileScan = {
 		firstAt: null,
 		lastAt: null,
@@ -742,7 +742,7 @@ function unique(values: Iterable<string>): string[] {
 	return [...new Set(values)]
 }
 
-function buildOrcaJoin(firstText: string | null, cwd: string | null): OrcaJoin {
+export function buildOrcaJoin(firstText: string | null, cwd: string | null): OrcaJoin {
 	const text = firstText ?? ''
 	const labelled = LABELLED_TASK_ID.exec(text)
 	const taskIds = labelled !== null ? [labelled[1]!] : unique(text.match(TASK_ID) ?? [])
@@ -795,7 +795,7 @@ const LANGUAGE_STOPWORDS: readonly { name: string; test: RegExp }[] = [
 const LANGUAGE_MIN_SHARE = 0.25
 const HEADING_LINE = /^(#{1,6}\s|\*\*[^*\n]{1,80}\*\*:?\s*$|[A-ZÁÉÍÓÚ][^\n.]{1,60}:\s*$|={3,})/
 
-function specOf(firstText: string): NonNullable<SessionFact['spec']> {
+export function specOf(firstText: string): NonNullable<SessionFact['spec']> {
 	const marker = firstText.indexOf(TASK_MARKER)
 	const spec = marker === -1 ? firstText : firstText.slice(marker + TASK_MARKER.length)
 	const features = SPEC_FEATURES.filter((feature) => feature.test.test(spec)).map((feature) => feature.name)
@@ -1131,7 +1131,9 @@ async function main(): Promise<void> {
 	if (argv.includes('--summary')) printSummary(sessions, skipped)
 }
 
-main().catch((error: unknown) => {
-	console.error(error instanceof Error ? error.name : 'error')
-	process.exitCode = 1
-})
+if (import.meta.main) {
+	main().catch((error: unknown) => {
+		console.error(error instanceof Error ? error.name : 'error')
+		process.exitCode = 1
+	})
+}

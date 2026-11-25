@@ -838,7 +838,7 @@ function buildToolCalls(state: Folded): ToolCall[] {
 		const innerMcp = mcps.get(draft) ?? []
 		const dominant = inner.reduce<(typeof inner)[number] | null>((best, item) => (best === null || item.end - item.start > best.end - best.start ? item : best), null)
 		const shell = draft.call.shell ?? dominant?.shell ?? null
-		const sleeps = [draft.call.sleepSec, ...inner.map((item) => item.shell.sleepSec)].filter((value): value is number => value !== null)
+		const sleeps = [draft.call.sleepSec, draft.call.shell?.sleepSec ?? null, ...inner.map((item) => item.shell.sleepSec)].filter((value): value is number => value !== null)
 		const cliModel = shell?.cliModel ?? inner.find((item) => item.shell.cliModel !== undefined)?.shell.cliModel
 		const onlyMcp = inner.length === 0 && innerMcp.length > 0 && draft.call.tool === draft.call.name
 		const call: ToolCall = {

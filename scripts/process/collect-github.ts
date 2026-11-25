@@ -685,11 +685,11 @@ export function readyAt(pr: PrFact): EpochMs | null {
 	return before.length === 0 ? null : Math.max(...before)
 }
 
-/** Minutes a merged PR waited between ready and merge. Zero when it merged before its checks finished. */
+/** Minutes a merged PR waited between ready and merge. `readyAt` ignores checks that finished after the merge. */
 export function readyToMergeMin(pr: PrFact): number | null {
 	if (pr.mergedAt === null) return null
 	const ready = readyAt(pr)
-	return ready === null ? null : Math.max(0, pr.mergedAt - ready) / MIN_MS
+	return ready === null ? null : (pr.mergedAt - ready) / MIN_MS
 }
 
 export interface RepoSummary {

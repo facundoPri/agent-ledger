@@ -336,7 +336,7 @@ function parseUsage(record: JsonObject): Usage | null {
 	return input === null || cacheRead === null || output === null ? null : { input, cacheRead, output }
 }
 
-function parseStep(raw: unknown): Step | null {
+export function parseStep(raw: unknown): Step | null {
 	const record = asObject(raw)
 	if (record === null) return null
 	const type = asString(record.type)
@@ -557,7 +557,7 @@ function buildOrcaJoin(steps: readonly Step[], project: string): OrcaJoin {
 	}
 }
 
-function buildSession(transcript: Transcript, summary: SummaryRow | undefined, repos: readonly RepoRoot[]): SessionFact | null {
+export function buildSession(transcript: Transcript, summary: SummaryRow | undefined, repos: readonly RepoRoot[]): SessionFact | null {
 	const { steps } = transcript
 	const first = steps[0]
 	if (first === undefined) return null
@@ -933,4 +933,4 @@ async function main(): Promise<void> {
 	console.error(`done in ${((performance.now() - startedClock) / 1000).toFixed(1)}s`)
 }
 
-await main()
+if (import.meta.main) await main()

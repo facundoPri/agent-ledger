@@ -453,6 +453,8 @@ export const PHASES = [
 	'ci',
 	'owner_wait',
 	'retro_reflect',
+	/** A session left open after its work ended: kept out of every process phase. */
+	'idle',
 	'other',
 ] as const
 
@@ -468,6 +470,8 @@ export const WAIT_OWNERS = [
 	'gpt_review',
 	'quota', //        a provider limit reset
 	'scheduled', //    a timer with no named external cause
+	'background_work', // a background task or subagent of the same session was running
+	'idle_done', //    the session's work had ended and nothing woke it in the window, or a finished worker waited for a new dispatch
 	'unknown',
 ] as const
 

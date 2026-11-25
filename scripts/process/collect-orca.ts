@@ -42,7 +42,7 @@ function num(value: unknown): number | null {
 }
 
 /** SQLite `datetime('now')` text is UTC without a zone marker. */
-function parseOrcaTime(value: unknown): EpochMs | null {
+export function parseOrcaTime(value: unknown): EpochMs | null {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null
 	if (typeof value !== 'string' || value === '') return null
 	if (/^\d+$/.test(value)) return Number(value)
@@ -70,7 +70,7 @@ interface CliResult {
 	code: string | null
 }
 
-async function orcaJson(args: readonly string[]): Promise<CliResult> {
+export async function orcaJson(args: readonly string[]): Promise<CliResult> {
 	const line = `${args.join(' ')} `
 	if (!READ_ONLY_COMMANDS.some((command) => line.startsWith(`${command} `))) {
 		throw new Error(`refusing non-read-only orca command: ${args.slice(0, 3).join(' ')}`)
@@ -191,7 +191,7 @@ function eventOrder(id: string): number {
 	return digits === null ? Number.MAX_SAFE_INTEGER : Number(digits[0])
 }
 
-function mapItemEvents(rawEvents: readonly Json[]): ItemEvent[] {
+export function mapItemEvents(rawEvents: readonly Json[]): ItemEvent[] {
 	const events: ItemEvent[] = []
 	const sorted = [...rawEvents].sort((a, b) => eventOrder(str(a.id) ?? '') - eventOrder(str(b.id) ?? ''))
 	for (const raw of sorted) {
@@ -355,7 +355,7 @@ function titleRepo(title: string, repos: RepoIndex): string | null {
 	return repos.names.find((name) => lowered.includes(name.toLowerCase())) ?? null
 }
 
-function buildItem(raw: RawItem, dispatchesById: ReadonlyMap<string, DispatchFact>, repos: RepoIndex): ItemFact {
+export function buildItem(raw: RawItem, dispatchesById: ReadonlyMap<string, DispatchFact>, repos: RepoIndex): ItemFact {
 	const dispatchIds = raw.links.filter((link) => link.kind === 'dispatch').map((link) => link.ref)
 	const prs = raw.links.flatMap((link) => {
 		const pr = link.kind === 'pr' ? parsePr(link.ref) : null
@@ -569,7 +569,7 @@ const ENDPOINT_KINDS: readonly (readonly [string, string])[] = [
 	['term_', 'terminal'],
 ]
 
-function endpointKind(endpoint: string): string {
+export function endpointKind(endpoint: string): string {
 	return ENDPOINT_KINDS.find(([prefix]) => endpoint.startsWith(prefix))?.[1] ?? 'other'
 }
 
@@ -774,7 +774,7 @@ interface Period {
 const MOVE_KINDS = new Set(['made', 'status', 'owner_status'])
 
 /** A `needs_you` period ends at the owner's first reply or at the status move, whichever comes first. */
-function statusPeriods(item: ItemFact): Period[] {
+export function statusPeriods(item: ItemFact): Period[] {
 	const periods: Period[] = []
 	let current: Period | null = null
 	let firstReply: ItemEvent | null = null
@@ -938,4 +938,4 @@ async function main(): Promise<void> {
 	if (argv.includes('--summary')) printSummary(file)
 }
 
-await main()
+if (import.meta.main) await main()
