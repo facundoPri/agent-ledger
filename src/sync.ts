@@ -5,6 +5,7 @@ import {
 	type ClaudeAdapterOptions,
 	type DiscoveredClaudeFile,
 } from './adapters/claude.ts'
+import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
 import type { OrcaAdapterOptions, OrcaSnapshotStats } from './adapters/orca.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import type {
@@ -23,6 +24,7 @@ import type {
 import type { PriceSnapshot } from './engine/cost.ts'
 import { dedupeRequests } from './engine/dedupe.ts'
 import { loadPriceSnapshots } from './prices/load.ts'
+import { antigravityEnabled, syncAntigravity } from './sync-antigravity.ts'
 import {
 	appendOrcaJournalFromSnapshot,
 	CACHE_SCHEMA_VERSION,
@@ -44,7 +46,7 @@ export interface SyncClaudeOptions extends ClaudeAdapterOptions {
 	readonly pricesDir?: string
 }
 
-export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions {
+export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, AntigravityAdapterOptions {
 	readonly rebuild?: boolean
 	readonly includeJournal?: boolean
 	readonly store?: CacheStore
@@ -294,7 +296,7 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 	}
 }
 
-export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncResult> {
+async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSyncResult> {
 	const started = performance.now()
 	throwIfAborted(options?.signal)
 	const includeJournal = options?.includeJournal ?? true
@@ -510,6 +512,28 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 		if (ownStore) {
 			store.close()
 		}
+	}
+}
+
+export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncResult> {
+	const ownStore = options?.store === undefined
+	const store = options?.store ?? new CacheStore(options)
+	try {
+		const result = await syncClaudeAndJournal({ ...options, store })
+		if (antigravityEnabled(options ?? {})) {
+			try {
+				await syncAntigravity(store, options)
+			} catch (error) {
+				// Another process rebuilt the cache between the two steps: run both again against the new file.
+				if (!(error instanceof CacheSchemaMismatchError)) throw error
+				const retried = await syncClaudeAndJournal({ ...options, store })
+				await syncAntigravity(store, options)
+				return retried
+			}
+		}
+		return result
+	} finally {
+		if (ownStore) store.close()
 	}
 }
 
