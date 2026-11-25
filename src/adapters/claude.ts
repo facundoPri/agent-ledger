@@ -10,6 +10,7 @@ import {
 	type CatalogEntry,
 	type ClaudeThreadClass,
 	type CostStateObservation,
+	type FileSkillCatalogStats,
 	type ModelId,
 	type ParseErrorRecord,
 	type PrefixMutationEvent,
@@ -41,6 +42,38 @@ export interface ClaudeCorpusResult {
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly filesScanned: number
 	readonly durationMs: number
+}
+
+export interface DiscoveredClaudeFile {
+	readonly fullPath: string
+	readonly relPath: string
+	readonly threadId: ThreadId
+	readonly sessionId: string
+	readonly source: ClaudeThreadClass
+	readonly parentThreadId: ThreadId | null
+	readonly metaFullPath: string | null
+	readonly metaRelPath: string | null
+	readonly size: number
+	readonly mtimeMs: number
+	readonly metaSize: number | null
+	readonly metaMtimeMs: number | null
+}
+
+export interface ParsedClaudeFile {
+	readonly sourcePath: string
+	readonly size: number
+	readonly mtimeMs: number
+	readonly metaSize: number | null
+	readonly metaMtimeMs: number | null
+	readonly thread: Thread
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly catalogStats: FileSkillCatalogStats
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly costStates: readonly CostStateObservation[]
+	readonly parseErrors: readonly ParseErrorRecord[]
 }
 
 interface DiscoveredTranscript {
@@ -1109,25 +1142,90 @@ interface MutableCatalogStats {
 	mismatchedEntries: number
 }
 
-async function parseTranscriptFile(
-	item: DiscoveredTranscript,
-	parseErrors: ParseErrorRecord[],
+const STAT_BATCH_SIZE = 64
+
+async function statOptionalFile(
+	filePath: string | null,
+): Promise<{ readonly size: number; readonly mtimeMs: number } | null> {
+	if (!filePath) return null
+	try {
+		const info = await stat(filePath)
+		return { size: info.size, mtimeMs: info.mtimeMs }
+	} catch (error) {
+		if (getErrnoCode(error) === 'ENOENT') {
+			return null
+		}
+		throw error
+	}
+}
+
+export async function discoverClaudeFiles(
+	options?: ClaudeAdapterOptions,
+): Promise<readonly DiscoveredClaudeFile[]> {
+	throwIfAborted(options?.signal)
+	const { dir: claudeDir, explicit } = resolveClaudeDirInfo(options)
+
+	if (explicit) {
+		if (!existsSync(claudeDir) || !statSync(claudeDir).isDirectory()) {
+			const error = new Error('Configured Claude directory does not exist')
+			error.name = 'ClaudeDirNotFoundError'
+			throw error
+		}
+	}
+
+	const projectsDir = join(claudeDir, 'projects')
+	const discovered = await discoverClaudeTranscripts(projectsDir, options?.signal)
+	const results: DiscoveredClaudeFile[] = []
+
+	for (let i = 0; i < discovered.length; i += STAT_BATCH_SIZE) {
+		throwIfAborted(options?.signal)
+		const batch = discovered.slice(i, i + STAT_BATCH_SIZE)
+		const statted = await Promise.all(
+			batch.map(async (item): Promise<DiscoveredClaudeFile | null> => {
+				const [mainStat, metaStat] = await Promise.all([
+					statOptionalFile(item.fullPath),
+					statOptionalFile(item.metaFullPath),
+				])
+				if (!mainStat) return null
+				return {
+					...item,
+					size: mainStat.size,
+					mtimeMs: mainStat.mtimeMs,
+					metaSize: metaStat?.size ?? null,
+					metaMtimeMs: metaStat?.mtimeMs ?? null,
+				}
+			}),
+		)
+		for (const entry of statted) {
+			if (entry !== null) {
+				results.push(entry)
+			}
+		}
+	}
+
+	return results
+}
+
+export async function parseClaudeFile(
+	item: DiscoveredClaudeFile,
 	signal?: AbortSignal,
-): Promise<{
-	readonly thread: Thread
-	readonly requests: readonly Request[]
-	readonly additions: readonly Addition[]
-	readonly catalogs: ReadonlyMap<string, Catalog>
-	readonly skillInvocations: readonly SkillInvocation[]
-	readonly catalogStats: MutableCatalogStats
-	readonly prefixMutations: readonly PrefixMutationEvent[]
-	readonly costStates: readonly CostStateObservation[]
-}> {
-	const [content, fileInfo, meta] = await Promise.all([
-		readFile(item.fullPath, { encoding: 'utf8', signal }),
-		stat(item.fullPath),
-		readAgentMeta(item.metaFullPath, item.metaRelPath, parseErrors, signal),
-	])
+): Promise<ParsedClaudeFile | null> {
+	throwIfAborted(signal)
+	const parseErrors: ParseErrorRecord[] = []
+
+	let content: string
+	let meta: { readonly toolUseId: string | null; readonly agentType: string | null }
+	try {
+		;[content, meta] = await Promise.all([
+			readFile(item.fullPath, { encoding: 'utf8', signal }),
+			readAgentMeta(item.metaFullPath, item.metaRelPath, parseErrors, signal),
+		])
+	} catch (error) {
+		if (getErrnoCode(error) === 'ENOENT') {
+			return null
+		}
+		throw error
+	}
 	throwIfAborted(signal)
 
 	const draftsByMsgId = new Map<string, RequestDraft>()
@@ -1611,7 +1709,7 @@ async function parseTranscriptFile(
 		}
 	}
 
-	const fallbackTime = Math.trunc(fileInfo.mtimeMs)
+	const fallbackTime = Math.trunc(item.mtimeMs)
 	const startedAt = Number.isFinite(earliestAt) ? earliestAt : fallbackTime
 
 	const requests: Request[] = []
@@ -1653,14 +1751,20 @@ async function parseTranscriptFile(
 		: []
 
 	return {
+		sourcePath: item.relPath,
+		size: item.size,
+		mtimeMs: item.mtimeMs,
+		metaSize: item.metaSize,
+		metaMtimeMs: item.metaMtimeMs,
 		thread,
 		requests,
 		additions,
-		catalogs: fileCatalogs,
+		catalogs: [...fileCatalogs.values()],
 		skillInvocations,
 		catalogStats,
 		prefixMutations,
 		costStates,
+		parseErrors,
 	}
 }
 
@@ -1674,19 +1778,7 @@ export async function readClaudeCorpus(
 	options?: ClaudeAdapterOptions,
 ): Promise<ClaudeCorpusResult> {
 	const started = performance.now()
-	throwIfAborted(options?.signal)
-	const { dir: claudeDir, explicit } = resolveClaudeDirInfo(options)
-
-	if (explicit) {
-		if (!existsSync(claudeDir) || !statSync(claudeDir).isDirectory()) {
-			const error = new Error('Configured Claude directory does not exist')
-			error.name = 'ClaudeDirNotFoundError'
-			throw error
-		}
-	}
-
-	const projectsDir = join(claudeDir, 'projects')
-	const discovered = await discoverClaudeTranscripts(projectsDir, options?.signal)
+	const discovered = await discoverClaudeFiles(options)
 
 	const threads: Thread[] = []
 	const requests: Request[] = []
@@ -1705,11 +1797,15 @@ export async function readClaudeCorpus(
 	const prefixMutations: PrefixMutationEvent[] = []
 	const costStates: CostStateObservation[] = []
 	const parseErrors: ParseErrorRecord[] = []
+	let filesScanned = 0
 
 	for (let i = 0; i < discovered.length; i += 1) {
 		throwIfAborted(options?.signal)
 
-		const parsed = await parseTranscriptFile(discovered[i]!, parseErrors, options?.signal)
+		const parsed = await parseClaudeFile(discovered[i]!, options?.signal)
+		if (!parsed) continue
+		filesScanned += 1
+
 		threads.push(parsed.thread)
 		for (const req of parsed.requests) {
 			requests.push(req)
@@ -1717,9 +1813,9 @@ export async function readClaudeCorpus(
 		for (const addition of parsed.additions) {
 			additions.push(addition)
 		}
-		for (const [hash, catalog] of parsed.catalogs.entries()) {
-			if (!catalogsByHash.has(hash)) {
-				catalogsByHash.set(hash, catalog)
+		for (const catalog of parsed.catalogs) {
+			if (!catalogsByHash.has(catalog.hash)) {
+				catalogsByHash.set(catalog.hash, catalog)
 			}
 		}
 		for (const inv of parsed.skillInvocations) {
@@ -1737,6 +1833,9 @@ export async function readClaudeCorpus(
 		}
 		for (const cs of parsed.costStates) {
 			costStates.push(cs)
+		}
+		for (const err of parsed.parseErrors) {
+			parseErrors.push(err)
 		}
 
 		if ((i + 1) % 16 === 0) {
@@ -1767,7 +1866,7 @@ export async function readClaudeCorpus(
 		prefixMutations,
 		costStates,
 		parseErrors,
-		filesScanned: discovered.length,
+		filesScanned,
 		durationMs: Math.round(performance.now() - started),
 	}
 }

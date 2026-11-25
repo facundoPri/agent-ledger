@@ -1,19 +1,55 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import {
+	chmodSync,
+	closeSync,
+	constants as fsConstants,
+	existsSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+} from 'node:fs'
 import { appendFile, link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
 	JOURNAL_ENVELOPE_KEYS,
 	JOURNAL_PAYLOAD_KEYS,
 	PROVIDER_SESSION_KEYS,
+	type Addition,
+	type AdditionKind,
+	type Catalog,
+	type CatalogEntry,
+	type CostStateObservation,
 	type Dispatch,
+	type DispatchJoin,
+	type Evidence,
+	type EvidenceSource,
+	type FileSkillCatalogStats,
+	type ModelId,
 	type OrcaJournalEntry,
 	type OrcaJournalKind,
 	type OrcaJournalPayload,
 	type ParseErrorRecord,
+	type PrefixMutationEvent,
+	type PrefixMutationSignal,
+	type Provider,
 	type ProviderSessionRef,
+	type Request,
+	type RequestId,
+	type SkillCatalogStats,
+	type SkillInvocation,
+	type SourceFileRecord,
+	type SourceProvider,
+	type Thread,
 	type ThreadId,
+	type UsageTrust,
+	type WindowSample,
+	type WorkRef,
 } from './domain.ts'
 
 export interface JournalOptions {
@@ -36,15 +72,27 @@ export interface JournalReadResult {
 }
 
 const DEFAULT_LOCK_TIMEOUT_MS = 5_000
+const DEFAULT_CACHE_LOCK_TIMEOUT_MS = 30_000
+const DEFAULT_BUSY_TIMEOUT_MS = 5_000
 const DEFAULT_STALE_LOCK_MS = 30_000
 const DEAD_OWNER_GRACE_MS = 500
 const RECLAIM_LOCK_STALE_MS = 5_000
 const JOURNAL_FILE_PATTERN = /^orca-\d{4}-\d{2}\.ndjson$/
 const LOCK_FILENAME = '.orca.lock'
-const RECLAIM_LOCK_PREFIX = '.orca.lock.reclaim.'
-const TEMP_LOCK_PREFIX = '.orca.lock.tmp.'
+const CACHE_LOCK_FILENAME = '.cache.lock'
+const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
+
+export const CACHE_SCHEMA_VERSION = 1
+export const CACHE_DB_FILENAME = 'cache.db'
+
+export function resolveCacheDbPath(
+	options?: Pick<JournalOptions, 'ledgerHome'>,
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	return join(resolveLedgerHome(options, env), CACHE_DB_FILENAME)
+}
 
 export function resolveLedgerHome(
 	options?: Pick<JournalOptions, 'ledgerHome'>,
@@ -507,8 +555,9 @@ interface AcquiredLock {
 async function tryCreateExclusiveLock(lockPath: string): Promise<AcquiredLock | null> {
 	const nonce = randomBytes(8).toString('hex')
 	const token = `${process.pid}:${Date.now()}:${nonce}`
-	const journalDir = resolve(lockPath, '..')
-	const tempPath = join(journalDir, `${TEMP_LOCK_PREFIX}${process.pid}.${nonce}`)
+	const lockDir = resolve(lockPath, '..')
+	const lockBase = basename(lockPath)
+	const tempPath = join(lockDir, `${lockBase}.tmp.${process.pid}.${nonce}`)
 
 	// Write and close the owner payload in a private temp file, then publish it with link()
 	// so the lock path never exists empty and close failures cannot strand a live-PID lock.
@@ -551,9 +600,10 @@ async function tryRemoveStaleLock(
 	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs)
 	if (!initial.stale || initial.ino === null || initial.instanceId === null) return false
 
-	const journalDir = resolve(lockPath, '..')
+	const lockDir = resolve(lockPath, '..')
+	const lockBase = basename(lockPath)
 	const reclaimPathFor = (generation: number) =>
-		join(journalDir, `${RECLAIM_LOCK_PREFIX}${initial.instanceId}.${generation}`)
+		join(lockDir, `${lockBase}.reclaim.${initial.instanceId}.${generation}`)
 
 	let reclaimLock: AcquiredLock | null = null
 	let acquiredGeneration = -1
@@ -781,4 +831,1647 @@ export function projectDispatches(entries: readonly OrcaJournalEntry[]): Dispatc
 	}
 
 	return [...byId.values()]
+}
+
+export interface DiscoveredJournalFile {
+	readonly sourcePath: string
+	readonly fileName: string
+	readonly fullPath: string
+	readonly size: number
+	readonly mtimeMs: number
+}
+
+export async function discoverJournalFiles(
+	options?: Pick<JournalOptions, 'ledgerHome'>,
+): Promise<readonly DiscoveredJournalFile[]> {
+	const ledgerHome = resolveLedgerHome(options)
+	const journalDir = join(ledgerHome, 'journal')
+	const files = await listJournalFiles(journalDir)
+	const discovered: DiscoveredJournalFile[] = []
+
+	for (const fullPath of files) {
+		try {
+			const info = await stat(fullPath)
+			const fileName = basename(fullPath)
+			discovered.push({
+				sourcePath: `journal/${fileName}`,
+				fileName,
+				fullPath,
+				size: info.size,
+				mtimeMs: info.mtimeMs,
+			})
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				continue
+			}
+			throw error
+		}
+	}
+
+	return discovered
+}
+
+export interface CacheStoreOptions {
+	readonly ledgerHome?: string
+	readonly busyTimeoutMs?: number
+	readonly lockTimeoutMs?: number
+	readonly staleLockMs?: number
+}
+
+export type CacheDbState =
+	| { readonly kind: 'missing' }
+	| { readonly kind: 'ready'; readonly version: number; readonly dev: number; readonly ino: number }
+	| {
+			readonly kind: 'schema_mismatch'
+			readonly foundVersion: number | null
+			readonly expectedVersion: number
+	  }
+
+export interface CacheHandleIdentity {
+	readonly dev: number
+	readonly ino: number
+	readonly dataVersion: number
+	readonly writeGeneration: number
+	readonly schemaVersion: number
+}
+
+export interface CacheClaudeFileInput {
+	readonly sourcePath: string
+	readonly size: number
+	readonly mtimeMs: number
+	readonly metaSize: number | null
+	readonly metaMtimeMs: number | null
+	readonly thread: Thread
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly catalogStats: FileSkillCatalogStats
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly costStates: readonly CostStateObservation[]
+	readonly parseErrors: readonly ParseErrorRecord[]
+	readonly evidence?: readonly Evidence[]
+	readonly windowSamples?: readonly WindowSample[]
+}
+
+export interface CacheJournalInput {
+	readonly files: readonly DiscoveredJournalFile[]
+	readonly dispatches: readonly Dispatch[]
+	readonly parseErrors: readonly ParseErrorRecord[]
+}
+
+export interface LoadClaudeDataOptions {
+	readonly includeAdditions?: boolean
+	readonly includeCatalogs?: boolean
+	readonly includePrefixMutations?: boolean
+	readonly includeSkillInvocations?: boolean
+	readonly includeCostStates?: boolean
+	readonly includeParseErrors?: boolean
+}
+
+export interface CachedClaudeData {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly skillCatalogStats: SkillCatalogStats
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly costStates: readonly CostStateObservation[]
+	readonly parseErrors: readonly ParseErrorRecord[]
+}
+
+export interface CacheClaudeStats {
+	readonly files: number
+	readonly threads: number
+	readonly requests: number
+	readonly replays: number
+	readonly costStateObservations: number
+	readonly parseErrors: number
+	readonly dispatches: number
+}
+
+export interface CacheBatchWriter {
+	getSourceFiles(provider?: SourceProvider): Map<string, SourceFileRecord>
+	replaceClaudeFile(input: CacheClaudeFileInput, parsedAt?: number): void
+	removeSourceFiles(paths: readonly string[]): number
+	replaceOrcaJournal(input: CacheJournalInput, parsedAt?: number): void
+	pruneOrphanCatalogs(): number
+}
+
+const CACHE_SCHEMA_DDL = `
+CREATE TABLE schema_version (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	version INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE source_file (
+	path TEXT PRIMARY KEY,
+	provider TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	mtime REAL NOT NULL,
+	meta_size INTEGER,
+	meta_mtime REAL,
+	parsed_at INTEGER NOT NULL,
+	listings_seen INTEGER NOT NULL DEFAULT 0,
+	compared_listings INTEGER NOT NULL DEFAULT 0,
+	parsed_entries INTEGER NOT NULL DEFAULT 0,
+	expected_names INTEGER NOT NULL DEFAULT 0,
+	compared_entries INTEGER NOT NULL DEFAULT 0,
+	mismatched_listings INTEGER NOT NULL DEFAULT 0,
+	mismatched_entries INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE thread (
+	id TEXT PRIMARY KEY,
+	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
+	provider TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	parent_thread TEXT,
+	parent_tool_use_id TEXT,
+	agent_type TEXT,
+	source TEXT NOT NULL,
+	started_at INTEGER NOT NULL,
+	file TEXT NOT NULL
+);
+CREATE INDEX idx_thread_source_path ON thread(source_path);
+CREATE INDEX idx_thread_provider ON thread(provider);
+
+CREATE TABLE request (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	seq INTEGER NOT NULL,
+	id TEXT NOT NULL,
+	segment INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	model TEXT NOT NULL,
+	uncached INTEGER NOT NULL,
+	cache_read INTEGER NOT NULL,
+	cache_write_5m INTEGER NOT NULL,
+	cache_write_1h INTEGER NOT NULL,
+	output INTEGER NOT NULL,
+	reasoning INTEGER NOT NULL,
+	usage_trust TEXT NOT NULL,
+	skill TEXT,
+	branch TEXT,
+	cwd TEXT,
+	replay_of TEXT,
+	non_thinking_output_chars INTEGER,
+	window_provider TEXT,
+	window_account TEXT,
+	window_minutes INTEGER,
+	window_at INTEGER,
+	window_used_percent REAL,
+	window_resets_at INTEGER,
+	window_source TEXT,
+	PRIMARY KEY (thread, seq)
+);
+CREATE INDEX idx_request_id ON request(id);
+CREATE INDEX idx_request_at ON request(at);
+
+CREATE TABLE addition (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	seq INTEGER NOT NULL,
+	kind TEXT NOT NULL,
+	name TEXT,
+	key TEXT,
+	tool_use_id TEXT,
+	chars INTEGER NOT NULL,
+	call_chars INTEGER NOT NULL,
+	image INTEGER NOT NULL,
+	persisted INTEGER NOT NULL,
+	piped INTEGER,
+	persisted_bytes INTEGER,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE catalog (
+	hash TEXT PRIMARY KEY
+);
+
+CREATE TABLE catalog_entry (
+	catalog_hash TEXT NOT NULL REFERENCES catalog(hash) ON DELETE CASCADE,
+	entry_idx INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	chars INTEGER NOT NULL,
+	PRIMARY KEY (catalog_hash, entry_idx)
+);
+
+CREATE TABLE source_catalog (
+	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
+	catalog_hash TEXT NOT NULL REFERENCES catalog(hash),
+	PRIMARY KEY (source_path, catalog_hash)
+);
+CREATE INDEX idx_source_catalog_hash ON source_catalog(catalog_hash);
+
+CREATE TABLE prefix_mutation (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	seq INTEGER NOT NULL,
+	signal TEXT NOT NULL,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE skill_invocation (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	seq INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	tool_use_id TEXT,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE cost_state (
+	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	model TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	uncached INTEGER NOT NULL,
+	cache_read INTEGER NOT NULL,
+	cache_write_5m INTEGER NOT NULL,
+	cache_write_1h INTEGER NOT NULL,
+	output INTEGER NOT NULL,
+	reasoning INTEGER NOT NULL,
+	cost_usd REAL NOT NULL,
+	has_write_split INTEGER NOT NULL,
+	web_search_requests INTEGER NOT NULL,
+	PRIMARY KEY (source_path, ord)
+);
+
+CREATE TABLE parse_error (
+	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	file TEXT NOT NULL,
+	line INTEGER NOT NULL,
+	error_name TEXT NOT NULL,
+	PRIMARY KEY (source_path, ord)
+);
+
+CREATE TABLE evidence (
+	thread TEXT NOT NULL,
+	from_seq INTEGER NOT NULL,
+	ref TEXT NOT NULL,
+	source TEXT NOT NULL,
+	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
+	PRIMARY KEY (thread, from_seq, ref, source)
+);
+CREATE INDEX idx_evidence_source_path ON evidence(source_path);
+
+CREATE TABLE window_sample (
+	source_path TEXT NOT NULL REFERENCES source_file(path) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	provider TEXT NOT NULL,
+	account TEXT NOT NULL,
+	window_minutes INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	used_percent REAL NOT NULL,
+	resets_at INTEGER NOT NULL,
+	source TEXT NOT NULL,
+	PRIMARY KEY (source_path, ord)
+);
+CREATE INDEX idx_window_sample_lookup ON window_sample(provider, account, window_minutes, at);
+
+CREATE TABLE dispatch (
+	id TEXT PRIMARY KEY,
+	task TEXT NOT NULL,
+	run TEXT,
+	status TEXT NOT NULL,
+	failures INTEGER NOT NULL,
+	retry_of TEXT,
+	origin_ref TEXT,
+	worker TEXT,
+	coordinator TEXT,
+	join_basis TEXT NOT NULL,
+	first_seen INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL
+);
+`
+
+function ensureLedgerHomeDir(ledgerHome: string): void {
+	if (!existsSync(ledgerHome)) {
+		mkdirSync(ledgerHome, { recursive: true, mode: JOURNAL_DIR_MODE })
+		try {
+			chmodSync(ledgerHome, JOURNAL_DIR_MODE)
+		} catch {
+			// Best-effort permission tightening on newly created directory.
+		}
+	}
+}
+
+function precreatePrivateFile(filePath: string): void {
+	const fd = openSync(
+		filePath,
+		fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR,
+		JOURNAL_FILE_MODE,
+	)
+	closeSync(fd)
+}
+
+function enforcePrivateFileMode(filePath: string): void {
+	try {
+		chmodSync(filePath, JOURNAL_FILE_MODE)
+	} catch {
+		// Ignore missing sidecar files or unsupported platforms.
+	}
+}
+
+function enforceDbSidecarModes(dbPath: string): void {
+	enforcePrivateFileMode(dbPath)
+	enforcePrivateFileMode(`${dbPath}-wal`)
+	enforcePrivateFileMode(`${dbPath}-shm`)
+}
+
+function unlinkIfExists(filePath: string): void {
+	try {
+		unlinkSync(filePath)
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+			throw error
+		}
+	}
+}
+
+function fsyncPath(targetPath: string): void {
+	let fd: number | null = null
+	try {
+		fd = openSync(targetPath, fsConstants.O_RDONLY)
+		fsyncSync(fd)
+	} catch {
+		// Best-effort fsync (directory fsync may be unsupported on some filesystems).
+	} finally {
+		if (fd !== null) {
+			try {
+				closeSync(fd)
+			} catch {
+				// Ignore close error after fsync.
+			}
+		}
+	}
+}
+
+function runImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
+	db.exec('BEGIN IMMEDIATE')
+	try {
+		const result = fn()
+		db.exec('COMMIT')
+		return result
+	} catch (error) {
+		try {
+			db.exec('ROLLBACK')
+		} catch {
+			// Ignore rollback failure when SQLite already aborted the transaction.
+		}
+		throw error
+	}
+}
+
+function isSchemaOrCorruptionError(error: unknown): boolean {
+	if (!(error instanceof Error)) return false
+	const errCode = (error as { errcode?: unknown }).errcode
+	// SQLITE_CORRUPT (11), SQLITE_NOTADB (26), SQLITE_SCHEMA (17)
+	if (errCode === 11 || errCode === 26 || errCode === 17) {
+		return true
+	}
+	const msg = error.message.toLowerCase()
+	return (
+		msg.includes('no such table') ||
+		msg.includes('no such column') ||
+		msg.includes('file is not a database') ||
+		msg.includes('database disk image is malformed')
+	)
+}
+
+function readSchemaVersionFromDb(db: DatabaseSync): number | null {
+	try {
+		const row = db
+			.prepare('SELECT version FROM schema_version WHERE id = 1')
+			.get() as { version?: unknown } | undefined
+		if (row && typeof row.version === 'number' && Number.isInteger(row.version)) {
+			return row.version
+		}
+		return null
+	} catch (error) {
+		if (isSchemaOrCorruptionError(error)) {
+			return null
+		}
+		throw error
+	}
+}
+
+function readDataVersionFromDb(db: DatabaseSync): number {
+	const row = db.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined
+	return typeof row?.data_version === 'number' ? row.data_version : 0
+}
+
+function ensureWalJournalMode(db: DatabaseSync): void {
+	const row = db.prepare('PRAGMA journal_mode').get() as { journal_mode?: unknown } | undefined
+	const current = typeof row?.journal_mode === 'string' ? row.journal_mode.toLowerCase() : ''
+	if (current !== 'wal') {
+		db.exec('PRAGMA journal_mode = WAL')
+	}
+	db.exec('PRAGMA synchronous = NORMAL')
+}
+
+function sweepStaleTempFiles(ledgerHome: string): void {
+	let names: string[]
+	try {
+		names = readdirSync(ledgerHome)
+	} catch {
+		return
+	}
+	const now = Date.now()
+	for (const name of names) {
+		if (!name.startsWith(CACHE_TMP_PREFIX)) continue
+		const rest = name.slice(CACHE_TMP_PREFIX.length)
+		const pidPart = rest.split('.')[0]
+		if (!pidPart || !/^\d+$/.test(pidPart)) continue
+		const pid = Number.parseInt(pidPart, 10)
+		if (!Number.isSafeInteger(pid) || pid <= 0 || isPidAlive(pid)) continue
+		const fullPath = join(ledgerHome, name)
+		try {
+			const info = statSync(fullPath)
+			if (now - info.mtimeMs >= DEAD_OWNER_GRACE_MS) {
+				unlinkIfExists(fullPath)
+			}
+		} catch {
+			// Ignore concurrent removal.
+		}
+	}
+}
+
+interface PreparedWriteStatements {
+	readonly deleteSourceFile: StatementSync
+	readonly insertSourceFile: StatementSync
+	readonly insertThread: StatementSync
+	readonly insertRequest: StatementSync
+	readonly insertAddition: StatementSync
+	readonly insertCatalog: StatementSync
+	readonly insertCatalogEntry: StatementSync
+	readonly insertSourceCatalog: StatementSync
+	readonly insertPrefixMutation: StatementSync
+	readonly insertSkillInvocation: StatementSync
+	readonly insertCostState: StatementSync
+	readonly insertParseError: StatementSync
+	readonly insertEvidence: StatementSync
+	readonly insertWindowSample: StatementSync
+	readonly deleteJournalSourceFiles: StatementSync
+	readonly deleteAllDispatches: StatementSync
+	readonly insertDispatch: StatementSync
+	readonly pruneOrphanCatalogs: StatementSync
+}
+
+function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
+	return {
+		deleteSourceFile: db.prepare('DELETE FROM source_file WHERE path = ?'),
+		insertSourceFile: db.prepare(`
+			INSERT INTO source_file (
+				path, provider, size, mtime, meta_size, meta_mtime, parsed_at,
+				listings_seen, compared_listings, parsed_entries, expected_names,
+				compared_entries, mismatched_listings, mismatched_entries
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertThread: db.prepare(`
+			INSERT INTO thread (
+				id, source_path, provider, session_id, parent_thread, parent_tool_use_id,
+				agent_type, source, started_at, file
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertRequest: db.prepare(`
+			INSERT INTO request (
+				thread, seq, id, segment, at, model,
+				uncached, cache_read, cache_write_5m, cache_write_1h, output, reasoning,
+				usage_trust, skill, branch, cwd, replay_of, non_thinking_output_chars,
+				window_provider, window_account, window_minutes, window_at,
+				window_used_percent, window_resets_at, window_source
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertAddition: db.prepare(`
+			INSERT INTO addition (
+				thread, ord, seq, kind, name, key, tool_use_id,
+				chars, call_chars, image, persisted, piped, persisted_bytes
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertCatalog: db.prepare('INSERT OR IGNORE INTO catalog (hash) VALUES (?)'),
+		insertCatalogEntry: db.prepare(
+			'INSERT INTO catalog_entry (catalog_hash, entry_idx, name, chars) VALUES (?, ?, ?, ?)',
+		),
+		insertSourceCatalog: db.prepare(
+			'INSERT OR IGNORE INTO source_catalog (source_path, catalog_hash) VALUES (?, ?)',
+		),
+		insertPrefixMutation: db.prepare(
+			'INSERT INTO prefix_mutation (thread, ord, seq, signal) VALUES (?, ?, ?, ?)',
+		),
+		insertSkillInvocation: db.prepare(
+			'INSERT INTO skill_invocation (thread, ord, seq, name, tool_use_id) VALUES (?, ?, ?, ?, ?)',
+		),
+		insertCostState: db.prepare(`
+			INSERT INTO cost_state (
+				source_path, ord, model, at,
+				uncached, cache_read, cache_write_5m, cache_write_1h, output, reasoning,
+				cost_usd, has_write_split, web_search_requests
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertParseError: db.prepare(
+			'INSERT INTO parse_error (source_path, ord, file, line, error_name) VALUES (?, ?, ?, ?, ?)',
+		),
+		insertEvidence: db.prepare(
+			'INSERT OR REPLACE INTO evidence (thread, from_seq, ref, source, source_path) VALUES (?, ?, ?, ?, ?)',
+		),
+		insertWindowSample: db.prepare(`
+			INSERT INTO window_sample (
+				source_path, ord, provider, account, window_minutes,
+				at, used_percent, resets_at, source
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		deleteJournalSourceFiles: db.prepare("DELETE FROM source_file WHERE provider = 'orca_journal'"),
+		deleteAllDispatches: db.prepare('DELETE FROM dispatch'),
+		insertDispatch: db.prepare(`
+			INSERT INTO dispatch (
+				id, task, run, status, failures, retry_of, origin_ref,
+				worker, coordinator, join_basis, first_seen, last_seen
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		pruneOrphanCatalogs: db.prepare(`
+			DELETE FROM catalog
+			WHERE NOT EXISTS (
+				SELECT 1 FROM source_catalog sc WHERE sc.catalog_hash = catalog.hash
+			)
+		`),
+	}
+}
+
+function querySourceFilesFromDb(
+	db: DatabaseSync,
+	provider?: SourceProvider,
+): Map<string, SourceFileRecord> {
+	const rows = (
+		provider
+			? db.prepare('SELECT * FROM source_file WHERE provider = ?').all(provider)
+			: db.prepare('SELECT * FROM source_file').all()
+	) as Record<string, unknown>[]
+
+	const map = new Map<string, SourceFileRecord>()
+	for (const row of rows) {
+		const path = row.path as string
+		map.set(path, {
+			path,
+			provider: row.provider as SourceProvider,
+			size: row.size as number,
+			mtime: row.mtime as number,
+			metaSize: (row.meta_size as number | null) ?? null,
+			metaMtime: (row.meta_mtime as number | null) ?? null,
+			parsedAt: row.parsed_at as number,
+			catalogStats: {
+				listingsSeen: row.listings_seen as number,
+				comparedListings: row.compared_listings as number,
+				parsedEntries: row.parsed_entries as number,
+				expectedNames: row.expected_names as number,
+				comparedEntries: row.compared_entries as number,
+				mismatchedListings: row.mismatched_listings as number,
+				mismatchedEntries: row.mismatched_entries as number,
+			},
+		})
+	}
+	return map
+}
+
+function createBatchWriter(
+	db: DatabaseSync,
+	onWrite?: () => void,
+): CacheBatchWriter {
+	const stmts = prepareWriteStatements(db)
+
+	return {
+		getSourceFiles(provider?: SourceProvider): Map<string, SourceFileRecord> {
+			return querySourceFilesFromDb(db, provider)
+		},
+
+		replaceClaudeFile(input: CacheClaudeFileInput, parsedAt = Date.now()): void {
+			runImmediateTransaction(db, () => {
+				stmts.deleteSourceFile.run(input.sourcePath)
+				stmts.insertSourceFile.run(
+					input.sourcePath,
+					input.thread.provider,
+					input.size,
+					input.mtimeMs,
+					input.metaSize,
+					input.metaMtimeMs,
+					parsedAt,
+					input.catalogStats.listingsSeen,
+					input.catalogStats.comparedListings,
+					input.catalogStats.parsedEntries,
+					input.catalogStats.expectedNames,
+					input.catalogStats.comparedEntries,
+					input.catalogStats.mismatchedListings,
+					input.catalogStats.mismatchedEntries,
+				)
+
+				stmts.insertThread.run(
+					input.thread.id,
+					input.sourcePath,
+					input.thread.provider,
+					input.thread.sessionId,
+					input.thread.parent?.thread ?? null,
+					input.thread.parent?.toolUseId ?? null,
+					input.thread.agentType,
+					input.thread.source,
+					input.thread.startedAt,
+					input.thread.file,
+				)
+
+				for (const req of input.requests) {
+					const win = req.window
+					stmts.insertRequest.run(
+						req.thread,
+						req.seq,
+						req.id,
+						req.segment,
+						req.at,
+						req.model,
+						req.tokens.uncached,
+						req.tokens.cacheRead,
+						req.tokens.cacheWrite5m,
+						req.tokens.cacheWrite1h,
+						req.tokens.output,
+						req.tokens.reasoning,
+						req.usageTrust,
+						req.skill,
+						req.branch,
+						req.cwd,
+						req.replayOf,
+						req.nonThinkingOutputChars ?? null,
+						win?.provider ?? null,
+						win?.account ?? null,
+						win?.windowMinutes ?? null,
+						win?.at ?? null,
+						win?.usedPercent ?? null,
+						win?.resetsAt ?? null,
+						win?.source ?? null,
+					)
+				}
+
+				for (let ord = 0; ord < input.additions.length; ord += 1) {
+					const add = input.additions[ord]!
+					stmts.insertAddition.run(
+						add.thread,
+						ord,
+						add.seq,
+						add.kind,
+						add.name,
+						add.key,
+						add.toolUseId,
+						add.chars,
+						add.callChars,
+						add.image ? 1 : 0,
+						add.persisted ? 1 : 0,
+						add.piped === undefined ? null : add.piped ? 1 : 0,
+						add.persistedBytes ?? null,
+					)
+				}
+
+				for (const catalog of input.catalogs) {
+					const inserted = stmts.insertCatalog.run(catalog.hash)
+					if (Number(inserted.changes) > 0) {
+						for (let idx = 0; idx < catalog.entries.length; idx += 1) {
+							const entry = catalog.entries[idx]!
+							stmts.insertCatalogEntry.run(catalog.hash, idx, entry.name, entry.chars)
+						}
+					}
+					stmts.insertSourceCatalog.run(input.sourcePath, catalog.hash)
+				}
+
+				for (let ord = 0; ord < input.prefixMutations.length; ord += 1) {
+					const pm = input.prefixMutations[ord]!
+					stmts.insertPrefixMutation.run(pm.thread, ord, pm.seq, pm.signal)
+				}
+
+				for (let ord = 0; ord < input.skillInvocations.length; ord += 1) {
+					const inv = input.skillInvocations[ord]!
+					stmts.insertSkillInvocation.run(inv.thread, ord, inv.seq, inv.name, inv.toolUseId)
+				}
+
+				for (let ord = 0; ord < input.costStates.length; ord += 1) {
+					const cs = input.costStates[ord]!
+					stmts.insertCostState.run(
+						input.sourcePath,
+						ord,
+						cs.model,
+						cs.at,
+						cs.tokens.uncached,
+						cs.tokens.cacheRead,
+						cs.tokens.cacheWrite5m,
+						cs.tokens.cacheWrite1h,
+						cs.tokens.output,
+						cs.tokens.reasoning,
+						cs.costUsd,
+						cs.hasWriteSplit ? 1 : 0,
+						cs.webSearchRequests,
+					)
+				}
+
+				for (let ord = 0; ord < input.parseErrors.length; ord += 1) {
+					const err = input.parseErrors[ord]!
+					stmts.insertParseError.run(input.sourcePath, ord, err.file, err.line, err.errorName)
+				}
+
+				if (input.evidence) {
+					for (const ev of input.evidence) {
+						stmts.insertEvidence.run(ev.thread, ev.fromSeq, ev.ref, ev.source, input.sourcePath)
+					}
+				}
+
+				if (input.windowSamples) {
+					for (let ord = 0; ord < input.windowSamples.length; ord += 1) {
+						const ws = input.windowSamples[ord]!
+						stmts.insertWindowSample.run(
+							input.sourcePath,
+							ord,
+							ws.provider,
+							ws.account,
+							ws.windowMinutes,
+							ws.at,
+							ws.usedPercent,
+							ws.resetsAt,
+							ws.source,
+						)
+					}
+				}
+			})
+			onWrite?.()
+		},
+
+		removeSourceFiles(paths: readonly string[]): number {
+			if (paths.length === 0) return 0
+			const removed = runImmediateTransaction(db, () => {
+				let total = 0
+				for (const path of paths) {
+					const res = stmts.deleteSourceFile.run(path)
+					total += Number(res.changes)
+				}
+				return total
+			})
+			if (removed > 0) onWrite?.()
+			return removed
+		},
+
+		replaceOrcaJournal(input: CacheJournalInput, parsedAt = Date.now()): void {
+			runImmediateTransaction(db, () => {
+				stmts.deleteJournalSourceFiles.run()
+				stmts.deleteAllDispatches.run()
+
+				const errorsByFileName = new Map<string, ParseErrorRecord[]>()
+				for (const err of input.parseErrors) {
+					const list = errorsByFileName.get(err.file)
+					if (list) list.push(err)
+					else errorsByFileName.set(err.file, [err])
+				}
+
+				for (const file of input.files) {
+					stmts.insertSourceFile.run(
+						file.sourcePath,
+						'orca_journal',
+						file.size,
+						file.mtimeMs,
+						null,
+						null,
+						parsedAt,
+						0,
+						0,
+						0,
+						0,
+						0,
+						0,
+						0,
+					)
+					const fileErrors = errorsByFileName.get(file.fileName)
+					if (fileErrors) {
+						for (let ord = 0; ord < fileErrors.length; ord += 1) {
+							const err = fileErrors[ord]!
+							stmts.insertParseError.run(file.sourcePath, ord, err.file, err.line, err.errorName)
+						}
+					}
+				}
+
+				for (const dispatch of input.dispatches) {
+					stmts.insertDispatch.run(
+						dispatch.id,
+						dispatch.task,
+						dispatch.run,
+						dispatch.status,
+						dispatch.failures,
+						dispatch.retryOf,
+						dispatch.originRef,
+						dispatch.worker,
+						dispatch.coordinator,
+						dispatch.join,
+						dispatch.firstSeen,
+						dispatch.lastSeen,
+					)
+				}
+			})
+			onWrite?.()
+		},
+
+		pruneOrphanCatalogs(): number {
+			const res = runImmediateTransaction(db, () => stmts.pruneOrphanCatalogs.run())
+			const pruned = Number(res.changes)
+			if (pruned > 0) onWrite?.()
+			return pruned
+		},
+	}
+}
+
+export class CacheSchemaMismatchError extends Error {
+	readonly foundVersion: number | null
+	readonly expectedVersion: number
+
+	constructor(foundVersion: number | null, expectedVersion: number) {
+		super(`Cache schema version mismatch: found ${String(foundVersion)}, expected ${expectedVersion}`)
+		this.name = 'CacheSchemaMismatchError'
+		this.foundVersion = foundVersion
+		this.expectedVersion = expectedVersion
+	}
+}
+
+export class CacheStore {
+	readonly ledgerHome: string
+	readonly dbPath: string
+	readonly busyTimeoutMs: number
+	readonly lockTimeoutMs: number
+	readonly staleLockMs: number
+
+	private db: DatabaseSync | null = null
+	private openedDev: number | null = null
+	private openedIno: number | null = null
+	private openedSchemaVersion: number | null = null
+	private writeGeneration = 0
+
+	constructor(options?: CacheStoreOptions) {
+		this.ledgerHome = resolveLedgerHome(options)
+		this.dbPath = join(this.ledgerHome, CACHE_DB_FILENAME)
+		const rawBusy = options?.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS
+		this.busyTimeoutMs = Number.isFinite(rawBusy) && rawBusy >= 0 ? Math.trunc(rawBusy) : DEFAULT_BUSY_TIMEOUT_MS
+		this.lockTimeoutMs = options?.lockTimeoutMs ?? DEFAULT_CACHE_LOCK_TIMEOUT_MS
+		this.staleLockMs = options?.staleLockMs ?? DEFAULT_STALE_LOCK_MS
+	}
+
+	close(): void {
+		if (this.db !== null) {
+			try {
+				this.db.close()
+			} catch {
+				// Ignore close error on already-closed handle.
+			}
+			this.db = null
+		}
+		this.openedDev = null
+		this.openedIno = null
+		this.openedSchemaVersion = null
+	}
+
+	private openExistingVerified(): CacheDbState {
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			let beforeStat: { readonly dev: number; readonly ino: number }
+			try {
+				const st = statSync(this.dbPath)
+				beforeStat = { dev: st.dev, ino: st.ino }
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+					return { kind: 'missing' }
+				}
+				throw error
+			}
+
+			let candidate: DatabaseSync | null = null
+			try {
+				candidate = new DatabaseSync(this.dbPath)
+				candidate.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`)
+				candidate.exec('PRAGMA foreign_keys = ON')
+
+				let afterStat: { readonly dev: number; readonly ino: number }
+				try {
+					const st = statSync(this.dbPath)
+					afterStat = { dev: st.dev, ino: st.ino }
+				} catch (error) {
+					candidate.close()
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+						return { kind: 'missing' }
+					}
+					throw error
+				}
+
+				if (afterStat.dev !== beforeStat.dev || afterStat.ino !== beforeStat.ino) {
+					candidate.close()
+					continue
+				}
+
+				const version = readSchemaVersionFromDb(candidate)
+				if (version !== CACHE_SCHEMA_VERSION) {
+					candidate.close()
+					return {
+						kind: 'schema_mismatch',
+						foundVersion: version,
+						expectedVersion: CACHE_SCHEMA_VERSION,
+					}
+				}
+
+				this.db = candidate
+				this.openedDev = afterStat.dev
+				this.openedIno = afterStat.ino
+				this.openedSchemaVersion = version
+				return { kind: 'ready', version, dev: afterStat.dev, ino: afterStat.ino }
+			} catch (error) {
+				if (candidate) {
+					try {
+						candidate.close()
+					} catch {
+						// Ignore close failure on corrupt database.
+					}
+				}
+				if (isSchemaOrCorruptionError(error)) {
+					return {
+						kind: 'schema_mismatch',
+						foundVersion: null,
+						expectedVersion: CACHE_SCHEMA_VERSION,
+					}
+				}
+				throw error
+			}
+		}
+
+		return {
+			kind: 'schema_mismatch',
+			foundVersion: null,
+			expectedVersion: CACHE_SCHEMA_VERSION,
+		}
+	}
+
+	inspect(): CacheDbState {
+		if (this.db === null) {
+			return this.openExistingVerified()
+		}
+
+		let currentStat: { readonly dev: number; readonly ino: number }
+		try {
+			const st = statSync(this.dbPath)
+			currentStat = { dev: st.dev, ino: st.ino }
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				this.close()
+				return { kind: 'missing' }
+			}
+			throw error
+		}
+
+		if (currentStat.dev !== this.openedDev || currentStat.ino !== this.openedIno) {
+			this.close()
+			return this.openExistingVerified()
+		}
+
+		const version = readSchemaVersionFromDb(this.db)
+		if (version !== CACHE_SCHEMA_VERSION) {
+			this.close()
+			return {
+				kind: 'schema_mismatch',
+				foundVersion: version,
+				expectedVersion: CACHE_SCHEMA_VERSION,
+			}
+		}
+
+		if (version !== this.openedSchemaVersion) {
+			this.close()
+			return this.openExistingVerified()
+		}
+
+		return {
+			kind: 'ready',
+			version,
+			dev: currentStat.dev,
+			ino: currentStat.ino,
+		}
+	}
+
+	getHandleIdentity(): CacheHandleIdentity | null {
+		const state = this.inspect()
+		if (state.kind !== 'ready' || this.db === null) {
+			return null
+		}
+		return this.withReadSnapshot((db) => ({
+			dev: this.openedDev!,
+			ino: this.openedIno!,
+			dataVersion: readDataVersionFromDb(db),
+			writeGeneration: this.writeGeneration,
+			schemaVersion: this.openedSchemaVersion!,
+		}))
+	}
+
+	private withReadSnapshot<T>(fn: (db: DatabaseSync) => T): T {
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			const state = this.inspect()
+			if (state.kind === 'missing') {
+				throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
+			}
+			if (state.kind === 'schema_mismatch') {
+				throw new CacheSchemaMismatchError(state.foundVersion, state.expectedVersion)
+			}
+			const db = this.db!
+			try {
+				db.exec('BEGIN DEFERRED')
+				try {
+					const result = fn(db)
+					db.exec('COMMIT')
+					return result
+				} catch (error) {
+					try {
+						db.exec('ROLLBACK')
+					} catch {
+						// Ignore rollback error.
+					}
+					throw error
+				}
+			} catch (error) {
+				if (attempt === 0) {
+					try {
+						const st = statSync(this.dbPath)
+						if (st.dev !== this.openedDev || st.ino !== this.openedIno) {
+							this.close()
+							continue
+						}
+					} catch {
+						// Fall through and rethrow original error.
+					}
+				}
+				throw error
+			}
+		}
+		throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
+	}
+
+	getSourceFiles(provider?: SourceProvider): Map<string, SourceFileRecord> {
+		return this.withReadSnapshot((db) => querySourceFilesFromDb(db, provider))
+	}
+
+	getClaudeStats(): CacheClaudeStats {
+		return this.withReadSnapshot((db) => {
+			const fileRow = db
+				.prepare("SELECT COUNT(*) AS count FROM source_file WHERE provider = 'claude'")
+				.get() as { count: number }
+			const threadRow = db
+				.prepare("SELECT COUNT(*) AS count FROM thread WHERE provider = 'claude'")
+				.get() as { count: number }
+			const reqRow = db
+				.prepare(`
+					SELECT
+						COUNT(*) AS total_rows,
+						COUNT(DISTINCT CASE WHEN r.replay_of IS NULL THEN r.id END) AS unique_non_replay
+					FROM request r
+					JOIN thread t ON t.id = r.thread
+					WHERE t.provider = 'claude'
+				`)
+				.get() as { total_rows: number; unique_non_replay: number }
+			const costStateRow = db
+				.prepare(`
+					SELECT COUNT(*) AS count
+					FROM cost_state cs
+					JOIN source_file sf ON sf.path = cs.source_path
+					WHERE sf.provider = 'claude'
+				`)
+				.get() as { count: number }
+			const parseErrRow = db
+				.prepare(`
+					SELECT COUNT(*) AS count
+					FROM parse_error pe
+					JOIN source_file sf ON sf.path = pe.source_path
+					WHERE sf.provider = 'claude'
+				`)
+				.get() as { count: number }
+			const dispatchRow = db.prepare('SELECT COUNT(*) AS count FROM dispatch').get() as { count: number }
+
+			const uniqueRequests = reqRow.unique_non_replay
+			const replays = reqRow.total_rows - uniqueRequests
+			return {
+				files: fileRow.count,
+				threads: threadRow.count,
+				requests: uniqueRequests,
+				replays,
+				costStateObservations: costStateRow.count,
+				parseErrors: parseErrRow.count,
+				dispatches: dispatchRow.count,
+			}
+		})
+	}
+
+	loadClaudeData(options?: LoadClaudeDataOptions): CachedClaudeData {
+		const includeAdditions = options?.includeAdditions ?? true
+		const includeCatalogs = options?.includeCatalogs ?? true
+		const includePrefixMutations = options?.includePrefixMutations ?? true
+		const includeSkillInvocations = options?.includeSkillInvocations ?? true
+		const includeCostStates = options?.includeCostStates ?? true
+		const includeParseErrors = options?.includeParseErrors ?? true
+
+		return this.withReadSnapshot((db) => {
+			const threadRows = db
+				.prepare("SELECT * FROM thread WHERE provider = 'claude'")
+				.all() as Record<string, unknown>[]
+
+			const threads: Thread[] = threadRows
+				.map((row): Thread => {
+					const parentThread = row.parent_thread as ThreadId | null
+					const parentToolUseId = row.parent_tool_use_id as string | null
+					return {
+						id: row.id as ThreadId,
+						provider: row.provider as Provider,
+						sessionId: row.session_id as string,
+						parent:
+							parentThread !== null && parentToolUseId !== null
+								? { thread: parentThread, toolUseId: parentToolUseId }
+								: null,
+						agentType: (row.agent_type as string | null) ?? null,
+						source: row.source as string,
+						startedAt: row.started_at as number,
+						file: row.file as string,
+					}
+				})
+				.sort((a, b) => a.file.localeCompare(b.file))
+
+			const threadIndexById = new Map<ThreadId, number>()
+			const sourceIndexByPath = new Map<string, number>()
+			for (let i = 0; i < threads.length; i += 1) {
+				const t = threads[i]!
+				threadIndexById.set(t.id, i)
+				sourceIndexByPath.set(t.file, i)
+			}
+
+			const requestBuckets: Request[][] = Array.from({ length: threads.length }, () => [])
+			const reqRows = db
+				.prepare(`
+					SELECT r.*
+					FROM request r
+					JOIN thread t ON t.id = r.thread
+					WHERE t.provider = 'claude'
+					ORDER BY r.thread ASC, r.seq ASC
+				`)
+				.all() as Record<string, unknown>[]
+
+			for (const row of reqRows) {
+				const threadId = row.thread as ThreadId
+				const bucketIdx = threadIndexById.get(threadId)
+				if (bucketIdx === undefined) continue
+				const winProvider = row.window_provider as Provider | null
+				const win: WindowSample | null =
+					winProvider !== null
+						? {
+								provider: winProvider,
+								account: row.window_account as string,
+								windowMinutes: row.window_minutes as 300 | 10080,
+								at: row.window_at as number,
+								usedPercent: row.window_used_percent as number,
+								resetsAt: row.window_resets_at as number,
+								source: row.window_source as WindowSample['source'],
+							}
+						: null
+				const nonThinking = row.non_thinking_output_chars as number | null
+				requestBuckets[bucketIdx]!.push({
+					id: row.id as RequestId,
+					thread: threadId,
+					seq: row.seq as number,
+					segment: row.segment as number,
+					at: row.at as number,
+					model: row.model as ModelId,
+					tokens: {
+						uncached: row.uncached as number,
+						cacheRead: row.cache_read as number,
+						cacheWrite5m: row.cache_write_5m as number,
+						cacheWrite1h: row.cache_write_1h as number,
+						output: row.output as number,
+						reasoning: row.reasoning as number,
+					},
+					usageTrust: row.usage_trust as UsageTrust,
+					skill: (row.skill as string | null) ?? null,
+					branch: (row.branch as string | null) ?? null,
+					cwd: (row.cwd as string | null) ?? null,
+					replayOf: (row.replay_of as RequestId | null) ?? null,
+					window: win,
+					...(nonThinking !== null ? { nonThinkingOutputChars: nonThinking } : {}),
+				})
+			}
+			const requests: Request[] = []
+			for (const bucket of requestBuckets) {
+				for (const item of bucket) requests.push(item)
+			}
+
+			const additions: Addition[] = []
+			if (includeAdditions) {
+				const additionBuckets: Addition[][] = Array.from({ length: threads.length }, () => [])
+				const addRows = db
+					.prepare(`
+						SELECT a.*
+						FROM addition a
+						JOIN thread t ON t.id = a.thread
+						WHERE t.provider = 'claude'
+						ORDER BY a.thread ASC, a.ord ASC
+					`)
+					.all() as Record<string, unknown>[]
+				for (const row of addRows) {
+					const threadId = row.thread as ThreadId
+					const bucketIdx = threadIndexById.get(threadId)
+					if (bucketIdx === undefined) continue
+					const persisted = (row.persisted as number) === 1
+					const pipedRaw = row.piped as number | null
+					additionBuckets[bucketIdx]!.push({
+						thread: threadId,
+						seq: row.seq as number,
+						kind: row.kind as AdditionKind,
+						name: (row.name as string | null) ?? null,
+						key: (row.key as string | null) ?? null,
+						toolUseId: (row.tool_use_id as string | null) ?? null,
+						chars: row.chars as number,
+						callChars: row.call_chars as number,
+						image: (row.image as number) === 1,
+						persisted,
+						...(pipedRaw !== null ? { piped: pipedRaw === 1 } : {}),
+						...(persisted ? { persistedBytes: (row.persisted_bytes as number | null) ?? null } : {}),
+					})
+				}
+				for (const bucket of additionBuckets) {
+					for (const item of bucket) additions.push(item)
+				}
+			}
+
+			let catalogs: Catalog[] = []
+			let skillCatalogStats: SkillCatalogStats = {
+				listingsSeen: 0,
+				comparedListings: 0,
+				distinctCatalogs: 0,
+				parsedEntries: 0,
+				expectedNames: 0,
+				comparedEntries: 0,
+				mismatchedListings: 0,
+				mismatchedEntries: 0,
+			}
+			if (includeCatalogs) {
+				const catalogHashes = db
+					.prepare(`
+						SELECT DISTINCT sc.catalog_hash AS hash
+						FROM source_catalog sc
+						JOIN source_file sf ON sf.path = sc.source_path
+						WHERE sf.provider = 'claude'
+					`)
+					.all() as { hash: string }[]
+
+				const entriesByHash = new Map<string, CatalogEntry[]>()
+				for (const row of catalogHashes) {
+					entriesByHash.set(row.hash, [])
+				}
+
+				const entryRows = db
+					.prepare(`
+						SELECT e.catalog_hash, e.name, e.chars
+						FROM catalog_entry e
+						WHERE EXISTS (
+							SELECT 1
+							FROM source_catalog sc
+							JOIN source_file sf ON sf.path = sc.source_path
+							WHERE sc.catalog_hash = e.catalog_hash AND sf.provider = 'claude'
+						)
+						ORDER BY e.catalog_hash ASC, e.entry_idx ASC
+					`)
+					.all() as { catalog_hash: string; name: string; chars: number }[]
+
+				for (const row of entryRows) {
+					const list = entriesByHash.get(row.catalog_hash)
+					if (list) {
+						list.push({ name: row.name, chars: row.chars })
+					}
+				}
+
+				catalogs = [...entriesByHash.entries()]
+					.map(([hash, entries]): Catalog => ({ hash, entries }))
+					.sort((a, b) => a.hash.localeCompare(b.hash))
+
+				const statsRow = db
+					.prepare(`
+						SELECT
+							COALESCE(SUM(listings_seen), 0) AS listings_seen,
+							COALESCE(SUM(compared_listings), 0) AS compared_listings,
+							COALESCE(SUM(parsed_entries), 0) AS parsed_entries,
+							COALESCE(SUM(expected_names), 0) AS expected_names,
+							COALESCE(SUM(compared_entries), 0) AS compared_entries,
+							COALESCE(SUM(mismatched_listings), 0) AS mismatched_listings,
+							COALESCE(SUM(mismatched_entries), 0) AS mismatched_entries
+						FROM source_file
+						WHERE provider = 'claude'
+					`)
+					.get() as Record<string, number>
+
+				skillCatalogStats = {
+					listingsSeen: statsRow.listings_seen ?? 0,
+					comparedListings: statsRow.compared_listings ?? 0,
+					distinctCatalogs: catalogs.length,
+					parsedEntries: statsRow.parsed_entries ?? 0,
+					expectedNames: statsRow.expected_names ?? 0,
+					comparedEntries: statsRow.compared_entries ?? 0,
+					mismatchedListings: statsRow.mismatched_listings ?? 0,
+					mismatchedEntries: statsRow.mismatched_entries ?? 0,
+				}
+			}
+
+			const prefixMutations: PrefixMutationEvent[] = []
+			if (includePrefixMutations) {
+				const pmBuckets: PrefixMutationEvent[][] = Array.from({ length: threads.length }, () => [])
+				const pmRows = db
+					.prepare(`
+						SELECT p.thread, p.seq, p.signal
+						FROM prefix_mutation p
+						JOIN thread t ON t.id = p.thread
+						WHERE t.provider = 'claude'
+						ORDER BY p.thread ASC, p.ord ASC
+					`)
+					.all() as { thread: ThreadId; seq: number; signal: PrefixMutationSignal }[]
+				for (const row of pmRows) {
+					const bucketIdx = threadIndexById.get(row.thread)
+					if (bucketIdx === undefined) continue
+					pmBuckets[bucketIdx]!.push({
+						thread: row.thread,
+						seq: row.seq,
+						signal: row.signal,
+					})
+				}
+				for (const bucket of pmBuckets) {
+					for (const item of bucket) prefixMutations.push(item)
+				}
+			}
+
+			const skillInvocations: SkillInvocation[] = []
+			if (includeSkillInvocations) {
+				const invBuckets: SkillInvocation[][] = Array.from({ length: threads.length }, () => [])
+				const invRows = db
+					.prepare(`
+						SELECT s.thread, s.seq, s.name, s.tool_use_id
+						FROM skill_invocation s
+						JOIN thread t ON t.id = s.thread
+						WHERE t.provider = 'claude'
+						ORDER BY s.thread ASC, s.ord ASC
+					`)
+					.all() as { thread: ThreadId; seq: number; name: string; tool_use_id: string | null }[]
+				for (const row of invRows) {
+					const bucketIdx = threadIndexById.get(row.thread)
+					if (bucketIdx === undefined) continue
+					invBuckets[bucketIdx]!.push({
+						thread: row.thread,
+						seq: row.seq,
+						name: row.name,
+						toolUseId: row.tool_use_id,
+					})
+				}
+				for (const bucket of invBuckets) {
+					for (const item of bucket) skillInvocations.push(item)
+				}
+			}
+
+			const costStates: CostStateObservation[] = []
+			if (includeCostStates) {
+				const csBuckets: CostStateObservation[][] = Array.from({ length: threads.length }, () => [])
+				const csRows = db
+					.prepare(`
+						SELECT cs.*
+						FROM cost_state cs
+						JOIN source_file sf ON sf.path = cs.source_path
+						WHERE sf.provider = 'claude'
+						ORDER BY cs.source_path ASC, cs.ord ASC
+					`)
+					.all() as Record<string, unknown>[]
+				for (const row of csRows) {
+					const bucketIdx = sourceIndexByPath.get(row.source_path as string)
+					if (bucketIdx === undefined) continue
+					csBuckets[bucketIdx]!.push({
+						model: row.model as ModelId,
+						at: row.at as number,
+						tokens: {
+							uncached: row.uncached as number,
+							cacheRead: row.cache_read as number,
+							cacheWrite5m: row.cache_write_5m as number,
+							cacheWrite1h: row.cache_write_1h as number,
+							output: row.output as number,
+							reasoning: row.reasoning as number,
+						},
+						costUsd: row.cost_usd as number,
+						hasWriteSplit: (row.has_write_split as number) === 1,
+						webSearchRequests: row.web_search_requests as number,
+					})
+				}
+				for (const bucket of csBuckets) {
+					for (const item of bucket) costStates.push(item)
+				}
+			}
+
+			const parseErrors: ParseErrorRecord[] = []
+			if (includeParseErrors) {
+				const peBuckets: ParseErrorRecord[][] = Array.from({ length: threads.length }, () => [])
+				const peRows = db
+					.prepare(`
+						SELECT pe.source_path, pe.file, pe.line, pe.error_name
+						FROM parse_error pe
+						JOIN source_file sf ON sf.path = pe.source_path
+						WHERE sf.provider = 'claude'
+						ORDER BY pe.source_path ASC, pe.ord ASC
+					`)
+					.all() as { source_path: string; file: string; line: number; error_name: string }[]
+				for (const row of peRows) {
+					const bucketIdx = sourceIndexByPath.get(row.source_path)
+					if (bucketIdx === undefined) continue
+					peBuckets[bucketIdx]!.push({
+						file: row.file,
+						line: row.line,
+						errorName: row.error_name,
+					})
+				}
+				for (const bucket of peBuckets) {
+					for (const item of bucket) parseErrors.push(item)
+				}
+			}
+
+			return {
+				threads,
+				requests,
+				additions,
+				catalogs,
+				skillInvocations,
+				skillCatalogStats,
+				prefixMutations,
+				costStates,
+				parseErrors,
+			}
+		})
+	}
+
+	loadDispatches(): readonly Dispatch[] {
+		return this.withReadSnapshot((db) => {
+			const rows = db
+				.prepare('SELECT * FROM dispatch ORDER BY first_seen ASC, id ASC')
+				.all() as Record<string, unknown>[]
+			return rows.map((row): Dispatch => ({
+				id: row.id as string,
+				task: row.task as string,
+				run: (row.run as string | null) ?? null,
+				status: row.status as string,
+				failures: row.failures as number,
+				retryOf: (row.retry_of as string | null) ?? null,
+				originRef: (row.origin_ref as string | null) ?? null,
+				worker: (row.worker as ThreadId | null) ?? null,
+				coordinator: (row.coordinator as ThreadId | null) ?? null,
+				join: row.join_basis as DispatchJoin,
+				firstSeen: row.first_seen as number,
+				lastSeen: row.last_seen as number,
+			}))
+		})
+	}
+
+	loadEvidence(): readonly Evidence[] {
+		return this.withReadSnapshot((db) => {
+			const rows = db
+				.prepare('SELECT thread, from_seq, ref, source FROM evidence ORDER BY thread ASC, from_seq ASC')
+				.all() as { thread: ThreadId; from_seq: number; ref: WorkRef; source: EvidenceSource }[]
+			return rows.map((row): Evidence => ({
+				thread: row.thread,
+				fromSeq: row.from_seq,
+				ref: row.ref,
+				source: row.source,
+			}))
+		})
+	}
+
+	loadWindowSamples(): readonly WindowSample[] {
+		return this.withReadSnapshot((db) => {
+			const rows = db
+				.prepare(
+					'SELECT provider, account, window_minutes, at, used_percent, resets_at, source FROM window_sample ORDER BY at ASC',
+				)
+				.all() as Record<string, unknown>[]
+			return rows.map((row): WindowSample => ({
+				provider: row.provider as Provider,
+				account: row.account as string,
+				windowMinutes: row.window_minutes as 300 | 10080,
+				at: row.at as number,
+				usedPercent: row.used_percent as number,
+				resetsAt: row.resets_at as number,
+				source: row.source as WindowSample['source'],
+			}))
+		})
+	}
+
+	async withWriteLock<T>(
+		fn: (writer: CacheBatchWriter) => Promise<T> | T,
+	): Promise<T> {
+		ensureLedgerHomeDir(this.ledgerHome)
+		const lockPath = join(this.ledgerHome, CACHE_LOCK_FILENAME)
+		const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs)
+		try {
+			await verifyLockOwnership(lock)
+			const state = this.inspect()
+			if (state.kind === 'missing') {
+				throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
+			}
+			if (state.kind === 'schema_mismatch') {
+				throw new CacheSchemaMismatchError(state.foundVersion, state.expectedVersion)
+			}
+			const db = this.db!
+			ensureWalJournalMode(db)
+			enforceDbSidecarModes(this.dbPath)
+			const writer = createBatchWriter(db, () => {
+				this.writeGeneration += 1
+			})
+			const result = await fn(writer)
+			enforceDbSidecarModes(this.dbPath)
+			return result
+		} finally {
+			await releaseLock(lock)
+		}
+	}
+
+	async rebuildWith(
+		populate: (writer: CacheBatchWriter) => Promise<void> | void,
+		options?: { readonly signal?: AbortSignal },
+	): Promise<void> {
+		ensureLedgerHomeDir(this.ledgerHome)
+		const nonce = randomBytes(6).toString('hex')
+		const tmpPath = join(this.ledgerHome, `${CACHE_TMP_PREFIX}${process.pid}.${nonce}`)
+		let tmpDb: DatabaseSync | null = null
+		let swapped = false
+
+		try {
+			precreatePrivateFile(tmpPath)
+			tmpDb = new DatabaseSync(tmpPath)
+			tmpDb.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`)
+			tmpDb.exec('PRAGMA foreign_keys = ON')
+			// Build in DELETE mode so the temp DB is a single self-contained file with no WAL sidecar.
+			tmpDb.exec('PRAGMA journal_mode = DELETE')
+			tmpDb.exec('PRAGMA synchronous = OFF')
+			tmpDb.exec(CACHE_SCHEMA_DDL)
+			tmpDb
+				.prepare('INSERT INTO schema_version (id, version, updated_at) VALUES (1, ?, ?)')
+				.run(CACHE_SCHEMA_VERSION, Date.now())
+
+			const writer = createBatchWriter(tmpDb)
+			await populate(writer)
+			if (options?.signal?.aborted) {
+				const abortError = new Error('Cache rebuild aborted')
+				abortError.name = 'AbortError'
+				throw abortError
+			}
+			writer.pruneOrphanCatalogs()
+
+			tmpDb.close()
+			tmpDb = null
+			enforcePrivateFileMode(tmpPath)
+			fsyncPath(tmpPath)
+
+			const lockPath = join(this.ledgerHome, CACHE_LOCK_FILENAME)
+			const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs)
+			try {
+				if (options?.signal?.aborted) {
+					const abortError = new Error('Cache rebuild aborted')
+					abortError.name = 'AbortError'
+					throw abortError
+				}
+				await verifyLockOwnership(lock)
+				this.close()
+				// Remove any stale WAL/SHM from the prior inode before and after atomic rename.
+				// tmpPath uses DELETE journal mode until reopened below, so readers cannot replay a stale WAL onto it.
+				unlinkIfExists(`${this.dbPath}-wal`)
+				unlinkIfExists(`${this.dbPath}-shm`)
+				renameSync(tmpPath, this.dbPath)
+				swapped = true
+				unlinkIfExists(`${this.dbPath}-wal`)
+				unlinkIfExists(`${this.dbPath}-shm`)
+				fsyncPath(this.ledgerHome)
+
+				const reopened = this.openExistingVerified()
+				if (reopened.kind !== 'ready' || this.db === null) {
+					throw new CacheSchemaMismatchError(null, CACHE_SCHEMA_VERSION)
+				}
+				ensureWalJournalMode(this.db)
+				enforceDbSidecarModes(this.dbPath)
+				this.writeGeneration += 1
+				sweepStaleTempFiles(this.ledgerHome)
+			} finally {
+				await releaseLock(lock)
+			}
+		} finally {
+			if (tmpDb !== null) {
+				try {
+					tmpDb.close()
+				} catch {
+					// Ignore close error during cleanup.
+				}
+			}
+			if (!swapped) {
+				unlinkIfExists(tmpPath)
+				unlinkIfExists(`${tmpPath}-journal`)
+				unlinkIfExists(`${tmpPath}-wal`)
+				unlinkIfExists(`${tmpPath}-shm`)
+			}
+		}
+	}
 }
