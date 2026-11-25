@@ -1,7 +1,131 @@
 import { defineCheck, hostError } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
-import type { CacheView, SkillsView, SummaryView, ToolsView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
+
+const READY_WASTE: WasteView = {
+	view: 'waste',
+	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+	range: {
+		preset: 'all',
+		sinceMs: null,
+		untilMs: null,
+		explicitDays: null,
+		untilInclusiveEnd: false,
+		label: 'all',
+	},
+	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: ['2026-11-25'],
+	latestAvailableSnapshotId: '2026-11-25',
+	spanDays: 7,
+	spanWeeks: 1,
+	totals: {
+		countsBasis: 'exact',
+		driverCount: 3,
+		ttlSwitchesRecommended: 0,
+		totalGrossUsd: 2.61,
+		totalPremiumUsd: 0,
+		totalNetUsd: 2.61,
+		totalNetPerWeekUsd: 2.61,
+		basis: 'estimated',
+		totalApiEquivalentUsd: 0.41,
+		totalApiEquivalentBasis: 'estimated',
+		requestsInRange: 5,
+		threadsInRange: 3,
+	},
+	topDriver: {
+		id: 'skills:dead_weight',
+		sourceView: 'skills',
+		kind: 'prune_dead_weight_skills',
+		title: 'Remove or shorten dead-weight skills',
+		action:
+			'1 dead-weight skills were listed in 25 threads and never invoked, costing $1.80 (~$1.80/week) in Unused Skill Context Tax. Remove them or shorten their descriptions.',
+		evidence: '1 dead-weight skill(s) across 25 thread(s)',
+		grossUsd: 1.8,
+		premiumUsd: 0,
+		netUsd: 1.8,
+		netPerWeekUsd: 1.8,
+		basis: 'estimated',
+	},
+	drivers: [
+		{
+			id: 'skills:dead_weight',
+			sourceView: 'skills',
+			kind: 'prune_dead_weight_skills',
+			title: 'Remove or shorten dead-weight skills',
+			action:
+				'1 dead-weight skills were listed in 25 threads and never invoked, costing $1.80 (~$1.80/week) in Unused Skill Context Tax. Remove them or shorten their descriptions.',
+			evidence: '1 dead-weight skill(s) across 25 thread(s)',
+			grossUsd: 1.8,
+			premiumUsd: 0,
+			netUsd: 1.8,
+			netPerWeekUsd: 1.8,
+			basis: 'estimated',
+		},
+		{
+			id: 'tools:bash_amplification',
+			sourceView: 'tools',
+			kind: 'filter_bash_output',
+			title: 'Filter large Bash outputs before returning them to context',
+			action:
+				'Bash results over 10k tokens (1 calls) carry $0.42 (~$0.42/week). Pipe test or command output through a filter or write it to a file.',
+			evidence: '1 Bash call(s) >10k tokens',
+			grossUsd: 0.42,
+			premiumUsd: 0,
+			netUsd: 0.42,
+			netPerWeekUsd: 0.42,
+			basis: 'exact',
+		},
+		{
+			id: 'cache:idle_resume',
+			sourceView: 'cache',
+			kind: 'idle_resume',
+			title: 'Compact or start fresh before resuming idle main threads',
+			action:
+				'1 main-thread resumes after >1h idle wasted $0.39 (~$0.39/week) across 1 thread(s). Compact or start a new thread before resuming a large idle session.',
+			evidence: '1 break(s) >1h idle across 1 main thread(s)',
+			grossUsd: 0.39,
+			premiumUsd: 0,
+			netUsd: 0.39,
+			netPerWeekUsd: 0.39,
+			basis: 'estimated',
+		},
+	],
+}
+
+const EMPTY_WASTE: WasteView = {
+	view: 'waste',
+	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+	range: {
+		preset: 'all',
+		sinceMs: null,
+		untilMs: null,
+		explicitDays: null,
+		untilInclusiveEnd: false,
+		label: 'all',
+	},
+	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: [],
+	latestAvailableSnapshotId: '2026-11-25',
+	spanDays: null,
+	spanWeeks: null,
+	totals: {
+		countsBasis: 'exact',
+		driverCount: 0,
+		ttlSwitchesRecommended: 0,
+		totalGrossUsd: 0,
+		totalPremiumUsd: 0,
+		totalNetUsd: 0,
+		totalNetPerWeekUsd: null,
+		basis: 'exact',
+		totalApiEquivalentUsd: 0,
+		totalApiEquivalentBasis: 'exact',
+		requestsInRange: 0,
+		threadsInRange: 0,
+	},
+	topDriver: null,
+	drivers: [],
+}
 
 const READY_SUMMARY: SummaryView = {
 	view: 'summary',
@@ -975,11 +1099,13 @@ const EMPTY_SKILLS: SkillsView = {
 
 function respondFor(
 	input: ViewRequestInput,
+	waste: WasteView,
 	summary: SummaryView,
 	cache: CacheView,
 	tools: ToolsView,
 	skills: SkillsView,
 ): ViewResponse {
+	if (input.name === 'waste') return { status: 'ready', view: waste }
 	if (input.name === 'cache') return { status: 'ready', view: cache }
 	if (input.name === 'tools') {
 		const by = input.by ?? 'tool'
@@ -1002,13 +1128,13 @@ export default defineCheck({
 	ready: {
 		requests: {
 			view: (input) =>
-				respondFor(input, READY_SUMMARY, READY_CACHE, READY_TOOLS, READY_SKILLS),
+				respondFor(input, READY_WASTE, READY_SUMMARY, READY_CACHE, READY_TOOLS, READY_SKILLS),
 		},
 	},
 	empty: {
 		requests: {
 			view: (input) =>
-				respondFor(input, EMPTY_SUMMARY, EMPTY_CACHE, EMPTY_TOOLS, EMPTY_SKILLS),
+				respondFor(input, EMPTY_WASTE, EMPTY_SUMMARY, EMPTY_CACHE, EMPTY_TOOLS, EMPTY_SKILLS),
 		},
 	},
 	syncing: {

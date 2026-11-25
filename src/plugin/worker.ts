@@ -1,5 +1,12 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
+import type { TimeRange } from '../domain.ts'
 import { analyzeLedger } from '../engine/ledger.ts'
+import {
+	ALL_TIME_RANGE,
+	isBoundedTimeRange,
+	isTimeRangePreset,
+	resolveTimeRange,
+} from '../engine/range.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from '../engine/tools.ts'
 import { probe } from '../runtime.ts'
 import { CacheStore } from '../store.ts'
@@ -7,6 +14,7 @@ import {
 	loadClaudeFromCache,
 	syncCache,
 	syncOrca,
+	type ClaudeSyncResult,
 	type OrcaSyncResult,
 	type SyncCacheOptions,
 	type SyncOrcaOptions,
@@ -16,10 +24,12 @@ import {
 	buildSkillsView,
 	buildSummaryView,
 	buildToolsView,
+	buildWasteView,
 	type CacheView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
+	type WasteView,
 } from '../views.ts'
 import {
 	LEDGER_SUMMARY_COMMAND,
@@ -33,16 +43,21 @@ export const ORCA_SYNC_INTERVAL_MS = 10 * 60 * 1000
 export const CLAUDE_SYNC_INTERVAL_MS = 60 * 1000
 
 const SUMMARY_PLACEHOLDER = 'Agent Ledger: ready (no data synced yet)'
+const RANGE_VIEW_CACHE_MAX = 32
 
 interface WorkerRuntime {
 	disposed: boolean
 	cacheStore: CacheStore
 	lastCacheIdentity: string | null
 	lastOrcaSync: OrcaSyncResult | null
+	lastSynced: ClaudeSyncResult | null
+	lastSyncedAt: number | null
+	lastWaste: WasteView | null
 	lastSummary: SummaryView | null
 	lastCache: CacheView | null
 	lastTools: Readonly<Record<ToolsGroupBy, ToolsView>> | null
 	lastSkills: { readonly all: SkillsView; readonly unused: SkillsView } | null
+	rangeViewCache: Map<string, LedgerView>
 	claudeErrorName: string | null
 	orcaInFlight: Promise<void> | null
 	claudeInFlight: Promise<void> | null
@@ -177,6 +192,7 @@ function runBackgroundClaudeSync(
 				threads: synced.threads,
 				requests: synced.requests,
 				snapshots: synced.snapshots,
+				range: ALL_TIME_RANGE,
 				generatedAt,
 			})
 			const cache = buildCacheView({
@@ -184,6 +200,8 @@ function runBackgroundClaudeSync(
 				requests: synced.requests,
 				prefixMutations: synced.prefixMutations,
 				snapshots: synced.snapshots,
+				range: ALL_TIME_RANGE,
+				nowMs: generatedAt,
 				generatedAt,
 			})
 			const ledger = analyzeLedger({
@@ -191,6 +209,8 @@ function runBackgroundClaudeSync(
 				requests: synced.requests,
 				additions: synced.additions,
 				snapshots: synced.snapshots,
+				range: ALL_TIME_RANGE,
+				nowMs: generatedAt,
 			})
 			const toolsByMode: Record<ToolsGroupBy, ToolsView> = {
 				tool: buildToolsView({
@@ -200,6 +220,8 @@ function runBackgroundClaudeSync(
 					snapshots: synced.snapshots,
 					by: 'tool',
 					ledger,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
 					generatedAt,
 				}),
 				program: buildToolsView({
@@ -209,6 +231,8 @@ function runBackgroundClaudeSync(
 					snapshots: synced.snapshots,
 					by: 'program',
 					ledger,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
 					generatedAt,
 				}),
 				mcp: buildToolsView({
@@ -218,6 +242,8 @@ function runBackgroundClaudeSync(
 					snapshots: synced.snapshots,
 					by: 'mcp',
 					ledger,
+					range: ALL_TIME_RANGE,
+					nowMs: generatedAt,
 					generatedAt,
 				}),
 			}
@@ -230,6 +256,8 @@ function runBackgroundClaudeSync(
 				snapshots: synced.snapshots,
 				unusedOnly: false,
 				ledger,
+				range: ALL_TIME_RANGE,
+				nowMs: generatedAt,
 				generatedAt,
 			})
 			const skillsUnused = buildSkillsView({
@@ -241,18 +269,38 @@ function runBackgroundClaudeSync(
 				snapshots: synced.snapshots,
 				unusedOnly: true,
 				ledger,
+				range: ALL_TIME_RANGE,
+				nowMs: generatedAt,
 				generatedAt,
 			})
+			const waste = buildWasteView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				catalogs: synced.catalogs,
+				invocations: synced.skillInvocations,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				ledger,
+				range: ALL_TIME_RANGE,
+				nowMs: generatedAt,
+				generatedAt,
+			})
+
+			runtime.lastSynced = synced
+			runtime.lastSyncedAt = generatedAt
+			runtime.lastWaste = waste
 			runtime.lastSummary = summary
 			runtime.lastCache = cache
 			runtime.lastTools = toolsByMode
 			runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
+			runtime.rangeViewCache.clear()
 			runtime.lastCacheIdentity = nextIdentity
 			runtime.claudeErrorName = null
 			updatedAt = generatedAt
 			shouldNotify = true
 			orca.log(
-				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
+				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs, ${waste.totals.driverCount} waste drivers (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
 			)
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
@@ -281,22 +329,155 @@ function runBackgroundClaudeSync(
 }
 
 function isSupportedViewName(value: unknown): value is ViewName {
-	return value === 'summary' || value === 'cache' || value === 'tools' || value === 'skills'
+	return (
+		value === 'waste' ||
+		value === 'summary' ||
+		value === 'cache' ||
+		value === 'tools' ||
+		value === 'skills'
+	)
 }
 
 function isSupportedToolsGroupBy(value: unknown): value is ToolsGroupBy {
 	return typeof value === 'string' && TOOLS_GROUP_BY_VALUES.includes(value as ToolsGroupBy)
 }
 
-function getCachedView(runtime: WorkerRuntime, input: ViewRequestInput): LedgerView | null {
-	if (input.name === 'summary') return runtime.lastSummary
-	if (input.name === 'cache') return runtime.lastCache
-	if (input.name === 'skills') {
-		if (!runtime.lastSkills) return null
-		return input.unusedOnly === true ? runtime.lastSkills.unused : runtime.lastSkills.all
+function parseViewRangeParam(raw: unknown, nowMs: number): TimeRange {
+	if (raw === undefined || raw === null) {
+		return ALL_TIME_RANGE
 	}
-	const by: ToolsGroupBy = input.by ?? 'tool'
-	return runtime.lastTools ? runtime.lastTools[by] : null
+	if (typeof raw === 'string') {
+		if (!isTimeRangePreset(raw)) {
+			throw makeHostError('invalid_params', 'Unsupported range preset')
+		}
+		const resolved = resolveTimeRange({ since: raw }, nowMs)
+		if (!resolved.ok) {
+			throw makeHostError('invalid_params', resolved.message)
+		}
+		return resolved.range
+	}
+	if (typeof raw === 'object' && !Array.isArray(raw)) {
+		const obj = raw as Record<string, unknown>
+		for (const key of Object.keys(obj)) {
+			if (key !== 'since' && key !== 'until') {
+				throw makeHostError('invalid_params', `Unsupported range field: ${key}`)
+			}
+		}
+		const since = obj.since
+		const until = obj.until
+		if (since !== undefined && since !== null && typeof since !== 'string') {
+			throw makeHostError('invalid_params', 'Range since must be a string or null')
+		}
+		if (until !== undefined && until !== null && typeof until !== 'string') {
+			throw makeHostError('invalid_params', 'Range until must be a string or null')
+		}
+		const resolved = resolveTimeRange({ since, until }, nowMs)
+		if (!resolved.ok) {
+			throw makeHostError('invalid_params', resolved.message)
+		}
+		return resolved.range
+	}
+	throw makeHostError('invalid_params', 'Unsupported range parameter')
+}
+
+function buildViewForRange(
+	runtime: WorkerRuntime,
+	input: ViewRequestInput,
+	range: TimeRange,
+	nowMs: number,
+): LedgerView | null {
+	if (!isBoundedTimeRange(range)) {
+		if (input.name === 'waste') return runtime.lastWaste
+		if (input.name === 'summary') return runtime.lastSummary
+		if (input.name === 'cache') return runtime.lastCache
+		if (input.name === 'skills') {
+			if (!runtime.lastSkills) return null
+			return input.unusedOnly === true ? runtime.lastSkills.unused : runtime.lastSkills.all
+		}
+		const by: ToolsGroupBy = input.by ?? 'tool'
+		return runtime.lastTools ? runtime.lastTools[by] : null
+	}
+
+	const synced = runtime.lastSynced
+	if (!synced) return null
+
+	const generatedAt = runtime.lastSyncedAt ?? nowMs
+	const variantKey =
+		input.name === 'tools'
+			? (input.by ?? 'tool')
+			: input.name === 'skills'
+				? String(input.unusedOnly === true)
+				: ''
+	const cacheKey = `${input.name}|${variantKey}|${range.preset}|${range.sinceMs ?? ''}|${range.untilMs ?? ''}`
+	const hit = runtime.rangeViewCache.get(cacheKey)
+	if (hit) return hit
+
+	let computed: LedgerView
+	if (input.name === 'waste') {
+		computed = buildWasteView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			invocations: synced.skillInvocations,
+			prefixMutations: synced.prefixMutations,
+			snapshots: synced.snapshots,
+			range,
+			nowMs: generatedAt,
+			generatedAt,
+		})
+	} else if (input.name === 'summary') {
+		computed = buildSummaryView({
+			threads: synced.threads,
+			requests: synced.requests,
+			snapshots: synced.snapshots,
+			range,
+			generatedAt,
+		})
+	} else if (input.name === 'cache') {
+		computed = buildCacheView({
+			threads: synced.threads,
+			requests: synced.requests,
+			prefixMutations: synced.prefixMutations,
+			snapshots: synced.snapshots,
+			range,
+			nowMs: generatedAt,
+			generatedAt,
+		})
+	} else if (input.name === 'tools') {
+		computed = buildToolsView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			snapshots: synced.snapshots,
+			by: input.by ?? 'tool',
+			range,
+			nowMs: generatedAt,
+			generatedAt,
+		})
+	} else {
+		computed = buildSkillsView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			invocations: synced.skillInvocations,
+			snapshots: synced.snapshots,
+			unusedOnly: input.unusedOnly === true,
+			range,
+			nowMs: generatedAt,
+			generatedAt,
+		})
+	}
+
+	if (runtime.rangeViewCache.size >= RANGE_VIEW_CACHE_MAX) {
+		const oldestKey = runtime.rangeViewCache.keys().next().value
+		if (oldestKey !== undefined) {
+			runtime.rangeViewCache.delete(oldestKey)
+		}
+	}
+	runtime.rangeViewCache.set(cacheKey, computed)
+	return computed
 }
 
 function handleViewRequest(
@@ -318,8 +499,10 @@ function handleViewRequest(
 			throw makeHostError('invalid_params', 'Unsupported unusedOnly filter')
 		}
 	}
+	const anchorNowMs = runtime.lastSyncedAt ?? Date.now()
+	const range = parseViewRangeParam(raw.range, anchorNowMs)
 
-	const cached = getCachedView(runtime, input)
+	const cached = buildViewForRange(runtime, input, range, anchorNowMs)
 
 	if (input.refresh === true && !runtime.disposed && runtime.claudeInFlight === null) {
 		runtime.claudeErrorName = null
@@ -350,10 +533,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 		cacheStore: new CacheStore(),
 		lastCacheIdentity: null,
 		lastOrcaSync: null,
+		lastSynced: null,
+		lastSyncedAt: null,
+		lastWaste: null,
 		lastSummary: null,
 		lastCache: null,
 		lastTools: null,
 		lastSkills: null,
+		rangeViewCache: new Map(),
 		claudeErrorName: null,
 		orcaInFlight: null,
 		claudeInFlight: null,
@@ -422,5 +609,7 @@ export async function deactivate(): Promise<void> {
 	if (pending.length > 0) {
 		await Promise.allSettled(pending)
 	}
+	runtime.lastSynced = null
+	runtime.rangeViewCache.clear()
 	runtime.cacheStore.close()
 }
