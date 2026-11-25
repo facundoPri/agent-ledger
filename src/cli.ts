@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import type { RequestId } from './domain.ts'
+import type { RequestId, TimeRange } from './domain.ts'
+import { resolveTimeRange } from './engine/range.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
@@ -19,12 +20,14 @@ import {
 	buildSkillsView,
 	buildSummaryView,
 	buildToolsView,
+	buildWasteView,
 	type CacheView,
 	type DoctorView,
 	type ExplainBreakView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
+	type WasteView,
 } from './views.ts'
 
 export type CliOutputFormat = 'text' | 'json' | 'summary'
@@ -33,18 +36,41 @@ export type CliCommand =
 	| { readonly kind: 'version' }
 	| { readonly kind: 'help' }
 	| { readonly kind: 'doctor-runtime'; readonly format: CliOutputFormat }
-	| { readonly kind: 'doctor'; readonly noCache: boolean; readonly format: CliOutputFormat }
-	| { readonly kind: 'summary'; readonly noCache: boolean; readonly format: CliOutputFormat }
-	| { readonly kind: 'cache'; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| {
+			readonly kind: 'waste'
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'doctor'
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'summary'
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| {
+			readonly kind: 'cache'
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
 	| {
 			readonly kind: 'tools'
 			readonly by: ToolsGroupBy
+			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
 	  }
 	| {
 			readonly kind: 'skills'
 			readonly unusedOnly: boolean
+			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
 	  }
@@ -90,8 +116,110 @@ function parseFormatFlag(
 	return { matched: false, format: current, conflict: false }
 }
 
-export function parseArgs(argv: readonly string[]): CliCommand {
-	if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
+interface ParsedQueryFlags {
+	readonly ok: true
+	readonly noCache: boolean
+	readonly format: CliOutputFormat
+	readonly range: TimeRange
+	readonly hasRangeFlags: boolean
+	readonly extras: readonly string[]
+}
+
+interface ParsedQueryFlagsError {
+	readonly ok: false
+	readonly message: string
+}
+
+function parseQueryFlags(
+	tokens: readonly string[],
+	commandLabel: string,
+	nowMs: number,
+	extraFlags?: ReadonlySet<string>,
+	extraValueFlags?: ReadonlySet<string>,
+): ParsedQueryFlags | ParsedQueryFlagsError {
+	let noCache = false
+	let format: CliOutputFormat | null = null
+	let rawSince: string | null = null
+	let rawUntil: string | null = null
+	const extras: string[] = []
+
+	for (let i = 0; i < tokens.length; i += 1) {
+		const token = tokens[i]!
+		if (token === '--no-cache') {
+			noCache = true
+			continue
+		}
+		const parsedFormat = parseFormatFlag(token, format)
+		if (parsedFormat.conflict) {
+			return { ok: false, message: 'Cannot combine --json and --summary' }
+		}
+		if (parsedFormat.matched) {
+			format = parsedFormat.format
+			continue
+		}
+		if (token === '--since' || token.startsWith('--since=')) {
+			const val = token === '--since' ? tokens[i + 1] : token.slice('--since='.length)
+			if (token === '--since') i += 1
+			if (val === undefined || val.length === 0) {
+				return {
+					ok: false,
+					message: 'Missing value for --since (expected: 7d|30d|all|<ISO-8601>)',
+				}
+			}
+			rawSince = val
+			continue
+		}
+		if (token === '--until' || token.startsWith('--until=')) {
+			const val = token === '--until' ? tokens[i + 1] : token.slice('--until='.length)
+			if (token === '--until') i += 1
+			if (val === undefined || val.length === 0) {
+				return {
+					ok: false,
+					message: 'Missing value for --until (expected ISO-8601 date or timestamp)',
+				}
+			}
+			rawUntil = val
+			continue
+		}
+		if (extraFlags?.has(token)) {
+			extras.push(token)
+			continue
+		}
+		if (extraValueFlags) {
+			const eqIdx = token.indexOf('=')
+			const flagName = eqIdx >= 0 ? token.slice(0, eqIdx) : token
+			if (extraValueFlags.has(flagName)) {
+				if (eqIdx >= 0) {
+					extras.push(token)
+				} else {
+					const val = tokens[i + 1]
+					i += 1
+					extras.push(flagName, val ?? '')
+				}
+				continue
+			}
+		}
+		const suffix = commandLabel.length > 0 ? ` for ${commandLabel}` : ''
+		return { ok: false, message: `Unknown option${suffix}: ${token}` }
+	}
+
+	const resolved = resolveTimeRange({ since: rawSince, until: rawUntil }, nowMs)
+	if (!resolved.ok) {
+		return { ok: false, message: resolved.message }
+	}
+
+	return {
+		ok: true,
+		noCache,
+		format: format ?? 'text',
+		range: resolved.range,
+		hasRangeFlags: rawSince !== null || rawUntil !== null,
+		extras,
+	}
+}
+
+export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliCommand {
+	if (argv.includes('--help') || argv.includes('-h')) {
 		return { kind: 'help' }
 	}
 
@@ -99,143 +227,95 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 		return { kind: 'version' }
 	}
 
+	if (argv.length === 0 || argv[0]!.startsWith('-') || argv[0] === 'waste') {
+		const flagTokens = argv[0] === 'waste' ? argv.slice(1) : argv
+		const label = argv[0] === 'waste' ? 'waste' : ''
+		const parsed = parseQueryFlags(flagTokens, label, nowMs)
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
+		}
+		return {
+			kind: 'waste',
+			range: parsed.range,
+			noCache: parsed.noCache,
+			format: parsed.format,
+		}
+	}
+
 	const [command, ...rest] = argv
 	if (command === 'doctor') {
-		let runtime = false
-		let noCache = false
-		let format: CliOutputFormat | null = null
-
-		for (const flag of rest) {
-			if (flag === '--runtime') {
-				runtime = true
-				continue
-			}
-			if (flag === '--no-cache') {
-				noCache = true
-				continue
-			}
-			const parsed = parseFormatFlag(flag, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
-			if (parsed.matched) {
-				format = parsed.format
-				continue
-			}
-			return { kind: 'error', message: `Unknown option for doctor: ${flag}` }
+		const parsed = parseQueryFlags(rest, 'doctor', nowMs, new Set(['--runtime']))
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
 		}
-
-		if (runtime && noCache) {
+		const runtime = parsed.extras.includes('--runtime')
+		if (runtime && parsed.noCache) {
 			return { kind: 'error', message: 'Cannot combine --runtime and --no-cache' }
 		}
-
-		const resolvedFormat: CliOutputFormat = format ?? 'text'
+		if (runtime && parsed.hasRangeFlags) {
+			return { kind: 'error', message: 'Cannot combine --runtime with --since or --until' }
+		}
 		return runtime
-			? { kind: 'doctor-runtime', format: resolvedFormat }
-			: { kind: 'doctor', noCache, format: resolvedFormat }
+			? { kind: 'doctor-runtime', format: parsed.format }
+			: { kind: 'doctor', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
 	}
 
 	if (command === 'summary') {
-		let noCache = false
-		let format: CliOutputFormat | null = null
-		for (const flag of rest) {
-			if (flag === '--no-cache') {
-				noCache = true
-				continue
-			}
-			const parsed = parseFormatFlag(flag, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
-			if (parsed.matched) {
-				format = parsed.format
-				continue
-			}
-			return { kind: 'error', message: `Unknown option for summary: ${flag}` }
+		const parsed = parseQueryFlags(rest, 'summary', nowMs)
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
 		}
-		return { kind: 'summary', noCache, format: format ?? 'text' }
+		return { kind: 'summary', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
 	}
 
 	if (command === 'cache') {
-		let noCache = false
-		let format: CliOutputFormat | null = null
-		for (const flag of rest) {
-			if (flag === '--no-cache') {
-				noCache = true
-				continue
-			}
-			const parsed = parseFormatFlag(flag, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
-			if (parsed.matched) {
-				format = parsed.format
-				continue
-			}
-			return { kind: 'error', message: `Unknown option for cache: ${flag}` }
+		const parsed = parseQueryFlags(rest, 'cache', nowMs)
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
 		}
-		return { kind: 'cache', noCache, format: format ?? 'text' }
+		return { kind: 'cache', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
 	}
 
 	if (command === 'tools') {
-		let noCache = false
-		let format: CliOutputFormat | null = null
-		let by: ToolsGroupBy = 'tool'
-		for (let i = 0; i < rest.length; i += 1) {
-			const token = rest[i]!
-			if (token === '--no-cache') {
-				noCache = true
-				continue
-			}
-			const parsed = parseFormatFlag(token, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
-			if (parsed.matched) {
-				format = parsed.format
-				continue
-			}
-			if (token === '--by' || token.startsWith('--by=')) {
-				const rawBy = token === '--by' ? rest[i + 1] : token.slice('--by='.length)
-				if (token === '--by') i += 1
-				if (!rawBy || !TOOLS_GROUP_BY_VALUES.includes(rawBy as ToolsGroupBy)) {
-					return {
-						kind: 'error',
-						message: `Invalid value for --by: ${rawBy ?? '(missing)'} (expected: ${TOOLS_GROUP_BY_VALUES.join('|')})`,
-					}
-				}
-				by = rawBy as ToolsGroupBy
-				continue
-			}
-			return { kind: 'error', message: `Unknown option for tools: ${token}` }
+		const parsed = parseQueryFlags(rest, 'tools', nowMs, undefined, new Set(['--by']))
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
 		}
-		return { kind: 'tools', by, noCache, format: format ?? 'text' }
+		let by: ToolsGroupBy = 'tool'
+		for (let i = 0; i < parsed.extras.length; i += 1) {
+			const token = parsed.extras[i]!
+			const rawBy = token === '--by' ? parsed.extras[i + 1] : token.slice('--by='.length)
+			if (token === '--by') i += 1
+			if (!rawBy || !TOOLS_GROUP_BY_VALUES.includes(rawBy as ToolsGroupBy)) {
+				return {
+					kind: 'error',
+					message: `Invalid value for --by: ${rawBy || '(missing)'} (expected: ${TOOLS_GROUP_BY_VALUES.join('|')})`,
+				}
+			}
+			by = rawBy as ToolsGroupBy
+		}
+		return {
+			kind: 'tools',
+			by,
+			range: parsed.range,
+			noCache: parsed.noCache,
+			format: parsed.format,
+		}
 	}
 
 	if (command === 'skills') {
-		let noCache = false
-		let format: CliOutputFormat | null = null
-		let unusedOnly = false
-		for (const flag of rest) {
-			if (flag === '--unused') {
-				unusedOnly = true
-				continue
-			}
-			if (flag === '--no-cache') {
-				noCache = true
-				continue
-			}
-			const parsed = parseFormatFlag(flag, format)
-			if (parsed.conflict) {
-				return { kind: 'error', message: 'Cannot combine --json and --summary' }
-			}
-			if (parsed.matched) {
-				format = parsed.format
-				continue
-			}
-			return { kind: 'error', message: `Unknown option for skills: ${flag}` }
+		const parsed = parseQueryFlags(rest, 'skills', nowMs, new Set(['--unused']))
+		if (!parsed.ok) {
+			return { kind: 'error', message: parsed.message }
 		}
-		return { kind: 'skills', unusedOnly, noCache, format: format ?? 'text' }
+		const unusedOnly = parsed.extras.includes('--unused')
+		return {
+			kind: 'skills',
+			unusedOnly,
+			range: parsed.range,
+			noCache: parsed.noCache,
+			format: parsed.format,
+		}
 	}
 
 	if (command === 'explain') {
@@ -802,17 +882,72 @@ export function formatSkillsView(view: SkillsView, format: CliOutputFormat): str
 	return lines.join('\n')
 }
 
+export function formatWasteView(view: WasteView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const t = view.totals
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
+	const spanDaysLabel = view.spanDays !== null ? view.spanDays.toFixed(1) : 'n/a'
+	const spanWeeksLabel = view.spanWeeks !== null ? view.spanWeeks.toFixed(2) : 'n/a'
+	const formatPerWeek = (usd: number | null): string =>
+		usd === null ? 'n/a' : `${formatUsd(usd)}/wk`
+
+	const lines = [
+		`range: ${view.range.label}`,
+		`span_days: ${spanDaysLabel}`,
+		`span_weeks: ${spanWeeksLabel}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${t.countsBasis}`,
+		`threads_in_range: ${t.threadsInRange}`,
+		`requests_in_range: ${t.requestsInRange}`,
+		`api_equivalent_usd: ${formatUsd(t.totalApiEquivalentUsd)} (${t.totalApiEquivalentBasis})`,
+		`drivers: ${t.driverCount} (ttl_switches_recommended=${t.ttlSwitchesRecommended})`,
+		`total_gross_usd: ${formatUsd(t.totalGrossUsd)}`,
+		`total_premium_usd: ${formatUsd(t.totalPremiumUsd)}`,
+		`total_net_usd: ${formatUsd(t.totalNetUsd)}`,
+		`total_net_per_week_usd: ${formatPerWeek(t.totalNetPerWeekUsd)} (${t.basis})`,
+	]
+
+	if (view.drivers.length === 0) {
+		lines.push('ranked_drivers: none')
+		return lines.join('\n')
+	}
+
+	lines.push('ranked_drivers:')
+	for (let i = 0; i < view.drivers.length; i += 1) {
+		const d = view.drivers[i]!
+		lines.push(
+			`  ${i + 1}. ${d.id} [${d.sourceView}] gross=${formatUsd(d.grossUsd)} premium=${formatUsd(d.premiumUsd)} net=${formatUsd(d.netUsd)} net_per_week=${formatPerWeek(d.netPerWeekUsd)} (${d.basis}) | ${sanitizeTerminalLabel(d.evidence)}`,
+		)
+		if (format === 'text') {
+			lines.push(`     action: ${sanitizeTerminalLabel(d.action)}`)
+		}
+	}
+
+	return lines.join('\n')
+}
+
 const USAGE = [
 	'Usage:',
+	'  agent-ledger [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger waste [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger --version',
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
-	'  agent-ledger summary [--no-cache] [--json|--summary]',
-	'  agent-ledger cache [--no-cache] [--json|--summary]',
-	'  agent-ledger tools [--by tool|program|mcp] [--no-cache] [--json|--summary]',
-	'  agent-ledger skills [--unused] [--no-cache] [--json|--summary]',
+	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
-	'  agent-ledger doctor [--runtime|--no-cache] [--json|--summary]',
+	'  agent-ledger doctor [--runtime|--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
+
+export interface RunCliOptions extends SyncAllOptions {
+	readonly nowMs?: number
+}
 
 export async function runCli(
 	argv: readonly string[],
@@ -820,9 +955,10 @@ export async function runCli(
 		stdout: (line) => process.stdout.write(`${line}\n`),
 		stderr: (line) => process.stderr.write(`${line}\n`),
 	},
-	syncOptions?: SyncAllOptions,
+	syncOptions?: RunCliOptions,
 ): Promise<number> {
-	const command = parseArgs(argv)
+	const nowMs = syncOptions?.nowMs ?? Date.now()
+	const command = parseArgs(argv, nowMs)
 
 	switch (command.kind) {
 		case 'version': {
@@ -837,6 +973,31 @@ export async function runCli(
 			const result = await probe()
 			io.stdout(formatProbe(result, command.format))
 			return result.ok ? 0 : 1
+		}
+		case 'waste': {
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				noCache: command.noCache,
+				includeAdditions: true,
+				includeCatalogs: true,
+				includePrefixMutations: true,
+				includeSkillInvocations: true,
+				includeCostStates: false,
+				includeParseErrors: false,
+			})
+			const view = buildWasteView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				catalogs: synced.catalogs,
+				invocations: synced.skillInvocations,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				range: command.range,
+				nowMs,
+			})
+			io.stdout(formatWasteView(view, command.format))
+			return 0
 		}
 		case 'doctor': {
 			const synced = await loadClaudeFromCache({
@@ -853,6 +1014,8 @@ export async function runCli(
 				costStates: synced.costStates,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
+				range: command.range,
+				nowMs,
 			})
 			io.stdout(formatDoctorView(view, command.format))
 			return view.ok ? 0 : 1
@@ -872,6 +1035,7 @@ export async function runCli(
 				threads: synced.threads,
 				requests: synced.requests,
 				snapshots: synced.snapshots,
+				range: command.range,
 			})
 			io.stdout(formatSummaryView(view, command.format))
 			return 0
@@ -892,6 +1056,8 @@ export async function runCli(
 				requests: synced.requests,
 				prefixMutations: synced.prefixMutations,
 				snapshots: synced.snapshots,
+				range: command.range,
+				nowMs,
 			})
 			io.stdout(formatCacheView(view, command.format))
 			return 0
@@ -913,6 +1079,8 @@ export async function runCli(
 				additions: synced.additions,
 				snapshots: synced.snapshots,
 				by: command.by,
+				range: command.range,
+				nowMs,
 			})
 			io.stdout(formatToolsView(view, command.format))
 			return 0
@@ -936,6 +1104,8 @@ export async function runCli(
 				invocations: synced.skillInvocations,
 				snapshots: synced.snapshots,
 				unusedOnly: command.unusedOnly,
+				range: command.range,
+				nowMs,
 			})
 			io.stdout(formatSkillsView(view, command.format))
 			return 0
