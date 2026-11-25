@@ -332,12 +332,18 @@ async function graphql<T>(
 	const sleep = options.sleep ?? defaultSleep
 	const args = ['api', 'graphql', '-f', `query=${query}`]
 	for (const [key, value] of Object.entries(variables)) {
-		if (value !== null) args.push('-f', `${key}=${value}`)
+		if (value !== null) args.push(key === 'number' ? '-F' : '-f', `${key}=${value}`)
 	}
 	for (let attempt = 1; ; attempt++) {
 		try {
 			const stdout = await gh(args)
-			const parsed = JSON.parse(stdout) as { data?: T | null; errors?: { message: string }[] }
+			let parsed: { data?: T | null; errors?: { message: string }[] }
+			try {
+				parsed = JSON.parse(stdout) as typeof parsed
+			} catch {
+				// The parser message can quote the payload, so it is not passed on.
+				throw new Error('graphql: gh returned invalid JSON')
+			}
 			if (parsed.data === undefined || parsed.data === null) {
 				throw new Error(`graphql: ${parsed.errors?.map((error) => error.message).join('; ') ?? 'no data'}`)
 			}
@@ -372,6 +378,16 @@ export async function listPrs(options: GithubClientOptions, repo: string, sinceM
 		if (!hasNextPage) return found
 		after = endCursor
 	}
+}
+
+const LOOKUP_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+	repository(owner:$owner,name:$name){pullRequest(number:$number){id number updatedAt}}
+}`
+
+async function lookupPr(options: GithubClientOptions, repo: string, number: number): Promise<PrListEntry | null> {
+	const [owner, name] = repo.split('/') as [string, string]
+	const data = await graphql<{ repository: { pullRequest: PrListEntry | null } }>(options, LOOKUP_QUERY, { owner, name, number: String(number) })
+	return data.repository.pullRequest
 }
 
 async function pageRest<T>(options: GithubClientOptions, id: string, name: ConnectionName, first: Page<T>): Promise<T[]> {
@@ -612,7 +628,12 @@ export async function fetchRepoPrs(
 	sinceMs: number,
 	cached: ReadonlyMap<number, CachedPrCursor>,
 ): Promise<FetchRepoResult> {
-	const entries = await listPrs(options, repo, sinceMs)
+	const listed = await listPrs(options, repo, sinceMs)
+	const seen = new Set(listed.map((entry) => entry.number))
+	// An open PR that fell out of the update window still needs its checks refreshed.
+	const outside = [...cached].filter(([number, known]) => known.state === 'open' && !seen.has(number))
+	const looked = await mapPool(outside, DETAIL_CONCURRENCY, ([number]) => lookupPr(options, repo, number))
+	const entries = [...listed, ...looked.filter((entry): entry is PrListEntry => entry !== null)]
 	const stale = entries.filter((entry) => {
 		const known = cached.get(entry.number)
 		return known === undefined || known.state === 'open' || known.updatedAt !== Date.parse(entry.updatedAt)

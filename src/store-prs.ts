@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { CachedPrCursor, FetchedPr, PullRequest, PullRequestState } from './domain.ts'
 
@@ -33,10 +34,17 @@ export interface PullRequestStats {
 	readonly newestFetchedAt: number | null
 }
 
+/** A snapshot never replaces a row from a later fetch, so two overlapping syncs cannot leave the older one in place. */
 export function upsertPullRequests(db: DatabaseSync, items: readonly FetchedPr[], fetchedAt: number): void {
 	const stmt = db.prepare(`
-		INSERT OR REPLACE INTO pull_request (repo, number, state, updated_at, fetched_at, data)
+		INSERT INTO pull_request (repo, number, state, updated_at, fetched_at, data)
 		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (repo, number) DO UPDATE SET
+			state = excluded.state,
+			updated_at = excluded.updated_at,
+			fetched_at = excluded.fetched_at,
+			data = excluded.data
+		WHERE excluded.fetched_at >= pull_request.fetched_at
 	`)
 	for (const { pr, updatedAt } of items) {
 		stmt.run(pr.repo, pr.number, pr.state, updatedAt, fetchedAt, JSON.stringify(pr))
@@ -64,16 +72,23 @@ export function pullRequestStats(db: DatabaseSync): PullRequestStats {
 	return { count: row.count, oldestFetchedAt: row.oldest, newestFetchedAt: row.newest }
 }
 
-/** Rows of an existing cache file, or none when the file is missing, corrupt, or has no such table. */
+const TOLERATED_READ_ERROR = /no such table|not a database|malformed|disk image/i
+
+/**
+ * Rows of an existing cache file. A missing file, a file with no such table, and a corrupt file
+ * hold no rows to keep. Any other failure (access, I/O) throws, so the rebuild keeps the old file.
+ */
 function readPullRequestRows(path: string): PullRequestRow[] {
+	if (!existsSync(path)) return []
 	let db: DatabaseSync | null = null
 	try {
 		db = new DatabaseSync(path, { readOnly: true })
 		return db
 			.prepare('SELECT repo, number, state, updated_at, fetched_at, data FROM pull_request')
 			.all() as unknown as PullRequestRow[]
-	} catch {
-		return []
+	} catch (error) {
+		if (TOLERATED_READ_ERROR.test((error as Error).message)) return []
+		throw error
 	} finally {
 		try {
 			db?.close()

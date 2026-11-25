@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import {
 	buildPullRequest,
+	fetchRepoPrs,
 	classifyComment,
 	GithubConfigError,
 	parseRateLimitWaitSec,
@@ -18,6 +19,7 @@ import { codeRabbitWaitMin, joinPrsToItems, pushReports, pushesOf, rateLimitNoti
 import { syncGithub } from '../src/github-sync.ts'
 import { CACHE_SCHEMA_VERSION, CacheStore } from '../src/store.ts'
 import { syncAll } from '../src/sync.ts'
+import { carryOverPullRequests } from '../src/store-prs.ts'
 import { createClaudeFixture, createOrcaFixture, SENTINEL_PRIVATE } from './fixtures/make.ts'
 
 const T0 = Date.parse('2026-11-24T22:00:00Z')
@@ -33,8 +35,20 @@ function rawPr(number: number, overrides?: Partial<RawPr>): RawPr {
 			oid,
 			authoredDate: iso(committed),
 			committedDate: iso(committed),
-			checkSuites: suiteAt === null ? null : page([{ createdAt: iso(suiteAt), app: { slug: 'github-actions' }, checkRuns: page([]) }]),
-			status: null,
+			checkSuites:
+				suiteAt === null
+					? null
+					: page([
+							{ createdAt: iso(suiteAt), app: { slug: 'github-actions' }, checkRuns: page([]) },
+							{
+								createdAt: iso(suiteAt),
+								app: { slug: 'coderabbitai' },
+								checkRuns: page([
+									{ name: 'CodeRabbit', title: `${SENTINEL_PRIVATE} title`, summary: `${SENTINEL_PRIVATE} summary`, startedAt: iso(suiteAt), completedAt: iso(suiteAt + 1), conclusion: 'SUCCESS' },
+								]),
+							},
+						]),
+			status: suiteAt === null ? null : { contexts: [{ context: 'CodeRabbit', state: 'SUCCESS', description: `${SENTINEL_PRIVATE} description`, createdAt: iso(suiteAt + 1) }] },
 		},
 	})
 	return {
@@ -421,3 +435,86 @@ test('prs filters by repo and range, and says so when the cache has no PR', asyn
 	assert.equal(dup.code, 2)
 })
 
+
+test('readiness ignores evidence from before the final push', () => {
+	const raw = rawPr(10)
+	const pr = buildPullRequest('owner/repo', {
+		...raw,
+		reviews: [{ ...raw.reviews[0]!, submittedAt: iso(10), commit: { oid: 'bbb' } }],
+		mergedAt: iso(60),
+	})
+	assert.equal(readyToMergeMin({ ...pr, checks: [] }), null)
+})
+
+test('prs and sync reject a --repo operand that is a flag or not owner/name', async () => {
+	const harness = createHarness(['owner/repo'])
+	for (const argv of [['prs', '--repo', '--json'], ['prs', '--repo', 'norepo'], ['sync', '--github', '--repo', '--json']]) {
+		const result = await capture(argv, harness)
+		assert.equal(result.code, 2, argv.join(' '))
+		assert.match(result.stderr, /Invalid value for --repo/)
+	}
+	assert.ok(!existsSync(harness.callLog))
+})
+
+test('an open cached PR outside the update window is still refetched', async () => {
+	const harness = createHarness(['owner/repo'])
+	const root = rootOf(harness)
+	const gh = async (args: readonly string[]): Promise<string> => {
+		const text = args.join(' ')
+		if (text.includes('pullRequest(number')) {
+			return JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_42', number: 42, updatedAt: iso(-1000) } } } })
+		}
+		return readFileSync(join(root, text.includes('pullRequests(') ? 'list.json' : 'detail.json'), 'utf8')
+	}
+	await syncAll(harness.options)
+	writePrFixture(root, [{ number: 42, raw: rawPr(42, { state: 'OPEN', mergedAt: null, closedAt: null }) }])
+	await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh })
+	writeFileSync(join(root, 'list.json'), JSON.stringify({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }))
+	const again = await syncGithub({ ledgerHome: harness.home, sinceMs: T0, gh })
+	assert.deepEqual(again.repos, [{ repo: 'owner/repo', fetched: 1, unchanged: 0 }])
+	const store = new CacheStore({ ledgerHome: harness.home })
+	const cursors = await fetchRepoPrs({ gh }, 'owner/repo', T0, store.getPullRequestCursors('owner/repo'))
+	store.close()
+	assert.equal(cursors.fetched.length, 1)
+})
+
+test('an older snapshot never replaces a row from a later fetch', async () => {
+	const harness = createHarness(['owner/repo'])
+	await syncAll(harness.options)
+	const store = new CacheStore({ ledgerHome: harness.home })
+	const done = buildPullRequest('owner/repo', rawPr(42))
+	const pending = { ...done, checks: [] }
+	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: done, updatedAt: 5 }], 2000))
+	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: pending, updatedAt: 5 }], 1000))
+	assert.deepEqual(store.loadPullRequests(), [done])
+	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: pending, updatedAt: 5 }], 3000))
+	assert.deepEqual(store.loadPullRequests(), [pending])
+	store.close()
+})
+
+test('a rebuild copy tolerates a missing, corrupt, or table-less cache and stops on an unreadable one', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'ledger-carry-'))
+	const target = join(dir, 'new.db')
+	const created = new DatabaseSync(target)
+	created.exec('CREATE TABLE pull_request (repo TEXT NOT NULL, number INTEGER NOT NULL, state TEXT NOT NULL, updated_at INTEGER NOT NULL, fetched_at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (repo, number))')
+	created.close()
+	assert.equal(carryOverPullRequests(join(dir, 'missing.db'), target), 0)
+	writeFileSync(join(dir, 'corrupt.db'), 'x'.repeat(4096))
+	assert.equal(carryOverPullRequests(join(dir, 'corrupt.db'), target), 0)
+	const bare = new DatabaseSync(join(dir, 'bare.db'))
+	bare.exec('CREATE TABLE other (a INTEGER)')
+	bare.close()
+	assert.equal(carryOverPullRequests(join(dir, 'bare.db'), target), 0)
+	mkdirSync(join(dir, 'unreadable.db'))
+	assert.throws(() => carryOverPullRequests(join(dir, 'unreadable.db'), target))
+})
+
+test('an invalid gh payload fails without quoting it', async () => {
+	await assert.rejects(
+		() => fetchRepoPrs({ gh: async () => `{"data": ${SENTINEL_PRIVATE}` }, 'owner/repo', 0, new Map()),
+		(error: Error) => {
+			assert.ok(!error.message.includes(SENTINEL_PRIVATE))
+			return true
+		},
+	)
+})

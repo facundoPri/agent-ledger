@@ -207,7 +207,7 @@ export function readyAt(pr: PullRequest): number | null {
 	for (const review of pr.reviews) {
 		if (review.isBot && review.commitSha !== null && shas.has(review.commitSha)) times.push(review.submittedAt)
 	}
-	const before = times.filter((time) => time <= cutoff)
+	const before = times.filter((time) => time >= head.pushedAt && time <= cutoff)
 	return before.length === 0 ? null : Math.max(...before)
 }
 

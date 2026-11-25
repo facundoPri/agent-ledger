@@ -37,9 +37,10 @@ export async function syncGithub(options: SyncGithubOptions): Promise<GithubSync
 		const repos = resolveSyncRepos(readGithubRepos(store.ledgerHome), options.repos ?? [])
 		const results: GithubRepoSyncResult[] = []
 		for (const repo of repos) {
+			const observedAt = options.nowMs ?? Date.now()
 			const cursors = store.getPullRequestCursors(repo)
 			const { fetched, unchanged } = await fetchRepoPrs(options, repo, options.sinceMs, cursors)
-			await store.withWriteLock((writer) => writer.upsertPullRequests(fetched, options.nowMs ?? Date.now()))
+			await store.withWriteLock((writer) => writer.upsertPullRequests(fetched, observedAt))
 			results.push({ repo, fetched: fetched.length, unchanged })
 		}
 		return { repos: results }

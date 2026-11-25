@@ -9,6 +9,7 @@ import { CacheSchemaMismatchError, CacheStore, readOrcaJournal, resolveLedgerHom
 import { syncAll, type SyncAllOptions } from './sync.ts'
 
 const DEFAULT_SYNC_WINDOW = '30d'
+const REPO_OPERAND = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 
 export type GithubCliCommand =
 	| {
@@ -52,7 +53,10 @@ function parseFlags(tokens: readonly string[], label: string, allowed: ReadonlyS
 			const value = eq >= 0 ? token.slice(eq + 1) : tokens[i + 1]
 			if (eq < 0) i += 1
 			if (value === undefined || value.length === 0) return `Missing value for ${name}`
-			if (name === '--repo') repos.push(value)
+			if (name === '--repo') {
+				if (!REPO_OPERAND.test(value)) return `Invalid value for --repo: ${value} (expected owner/name)`
+				repos.push(value)
+			}
 			else if (name === '--since') {
 				if (since !== null) return 'Duplicate option: --since'
 				since = value
