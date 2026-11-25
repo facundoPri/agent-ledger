@@ -9,7 +9,7 @@ import {
 } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
-import type { CacheView, SummaryView, ToolsView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView } from '../views.ts'
 import * as panelModule from './panel.tsx'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
 
@@ -780,7 +780,7 @@ test('switches to Context Amplification tab, renders Callout/Badges/Tables, and 
 	assert.ok(programTable)
 	assert.deepEqual(panel.rowsOf(programTable), ['vitest'])
 	assert.deepEqual(
-		requested.map((r) => ({ name: r.name, by: r.by })),
+		requested.map((r) => ({ name: r.name, by: r.name === 'tools' ? r.by : undefined })),
 		[
 			{ name: 'summary', by: undefined },
 			{ name: 'tools', by: 'tool' },
@@ -838,4 +838,230 @@ test('shows loading spinner while switching tools grouping instead of rendering 
 	const programTable = panel.find({ type: 'Table', label: 'Amplification by Bash program' })
 	assert.ok(programTable)
 	assert.deepEqual(panel.rowsOf(programTable), ['vitest'])
+})
+
+function makeSkillsView(unusedOnly = false): SkillsView {
+	const allRows = [
+		{
+			name: 'dead-weight-skill',
+			countsBasis: 'exact' as const,
+			listedThreads: 25,
+			mainThreads: 10,
+			subagentThreads: 15,
+			workflowThreads: 0,
+			invokedThreads: 0,
+			unusedThreads: 25,
+			invocations: 0,
+			deadWeight: true,
+			entryCharsMedian: 700,
+			workRequests: 0,
+			workCostUsd: 0,
+			workBasis: 'exact' as const,
+			bodyCarryOwnTokens: 0,
+			bodyCarryTokens: 0,
+			bodyCarryCostUsd: 0,
+			bodyCarryBasis: 'exact' as const,
+			taxTokens: 45_000,
+			mainTaxTokens: 15_000,
+			subagentTaxTokens: 30_000,
+			workflowTaxTokens: 0,
+			taxCostUsd: 2.1,
+			mainTaxCostUsd: 0.7,
+			subagentTaxCostUsd: 1.4,
+			workflowTaxCostUsd: 0,
+			taxBasis: 'estimated' as const,
+			basis: 'estimated' as const,
+		},
+		{
+			name: 'active-skill',
+			countsBasis: 'exact' as const,
+			listedThreads: 25,
+			mainThreads: 10,
+			subagentThreads: 15,
+			workflowThreads: 0,
+			invokedThreads: 5,
+			unusedThreads: 20,
+			invocations: 7,
+			deadWeight: false,
+			entryCharsMedian: 200,
+			workRequests: 12,
+			workCostUsd: 3.4,
+			workBasis: 'exact' as const,
+			bodyCarryOwnTokens: 2_000,
+			bodyCarryTokens: 20_000,
+			bodyCarryCostUsd: 0.25,
+			bodyCarryBasis: 'allocated' as const,
+			taxTokens: 8_000,
+			mainTaxTokens: 3_000,
+			subagentTaxTokens: 5_000,
+			workflowTaxTokens: 0,
+			taxCostUsd: 0.4,
+			mainTaxCostUsd: 0.15,
+			subagentTaxCostUsd: 0.25,
+			workflowTaxCostUsd: 0,
+			taxBasis: 'estimated' as const,
+			basis: 'estimated' as const,
+		},
+	]
+	const rows = unusedOnly ? allRows.filter((r) => r.invocations === 0) : allRows
+	return {
+		view: 'skills',
+		unusedOnly,
+		generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+		priceSnapshotId: '2026-11-25',
+		priceSnapshotIdsUsed: ['2026-11-25'],
+		latestAvailableSnapshotId: '2026-11-25',
+		spanDays: 7,
+		totalRows: rows.length,
+		recommendation: {
+			kind: 'prune_dead_weight_skills',
+			title: 'Remove or shorten dead-weight skills',
+			action:
+				'1 dead-weight skills were listed in 25 threads and never invoked, costing $2.10 (~$2.10/week) in Unused Skill Context Tax. Remove them or shorten their descriptions.',
+			deadWeightSkills: 1,
+			unusedSkills: 1,
+			affectedThreads: 25,
+			grossUsd: 2.1,
+			premiumUsd: 0,
+			netUsd: 2.1,
+			netPerWeekUsd: 2.1,
+			basis: 'estimated',
+		},
+		totals: {
+			countsBasis: 'exact',
+			distinctCatalogs: 3,
+			threadsWithCatalog: 25,
+			mainThreadsWithCatalog: 10,
+			subagentThreadsWithCatalog: 15,
+			workflowThreadsWithCatalog: 0,
+			totalSkills: 2,
+			listedSkills: 2,
+			invokedSkills: 1,
+			unusedSkills: 1,
+			deadWeightSkills: 1,
+			invocations: 7,
+			totalContextTokens: 1_000_000,
+			catalogCarriedTokens: 62_000,
+			catalogContextShare: 0.062,
+			catalogMainShare: 0.34,
+			catalogSubagentShare: 0.66,
+			catalogCarryCostUsd: 2.9,
+			catalogCarryBasis: 'estimated',
+			taxTokens: 53_000,
+			mainTaxTokens: 18_000,
+			subagentTaxTokens: 35_000,
+			workflowTaxTokens: 0,
+			taxCostUsd: 2.5,
+			mainTaxCostUsd: 0.85,
+			subagentTaxCostUsd: 1.65,
+			workflowTaxCostUsd: 0,
+			taxBasis: 'estimated',
+			deadWeightTaxTokens: 45_000,
+			deadWeightTaxCostUsd: 2.1,
+			deadWeightTaxBasis: 'estimated',
+			bodyCarryOwnTokens: 2_000,
+			bodyCarryTokens: 20_000,
+			bodyCarryCostUsd: 0.25,
+			bodyCarryBasis: 'allocated',
+			workRequests: 12,
+			workCostUsd: 3.4,
+			workBasis: 'exact',
+			entryCharsP10: 200,
+			entryCharsP50: 450,
+			entryCharsP90: 700,
+		},
+		byThreadClass: [],
+		nameMatch: {
+			invokedPairs: 5,
+			matchedPairs: 5,
+			unlistedThreadPairs: 0,
+			unmatchedPairs: 0,
+			matchRatio: 1,
+			basis: 'exact',
+		},
+		rows,
+	}
+}
+
+test('switches to Skill ROI & Dead Weight tab, renders Callout/KeyValue/Badges/Table, and filters unused via Select', async () => {
+	const summary = makeSummary(12.34)
+	const requested: ViewRequestInput[] = []
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				requested.push(input)
+				if (input.name === 'skills') {
+					return { status: 'ready', view: makeSkillsView(input.unusedOnly === true) }
+				}
+				return { status: 'ready', view: summary }
+			},
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'skills')
+
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+	assert.ok(panel.find({ type: 'Callout', text: /Remove or shorten dead-weight skills/ }))
+	assert.ok(panel.find({ type: 'KeyValue', label: 'Skill ROI summary' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'tax: estimated' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'work: exact' }))
+
+	const allTable = panel.find({ type: 'Table', label: 'Skill ROI & dead weight' })
+	assert.ok(allTable)
+	assert.deepEqual(panel.rowsOf(allTable), ['dead-weight-skill', 'active-skill'])
+
+	// Sort by workCostUsd descending puts active-skill first
+	await panel.sort(allTable, 'workCostUsd')
+	assert.deepEqual(panel.rowsOf(allTable), ['dead-weight-skill', 'active-skill'])
+	await panel.sort(allTable, 'workCostUsd')
+	assert.deepEqual(panel.rowsOf(allTable), ['active-skill', 'dead-weight-skill'])
+
+	// Switch filter to unused only
+	const select = panel.find({ type: 'Select', label: 'Show' })
+	assert.ok(select)
+	await panel.select(select, 'unused')
+
+	const unusedTable = panel.find({ type: 'Table', label: 'Unused skills (0 invocations)' })
+	assert.ok(unusedTable)
+	assert.deepEqual(panel.rowsOf(unusedTable), ['dead-weight-skill'])
+	assert.deepEqual(
+		requested.map((r) => ({
+			name: r.name,
+			unusedOnly: r.name === 'skills' ? r.unusedOnly : undefined,
+		})),
+		[
+			{ name: 'summary', unusedOnly: undefined },
+			{ name: 'skills', unusedOnly: false },
+			{ name: 'skills', unusedOnly: true },
+		],
+	)
+})
+
+test('discloses truncation and displayed-row sorting when totalRows exceeds retained skills rows', async () => {
+	const summary = makeSummary(12.34)
+	const truncatedSkills: SkillsView = {
+		...makeSkillsView(false),
+		totalRows: 250,
+	}
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse =>
+				input.name === 'skills'
+					? { status: 'ready', view: truncatedSkills }
+					: { status: 'ready', view: summary },
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'skills')
+
+	assert.ok(panel.find({ text: /Showing 2 of 250 skills \(sorting applies to displayed rows\)/ }))
 })

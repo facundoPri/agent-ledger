@@ -26,7 +26,7 @@ const DEFAULT_CLAUDE_RATIOS: Readonly<Record<AdditionKind, number>> = {
 	user: 2.3,
 	tool_result: 2.37,
 	skill_body: 3.15,
-	skill_catalog: 3.15,
+	skill_catalog: 2.61,
 	injected: 2.61,
 	compaction_summary: 3.0,
 }
@@ -221,20 +221,34 @@ function computeStepTokenDelta(
 	prev: Request,
 	curr: Request,
 	stepAdditions: readonly Addition[],
+	interveningStubs: readonly Request[] = [],
 ): StepTokenDelta {
 	const rawDelta = promptTokens(curr.tokens) - promptTokens(prev.tokens)
-	const exactTrust = curr.usageTrust === 'exact' && prev.usageTrust === 'exact'
+	const exactTrust =
+		curr.usageTrust === 'exact' &&
+		prev.usageTrust === 'exact' &&
+		interveningStubs.every((stub) => stub.usageTrust === 'exact')
 
 	// Legacy Claude 4.5 models strip prior thinking on new user turns while retaining it on tool_result continuations.
 	const hasToolContinuation = stepAdditions.some((add) => add.kind === 'tool_result')
-	const stripsPriorThinking =
-		prev.tokens.reasoning > 0 &&
-		!hasToolContinuation &&
-		LEGACY_STRIPPED_THINKING_MODEL.test(prev.model)
+	let stripsPriorThinking = false
+	let expectedRetainedOutput = 0
 
-	const expectedRetainedOutput = stripsPriorThinking
-		? Math.max(0, prev.tokens.output - prev.tokens.reasoning)
-		: Math.max(0, prev.tokens.output)
+	const retainedFrom = (source: Request) => {
+		const strips =
+			source.tokens.reasoning > 0 &&
+			!hasToolContinuation &&
+			LEGACY_STRIPPED_THINKING_MODEL.test(source.model)
+		if (strips) stripsPriorThinking = true
+		return strips
+			? Math.max(0, source.tokens.output - source.tokens.reasoning)
+			: Math.max(0, source.tokens.output)
+	}
+
+	expectedRetainedOutput += retainedFrom(prev)
+	for (const stub of interveningStubs) {
+		expectedRetainedOutput += retainedFrom(stub)
+	}
 	const appended = rawDelta - expectedRetainedOutput
 
 	const retainedOutput = exactTrust
@@ -263,14 +277,31 @@ export function fitCharsPerTokenRatios(
 		const bySeq = additionsByThread.get(threadId)
 		if (!bySeq) continue
 
-		for (let i = 1; i < threadReqs.length; i += 1) {
-			const prev = threadReqs[i - 1]!
-			const curr = threadReqs[i]!
-			if (curr.segment !== prev.segment) continue
-			if (curr.replayOf !== null) continue
+		let lastPopulated: Request | null = null
+		let currentSegment = -1
+		let hasPendingStubAdditions = false
 
-			const stepAdditions = bySeq.get(curr.seq)
-			if (!stepAdditions || stepAdditions.length !== 1) continue
+		for (const curr of threadReqs) {
+			if (curr.segment !== currentSegment) {
+				currentSegment = curr.segment
+				lastPopulated = null
+				hasPendingStubAdditions = false
+			}
+
+			const stepAdditions = bySeq.get(curr.seq) ?? []
+			const currPrompt = promptTokens(curr.tokens)
+			if (currPrompt <= 0) {
+				if (stepAdditions.length > 0 || curr.tokens.output > 0) hasPendingStubAdditions = true
+				continue
+			}
+
+			const prev = lastPopulated
+			const hadStubAdditions = hasPendingStubAdditions
+			lastPopulated = curr
+			hasPendingStubAdditions = false
+
+			if (prev === null || hadStubAdditions || curr.replayOf !== null) continue
+			if (stepAdditions.length !== 1) continue
 
 			const single = stepAdditions[0]!
 			if (single.image || single.chars < RATIO_FIT_MIN_CHARS) continue
@@ -561,57 +592,118 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 		let liveSpans: LiveSpan[] = []
 		let currentSegment = -1
 		let prevReq: Request | null = null
+		let prevChronologicalReq: Request | null = null
+		let pendingStubAdditions: {
+			readonly addition: Addition
+			readonly introducedOnReplay: boolean
+			readonly producerReq: Request | null
+		}[] = []
+		let pendingStubRequests: Request[] = []
 
 		for (const curr of threadReqs) {
-			const isNewSegment = prevReq === null || curr.segment !== currentSegment
+			if (curr.segment !== currentSegment) {
+				liveSpans = []
+				currentSegment = curr.segment
+				prevReq = null
+				prevChronologicalReq = null
+				pendingStubAdditions = []
+				pendingStubRequests = []
+			}
+
 			const currPrompt = promptTokens(curr.tokens)
 			const family = modelFamily(curr.model)
-			const stepAdditions = bySeq?.get(curr.seq) ?? []
+			const rawStepAdditions = bySeq?.get(curr.seq) ?? []
 			const introducedOnReplay = curr.replayOf !== null
+			const producerReq = prevChronologicalReq
 
 			if (curr.replayOf === null && curr.at > 0) {
 				if (curr.at < earliestAt) earliestAt = curr.at
 				if (curr.at > latestAt) latestAt = curr.at
 			}
 
+			// Keep additions and outputs from zero-prompt stubs pending until the next populated request.
+			if (currPrompt <= 0) {
+				for (const addition of rawStepAdditions) {
+					pendingStubAdditions.push({ addition, introducedOnReplay, producerReq })
+				}
+				if (prevReq !== null) {
+					pendingStubRequests.push(curr)
+				}
+				prevChronologicalReq = curr
+				continue
+			}
+
+			const interveningStubs = pendingStubRequests
+			pendingStubRequests = []
+
+			const stepItems: readonly {
+				readonly addition: Addition
+				readonly introducedOnReplay: boolean
+				readonly producerReq: Request | null
+			}[] =
+				pendingStubAdditions.length > 0
+					? [
+							...pendingStubAdditions,
+							...rawStepAdditions.map((addition) => ({
+								addition,
+								introducedOnReplay,
+								producerReq,
+							})),
+						]
+					: rawStepAdditions.map((addition) => ({
+							addition,
+							introducedOnReplay,
+							producerReq,
+						}))
+			const stepAdditions = stepItems.map((item) => item.addition)
+			pendingStubAdditions = []
+			const isNewSegment = prevReq === null
+
 			if (isNewSegment) {
 				liveSpans = []
-				currentSegment = curr.segment
 
-				const nonBaseAdditions: Addition[] = []
-				const explicitBaseAdditions: Addition[] = []
-				for (const add of stepAdditions) {
-					if (add.kind === 'base') {
-						explicitBaseAdditions.push(add)
+				const nonBaseItems: {
+					readonly addition: Addition
+					readonly introducedOnReplay: boolean
+					readonly producerReq: Request | null
+				}[] = []
+				const explicitBaseItems: {
+					readonly addition: Addition
+					readonly introducedOnReplay: boolean
+					readonly producerReq: Request | null
+				}[] = []
+				for (const item of stepItems) {
+					if (item.addition.kind === 'base') {
+						explicitBaseItems.push(item)
 					} else {
-						nonBaseAdditions.push(add)
+						nonBaseItems.push(item)
 					}
 				}
 
-				const nonBaseEst = nonBaseAdditions.map((add) =>
-					estimateAdditionWeight(add, family, resolveRatio),
+				const nonBaseEst = nonBaseItems.map((item) =>
+					estimateAdditionWeight(item.addition, family, resolveRatio),
 				)
-				const explicitBaseEst = explicitBaseAdditions.map((add) =>
-					estimateAdditionWeight(add, family, resolveRatio),
+				const explicitBaseEst = explicitBaseItems.map((item) =>
+					estimateAdditionWeight(item.addition, family, resolveRatio),
 				)
 				const nonBaseSum = nonBaseEst.reduce((s, v) => s + v, 0)
 				const scale = nonBaseSum > currPrompt && currPrompt > 0 ? currPrompt / nonBaseSum : 1
 				const scaledNonBaseSum = nonBaseSum * scale
 				const baseRemainder = Math.max(0, currPrompt - scaledNonBaseSum)
 
-				if (explicitBaseAdditions.length > 0) {
+				if (explicitBaseItems.length > 0) {
 					const explicitSum = explicitBaseEst.reduce((s, v) => s + v, 0)
-					for (let j = 0; j < explicitBaseAdditions.length; j += 1) {
-						const add = explicitBaseAdditions[j]!
+					for (let j = 0; j < explicitBaseItems.length; j += 1) {
+						const item = explicitBaseItems[j]!
 						const ownTokens =
 							explicitSum > 0
 								? baseRemainder * (explicitBaseEst[j]! / explicitSum)
-								: baseRemainder / explicitBaseAdditions.length
+								: baseRemainder / explicitBaseItems.length
 						const entry = makeMutableEntry({
-							addition: add,
+							addition: item.addition,
 							segment: curr.segment,
 							modelFamily: family,
-							introducedOnReplay,
+							introducedOnReplay: item.introducedOnReplay,
 							ownTokens,
 							ownBasis: 'estimated',
 							callTokens: 0,
@@ -651,15 +743,20 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 					liveSpans.push({ kind: 'addition', tokens: baseRemainder, entry })
 				}
 
-				for (let j = 0; j < nonBaseAdditions.length; j += 1) {
-					const add = nonBaseAdditions[j]!
+				for (let j = 0; j < nonBaseItems.length; j += 1) {
+					const item = nonBaseItems[j]!
 					const ownTokens = nonBaseEst[j]! * scale
-					const callAlloc = computeCallAllocation(add, null, snapshots, usedSnapshots)
+					const callAlloc = computeCallAllocation(
+						item.addition,
+						item.producerReq,
+						snapshots,
+						usedSnapshots,
+					)
 					const entry = makeMutableEntry({
-						addition: add,
+						addition: item.addition,
 						segment: curr.segment,
 						modelFamily: family,
-						introducedOnReplay,
+						introducedOnReplay: item.introducedOnReplay,
 						ownTokens,
 						ownBasis: 'estimated',
 						callTokens: callAlloc.callTokens,
@@ -673,14 +770,14 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				}
 			} else {
 				const prev = prevReq!
-				const delta = computeStepTokenDelta(prev, curr, stepAdditions)
+				const delta = computeStepTokenDelta(prev, curr, stepAdditions, interveningStubs)
 
 				// Prior assistant output re-enters the prompt ahead of this step's new additions.
 				if (delta.retainedOutput > 0) {
 					liveSpans.push({ kind: 'assistant_output', tokens: delta.retainedOutput })
 				}
 
-				if (stepAdditions.length > 0) {
+				if (stepItems.length > 0) {
 					let assignedTokens: number[]
 					let ownBasis: MetricBasis
 
@@ -707,15 +804,20 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 								: stepAdditions.map(() => delta.appended / stepAdditions.length)
 					}
 
-					for (let j = 0; j < stepAdditions.length; j += 1) {
-						const add = stepAdditions[j]!
+					for (let j = 0; j < stepItems.length; j += 1) {
+						const item = stepItems[j]!
 						const ownTokens = assignedTokens[j]!
-						const callAlloc = computeCallAllocation(add, prev, snapshots, usedSnapshots)
+						const callAlloc = computeCallAllocation(
+							item.addition,
+							item.producerReq,
+							snapshots,
+							usedSnapshots,
+						)
 						const entry = makeMutableEntry({
-							addition: add,
+							addition: item.addition,
 							segment: curr.segment,
 							modelFamily: family,
-							introducedOnReplay,
+							introducedOnReplay: item.introducedOnReplay,
 							ownTokens,
 							ownBasis,
 							callTokens: callAlloc.callTokens,
@@ -823,6 +925,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			}
 
 			prevReq = curr
+			prevChronologicalReq = curr
 		}
 	}
 

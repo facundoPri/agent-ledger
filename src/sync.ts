@@ -2,10 +2,13 @@ import { readClaudeCorpus, type ClaudeAdapterOptions } from './adapters/claude.t
 import { readOrcaSnapshot, type OrcaAdapterOptions, type OrcaSnapshotStats } from './adapters/orca.ts'
 import type {
 	Addition,
+	Catalog,
 	CostStateObservation,
 	ParseErrorRecord,
 	PrefixMutationEvent,
 	Request,
+	SkillCatalogStats,
+	SkillInvocation,
 	Thread,
 } from './domain.ts'
 import type { PriceSnapshot } from './engine/cost.ts'
@@ -34,6 +37,9 @@ export interface ClaudeSyncResult {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
 	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly replayCount: number
 	readonly costStates: readonly CostStateObservation[]
@@ -81,6 +87,9 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 		threads: corpus.threads,
 		requests: deduped.requests,
 		additions: corpus.additions,
+		catalogs: corpus.catalogs,
+		skillInvocations: corpus.skillInvocations,
+		skillCatalogStats: corpus.skillCatalogStats,
 		prefixMutations: corpus.prefixMutations,
 		replayCount: deduped.replayCount,
 		costStates: corpus.costStates,

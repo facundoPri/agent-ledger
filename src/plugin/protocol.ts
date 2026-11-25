@@ -1,18 +1,18 @@
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import type { RuntimeProbe } from '../runtime.ts'
-import type { CacheView, SummaryView, ToolsView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
 
-export type ViewName = 'summary' | 'cache' | 'tools'
+export type ViewName = 'summary' | 'cache' | 'tools' | 'skills'
 
-export type LedgerView = SummaryView | CacheView | ToolsView
+export type LedgerView = SummaryView | CacheView | ToolsView | SkillsView
 
-export interface ViewRequestInput {
-	readonly name: ViewName
-	readonly by?: ToolsGroupBy
-	readonly refresh?: boolean
-}
+export type ViewRequestInput =
+	| { readonly name: 'summary'; readonly refresh?: boolean }
+	| { readonly name: 'cache'; readonly refresh?: boolean }
+	| { readonly name: 'tools'; readonly by?: ToolsGroupBy; readonly refresh?: boolean }
+	| { readonly name: 'skills'; readonly unusedOnly?: boolean; readonly refresh?: boolean }
 
 export type ViewResponse =
 	| { readonly status: 'syncing'; readonly view: LedgerView | null }

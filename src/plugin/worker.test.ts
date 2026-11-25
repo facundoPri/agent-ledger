@@ -110,12 +110,29 @@ function createMinimalOrcaFixture(orcaDir: string): void {
 function createMinimalClaudeFixture(claudeDir: string): void {
 	const projectDir = join(claudeDir, 'projects', 'proj-worker')
 	mkdirSync(projectDir, { recursive: true })
+	const listingContent = [
+		`- alpha-skill: ${SENTINEL} ${'a'.repeat(100)}`,
+		`- unused-heavy: ${SENTINEL} ${'b'.repeat(400)}`,
+	].join('\n')
 	const lines = [
+		JSON.stringify({
+			type: 'attachment',
+			sessionId: 'sess-worker-001',
+			timestamp: '2026-11-25T00:00:00.000Z',
+			attachment: {
+				type: 'skill_listing',
+				content: listingContent,
+				skillCount: 2,
+				isInitial: true,
+				names: ['alpha-skill', 'unused-heavy'],
+			},
+		}),
 		JSON.stringify({
 			parentUuid: null,
 			sessionId: 'sess-worker-001',
 			cwd: '/tmp/synthetic-worker',
 			gitBranch: 'main',
+			attributionSkill: 'alpha-skill',
 			timestamp: '2026-11-25T00:00:00.000Z',
 			message: {
 				id: 'msg_worker_001',
@@ -124,6 +141,12 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 				model: 'claude-opus-5-5[1m]',
 				content: [
 					{ type: 'text', text: SENTINEL },
+					{
+						type: 'tool_use',
+						id: 'toolu_worker_skill',
+						name: 'Skill',
+						input: { skill: 'alpha-skill', args: SENTINEL },
+					},
 					{
 						type: 'tool_use',
 						id: 'toolu_worker_bash',
@@ -300,6 +323,35 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	assert.ok(JSON.stringify(toolsReady).length < 1_048_576)
 	assert.ok(!JSON.stringify(toolsReady).includes(SENTINEL))
 
+	const skillsAll = await worker.request('view', { name: 'skills' })
+	assert.equal(skillsAll.status, 'ready')
+	assert.equal(skillsAll.view.view, 'skills')
+	if (skillsAll.view.view !== 'skills') throw new Error('Expected skills view')
+	assert.equal(skillsAll.view.unusedOnly, false)
+	assert.equal(skillsAll.view.totals.distinctCatalogs, 1)
+	assert.equal(skillsAll.view.totals.listedSkills, 2)
+	assert.equal(skillsAll.view.totals.invocations, 1)
+	assert.equal(skillsAll.view.rows.length, 2)
+	const alphaRow = skillsAll.view.rows.find((r) => r.name === 'alpha-skill')
+	const unusedRow = skillsAll.view.rows.find((r) => r.name === 'unused-heavy')
+	assert.ok(alphaRow && unusedRow)
+	assert.equal(alphaRow.taxCostUsd, 0)
+	assert.ok((alphaRow.workCostUsd ?? 0) > 0)
+	assert.ok((unusedRow.taxCostUsd ?? 0) > 0)
+	assert.ok(JSON.stringify(skillsAll).length < 1_048_576)
+	assert.ok(!JSON.stringify(skillsAll).includes(SENTINEL))
+
+	const skillsUnused = await worker.request('view', { name: 'skills', unusedOnly: true })
+	assert.equal(skillsUnused.status, 'ready')
+	assert.equal(skillsUnused.view.view, 'skills')
+	if (skillsUnused.view.view !== 'skills') throw new Error('Expected skills view')
+	assert.equal(skillsUnused.view.unusedOnly, true)
+	assert.deepEqual(
+		skillsUnused.view.rows.map((r) => r.name),
+		['unused-heavy'],
+	)
+	assert.ok(!JSON.stringify(skillsUnused).includes(SENTINEL))
+
 	const syncedSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
 	assert.equal(
 		syncedSummary,
@@ -330,6 +382,28 @@ test('rejects unsupported view names and tools groupings with invalid_params', a
 	)
 	await assert.rejects(
 		() => worker!.request('view', { name: 'tools', by: 'bad' as 'tool' }),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+	await assert.rejects(
+		() =>
+			worker!.request('view', {
+				name: 'skills',
+				unusedOnly: 'yes' as unknown as boolean,
+			}),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+	await assert.rejects(
+		() =>
+			worker!.request('view', {
+				name: 'summary',
+				unusedOnly: true,
+			} as unknown as { name: 'summary' }),
 		(error: unknown) =>
 			typeof error === 'object' &&
 			error !== null &&
