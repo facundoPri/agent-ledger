@@ -46,6 +46,7 @@ import {
 	type ToolsGroupBy,
 	type ToolsRecommendation,
 	type ToolsTotals,
+	type ToolSummaryRow,
 	type TopToolResultRow,
 } from './engine/tools.ts'
 
@@ -802,6 +803,7 @@ export interface ToolsView {
 	readonly recommendation: ToolsRecommendation
 	readonly totals: ToolsTotals
 	readonly rows: readonly ToolGroupRow[]
+	readonly toolSummary: readonly ToolSummaryRow[]
 	readonly topResults: readonly TopToolResultRow[]
 	readonly persisted: PersistedOutputsSummary
 }
@@ -839,6 +841,7 @@ export function buildToolsView(params: {
 		recommendation: analysis.recommendation,
 		totals: analysis.totals,
 		rows: analysis.rows.slice(0, TOOLS_VIEW_MAX_ROWS),
+		toolSummary: analysis.toolSummary,
 		topResults: analysis.topResults,
 		persisted: analysis.persisted,
 	}

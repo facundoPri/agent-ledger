@@ -399,9 +399,24 @@ test('extractBashProgramKey enforces home-path basename, wrapper unwrapping, pip
 	// Only one wrapper level unwrapped
 	assert.deepEqual(extractBashProgramKey('timeout 30 npx vitest'), { key: 'npx', piped: false })
 
-	// Logical OR (||) and quoted pipe are NOT piped
+	// Logical OR (||), quoted pipe, and comment pipe are NOT piped
 	assert.deepEqual(extractBashProgramKey('git diff || true'), { key: 'git', piped: false })
 	assert.deepEqual(extractBashProgramKey('echo "a|b"'), { key: 'echo', piped: false })
+	assert.deepEqual(extractBashProgramKey('git status # | next step'), { key: 'git', piped: false })
+	assert.deepEqual(extractBashProgramKey('git status | head -n 5 # comment'), {
+		key: 'git',
+		piped: true,
+	})
+
+	// bash -s reads commands from stdin, so positional args must NEVER be retained as keys
+	assert.deepEqual(extractBashProgramKey('bash -s private-label < script.sh'), {
+		key: 'bash',
+		piped: false,
+	})
+	assert.deepEqual(extractBashProgramKey('sh -e -s private-label'), {
+		key: 'sh',
+		piped: false,
+	})
 
 	// Unclean / disallowed / over-long tokens yield 'other'
 	assert.deepEqual(extractBashProgramKey('$(cat /etc/passwd)'), { key: 'other', piped: false })
@@ -409,7 +424,7 @@ test('extractBashProgramKey enforces home-path basename, wrapper unwrapping, pip
 	assert.deepEqual(extractBashProgramKey('bad$token --flag'), { key: 'other', piped: false })
 	assert.deepEqual(extractBashProgramKey('pnpm run $(evil)'), { key: 'other', piped: false })
 
-	// MCP server extraction & persisted output byte parser
+	// MCP server extraction & persisted-output wrapper framing
 	assert.equal(extractMcpServerKey('mcp__github__list_issues'), 'github')
 	assert.equal(extractMcpServerKey('Bash'), null)
 	assert.equal(
@@ -421,6 +436,12 @@ test('extractBashProgramKey enforces home-path basename, wrapper unwrapping, pip
 		2 * 1024 * 1024,
 	)
 	assert.equal(parsePersistedOutputBytes('plain text Output too large (2MB)'), null)
+	assert.equal(
+		parsePersistedOutputBytes(
+			'Documentation mentions <persisted-output> and Output too large (180KB) mid-output',
+		),
+		null,
+	)
 })
 
 test('Claude adapter extracts all addition kinds, groups tools/programs/mcp, passes SENTINEL-PRIVATE, and conserves input cost', async () => {
@@ -831,5 +852,309 @@ test('exact input-cost conservation holds across existing Claude core and cache-
 		assert.ok(Math.abs(forkAnalysis.totals.ownTokens - 2_000) < 1e-9)
 		// Carried once on orig-1 (2,000) + once on fork-2 (2,000) = 4,000 (orig-1 replay skipped)
 		assert.ok(Math.abs(forkAnalysis.totals.carriedTokens - 4_000) < 1e-9)
+		// Fork carry is credited to the matching original topResult
+		assert.equal(forkAnalysis.topResults.length, 1)
+		assert.ok(Math.abs(forkAnalysis.topResults[0]!.carriedTokens - 4_000) < 1e-9)
 	})
+})
+
+test('ledger handles contraction persistence, uncovered prompt growth offset, image+text weight, non-thinking callTokens, unpriced fork dedupe, and >200 toolSummary', () => {
+	const snapshots = loadPriceSnapshots()
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+
+	// 1) Same-segment contraction persists reduced span length so next addition keeps full 2,000 tokens
+	const contractRes = analyzeLedger({
+		threads: [makeThread('t-contract')],
+		requests: [
+			makeRequest({ id: 'c0', thread: 't-contract', seq: 0, at: baseAt, cacheWrite5m: 10_000 }),
+			makeRequest({
+				id: 'c1',
+				thread: 't-contract',
+				seq: 1,
+				at: baseAt + 30_000,
+				cacheRead: 5_000,
+			}),
+			makeRequest({
+				id: 'c2',
+				thread: 't-contract',
+				seq: 2,
+				at: baseAt + 60_000,
+				cacheRead: 5_000,
+				cacheWrite5m: 2_000,
+			}),
+		],
+		additions: [
+			makeAddition({ thread: 't-contract', seq: 0, kind: 'base', chars: 30_000 }),
+			makeAddition({
+				thread: 't-contract',
+				seq: 2,
+				kind: 'tool_result',
+				name: 'Read',
+				toolUseId: 'tu_after_contract',
+				chars: 4_800,
+			}),
+		],
+		snapshots,
+	})
+	const afterContract = contractRes.entries.find((e) => e.addition.toolUseId === 'tu_after_contract')!
+	assert.ok(Math.abs(afterContract.ownTokens - 2_000) < 1e-9)
+	assert.ok(Math.abs(afterContract.carriedTokens - 2_000) < 1e-9)
+	// Priced fully in cacheWrite5m ($5/M) -> 2,000 * 5 / 1e6 = $0.01
+	assert.ok(afterContract.carryCostUsd !== null && Math.abs(afterContract.carryCostUsd - 0.01) < 1e-12)
+
+	// 2) Uncovered same-segment prompt growth stays unowned and preserves subsequent addition's prompt band offset
+	const gapRes = analyzeLedger({
+		threads: [makeThread('t-gap')],
+		requests: [
+			makeRequest({ id: 'g0', thread: 't-gap', seq: 0, at: baseAt, cacheWrite5m: 10_000 }),
+			// Prompt grows by 10,000 with NO addition and NO prior output -> unowned!
+			makeRequest({
+				id: 'g1',
+				thread: 't-gap',
+				seq: 1,
+				at: baseAt + 30_000,
+				cacheRead: 10_000,
+				cacheWrite5m: 10_000,
+			}),
+			// Next request reads 20,000 cached and writes 1,000 for tool_result -> must sit at [20,000, 21,000) in write band!
+			makeRequest({
+				id: 'g2',
+				thread: 't-gap',
+				seq: 2,
+				at: baseAt + 60_000,
+				cacheRead: 20_000,
+				cacheWrite5m: 1_000,
+			}),
+		],
+		additions: [
+			makeAddition({ thread: 't-gap', seq: 0, kind: 'base', chars: 30_000 }),
+			makeAddition({
+				thread: 't-gap',
+				seq: 2,
+				kind: 'tool_result',
+				name: 'Bash',
+				key: 'git',
+				toolUseId: 'tu_after_gap',
+				chars: 2_400,
+			}),
+		],
+		snapshots,
+	})
+	const afterGap = gapRes.entries.find((e) => e.addition.toolUseId === 'tu_after_gap')!
+	// Positioned at [20,000, 21,000) -> cacheWrite5m ($5/M) -> $0.005, NOT cacheRead ($0.0002)!
+	assert.ok(afterGap.carryCostUsd !== null && Math.abs(afterGap.carryCostUsd - 0.005) < 1e-12)
+	// The 10,000 unowned tokens persist into g2 as unowned (not silently promoted to owned)
+	assert.ok(gapRes.closure.unownedPromptTokens >= 20_000 - 1e-9)
+	assert.ok(gapRes.closure.maxRequestConservationErrorUsd < 1e-12)
+
+	// 3) Image+text result keeps IMAGE_FALLBACK_TOKENS when splitting multi-addition step
+	const imgRes = analyzeLedger({
+		threads: [makeThread('t-img')],
+		requests: [
+			makeRequest({ id: 'im0', thread: 't-img', seq: 0, at: baseAt, cacheWrite5m: 10_000 }),
+			makeRequest({
+				id: 'im1',
+				thread: 't-img',
+				seq: 1,
+				at: baseAt + 30_000,
+				cacheRead: 10_000,
+				cacheWrite5m: 2_000,
+			}),
+		],
+		additions: [
+			makeAddition({ thread: 't-img', seq: 0, kind: 'base', chars: 30_000 }),
+			makeAddition({
+				thread: 't-img',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Read',
+				toolUseId: 'tu_img_caption',
+				chars: 1,
+				image: true,
+			}),
+			makeAddition({
+				thread: 't-img',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Read',
+				toolUseId: 'tu_text_only',
+				chars: 948,
+			}),
+		],
+		snapshots,
+	})
+	const imgEntry = imgRes.entries.find((e) => e.addition.toolUseId === 'tu_img_caption')!
+	const txtEntry = imgRes.entries.find((e) => e.addition.toolUseId === 'tu_text_only')!
+	// Image+caption (~1,600.4 weight) must receive ~80% of 2,000 tokens, NOT < 1 token!
+	assert.ok(imgEntry.ownTokens > 1_500)
+	assert.ok(txtEntry.ownTokens < 500)
+
+	// 4) Non-thinking callTokens subtracts reasoning from output tokens
+	const callRes = analyzeLedger({
+		threads: [makeThread('t-call')],
+		requests: [
+			{
+				...makeRequest({
+					id: 'cl0',
+					thread: 't-call',
+					seq: 0,
+					at: baseAt,
+					cacheWrite5m: 10_000,
+					output: 400,
+					nonThinkingOutputChars: 100,
+				}),
+				tokens: {
+					uncached: 0,
+					cacheRead: 0,
+					cacheWrite5m: 10_000,
+					cacheWrite1h: 0,
+					output: 400,
+					reasoning: 300,
+				},
+			},
+			makeRequest({
+				id: 'cl1',
+				thread: 't-call',
+				seq: 1,
+				at: baseAt + 30_000,
+				cacheRead: 10_000,
+				cacheWrite5m: 1_400,
+			}),
+		],
+		additions: [
+			makeAddition({ thread: 't-call', seq: 0, kind: 'base', chars: 30_000 }),
+			makeAddition({
+				thread: 't-call',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Bash',
+				key: 'git',
+				toolUseId: 'tu_call',
+				chars: 2_400,
+				callChars: 100,
+			}),
+		],
+		snapshots,
+	})
+	const callEntry = callRes.entries.find((e) => e.addition.toolUseId === 'tu_call')!
+	// Non-thinking output = 400 - 300 = 100 tokens -> at Opus $20/M = $0.002 (NOT $0.008)
+	assert.ok(Math.abs(callEntry.callTokens - 100) < 1e-9)
+	assert.ok(callEntry.callCostUsd !== null && Math.abs(callEntry.callCostUsd - 0.002) < 1e-12)
+
+	// 5) Unpriced logical call carried in both original and fork counts unpricedCalls ONCE
+	const unpricedFork = analyzeTools({
+		threads: [makeThread('t-uo'), makeThread('t-uf')],
+		requests: [
+			makeRequest({
+				id: 'uo-0',
+				thread: 't-uo',
+				seq: 0,
+				at: baseAt,
+				model: 'claude-opus-4-6',
+				cacheWrite5m: 10_000,
+			}),
+			makeRequest({
+				id: 'uo-1',
+				thread: 't-uo',
+				seq: 1,
+				at: baseAt + 30_000,
+				model: 'claude-opus-4-6',
+				cacheRead: 10_000,
+				cacheWrite5m: 2_000,
+			}),
+			makeRequest({
+				id: 'uo-0',
+				thread: 't-uf',
+				seq: 0,
+				at: baseAt + 60_000,
+				model: 'claude-opus-4-6',
+				cacheWrite5m: 10_000,
+				replayOf: 'uo-0',
+			}),
+			makeRequest({
+				id: 'uo-1',
+				thread: 't-uf',
+				seq: 1,
+				at: baseAt + 90_000,
+				model: 'claude-opus-4-6',
+				cacheRead: 10_000,
+				cacheWrite5m: 2_000,
+				replayOf: 'uo-1',
+			}),
+			makeRequest({
+				id: 'uf-2',
+				thread: 't-uf',
+				seq: 2,
+				at: baseAt + 120_000,
+				model: 'claude-opus-4-6',
+				cacheRead: 12_000,
+				cacheWrite5m: 1_000,
+			}),
+		],
+		additions: [
+			makeAddition({
+				thread: 't-uo',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Bash',
+				key: 'git',
+				toolUseId: 'tu_unpriced_shared',
+				chars: 4_800,
+			}),
+			makeAddition({
+				thread: 't-uf',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Bash',
+				key: 'git',
+				toolUseId: 'tu_unpriced_shared',
+				chars: 4_800,
+			}),
+		],
+		snapshots,
+	})
+	assert.equal(unpricedFork.totals.calls, 1)
+	assert.equal(unpricedFork.totals.unpricedCalls, 1)
+	assert.equal(unpricedFork.rows[0]!.unpricedCalls, 1)
+
+	// 6) buildToolsView computes full toolSummary across >200 groups before truncating detailed rows
+	const manyReqs: Request[] = [
+		makeRequest({ id: 'm0', thread: 't-many', seq: 0, at: baseAt, cacheWrite5m: 10_000 }),
+	]
+	const manyAdds: Addition[] = []
+	for (let i = 1; i <= 205; i += 1) {
+		manyReqs.push(
+			makeRequest({
+				id: `m${i}`,
+				thread: 't-many',
+				seq: i,
+				at: baseAt + i * 1_000,
+				cacheRead: 10_000 + (i - 1) * 100,
+				cacheWrite5m: 100,
+			}),
+		)
+		manyAdds.push(
+			makeAddition({
+				thread: 't-many',
+				seq: i,
+				kind: 'tool_result',
+				name: `mcp__srv${i}__op`,
+				key: `srv${i}`,
+				toolUseId: `tu_many_${i}`,
+				chars: 240,
+			}),
+		)
+	}
+	const manyView = buildToolsView({
+		threads: [makeThread('t-many')],
+		requests: manyReqs,
+		additions: manyAdds,
+		snapshots,
+		by: 'tool',
+	})
+	assert.equal(manyView.totalGroups, 205)
+	assert.equal(manyView.rows.length, 200)
+	const mcpSummary = manyView.toolSummary.find((r) => r.label === 'mcp')
+	assert.ok(mcpSummary)
+	assert.equal(mcpSummary.calls, 205)
 })

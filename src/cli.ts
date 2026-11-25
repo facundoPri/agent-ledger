@@ -573,33 +573,6 @@ export function formatExplainBreakView(view: ExplainBreakView, format: CliOutput
 	return lines.join('\n')
 }
 
-const BUILTIN_SUMMARY_TOOL_NAMES: ReadonlySet<string> = new Set([
-	'Bash',
-	'Read',
-	'Edit',
-	'Write',
-	'MultiEdit',
-	'Grep',
-	'Glob',
-	'Agent',
-	'Skill',
-	'WebFetch',
-	'WebSearch',
-	'NotebookEdit',
-	'ToolSearch',
-	'TodoWrite',
-	'TaskCreate',
-	'TaskUpdate',
-	'TaskGet',
-	'TaskList',
-	'TaskOutput',
-	'TaskStop',
-	'AskUserQuestion',
-	'EnterPlanMode',
-	'ExitPlanMode',
-	'LSP',
-])
-
 function formatBytes(bytes: number): string {
 	if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)}GB`
 	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)}MB`
@@ -633,54 +606,12 @@ export function formatToolsView(view: ToolsView, format: CliOutputFormat): strin
 	]
 
 	if (format === 'summary') {
-		// Summary mode never prints custom program names, MCP server names, paths, or IDs.
-		if (view.by === 'tool') {
-			const sanitized = new Map<
-				string,
-				{
-					calls: number
-					own: number
-					carried: number
-					carryUsd: number
-					priced: number
-					unpriced: number
-				}
-			>()
-			for (const row of view.rows) {
-				const bucketKey = BUILTIN_SUMMARY_TOOL_NAMES.has(row.key)
-					? row.key
-					: row.key.startsWith('mcp__')
-						? 'mcp'
-						: 'other'
-				const cur = sanitized.get(bucketKey) ?? {
-					calls: 0,
-					own: 0,
-					carried: 0,
-					carryUsd: 0,
-					priced: 0,
-					unpriced: 0,
-				}
-				cur.calls += row.calls
-				cur.own += row.ownTokens
-				cur.carried += row.carriedTokens
-				if (row.carryCostUsd === null) {
-					cur.unpriced += 1
-				} else {
-					cur.carryUsd += row.carryCostUsd
-					cur.priced += 1
-				}
-				sanitized.set(bucketKey, cur)
-			}
+		// Summary mode uses the pre-truncation fixed-label rollup so no groups are omitted and no custom names leak.
+		if (view.by === 'tool' && view.toolSummary.length > 0) {
 			lines.push('by_tool_summary:')
-			const sorted = [...sanitized.entries()].sort(
-				(a, b) => b[1].carryUsd - a[1].carryUsd || b[1].carried - a[1].carried,
-			)
-			for (const [label, b] of sorted) {
-				const share = t.totalContextTokens > 0 ? b.carried / t.totalContextTokens : 0
-				const amp = b.own > 0 ? b.carried / b.own : 0
-				const cost = b.priced > 0 ? b.carryUsd : b.unpriced > 0 ? null : 0
+			for (const row of view.toolSummary) {
 				lines.push(
-					`  ${label}: calls=${b.calls} share=${formatPct(share)} own=${Math.round(b.own)} carried=${Math.round(b.carried)} amp=${amp.toFixed(1)}x carry=${formatUsd(cost)}`,
+					`  ${row.label}: calls=${row.calls} share=${formatPct(row.contextTokenShare)} own=${Math.round(row.ownTokens)} carried=${Math.round(row.carriedTokens)} amp=${row.amplification.toFixed(1)}x carry=${formatUsd(row.carryCostUsd)}`,
 				)
 			}
 		}

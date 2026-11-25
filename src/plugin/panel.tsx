@@ -200,21 +200,32 @@ async function fetchView(
 		}
 	}
 
+	const requestedBy: ToolsGroupBy | undefined =
+		name === 'tools' ? (by ?? read(toolsGroupBy)) : undefined
+
 	const input: ViewRequestInput =
 		name === 'tools'
 			? refresh
-				? { name, by: by ?? read(toolsGroupBy), refresh: true }
-				: { name, by: by ?? read(toolsGroupBy) }
+				? { name, by: requestedBy!, refresh: true }
+				: { name, by: requestedBy! }
 			: refresh
 				? { name, refresh: true }
 				: { name }
+
+	const matchesRequestedView = (view: SummaryView | CacheView | ToolsView): boolean => {
+		if (view.view !== name) return false
+		if (view.view === 'tools' && requestedBy !== undefined && view.by !== requestedBy) {
+			return false
+		}
+		return true
+	}
 
 	try {
 		const response = await plugin.request('view', input, signal ? { signal } : undefined)
 		if (signal?.aborted || seq !== latestViewSeq[name]) return
 
 		if (response.status === 'ready') {
-			if (response.view.view !== name) {
+			if (!matchesRequestedView(response.view)) {
 				updateState({ kind: 'error', code: 'view_mismatch' })
 				return
 			}
@@ -223,7 +234,7 @@ async function fetchView(
 				| ViewLoadState<CacheView>
 				| ViewLoadState<ToolsView>)
 		} else if (response.status === 'syncing') {
-			if (response.view !== null && response.view.view === name) {
+			if (response.view !== null && matchesRequestedView(response.view)) {
 				updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
 					| ViewLoadState<SummaryView>
 					| ViewLoadState<CacheView>
@@ -231,7 +242,7 @@ async function fetchView(
 			} else {
 				updateState({ kind: 'syncing' })
 			}
-		} else if (response.view !== null && response.view.view === name) {
+		} else if (response.view !== null && matchesRequestedView(response.view)) {
 			updateState({
 				kind: 'ready',
 				data: response.view,
@@ -910,11 +921,20 @@ function renderToolsTab(
 ) {
 	const handleByChange = (next: string) => {
 		if (!isToolsGroupBy(next)) return
+		const prev = read(toolsGroupBy)
 		set(toolsGroupBy, next)
+		if (next !== prev || (state.kind === 'ready' && state.data.by !== next)) {
+			// Clear mismatched rows while the new grouping loads so rows never render under the wrong heading.
+			set(toolsState, { kind: 'loading' })
+		}
 		void fetchView('tools', activeSignal, false, next)
 	}
 
-	if (state.kind === 'loading' || state.kind === 'syncing') {
+	if (
+		state.kind === 'loading' ||
+		state.kind === 'syncing' ||
+		(state.kind === 'ready' && state.data.by !== currentBy)
+	) {
 		return (
 			<Spinner
 				label={

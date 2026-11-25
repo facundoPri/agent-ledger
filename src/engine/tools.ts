@@ -8,6 +8,33 @@ export type ToolsGroupBy = (typeof TOOLS_GROUP_BY_VALUES)[number]
 export const TOOLS_TOP_RESULTS_LIMIT = 20
 export const LARGE_TOOL_RESULT_MIN_TOKENS = 10_000
 
+const BUILTIN_SUMMARY_TOOL_NAMES: ReadonlySet<string> = new Set([
+	'Bash',
+	'Read',
+	'Edit',
+	'Write',
+	'MultiEdit',
+	'Grep',
+	'Glob',
+	'Agent',
+	'Skill',
+	'WebFetch',
+	'WebSearch',
+	'NotebookEdit',
+	'ToolSearch',
+	'TodoWrite',
+	'TaskCreate',
+	'TaskUpdate',
+	'TaskGet',
+	'TaskList',
+	'TaskOutput',
+	'TaskStop',
+	'AskUserQuestion',
+	'EnterPlanMode',
+	'ExitPlanMode',
+	'LSP',
+])
+
 export interface ToolGroupRow {
 	readonly key: string
 	readonly countsBasis: MetricBasis
@@ -28,6 +55,17 @@ export interface ToolGroupRow {
 	readonly carryCostUsd: number | null
 	readonly basis: MetricBasis
 	readonly unpricedCalls: number
+}
+
+export interface ToolSummaryRow {
+	readonly label: string
+	readonly calls: number
+	readonly ownTokens: number
+	readonly carriedTokens: number
+	readonly contextTokenShare: number
+	readonly amplification: number
+	readonly carryCostUsd: number | null
+	readonly basis: MetricBasis
 }
 
 export interface TopToolResultRow {
@@ -108,6 +146,7 @@ export interface ToolsAnalysis {
 	readonly spanDays: number | null
 	readonly totals: ToolsTotals
 	readonly rows: readonly ToolGroupRow[]
+	readonly toolSummary: readonly ToolSummaryRow[]
 	readonly topResults: readonly TopToolResultRow[]
 	readonly persisted: PersistedOutputsSummary
 	readonly recommendation: ToolsRecommendation
@@ -120,6 +159,23 @@ export interface AnalyzeToolsParams {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly by?: ToolsGroupBy
 	readonly ledger?: LedgerAnalysis
+}
+
+interface LogicalToolResult {
+	readonly index: number
+	readonly addition: Addition
+	readonly isReplayOnly: boolean
+	readonly ownTokens: number
+	readonly callTokens: number
+	readonly callCostUsd: number | null
+	readonly callCostBasis: MetricBasis
+	carriedTokens: number
+	carryRequests: number
+	carryCostUsdSum: number
+	hasPricedCarry: boolean
+	hasUnpricedCarry: boolean
+	hasEstimatedCarry: boolean
+	hasAllocatedCarry: boolean
 }
 
 interface MutableGroupBucket {
@@ -139,7 +195,7 @@ interface MutableGroupBucket {
 	carriedTokens: number
 	carryCostUsdSum: number
 	pricedCarryCosts: number
-	unpricedCarryCosts: number
+	unpricedCalls: number
 	hasEstimatedCarry: boolean
 	hasAllocatedCarry: boolean
 }
@@ -161,8 +217,7 @@ function combineBasis(hasEstimated: boolean, hasAllocated: boolean): MetricBasis
 	return 'exact'
 }
 
-function groupKeyFor(entry: AdditionLedgerEntry, by: ToolsGroupBy): string | null {
-	const { addition } = entry
+function groupKeyFor(addition: Addition, by: ToolsGroupBy): string | null {
 	if (addition.kind !== 'tool_result') return null
 	const toolName = addition.name ?? 'unknown'
 	if (by === 'tool') {
@@ -174,6 +229,12 @@ function groupKeyFor(entry: AdditionLedgerEntry, by: ToolsGroupBy): string | nul
 	}
 	if (!toolName.startsWith('mcp__')) return null
 	return addition.key ?? toolName
+}
+
+function sanitizedToolLabel(toolName: string): string {
+	if (BUILTIN_SUMMARY_TOOL_NAMES.has(toolName)) return toolName
+	if (toolName.startsWith('mcp__')) return 'mcp'
+	return 'other'
 }
 
 function makeGroupBucket(key: string): MutableGroupBucket {
@@ -194,14 +255,99 @@ function makeGroupBucket(key: string): MutableGroupBucket {
 		carriedTokens: 0,
 		carryCostUsdSum: 0,
 		pricedCarryCosts: 0,
-		unpricedCarryCosts: 0,
+		unpricedCalls: 0,
 		hasEstimatedCarry: false,
 		hasAllocatedCarry: false,
 	}
 }
 
+function mergeLogicalToolResults(entries: readonly AdditionLedgerEntry[]): LogicalToolResult[] {
+	const results: LogicalToolResult[] = []
+	const primaryByToolUseId = new Map<string, LogicalToolResult>()
+
+	for (let i = 0; i < entries.length; i += 1) {
+		const entry = entries[i]!
+		if (entry.addition.kind !== 'tool_result') continue
+		if (entry.introducedOnReplay) continue
+
+		const logical: LogicalToolResult = {
+			index: i,
+			addition: entry.addition,
+			isReplayOnly: false,
+			ownTokens: entry.ownTokens,
+			callTokens: entry.callTokens,
+			callCostUsd: entry.callCostUsd,
+			callCostBasis: entry.callCostBasis,
+			carriedTokens: entry.carriedTokens,
+			carryRequests: entry.carryRequests,
+			carryCostUsdSum: entry.carryCostUsd ?? 0,
+			hasPricedCarry: entry.carryCostUsd !== null && entry.carryRequests > 0,
+			hasUnpricedCarry: entry.unpricedCarryRequests > 0,
+			hasEstimatedCarry: entry.carryCostBasis === 'estimated' || entry.carryCostUsd === null,
+			hasAllocatedCarry: entry.carryCostBasis === 'allocated',
+		}
+		results.push(logical)
+		if (entry.addition.toolUseId !== null && !primaryByToolUseId.has(entry.addition.toolUseId)) {
+			primaryByToolUseId.set(entry.addition.toolUseId, logical)
+		}
+	}
+
+	// Credit fork-replay carry to the matching original logical result so counts, unpriced calls, and topResults stay consistent.
+	for (let i = 0; i < entries.length; i += 1) {
+		const entry = entries[i]!
+		if (entry.addition.kind !== 'tool_result') continue
+		if (!entry.introducedOnReplay || entry.carryRequests === 0) continue
+
+		const target =
+			entry.addition.toolUseId !== null ? primaryByToolUseId.get(entry.addition.toolUseId) : undefined
+		if (target) {
+			target.carriedTokens += entry.carriedTokens
+			target.carryRequests += entry.carryRequests
+			if (entry.carryCostUsd !== null) {
+				target.carryCostUsdSum += entry.carryCostUsd
+				target.hasPricedCarry = true
+			}
+			if (entry.unpricedCarryRequests > 0) target.hasUnpricedCarry = true
+			if (entry.carryCostBasis === 'estimated' || entry.carryCostUsd === null) {
+				target.hasEstimatedCarry = true
+			}
+			if (entry.carryCostBasis === 'allocated') target.hasAllocatedCarry = true
+			continue
+		}
+
+		results.push({
+			index: i,
+			addition: entry.addition,
+			isReplayOnly: true,
+			ownTokens: 0,
+			callTokens: 0,
+			callCostUsd: 0,
+			callCostBasis: 'allocated',
+			carriedTokens: entry.carriedTokens,
+			carryRequests: entry.carryRequests,
+			carryCostUsdSum: entry.carryCostUsd ?? 0,
+			hasPricedCarry: entry.carryCostUsd !== null,
+			hasUnpricedCarry: entry.unpricedCarryRequests > 0,
+			hasEstimatedCarry: entry.carryCostBasis === 'estimated' || entry.carryCostUsd === null,
+			hasAllocatedCarry: entry.carryCostBasis === 'allocated',
+		})
+	}
+
+	return results
+}
+
+function logicalCarryCostUsd(item: LogicalToolResult): number | null {
+	if (item.hasPricedCarry) return item.carryCostUsdSum
+	if (item.hasUnpricedCarry) return null
+	return 0
+}
+
+function logicalCarryBasis(item: LogicalToolResult): MetricBasis {
+	return combineBasis(item.hasEstimatedCarry || item.hasUnpricedCarry, item.hasAllocatedCarry)
+}
+
 function buildRecommendation(
-	toolEntries: readonly AdditionLedgerEntry[],
+	logicalResults: readonly LogicalToolResult[],
 	spanDays: number | null,
 ): ToolsRecommendation {
 	const scalePerWeek = (usd: number): number | null =>
@@ -217,17 +363,16 @@ function buildRecommendation(
 		{ calls: number; carryUsd: number; hasEstimated: boolean; hasAllocated: boolean }
 	>()
 
-	for (const entry of toolEntries) {
-		if (entry.ownTokens < LARGE_TOOL_RESULT_MIN_TOKENS) continue
-		if (entry.introducedOnReplay && entry.carryRequests === 0) continue
-		const toolName = entry.addition.name ?? 'unknown'
-		const carry = entry.carryCostUsd ?? 0
-		const isEst = entry.carryCostBasis === 'estimated' || entry.carryCostUsd === null
-		const isAlloc = entry.carryCostBasis === 'allocated'
-		const callIncrement = entry.introducedOnReplay ? 0 : 1
+	for (const item of logicalResults) {
+		if (item.isReplayOnly || item.ownTokens < LARGE_TOOL_RESULT_MIN_TOKENS) continue
+		const toolName = item.addition.name ?? 'unknown'
+		const carry = logicalCarryCostUsd(item) ?? 0
+		const basis = logicalCarryBasis(item)
+		const isEst = basis === 'estimated' || logicalCarryCostUsd(item) === null
+		const isAlloc = basis === 'allocated'
 
 		if (toolName === 'Bash') {
-			largeBashCalls += callIncrement
+			largeBashCalls += 1
 			largeBashCarryUsd += carry
 			if (isEst) largeBashHasEstimated = true
 			if (isAlloc) largeBashHasAllocated = true
@@ -238,7 +383,7 @@ function buildRecommendation(
 			bucket = { calls: 0, carryUsd: 0, hasEstimated: false, hasAllocated: false }
 			largeByTool.set(toolName, bucket)
 		}
-		bucket.calls += callIncrement
+		bucket.calls += 1
 		bucket.carryUsd += carry
 		if (isEst) bucket.hasEstimated = true
 		if (isAlloc) bucket.hasAllocated = true
@@ -270,7 +415,7 @@ function buildRecommendation(
 		hasAllocated: boolean
 	} | null = null
 	for (const [tool, bucket] of largeByTool.entries()) {
-		if (bucket.carryUsd <= 0) continue
+		if (bucket.carryUsd <= 0 || bucket.calls <= 0) continue
 		if (!topLargeTool || bucket.carryUsd > topLargeTool.carryUsd) {
 			topLargeTool = { tool, ...bucket }
 		}
@@ -320,7 +465,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 		})
 
 	const totalContextTokens = ledger.closure.totalPromptTokens
-	const toolEntries = ledger.entries.filter((entry) => entry.addition.kind === 'tool_result')
+	const logicalResults = mergeLogicalToolResults(ledger.entries)
 
 	let totalCalls = 0
 	let totalOwnTokens = 0
@@ -332,7 +477,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 	let totalEstimatedCallCosts = 0
 	let totalCarryCostUsdSum = 0
 	let totalPricedCarry = 0
-	let totalUnpricedCarry = 0
+	let totalUnpricedCalls = 0
 	let totalHasEstimatedCarry = false
 	let totalHasAllocatedCarry = false
 	let totalImageCalls = 0
@@ -357,89 +502,122 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 	let bashHasAllocated = false
 
 	const buckets = new Map<string, MutableGroupBucket>()
+	const summaryBuckets = new Map<
+		string,
+		{
+			calls: number
+			ownTokens: number
+			carriedTokens: number
+			carryUsdSum: number
+			priced: number
+			unpriced: number
+			hasEstimated: boolean
+			hasAllocated: boolean
+		}
+	>()
 	const topCandidates: TopToolResultRow[] = []
 
-	for (let i = 0; i < toolEntries.length; i += 1) {
-		const entry = toolEntries[i]!
-		const { addition } = entry
+	for (const item of logicalResults) {
+		const { addition } = item
 		const toolName = addition.name ?? 'unknown'
+		const carryCostUsd = logicalCarryCostUsd(item)
+		const carryBasis = logicalCarryBasis(item)
 
-		const isReplayCopy = entry.introducedOnReplay
-		// Skip replay copies that never carried into any non-replay request in the forked thread.
-		if (isReplayCopy && entry.carryRequests === 0) continue
-
-		if (!isReplayCopy) {
+		if (!item.isReplayOnly) {
 			totalCalls += 1
-			totalOwnTokens += entry.ownTokens
-			totalCallTokens += entry.callTokens
-		}
-		totalCarriedTokens += entry.carriedTokens
-
-		if (!isReplayCopy) {
-			if (entry.callCostUsd === null) {
+			totalOwnTokens += item.ownTokens
+			totalCallTokens += item.callTokens
+			if (item.callCostUsd === null) {
 				totalUnpricedCallCosts += 1
 			} else {
-				totalCallCostUsdSum += entry.callCostUsd
-				if (entry.callTokens > 0) totalPricedCallCosts += 1
-				if (entry.callCostBasis === 'estimated') totalEstimatedCallCosts += 1
+				totalCallCostUsdSum += item.callCostUsd
+				if (item.callTokens > 0) totalPricedCallCosts += 1
+				if (item.callCostBasis === 'estimated') totalEstimatedCallCosts += 1
 			}
+			if (item.hasUnpricedCarry) totalUnpricedCalls += 1
 		}
+		totalCarriedTokens += item.carriedTokens
 
-		if (entry.carryCostUsd === null) {
-			totalUnpricedCarry += 1
-			totalHasEstimatedCarry = true
-		} else {
-			totalCarryCostUsdSum += entry.carryCostUsd
-			totalPricedCarry += 1
-			if (entry.carryCostBasis === 'estimated') totalHasEstimatedCarry = true
-			if (entry.carryCostBasis === 'allocated') totalHasAllocatedCarry = true
+		if (carryCostUsd !== null) {
+			totalCarryCostUsdSum += carryCostUsd
+			if (item.hasPricedCarry) totalPricedCarry += 1
 		}
+		if (carryBasis === 'estimated') totalHasEstimatedCarry = true
+		if (carryBasis === 'allocated') totalHasAllocatedCarry = true
 
-		if (!isReplayCopy && addition.image) totalImageCalls += 1
+		if (!item.isReplayOnly && addition.image) totalImageCalls += 1
 		if (addition.persisted) {
-			if (!isReplayCopy) {
+			if (!item.isReplayOnly) {
 				totalPersistedCalls += 1
 				totalPersistedPreviewChars += addition.chars
 				totalPersistedFullBytes += addition.persistedBytes ?? 0
-				totalPersistedOwnTokens += entry.ownTokens
+				totalPersistedOwnTokens += item.ownTokens
 			}
-			totalPersistedCarriedTokens += entry.carriedTokens
-			if (entry.carryCostUsd === null) {
-				totalPersistedUnpriced += 1
-				totalPersistedHasEstimated = true
+			totalPersistedCarriedTokens += item.carriedTokens
+			if (carryCostUsd !== null) {
+				totalPersistedCarryUsdSum += carryCostUsd
+				if (item.hasPricedCarry) totalPersistedPriced += 1
 			} else {
-				totalPersistedCarryUsdSum += entry.carryCostUsd
-				totalPersistedPriced += 1
-				if (entry.carryCostBasis === 'estimated') totalPersistedHasEstimated = true
-				if (entry.carryCostBasis === 'allocated') totalPersistedHasAllocated = true
+				totalPersistedUnpriced += 1
 			}
+			if (carryBasis === 'estimated') totalPersistedHasEstimated = true
+			if (carryBasis === 'allocated') totalPersistedHasAllocated = true
 		}
 
 		if (toolName === 'Bash') {
-			if (!isReplayCopy) {
+			if (!item.isReplayOnly) {
 				bashCalls += 1
-				bashOwnTokens += entry.ownTokens
+				bashOwnTokens += item.ownTokens
 			}
-			bashCarriedTokens += entry.carriedTokens
-			if (entry.carryCostUsd === null) {
-				bashUnpriced += 1
-				bashHasEstimated = true
+			bashCarriedTokens += item.carriedTokens
+			if (carryCostUsd !== null) {
+				bashCarryUsdSum += carryCostUsd
+				if (item.hasPricedCarry) bashPriced += 1
 			} else {
-				bashCarryUsdSum += entry.carryCostUsd
-				bashPriced += 1
-				if (entry.carryCostBasis === 'estimated') bashHasEstimated = true
-				if (entry.carryCostBasis === 'allocated') bashHasAllocated = true
+				bashUnpriced += 1
 			}
+			if (carryBasis === 'estimated') bashHasEstimated = true
+			if (carryBasis === 'allocated') bashHasAllocated = true
 		}
 
-		const key = groupKeyFor(entry, by)
+		// Always build the full sanitized built-in tool summary before any row cap truncation.
+		const sLabel = sanitizedToolLabel(toolName)
+		let sBucket = summaryBuckets.get(sLabel)
+		if (!sBucket) {
+			sBucket = {
+				calls: 0,
+				ownTokens: 0,
+				carriedTokens: 0,
+				carryUsdSum: 0,
+				priced: 0,
+				unpriced: 0,
+				hasEstimated: false,
+				hasAllocated: false,
+			}
+			summaryBuckets.set(sLabel, sBucket)
+		}
+		if (!item.isReplayOnly) {
+			sBucket.calls += 1
+			sBucket.ownTokens += item.ownTokens
+		}
+		sBucket.carriedTokens += item.carriedTokens
+		if (carryCostUsd !== null) {
+			sBucket.carryUsdSum += carryCostUsd
+			if (item.hasPricedCarry) sBucket.priced += 1
+		} else {
+			sBucket.unpriced += 1
+		}
+		if (carryBasis === 'estimated') sBucket.hasEstimated = true
+		if (carryBasis === 'allocated') sBucket.hasAllocated = true
+
+		const key = groupKeyFor(addition, by)
 		if (key !== null) {
 			let bucket = buckets.get(key)
 			if (!bucket) {
 				bucket = makeGroupBucket(key)
 				buckets.set(key, bucket)
 			}
-			if (!isReplayCopy) {
+			if (!item.isReplayOnly) {
 				bucket.calls += 1
 				if (addition.piped === true) bucket.pipedCalls += 1
 				if (addition.image) bucket.imageCalls += 1
@@ -447,43 +625,41 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 					bucket.persistedCalls += 1
 					bucket.persistedFullBytes += addition.persistedBytes ?? 0
 				}
-				bucket.callTokens += entry.callTokens
-				if (entry.callCostUsd === null) {
+				bucket.callTokens += item.callTokens
+				if (item.callCostUsd === null) {
 					bucket.unpricedCallCosts += 1
 				} else {
-					bucket.callCostUsdSum += entry.callCostUsd
-					if (entry.callTokens > 0) bucket.pricedCallCosts += 1
-					if (entry.callCostBasis === 'estimated') bucket.estimatedCallCosts += 1
+					bucket.callCostUsdSum += item.callCostUsd
+					if (item.callTokens > 0) bucket.pricedCallCosts += 1
+					if (item.callCostBasis === 'estimated') bucket.estimatedCallCosts += 1
 				}
-				bucket.ownTokens += entry.ownTokens
-				bucket.ownSamples.push(entry.ownTokens)
+				bucket.ownTokens += item.ownTokens
+				bucket.ownSamples.push(item.ownTokens)
+				if (item.hasUnpricedCarry) bucket.unpricedCalls += 1
 			}
-			bucket.carriedTokens += entry.carriedTokens
-			if (entry.carryCostUsd === null) {
-				bucket.unpricedCarryCosts += 1
-				bucket.hasEstimatedCarry = true
-			} else {
-				bucket.carryCostUsdSum += entry.carryCostUsd
-				bucket.pricedCarryCosts += 1
-				if (entry.carryCostBasis === 'estimated') bucket.hasEstimatedCarry = true
-				if (entry.carryCostBasis === 'allocated') bucket.hasAllocatedCarry = true
+			bucket.carriedTokens += item.carriedTokens
+			if (carryCostUsd !== null) {
+				bucket.carryCostUsdSum += carryCostUsd
+				if (item.hasPricedCarry) bucket.pricedCarryCosts += 1
 			}
+			if (carryBasis === 'estimated') bucket.hasEstimatedCarry = true
+			if (carryBasis === 'allocated') bucket.hasAllocatedCarry = true
 
-			if (!isReplayCopy) {
+			if (!item.isReplayOnly) {
 				topCandidates.push({
-					id: `${addition.thread}:${addition.seq}:${addition.toolUseId ?? i}`,
+					id: `${addition.thread}:${addition.seq}:${addition.toolUseId ?? item.index}`,
 					thread: addition.thread,
 					seq: addition.seq,
 					tool: toolName,
 					program: addition.key,
 					toolUseId: addition.toolUseId,
 					chars: addition.chars,
-					ownTokens: entry.ownTokens,
-					carriedTokens: entry.carriedTokens,
-					amplification: entry.ownTokens > 0 ? entry.carriedTokens / entry.ownTokens : 0,
-					carryCostUsd: entry.carryCostUsd,
-					callCostUsd: entry.callCostUsd,
-					basis: entry.carryCostBasis,
+					ownTokens: item.ownTokens,
+					carriedTokens: item.carriedTokens,
+					amplification: item.ownTokens > 0 ? item.carriedTokens / item.ownTokens : 0,
+					carryCostUsd,
+					callCostUsd: item.callCostUsd,
+					basis: carryBasis,
 					image: addition.image,
 					persisted: addition.persisted,
 					persistedBytes: addition.persistedBytes ?? null,
@@ -499,7 +675,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			const carryCostUsd =
 				bucket.pricedCarryCosts > 0
 					? bucket.carryCostUsdSum
-					: bucket.unpricedCarryCosts > 0
+					: bucket.unpricedCalls > 0
 						? null
 						: 0
 			const callCostUsd =
@@ -531,7 +707,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 				amplification: bucket.ownTokens > 0 ? bucket.carriedTokens / bucket.ownTokens : 0,
 				carryCostUsd,
 				basis: combineBasis(bucket.hasEstimatedCarry, bucket.hasAllocatedCarry),
-				unpricedCalls: bucket.unpricedCarryCosts,
+				unpricedCalls: bucket.unpricedCalls,
 			}
 		})
 		.sort((a, b) => {
@@ -541,6 +717,25 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			if (b.carriedTokens !== a.carriedTokens) return b.carriedTokens - a.carriedTokens
 			if (b.calls !== a.calls) return b.calls - a.calls
 			return a.key.localeCompare(b.key)
+		})
+
+	const toolSummary: ToolSummaryRow[] = [...summaryBuckets.entries()]
+		.map(([label, b]): ToolSummaryRow => ({
+			label,
+			calls: b.calls,
+			ownTokens: b.ownTokens,
+			carriedTokens: b.carriedTokens,
+			contextTokenShare: totalContextTokens > 0 ? b.carriedTokens / totalContextTokens : 0,
+			amplification: b.ownTokens > 0 ? b.carriedTokens / b.ownTokens : 0,
+			carryCostUsd: b.priced > 0 ? b.carryUsdSum : b.unpriced > 0 ? null : 0,
+			basis: combineBasis(b.hasEstimated, b.hasAllocated),
+		}))
+		.sort((a, b) => {
+			const aCost = a.carryCostUsd ?? -1
+			const bCost = b.carryCostUsd ?? -1
+			if (bCost !== aCost) return bCost - aCost
+			if (b.carriedTokens !== a.carriedTokens) return b.carriedTokens - a.carriedTokens
+			return a.label.localeCompare(b.label)
 		})
 
 	topCandidates.sort((a, b) => {
@@ -553,7 +748,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 	})
 
 	const totalCarryCostUsd =
-		totalPricedCarry > 0 ? totalCarryCostUsdSum : totalUnpricedCarry > 0 ? null : 0
+		totalPricedCarry > 0 ? totalCarryCostUsdSum : totalUnpricedCalls > 0 ? null : 0
 	const totalCallCostUsd =
 		totalPricedCallCosts > 0 ? totalCallCostUsdSum : totalUnpricedCallCosts > 0 ? null : 0
 	const totalCallCostBasis: MetricBasis =
@@ -584,7 +779,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			callCostBasis: totalCallCostBasis,
 			carryCostUsd: totalCarryCostUsd,
 			carryCostBasis: combineBasis(totalHasEstimatedCarry, totalHasAllocatedCarry),
-			unpricedCalls: totalUnpricedCarry,
+			unpricedCalls: totalUnpricedCalls,
 			imageCalls: totalImageCalls,
 			persistedCalls: totalPersistedCalls,
 			persistedFullBytes: totalPersistedFullBytes,
@@ -597,6 +792,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			bashCarryBasis: combineBasis(bashHasEstimated, bashHasAllocated),
 		},
 		rows,
+		toolSummary,
 		topResults: topCandidates.slice(0, TOOLS_TOP_RESULTS_LIMIT),
 		persisted: {
 			count: totalPersistedCalls,
@@ -607,6 +803,6 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			carryCostUsd: persistedCarryCostUsd,
 			basis: combineBasis(totalPersistedHasEstimated, totalPersistedHasAllocated),
 		},
-		recommendation: buildRecommendation(toolEntries, ledger.spanDays),
+		recommendation: buildRecommendation(logicalResults, ledger.spanDays),
 	}
 }

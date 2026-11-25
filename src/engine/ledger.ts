@@ -19,6 +19,7 @@ export const LEDGER_CLOSURE_MIN_RATIO = 0.99
 const TOKENS_PER_MILLION = 1_000_000
 const MS_PER_DAY = 24 * 60 * 60 * 1_000
 const IMAGE_FALLBACK_TOKENS = 1_600
+const LEGACY_STRIPPED_THINKING_MODEL = /^claude-(?:haiku|sonnet|opus)-4-5\b/
 
 const DEFAULT_CLAUDE_RATIOS: Readonly<Record<AdditionKind, number>> = {
 	base: 3.0,
@@ -125,10 +126,10 @@ interface MutableEntryState {
 	readonly callCostBasis: MetricBasis
 }
 
-interface LiveSpan {
-	readonly tokens: number
-	readonly entry: MutableEntryState | null
-}
+type LiveSpan =
+	| { readonly kind: 'addition'; tokens: number; readonly entry: MutableEntryState }
+	| { readonly kind: 'assistant_output'; tokens: number }
+	| { readonly kind: 'unowned'; tokens: number }
 
 interface ResolvedInputBands {
 	readonly snapshotId: string
@@ -137,6 +138,13 @@ interface ResolvedInputBands {
 	readonly inputPrice: number
 	readonly inputCostUsd: number
 	readonly usedDerived: boolean
+}
+
+interface StepTokenDelta {
+	readonly exactDelta: boolean
+	readonly rawDelta: number
+	readonly retainedOutput: number
+	readonly appended: number
 }
 
 const FAMILY_ORDER: readonly ModelFamily[] = ['claude', 'gpt', 'gemini', 'other']
@@ -209,6 +217,40 @@ function indexAdditionsByThreadAndSeq(
 	return byThread
 }
 
+function computeStepTokenDelta(
+	prev: Request,
+	curr: Request,
+	stepAdditions: readonly Addition[],
+): StepTokenDelta {
+	const rawDelta = promptTokens(curr.tokens) - promptTokens(prev.tokens)
+	const exactTrust = curr.usageTrust === 'exact' && prev.usageTrust === 'exact'
+
+	// Legacy Claude 4.5 models strip prior thinking on new user turns while retaining it on tool_result continuations.
+	const hasToolContinuation = stepAdditions.some((add) => add.kind === 'tool_result')
+	const stripsPriorThinking =
+		prev.tokens.reasoning > 0 &&
+		!hasToolContinuation &&
+		LEGACY_STRIPPED_THINKING_MODEL.test(prev.model)
+
+	const expectedRetainedOutput = stripsPriorThinking
+		? Math.max(0, prev.tokens.output - prev.tokens.reasoning)
+		: Math.max(0, prev.tokens.output)
+	const appended = rawDelta - expectedRetainedOutput
+
+	const retainedOutput = exactTrust
+		? appended >= 0
+			? expectedRetainedOutput
+			: Math.max(0, Math.min(expectedRetainedOutput, rawDelta))
+		: expectedRetainedOutput
+
+	return {
+		exactDelta: exactTrust && !stripsPriorThinking,
+		rawDelta,
+		retainedOutput,
+		appended,
+	}
+}
+
 export function fitCharsPerTokenRatios(
 	requests: readonly Request[],
 	additions: readonly Addition[],
@@ -226,7 +268,6 @@ export function fitCharsPerTokenRatios(
 			const curr = threadReqs[i]!
 			if (curr.segment !== prev.segment) continue
 			if (curr.replayOf !== null) continue
-			if (curr.usageTrust !== 'exact' || prev.usageTrust !== 'exact') continue
 
 			const stepAdditions = bySeq.get(curr.seq)
 			if (!stepAdditions || stepAdditions.length !== 1) continue
@@ -234,10 +275,10 @@ export function fitCharsPerTokenRatios(
 			const single = stepAdditions[0]!
 			if (single.image || single.chars < RATIO_FIT_MIN_CHARS) continue
 
-			const appended = promptTokens(curr.tokens) - promptTokens(prev.tokens) - prev.tokens.output
-			if (appended <= 0) continue
+			const delta = computeStepTokenDelta(prev, curr, stepAdditions)
+			if (!delta.exactDelta || delta.appended <= 0) continue
 
-			const ratio = single.chars / appended
+			const ratio = single.chars / delta.appended
 			if (!Number.isFinite(ratio) || ratio <= 0) continue
 
 			const family = modelFamily(curr.model)
@@ -287,10 +328,9 @@ function estimateAdditionWeight(
 	family: ModelFamily,
 	resolveRatio: (kind: AdditionKind, family: ModelFamily) => number,
 ): number {
-	if (addition.chars > 0) {
-		return addition.chars / resolveRatio(addition.kind, family)
-	}
-	return addition.image ? IMAGE_FALLBACK_TOKENS : 0
+	const textWeight = addition.chars > 0 ? addition.chars / resolveRatio(addition.kind, family) : 0
+	const imageWeight = addition.image ? IMAGE_FALLBACK_TOKENS : 0
+	return textWeight + imageWeight
 }
 
 function overlapLength(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
@@ -370,12 +410,14 @@ function computeCallAllocation(
 	}
 
 	const denom = prevRequest.nonThinkingOutputChars ?? 0
-	if (denom <= 0 || prevRequest.tokens.output <= 0) {
+	// Reasoning tokens are a subset of tokens.output and are excluded from nonThinkingOutputChars.
+	const nonThinkingOutputTokens = Math.max(0, prevRequest.tokens.output - prevRequest.tokens.reasoning)
+	if (denom <= 0 || nonThinkingOutputTokens <= 0) {
 		return { callTokens: 0, callCostUsd: 0, callCostBasis: 'estimated' }
 	}
 
 	const share = Math.min(1, addition.callChars / denom)
-	const callTokens = prevRequest.tokens.output * share
+	const callTokens = nonThinkingOutputTokens * share
 
 	const resolved = resolveRequestTierPrices(
 		snapshots,
@@ -406,6 +448,58 @@ function computeEntryCarryBasis(entry: MutableEntryState): MetricBasis {
 		return 'estimated'
 	}
 	return entry.ownBasis
+}
+
+function makeMutableEntry(params: {
+	readonly addition: Addition
+	readonly segment: number
+	readonly modelFamily: ModelFamily
+	readonly introducedOnReplay: boolean
+	readonly ownTokens: number
+	readonly ownBasis: MetricBasis
+	readonly callTokens: number
+	readonly callCostUsd: number | null
+	readonly callCostBasis: MetricBasis
+}): MutableEntryState {
+	return {
+		addition: params.addition,
+		segment: params.segment,
+		modelFamily: params.modelFamily,
+		introducedOnReplay: params.introducedOnReplay,
+		ownTokens: params.ownTokens,
+		ownBasis: params.ownBasis,
+		carriedTokens: 0,
+		carryRequests: 0,
+		carryCostUsdSum: 0,
+		pricedCarryRequests: 0,
+		unpricedCarryRequests: 0,
+		derivedCarryRequests: 0,
+		callTokens: params.callTokens,
+		callCostUsd: params.callCostUsd,
+		callCostBasis: params.callCostBasis,
+	}
+}
+
+function reconcileLiveSpansToPrompt(liveSpans: LiveSpan[], currPrompt: number): LiveSpan[] {
+	if (currPrompt <= 0) return []
+	const liveSum = liveSpans.reduce((s, span) => s + span.tokens, 0)
+	if (liveSum > currPrompt) {
+		const scale = currPrompt / liveSum
+		const retained: LiveSpan[] = []
+		for (const span of liveSpans) {
+			const nextTokens = span.tokens * scale
+			if (nextTokens > 0) {
+				span.tokens = nextTokens
+				retained.push(span)
+			}
+		}
+		return retained
+	}
+	const gap = currPrompt - liveSum
+	if (gap > 0) {
+		liveSpans.push({ kind: 'unowned', tokens: gap })
+	}
+	return liveSpans
 }
 
 export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
@@ -445,6 +539,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			const currPrompt = promptTokens(curr.tokens)
 			const family = modelFamily(curr.model)
 			const stepAdditions = bySeq?.get(curr.seq) ?? []
+			const introducedOnReplay = curr.replayOf !== null
 
 			if (curr.replayOf === null && curr.at > 0) {
 				if (curr.at < earliestAt) earliestAt = curr.at
@@ -484,90 +579,94 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 							explicitSum > 0
 								? baseRemainder * (explicitBaseEst[j]! / explicitSum)
 								: baseRemainder / explicitBaseAdditions.length
-						const entry: MutableEntryState = {
+						const entry = makeMutableEntry({
 							addition: add,
 							segment: curr.segment,
 							modelFamily: family,
-							introducedOnReplay: curr.replayOf !== null,
+							introducedOnReplay,
 							ownTokens,
 							ownBasis: 'estimated',
-							carriedTokens: 0,
-							carryRequests: 0,
-							carryCostUsdSum: 0,
-							pricedCarryRequests: 0,
-							unpricedCarryRequests: 0,
-							derivedCarryRequests: 0,
 							callTokens: 0,
 							callCostUsd: 0,
 							callCostBasis: 'allocated',
-						}
+						})
 						allEntries.push(entry)
 						if (ownTokens > 0) {
-							liveSpans.push({ tokens: ownTokens, entry })
+							liveSpans.push({ kind: 'addition', tokens: ownTokens, entry })
 						}
 					}
 				} else if (baseRemainder > 0) {
-					liveSpans.push({ tokens: baseRemainder, entry: null })
+					const syntheticBase: Addition = {
+						thread: curr.thread,
+						seq: curr.seq,
+						kind: 'base',
+						name: null,
+						key: null,
+						toolUseId: null,
+						chars: 0,
+						callChars: 0,
+						image: false,
+						persisted: false,
+					}
+					const entry = makeMutableEntry({
+						addition: syntheticBase,
+						segment: curr.segment,
+						modelFamily: family,
+						introducedOnReplay,
+						ownTokens: baseRemainder,
+						ownBasis: 'estimated',
+						callTokens: 0,
+						callCostUsd: 0,
+						callCostBasis: 'allocated',
+					})
+					allEntries.push(entry)
+					liveSpans.push({ kind: 'addition', tokens: baseRemainder, entry })
 				}
 
 				for (let j = 0; j < nonBaseAdditions.length; j += 1) {
 					const add = nonBaseAdditions[j]!
 					const ownTokens = nonBaseEst[j]! * scale
 					const callAlloc = computeCallAllocation(add, null, snapshots, usedSnapshots)
-					const entry: MutableEntryState = {
+					const entry = makeMutableEntry({
 						addition: add,
 						segment: curr.segment,
 						modelFamily: family,
-						introducedOnReplay: curr.replayOf !== null,
+						introducedOnReplay,
 						ownTokens,
 						ownBasis: 'estimated',
-						carriedTokens: 0,
-						carryRequests: 0,
-						carryCostUsdSum: 0,
-						pricedCarryRequests: 0,
-						unpricedCarryRequests: 0,
-						derivedCarryRequests: 0,
 						callTokens: callAlloc.callTokens,
 						callCostUsd: callAlloc.callCostUsd,
 						callCostBasis: callAlloc.callCostBasis,
-					}
+					})
 					allEntries.push(entry)
 					if (ownTokens > 0) {
-						liveSpans.push({ tokens: ownTokens, entry })
+						liveSpans.push({ kind: 'addition', tokens: ownTokens, entry })
 					}
 				}
 			} else {
 				const prev = prevReq!
-				const prevPrompt = promptTokens(prev.tokens)
-				const exactStep = curr.usageTrust === 'exact' && prev.usageTrust === 'exact'
-				const rawDelta = currPrompt - prevPrompt
-				const appended = rawDelta - prev.tokens.output
+				const delta = computeStepTokenDelta(prev, curr, stepAdditions)
 
 				// Prior assistant output re-enters the prompt ahead of this step's new additions.
-				const assistantReentryTokens = exactStep
-					? appended >= 0
-						? prev.tokens.output
-						: Math.max(0, Math.min(prev.tokens.output, rawDelta))
-					: Math.max(0, prev.tokens.output)
-				if (assistantReentryTokens > 0) {
-					liveSpans.push({ tokens: assistantReentryTokens, entry: null })
+				if (delta.retainedOutput > 0) {
+					liveSpans.push({ kind: 'assistant_output', tokens: delta.retainedOutput })
 				}
 
 				if (stepAdditions.length > 0) {
 					let assignedTokens: number[]
 					let ownBasis: MetricBasis
 
-					if (!exactStep) {
+					if (!delta.exactDelta) {
 						ownBasis = 'estimated'
 						assignedTokens = stepAdditions.map((add) =>
 							estimateAdditionWeight(add, family, resolveRatio),
 						)
-					} else if (appended <= 0) {
+					} else if (delta.appended <= 0) {
 						ownBasis = 'estimated'
 						assignedTokens = stepAdditions.map(() => 0)
 					} else if (stepAdditions.length === 1) {
 						ownBasis = 'exact'
-						assignedTokens = [appended]
+						assignedTokens = [delta.appended]
 					} else {
 						ownBasis = 'allocated'
 						const weights = stepAdditions.map((add) =>
@@ -576,38 +675,35 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 						const totalWeight = weights.reduce((s, w) => s + w, 0)
 						assignedTokens =
 							totalWeight > 0
-								? weights.map((w) => appended * (w / totalWeight))
-								: stepAdditions.map(() => appended / stepAdditions.length)
+								? weights.map((w) => delta.appended * (w / totalWeight))
+								: stepAdditions.map(() => delta.appended / stepAdditions.length)
 					}
 
 					for (let j = 0; j < stepAdditions.length; j += 1) {
 						const add = stepAdditions[j]!
 						const ownTokens = assignedTokens[j]!
 						const callAlloc = computeCallAllocation(add, prev, snapshots, usedSnapshots)
-						const entry: MutableEntryState = {
+						const entry = makeMutableEntry({
 							addition: add,
 							segment: curr.segment,
 							modelFamily: family,
-							introducedOnReplay: curr.replayOf !== null,
+							introducedOnReplay,
 							ownTokens,
 							ownBasis,
-							carriedTokens: 0,
-							carryRequests: 0,
-							carryCostUsdSum: 0,
-							pricedCarryRequests: 0,
-							unpricedCarryRequests: 0,
-							derivedCarryRequests: 0,
 							callTokens: callAlloc.callTokens,
 							callCostUsd: callAlloc.callCostUsd,
 							callCostBasis: callAlloc.callCostBasis,
-						}
+						})
 						allEntries.push(entry)
 						if (ownTokens > 0) {
-							liveSpans.push({ tokens: ownTokens, entry })
+							liveSpans.push({ kind: 'addition', tokens: ownTokens, entry })
 						}
 					}
 				}
 			}
+
+			// Reconcile layout to currPrompt for every request (including replays) so contractions and uncovered growth persist.
+			liveSpans = reconcileLiveSpansToPrompt(liveSpans, currPrompt)
 
 			if (curr.replayOf === null && currPrompt > 0) {
 				const r = curr.tokens.cacheRead
@@ -621,62 +717,54 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 					unpricedInputRequests += 1
 				}
 
-				const liveSum = liveSpans.reduce((s, span) => s + span.tokens, 0)
-				const spanScale = liveSum > currPrompt ? currPrompt / liveSum : 1
-
 				let cursor = 0
 				let reqOwnedTokens = 0
+				let reqUnownedTokens = 0
 				let reqOwnedCostUsd = 0
+				let reqUnownedCostUsd = 0
 
 				for (const span of liveSpans) {
-					const spanLen = span.tokens * spanScale
+					const spanLen = span.tokens
 					if (spanLen <= 0) continue
 
 					const spanStart = cursor
 					const spanEnd = cursor + spanLen
 					cursor = spanEnd
-					reqOwnedTokens += spanLen
 
 					const overlapRead = overlapLength(spanStart, spanEnd, 0, r)
 					const overlapWrite = overlapLength(spanStart, spanEnd, r, r + w)
 					const overlapUncached = overlapLength(spanStart, spanEnd, r + w, currPrompt)
-
-					if (bands) {
-						const spanCost =
-							(overlapRead * bands.readPrice +
+					const spanCost = bands
+						? (overlapRead * bands.readPrice +
 								overlapWrite * bands.writePrice +
 								overlapUncached * bands.inputPrice) /
 							TOKENS_PER_MILLION
-						reqOwnedCostUsd += spanCost
+						: 0
 
-						if (span.entry) {
-							span.entry.carriedTokens += spanLen
-							span.entry.carryRequests += 1
+					if (span.kind === 'unowned') {
+						reqUnownedTokens += spanLen
+						if (bands) reqUnownedCostUsd += spanCost
+						continue
+					}
+
+					reqOwnedTokens += spanLen
+					if (bands) reqOwnedCostUsd += spanCost
+
+					if (span.kind === 'addition') {
+						span.entry.carriedTokens += spanLen
+						span.entry.carryRequests += 1
+						if (bands) {
 							span.entry.carryCostUsdSum += spanCost
 							span.entry.pricedCarryRequests += 1
 							if (bands.usedDerived) span.entry.derivedCarryRequests += 1
+						} else {
+							span.entry.unpricedCarryRequests += 1
 						}
-					} else if (span.entry) {
-						span.entry.carriedTokens += spanLen
-						span.entry.carryRequests += 1
-						span.entry.unpricedCarryRequests += 1
 					}
 				}
 
-				const reqUnownedTokens = Math.max(0, currPrompt - cursor)
-				let reqUnownedCostUsd: number | null = null
 				let conservationErrorUsd = 0
-
 				if (bands) {
-					const unownedRead = overlapLength(cursor, currPrompt, 0, r)
-					const unownedWrite = overlapLength(cursor, currPrompt, r, r + w)
-					const unownedUncached = overlapLength(cursor, currPrompt, r + w, currPrompt)
-					reqUnownedCostUsd =
-						(unownedRead * bands.readPrice +
-							unownedWrite * bands.writePrice +
-							unownedUncached * bands.inputPrice) /
-						TOKENS_PER_MILLION
-
 					conservationErrorUsd = Math.abs(reqOwnedCostUsd + reqUnownedCostUsd - bands.inputCostUsd)
 					if (conservationErrorUsd > maxRequestConservationErrorUsd) {
 						maxRequestConservationErrorUsd = conservationErrorUsd
@@ -701,7 +789,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 					unownedPromptTokens: reqUnownedTokens,
 					inputCostUsd: bands ? bands.inputCostUsd : null,
 					ownedInputCostUsd: bands ? reqOwnedCostUsd : null,
-					unownedInputCostUsd: reqUnownedCostUsd,
+					unownedInputCostUsd: bands ? reqUnownedCostUsd : null,
 					conservationErrorUsd,
 				})
 			}

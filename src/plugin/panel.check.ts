@@ -619,6 +619,28 @@ const READY_TOOLS: ToolsView = {
 			unpricedCalls: 0,
 		},
 	],
+	toolSummary: [
+		{
+			label: 'Bash',
+			calls: 2,
+			ownTokens: 12_000,
+			carriedTokens: 360_000,
+			contextTokenShare: 0.36,
+			amplification: 30,
+			carryCostUsd: 0.45,
+			basis: 'exact',
+		},
+		{
+			label: 'Read',
+			calls: 1,
+			ownTokens: 3_000,
+			carriedTokens: 90_000,
+			contextTokenShare: 0.09,
+			amplification: 30,
+			carryCostUsd: 0.09,
+			basis: 'exact',
+		},
+	],
 	topResults: [
 		{
 			id: 'proj/sess-check-001:1:toolu_bash_1',
@@ -699,6 +721,7 @@ const EMPTY_TOOLS: ToolsView = {
 		bashCarryBasis: 'exact',
 	},
 	rows: [],
+	toolSummary: [],
 	topResults: [],
 	persisted: {
 		count: 0,

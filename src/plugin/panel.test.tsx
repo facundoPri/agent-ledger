@@ -702,6 +702,7 @@ function makeToolsView(by: ToolsGroupBy = 'tool'): ToolsView {
 			bashCarryBasis: 'exact',
 		},
 		rows,
+		toolSummary: [],
 		topResults: [
 			{
 				id: 'proj/sess-1:1:tu_bash_1',
@@ -786,4 +787,55 @@ test('switches to Context Amplification tab, renders Callout/Badges/Tables, and 
 			{ name: 'tools', by: 'program' },
 		],
 	)
+})
+
+test('shows loading spinner while switching tools grouping instead of rendering mismatched rows under the new heading', async () => {
+	const summary = makeSummary(12.34)
+	let resolveProgram!: (value: ViewResponse) => void
+	let programStarted!: () => void
+	const programStartedPromise = new Promise<void>((resolve) => {
+		programStarted = resolve
+	})
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse | Promise<ViewResponse> => {
+				if (input.name === 'tools' && input.by === 'program') {
+					return new Promise<ViewResponse>((resolve) => {
+						resolveProgram = resolve
+						programStarted()
+					})
+				}
+				if (input.name === 'tools') {
+					return { status: 'ready', view: makeToolsView('tool') }
+				}
+				return { status: 'ready', view: summary }
+			},
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'tools')
+	assert.ok(panel.find({ type: 'Table', label: 'Amplification by tool' }))
+
+	const select = panel.find({ type: 'Select', label: 'Group by' })
+	assert.ok(select)
+	const switchPromise = panel.select(select, 'program')
+	await programStartedPromise
+	// Yield one macrotask so batched atom updates flush while the worker request remains pending.
+	await new Promise((resolve) => setTimeout(resolve, 10))
+
+	// Before the program response resolves, tool rows must not be displayed under the Bash program heading.
+	assert.equal(panel.find({ type: 'Table', label: 'Amplification by Bash program' }), null)
+	assert.equal(panel.find({ type: 'Table', label: 'Amplification by tool' }), null)
+	assert.ok(panel.find({ type: 'Spinner' }))
+
+	resolveProgram({ status: 'ready', view: makeToolsView('program') })
+	await switchPromise
+
+	const programTable = panel.find({ type: 'Table', label: 'Amplification by Bash program' })
+	assert.ok(programTable)
+	assert.deepEqual(panel.rowsOf(programTable), ['vitest'])
 })

@@ -92,7 +92,8 @@ const PREFIX_MUTATION_SIGNAL_SET: ReadonlySet<string> = new Set(PREFIX_MUTATION_
 const SAFE_BASH_KEY_PATTERN = /^[A-Za-z0-9._-]{1,32}$/
 const ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/
 const SHELL_META_PATTERN = /[$`();<>&{}*?]/
-const PERSISTED_OUTPUT_MARKER = '<persisted-output>'
+const PERSISTED_OUTPUT_WRAPPER_PATTERN =
+	/^\s*<persisted-output>([\s\S]*?)(?:<\/persisted-output>|$)/
 const PERSISTED_OUTPUT_SIZE_PATTERN = /Output too large \(([\d.]+)\s*(B|KB|MB|GB)\)/i
 
 const INJECTED_ATTACHMENT_TYPES: ReadonlySet<string> = new Set([
@@ -116,7 +117,8 @@ const NPX_SKIP_FLAGS: ReadonlySet<string> = new Set([
 
 const BUNX_SKIP_FLAGS: ReadonlySet<string> = new Set(['--bun', '-y', '--yes', '-q', '--quiet'])
 
-const BASH_SKIP_FLAGS: ReadonlySet<string> = new Set(['-e', '-u', '-x', '-l', '-s', '--noprofile', '--norc'])
+// Exclude -s and -c: both read commands from stdin or an argument, so following operands are positional args, not script paths.
+const BASH_SKIP_FLAGS: ReadonlySet<string> = new Set(['-e', '-u', '-x', '-l', '--noprofile', '--norc'])
 
 const NODE_EVAL_FLAGS: ReadonlySet<string> = new Set(['-e', '--eval', '-p', '--print'])
 const NODE_VALUE_FLAGS: ReadonlySet<string> = new Set([
@@ -163,6 +165,23 @@ function hasUnquotedSinglePipe(command: string): boolean {
 		if (ch === '"') {
 			inDouble = true
 			continue
+		}
+		if (ch === '#') {
+			const prev = i > 0 ? command[i - 1] : ''
+			if (
+				i === 0 ||
+				prev === ' ' ||
+				prev === '\t' ||
+				prev === '\n' ||
+				prev === '\r' ||
+				prev === ';' ||
+				prev === '&' ||
+				prev === '|' ||
+				prev === '('
+			) {
+				while (i < command.length && command[i] !== '\n') i += 1
+				continue
+			}
 		}
 		if (ch === '|') {
 			const prev = i > 0 ? command[i - 1] : ''
@@ -443,8 +462,10 @@ export function extractMcpServerKey(toolName: string): string | null {
 }
 
 export function parsePersistedOutputBytes(text: string): number | null {
-	if (!text.includes(PERSISTED_OUTPUT_MARKER)) return null
-	const match = PERSISTED_OUTPUT_SIZE_PATTERN.exec(text)
+	const wrapper = PERSISTED_OUTPUT_WRAPPER_PATTERN.exec(text)
+	if (!wrapper) return null
+	const body = wrapper[1]!
+	const match = PERSISTED_OUTPUT_SIZE_PATTERN.exec(body)
 	if (!match) return null
 	const amount = Number.parseFloat(match[1]!)
 	if (!Number.isFinite(amount) || amount < 0) return null
@@ -458,6 +479,10 @@ export function parsePersistedOutputBytes(text: string): number | null {
 					? 1024
 					: 1
 	return Math.round(amount * multiplier)
+}
+
+function isPersistedOutputWrapper(text: string): boolean {
+	return PERSISTED_OUTPUT_WRAPPER_PATTERN.test(text)
 }
 
 function measureMessageTextChars(content: unknown): {
@@ -538,7 +563,7 @@ function measureToolResultContent(content: unknown): {
 	readonly persistedBytes: number | null
 } {
 	if (typeof content === 'string') {
-		const persisted = content.includes(PERSISTED_OUTPUT_MARKER)
+		const persisted = isPersistedOutputWrapper(content)
 		return {
 			chars: content.length,
 			image: false,
@@ -559,7 +584,7 @@ function measureToolResultContent(content: unknown): {
 		if (!isRecord(block)) continue
 		if (block.type === 'text' && typeof block.text === 'string') {
 			chars += block.text.length
-			if (block.text.includes(PERSISTED_OUTPUT_MARKER)) {
+			if (isPersistedOutputWrapper(block.text)) {
 				persisted = true
 				if (persistedBytes === null) {
 					persistedBytes = parsePersistedOutputBytes(block.text)
