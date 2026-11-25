@@ -402,6 +402,7 @@ function buildRecommendation(params: {
 export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const unusedOnly = params.unusedOnly === true
 	const boundedRange = isBoundedTimeRange(params.range)
+	const untilMs = params.range?.untilMs ?? null
 	const invocations = params.invocations ?? []
 	const ledger = canReuseLedger(params.ledger, params.range, params.nowMs)
 		? params.ledger
@@ -454,7 +455,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 	for (const request of params.requests) {
 		requestAtByThreadSeq.set(`${request.thread}\u0000${request.seq}`, request.at)
-		if (request.skill !== null) {
+		if (request.skill !== null && (untilMs === null || !(request.at > untilMs))) {
 			addToThreadSetMap(invokedSkillsByThread, request.thread, request.skill)
 		}
 		if (request.replayOf !== null) {
@@ -506,7 +507,10 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const explicitInvocationsByThreadSkill = new Map<string, number>()
 
 	for (const inv of invocations) {
-		addToThreadSetMap(invokedSkillsByThread, inv.thread, inv.name)
+		const invAt = requestAtByThreadSeq.get(`${inv.thread}\u0000${inv.seq}`)
+		if (untilMs === null || invAt === undefined || invAt <= untilMs) {
+			addToThreadSetMap(invokedSkillsByThread, inv.thread, inv.name)
+		}
 		const isReplay = replaySeqsByThread.get(inv.thread)?.has(inv.seq) === true
 		if (isReplay) continue
 		// Reserve explicit Skill tool_use IDs before range filtering so a same-ID skill_body
@@ -516,7 +520,6 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 			countedToolUseIds.add(inv.toolUseId)
 		}
 		if (boundedRange) {
-			const invAt = requestAtByThreadSeq.get(`${inv.thread}\u0000${inv.seq}`)
 			if (invAt === undefined || !isInTimeRange(invAt, params.range)) {
 				continue
 			}
@@ -549,7 +552,12 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 				: null
 
 		if (skillName !== null) {
-			addToThreadSetMap(invokedSkillsByThread, entry.addition.thread, skillName)
+			const bodyAt =
+				requestAtByThreadSeq.get(`${entry.addition.thread}\u0000${entry.addition.seq}`) ??
+				(entry.introducedAt > 0 ? entry.introducedAt : undefined)
+			if (untilMs === null || bodyAt === undefined || bodyAt <= untilMs) {
+				addToThreadSetMap(invokedSkillsByThread, entry.addition.thread, skillName)
+			}
 			const alreadyAccountedExplicitCall =
 				entry.addition.toolUseId !== null && countedToolUseIds.has(entry.addition.toolUseId)
 			if (!entry.introducedOnReplay && entry.introducedInRange && !alreadyAccountedExplicitCall) {
@@ -641,7 +649,6 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const seenCatalogHashes = new Set<string>()
 	const allEntryCharsSamples: number[] = []
 
-	const untilMs = params.range?.untilMs ?? null
 	for (const addition of params.additions) {
 		if (addition.kind !== 'skill_catalog') continue
 		const threadId = addition.thread

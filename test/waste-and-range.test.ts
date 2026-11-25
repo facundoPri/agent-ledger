@@ -871,6 +871,8 @@ test('skills range boundaries exclude post-until catalogs, deduplicate cross-bou
 			at: tAfter,
 			cacheRead: 32_000,
 			cacheWrite1h: 2_000,
+			// Post-until invocation of truly-unused-skill must NOT suppress its in-range tax or unused status.
+			skill: 'truly-unused-skill',
 		}),
 	]
 	const additions: Addition[] = [
@@ -891,7 +893,7 @@ test('skills range boundaries exclude post-until catalogs, deduplicate cross-bou
 			toolUseId: 'tu_cross_boundary',
 			chars: 1_500,
 		}),
-		// Catalog introduced AFTER `until` must not leak into listedSkills or distinctCatalogs.
+		// Catalog and skill_body introduced AFTER `until` must not leak into listedSkills or suppress in-range tax.
 		makeAddition({
 			thread: 't-skill-bound',
 			seq: 2,
@@ -900,9 +902,18 @@ test('skills range boundaries exclude post-until catalogs, deduplicate cross-bou
 			key: catAfter.hash,
 			chars: 1_500,
 		}),
+		makeAddition({
+			thread: 't-skill-bound',
+			seq: 2,
+			kind: 'skill_body',
+			name: 'truly-unused-skill',
+			toolUseId: 'tu_after_until',
+			chars: 1_200,
+		}),
 	]
 	const invocations: SkillInvocation[] = [
 		{ thread: 't-skill-bound' as ThreadId, seq: 0, name: 'pre-invoked-skill', toolUseId: 'tu_cross_boundary' },
+		{ thread: 't-skill-bound' as ThreadId, seq: 2, name: 'truly-unused-skill', toolUseId: 'tu_after_until' },
 	]
 
 	const rangeRes = resolveTimeRange({ since: '2026-11-15', until: '2026-11-22' })
@@ -941,6 +952,9 @@ test('skills range boundaries exclude post-until catalogs, deduplicate cross-bou
 	const preInvoked = skillsAll.rows.find((r) => r.name === 'pre-invoked-skill')!
 	assert.equal(preInvoked.invocations, 0)
 	assert.equal(preInvoked.unusedThreads, 0)
+	const trulyUnused = skillsAll.rows.find((r) => r.name === 'truly-unused-skill')!
+	assert.equal(trulyUnused.unusedThreads, 1)
+	assert.ok((trulyUnused.taxCostUsd ?? 0) > 0)
 	assert.equal(skillsAll.totals.unusedSkills, 1)
 
 	const skillsUnused = analyzeSkills({
