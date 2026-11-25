@@ -12,7 +12,9 @@ import {
 	formatStatusBarPresentation,
 	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
+	type WaitingSummary,
 } from '../engine/status.ts'
+import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from '../engine/tools.ts'
 import {
 	filterCorpusByWorkspace,
@@ -23,6 +25,7 @@ import {
 } from '../engine/workspace.ts'
 import { probe } from '../runtime.ts'
 import { CacheStore } from '../store.ts'
+import { loadWaitingFacts } from '../waiting.ts'
 import {
 	loadClaudeFromCache,
 	syncCache,
@@ -84,6 +87,10 @@ interface WorkerRuntime {
 	lastOrcaSync: OrcaSyncResult | null
 	lastSynced: ClaudeSyncResult | null
 	lastSyncedAt: number | null
+	// P5
+	waitingFacts: WaitingFacts | null
+	waitingFactsStale: boolean
+	waiting: WaitingSummary | null
 	lastStatusBar: StatusBarPresentation
 	lastPushedStatusBar: StatusBarPresentation | null
 	lastWaste: WasteView | null
@@ -186,7 +193,32 @@ function computeStatusBarForRuntime(
 		synced: true,
 		today,
 		errorName: runtime.claudeErrorName,
+		waiting: runtime.waiting,
 	})
+}
+
+/** P5: reload the facts when a sync changed them, and re-evaluate against the clock on every tick. */
+async function refreshWaiting(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	reload: boolean,
+	nowMs: number,
+	syncOptions?: SyncCacheOptions,
+): Promise<void> {
+	try {
+		if (reload || runtime.waitingFacts === null || runtime.waitingFactsStale) {
+			// Clear first: a journal sync that lands during the load sets the flag again.
+			runtime.waitingFactsStale = false
+			runtime.waitingFacts = await loadWaitingFacts({ ...syncOptions, store: runtime.cacheStore })
+		}
+		const { rows } = waitingNow(runtime.waitingFacts, nowMs)
+		const count = (waitingFor: string) => rows.filter((row) => row.waitingFor === waitingFor).length
+		runtime.waiting = { owner: count('owner'), coordinator: count('coordinator'), unknown: count('unknown') }
+	} catch (error) {
+		runtime.waitingFactsStale = true
+		runtime.waiting = null
+		orca.log(`waiting refresh failed (${toErrorName(error)})`)
+	}
 }
 
 async function refreshWorkspaces(runtime: WorkerRuntime, orca: OrcaWorkerApi): Promise<void> {
@@ -270,6 +302,7 @@ function runBackgroundOrcaSync(
 			const result = await syncOrca(syncOptions)
 			if (runtime.disposed) return
 			runtime.lastOrcaSync = result
+			runtime.waitingFactsStale = true
 			orca.log(
 				`orca journal synced: ${result.appended} appended, ${result.stats.dispatches} dispatches (${result.stats.dispatchesJoined} joined)`,
 			)
@@ -310,7 +343,11 @@ function scheduleAgentDoneSync(runtime: WorkerRuntime, orca: OrcaWorkerApi): voi
 	}
 	runtime.agentDoneDebounceTimer = setTimeout(() => {
 		runtime.agentDoneDebounceTimer = null
-		runBackgroundClaudeSync(runtime, orca, 'event')
+		// P5: item moves reach the status bar only through the journal, so sync it before the Claude sync reads it.
+		runBackgroundOrcaSync(runtime, orca)
+		void (runtime.orcaInFlight ?? Promise.resolve()).then(() => {
+			if (!runtime.disposed) runBackgroundClaudeSync(runtime, orca, 'event')
+		})
 	}, AGENT_DONE_DEBOUNCE_MS)
 	runtime.agentDoneDebounceTimer.unref?.()
 }
@@ -363,6 +400,8 @@ function runBackgroundClaudeSync(
 				if (runtime.rangeViewCache.size > 0) {
 					runtime.rangeViewCache.clear()
 				}
+				await refreshWaiting(runtime, orca, false, nowMs, syncOptions)
+				if (runtime.disposed || controller.signal.aborted) return
 				const presentation = computeStatusBarForRuntime(runtime, nowMs)
 				const statusChanged = !statusBarsEqual(runtime.lastPushedStatusBar, presentation)
 				if (statusChanged || reason === 'event' || reason === 'refresh') {
@@ -507,6 +546,8 @@ function runBackgroundClaudeSync(
 				updatedAt = generatedAt
 				shouldNotify = true
 
+				await refreshWaiting(runtime, orca, true, generatedAt, syncOptions)
+				if (runtime.disposed || controller.signal.aborted) return
 				const presentation = computeStatusBarForRuntime(runtime, generatedAt)
 				await pushStatusBarUpdate(runtime, orca, presentation, true)
 
@@ -852,6 +893,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastOrcaSync: null,
 		lastSynced: null,
 		lastSyncedAt: null,
+		waitingFacts: null,
+		waitingFactsStale: true,
+		waiting: null,
 		lastStatusBar: formatStatusBarPresentation({ synced: false, today: null }),
 		lastPushedStatusBar: null,
 		lastWaste: null,

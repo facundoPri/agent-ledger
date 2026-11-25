@@ -620,3 +620,35 @@ export interface AntigravityCorpus {
 	readonly facts: readonly AntigravityThreadFacts[]
 	readonly quotaAttachments: readonly QuotaAttachment[]
 }
+
+// P5: sessions that wait right now. Names, counts, and times only, never content.
+
+/** Who a session's open wait is for, as far as P2 and P3 facts can tell. P10 replaces `unknown` with the Wait owner. */
+export type WaitingFor = 'owner' | 'coordinator' | 'unknown'
+
+/** DERIVED, never stored. One main thread whose last Slice is an open `wait_input`. */
+export interface WaitingRow {
+	readonly thread: ThreadId
+	readonly provider: Provider
+	readonly sessionId: string
+	readonly project: string | null
+	readonly branch: string | null
+	readonly waitingSince: number
+	readonly minutes: number
+	readonly lastRecordAt: number
+	readonly waitingFor: WaitingFor
+	/** Status of the linked item at `at`, or null with no linked item. */
+	readonly itemStatus: string | null
+	/** An unanswered `ask` to the coordinator exists. It never makes the row an owner wait. */
+	readonly ask: boolean
+	/** The last record is 24 hours old or more, and owner evidence keeps the row listed. */
+	readonly stale: boolean
+}
+
+export interface WaitingNow {
+	readonly at: number
+	readonly rows: readonly WaitingRow[]
+	/** Open waits dropped as `idle_done`: a finished worker, or no owner evidence after 24 hours. */
+	readonly idleDone: number
+}
+// end P5

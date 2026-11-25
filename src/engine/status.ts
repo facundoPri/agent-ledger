@@ -24,6 +24,13 @@ export interface TodaySpendSummary {
 	readonly basis: MetricBasis
 }
 
+/** P5: open waits right now, by who they wait for. Only `owner` changes the text and the tone. */
+export interface WaitingSummary {
+	readonly owner: number
+	readonly coordinator: number
+	readonly unknown: number
+}
+
 export interface StatusBarPresentation {
 	readonly text: string
 	readonly tone: StatusBarTone
@@ -111,8 +118,9 @@ export function formatStatusBarPresentation(params: {
 	readonly today: TodaySpendSummary | null
 	readonly urgentWindow?: UrgentWindowSummary | null
 	readonly errorName?: string | null
+	readonly waiting?: WaitingSummary | null
 }): StatusBarPresentation {
-	const { synced, today, urgentWindow = null, errorName = null } = params
+	const { synced, today, urgentWindow = null, errorName = null, waiting = null } = params
 
 	if (!synced || today === null) {
 		if (errorName) {
@@ -130,10 +138,12 @@ export function formatStatusBarPresentation(params: {
 	}
 
 	const spendText = formatTodaySpendText(today.costUsd)
-	const text =
+	const baseText =
 		urgentWindow !== null
 			? `${urgentWindow.label} ${Math.round(urgentWindow.usedPercent)}% · ${spendText}`
 			: spendText
+	const waitingForOwner = waiting?.owner ?? 0
+	const text = waitingForOwner > 0 ? `${waitingForOwner} waiting for you · ${baseText}` : baseText
 
 	let tone: StatusBarTone = 'neutral'
 	if (urgentWindow !== null) {
@@ -145,10 +155,17 @@ export function formatStatusBarPresentation(params: {
 	} else if (errorName) {
 		tone = 'warning'
 	}
+	if (waitingForOwner > 0 && tone === 'neutral') {
+		tone = 'warning'
+	}
 
 	const requestLabel = today.requests === 1 ? '1 request' : `${today.requests} requests`
 	const errorSuffix = errorName ? ` · refresh failed (${errorName})` : ''
-	const tooltip = `Agent Ledger: ${text} (${requestLabel} today, ${today.basis})${errorSuffix}`
+	const waitingParts: string[] = []
+	if (waiting !== null && waiting.coordinator > 0) waitingParts.push(`${waiting.coordinator} waiting for the coordinator`)
+	if (waiting !== null && waiting.unknown > 0) waitingParts.push(`${waiting.unknown} waiting, cause unknown`)
+	const waitingSuffix = waitingParts.length > 0 ? ` · ${waitingParts.join(', ')}` : ''
+	const tooltip = `Agent Ledger: ${text} (${requestLabel} today, ${today.basis})${waitingSuffix}${errorSuffix}`
 
 	return { text, tone, tooltip }
 }
