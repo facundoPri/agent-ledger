@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, statSync, type Dirent } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -5,6 +6,8 @@ import { join, resolve } from 'node:path'
 import {
 	PREFIX_MUTATION_SIGNALS,
 	type Addition,
+	type Catalog,
+	type CatalogEntry,
 	type ClaudeThreadClass,
 	type CostStateObservation,
 	type ModelId,
@@ -13,6 +16,8 @@ import {
 	type PrefixMutationSignal,
 	type Request,
 	type RequestId,
+	type SkillCatalogStats,
+	type SkillInvocation,
 	type Thread,
 	type ThreadId,
 	type TokenCounts,
@@ -28,6 +33,9 @@ export interface ClaudeCorpusResult {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
 	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
 	readonly parseErrors: readonly ParseErrorRecord[]
@@ -88,6 +96,7 @@ const SYNTHETIC_MODEL = '<synthetic>'
 const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
+const TRAILING_SKILL_QUALIFIER_PATTERN = /^([^\s(]+)\s+\([^)]+\)$/
 const PREFIX_MUTATION_SIGNAL_SET: ReadonlySet<string> = new Set(PREFIX_MUTATION_SIGNALS)
 const SAFE_BASH_KEY_PATTERN = /^[A-Za-z0-9._-]{1,32}$/
 const ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/
@@ -464,6 +473,77 @@ export function extractMcpServerKey(toolName: string): string | null {
 	const parts = toolName.split('__')
 	const server = parts[1]?.replace(CONTROL_CHAR_PATTERN, '').trim() ?? ''
 	return server.length > 0 ? server : null
+}
+
+function sanitizeSkillName(raw: string): string | null {
+	const cleaned = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
+	return cleaned.length > 0 ? cleaned : null
+}
+
+export function parseSkillListingContent(content: string): readonly CatalogEntry[] {
+	const lines = content.split(/\r?\n/)
+	const entries: { name: string; chars: number }[] = []
+
+	for (const line of lines) {
+		if (line.startsWith('- ')) {
+			const rest = line.slice(2)
+			const sepIdx = rest.indexOf(': ')
+			let rawName =
+				sepIdx !== -1
+					? rest.slice(0, sepIdx).trim()
+					: rest.endsWith(':')
+						? rest.slice(0, -1).trim()
+						: rest.trim()
+			const qualified = TRAILING_SKILL_QUALIFIER_PATTERN.exec(rawName)
+			if (qualified) {
+				rawName = qualified[1]!
+			}
+			const name = sanitizeSkillName(rawName)
+			if (name !== null) {
+				entries.push({ name, chars: line.length })
+			}
+		} else if (entries.length > 0 && line.length > 0) {
+			entries[entries.length - 1]!.chars += 1 + line.length
+		}
+	}
+
+	return entries
+}
+
+function countCatalogEntryMismatches(
+	entries: readonly CatalogEntry[],
+	expectedNames: readonly string[],
+): { readonly listingMismatched: boolean; readonly mismatchedEntries: number } {
+	const exactPositional =
+		entries.length === expectedNames.length &&
+		entries.every((entry, idx) => entry.name === expectedNames[idx])
+	if (exactPositional) {
+		return { listingMismatched: false, mismatchedEntries: 0 }
+	}
+
+	const expectedCounts = new Map<string, number>()
+	for (const name of expectedNames) {
+		expectedCounts.set(name, (expectedCounts.get(name) ?? 0) + 1)
+	}
+
+	let matched = 0
+	for (const entry of entries) {
+		const remaining = expectedCounts.get(entry.name) ?? 0
+		if (remaining > 0) {
+			matched += 1
+			expectedCounts.set(entry.name, remaining - 1)
+		}
+	}
+
+	const maxLen = Math.max(entries.length, expectedNames.length)
+	let mismatchedEntries = maxLen - matched
+	if (mismatchedEntries === 0) {
+		// Same multiset in a different order still counts positional mismatches.
+		for (let i = 0; i < entries.length; i += 1) {
+			if (entries[i]!.name !== expectedNames[i]) mismatchedEntries += 1
+		}
+	}
+	return { listingMismatched: true, mismatchedEntries }
 }
 
 export function parsePersistedOutputBytes(text: string): number | null {
@@ -1011,6 +1091,14 @@ function extractCostStateObservations(
 	return observations
 }
 
+interface MutableCatalogStats {
+	listingsSeen: number
+	parsedEntries: number
+	expectedNames: number
+	mismatchedListings: number
+	mismatchedEntries: number
+}
+
 async function parseTranscriptFile(
 	item: DiscoveredTranscript,
 	parseErrors: ParseErrorRecord[],
@@ -1019,6 +1107,9 @@ async function parseTranscriptFile(
 	readonly thread: Thread
 	readonly requests: readonly Request[]
 	readonly additions: readonly Addition[]
+	readonly catalogs: ReadonlyMap<string, Catalog>
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly catalogStats: MutableCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
 }> {
@@ -1032,6 +1123,16 @@ async function parseTranscriptFile(
 	const draftsByMsgId = new Map<string, RequestDraft>()
 	const toolUseById = new Map<string, ToolUseMeta>()
 	const additions: Addition[] = []
+	const fileCatalogs = new Map<string, Catalog>()
+	const skillInvocations: SkillInvocation[] = []
+	const seenSkillToolUseIds = new Set<string>()
+	const catalogStats: MutableCatalogStats = {
+		listingsSeen: 0,
+		parsedEntries: 0,
+		expectedNames: 0,
+		mismatchedListings: 0,
+		mismatchedEntries: 0,
+	}
 	let pendingAdditions: PendingAddition[] = []
 	const prefixMutations: PrefixMutationEvent[] = []
 	const pendingPrefixSignals = new Set<PrefixMutationSignal>()
@@ -1120,9 +1221,10 @@ async function parseTranscriptFile(
 							continue
 						}
 						emittedSkill = true
+						const rawName = asNonEmptyString(entry.name)
 						pendingAdditions.push({
 							kind: 'skill_body',
-							name: asNonEmptyString(entry.name),
+							name: rawName ? sanitizeSkillName(rawName) : null,
 							key: null,
 							toolUseId: null,
 							chars: entry.content.length,
@@ -1144,17 +1246,49 @@ async function parseTranscriptFile(
 						})
 					}
 				} else if (attachmentType === 'skill_listing') {
-					const chars =
-						renderedChars > 0
-							? renderedChars
-							: measureFallbackAttachmentChars(attachment, attachmentType)
-					if (chars > 0) {
+					const rawContent =
+						typeof attachment.content === 'string' && attachment.content.length > 0
+							? attachment.content
+							: null
+					if (rawContent !== null) {
+						const hash = createHash('sha256').update(rawContent).digest('hex')
+						let catalog = fileCatalogs.get(hash)
+						if (!catalog) {
+							catalog = { hash, entries: parseSkillListingContent(rawContent) }
+							fileCatalogs.set(hash, catalog)
+						}
+						catalogStats.listingsSeen += 1
+						catalogStats.parsedEntries += catalog.entries.length
+						if (Array.isArray(attachment.names)) {
+							const expectedNames: string[] = []
+							for (const rawExpected of attachment.names) {
+								const cleaned = typeof rawExpected === 'string' ? sanitizeSkillName(rawExpected) : null
+								if (cleaned !== null) expectedNames.push(cleaned)
+							}
+							catalogStats.expectedNames += expectedNames.length
+							const mismatch = countCatalogEntryMismatches(catalog.entries, expectedNames)
+							if (mismatch.listingMismatched) {
+								catalogStats.mismatchedListings += 1
+								catalogStats.mismatchedEntries += mismatch.mismatchedEntries
+							}
+						}
+						pendingAdditions.push({
+							kind: 'skill_catalog',
+							name: attachmentType,
+							key: hash,
+							toolUseId: null,
+							chars: rawContent.length,
+							callChars: 0,
+							image: false,
+							persisted: false,
+						})
+					} else if (renderedChars > 0) {
 						pendingAdditions.push({
 							kind: 'skill_catalog',
 							name: attachmentType,
 							key: null,
 							toolUseId: null,
-							chars,
+							chars: renderedChars,
 							callChars: 0,
 							image: false,
 							persisted: false,
@@ -1216,9 +1350,12 @@ async function parseTranscriptFile(
 				const measured = measureMessageTextChars(msgContent)
 				if (measured.chars > 0 || measured.image) {
 					const sourceMeta = toolUseById.get(sourceToolUseId)
+					const skillBodyName =
+						sourceMeta?.skillName ??
+						(sourceMeta && sourceMeta.name !== 'Skill' ? sourceMeta.name : null)
 					pendingAdditions.push({
 						kind: 'skill_body',
-						name: sourceMeta?.skillName ?? sourceMeta?.name ?? null,
+						name: skillBodyName,
 						key: null,
 						toolUseId: sourceToolUseId,
 						chars: measured.chars,
@@ -1300,6 +1437,7 @@ async function parseTranscriptFile(
 		// Extract tool_use metadata and non-thinking output chars across every content block.
 		let blockTextChars = 0
 		const blockToolUses: { readonly id: string | null; readonly chars: number }[] = []
+		const blockSkillInvocations: { readonly name: string; readonly toolUseId: string | null }[] = []
 		if (Array.isArray(message.content)) {
 			for (const block of message.content) {
 				if (!isRecord(block)) continue
@@ -1310,10 +1448,24 @@ async function parseTranscriptFile(
 					const toolName = asNonEmptyString(block.name)
 					const callChars = block.input !== undefined ? JSON.stringify(block.input).length : 0
 					blockToolUses.push({ id: toolId, chars: callChars })
-					if (toolId && toolName) {
+					if (toolName === 'Skill') {
+						const rawSkill = isRecord(block.input) ? asNonEmptyString(block.input.skill) : null
+						const cleanedSkill = rawSkill ? sanitizeSkillName(rawSkill) : null
+						if (cleanedSkill !== null) {
+							blockSkillInvocations.push({ name: cleanedSkill, toolUseId: toolId })
+						}
+						if (toolId) {
+							toolUseById.set(toolId, {
+								name: toolName,
+								callChars,
+								key: null,
+								piped: undefined,
+								skillName: cleanedSkill,
+							})
+						}
+					} else if (toolId && toolName) {
 						let key: string | null = null
 						let piped: boolean | undefined
-						let skillName: string | null = null
 						if (toolName === 'Bash') {
 							const rawCmd =
 								isRecord(block.input) && typeof block.input.command === 'string'
@@ -1324,10 +1476,8 @@ async function parseTranscriptFile(
 							piped = bash.piped
 						} else if (toolName.startsWith('mcp__')) {
 							key = extractMcpServerKey(toolName)
-						} else if (toolName === 'Skill') {
-							skillName = isRecord(block.input) ? asNonEmptyString(block.input.skill) : null
 						}
-						toolUseById.set(toolId, { name: toolName, callChars, key, piped, skillName })
+						toolUseById.set(toolId, { name: toolName, callChars, key, piped, skillName: null })
 					}
 				}
 			}
@@ -1372,6 +1522,21 @@ async function parseTranscriptFile(
 			}
 		}
 
+		const recordSkillInvocations = (seq: number) => {
+			for (const inv of blockSkillInvocations) {
+				if (inv.toolUseId !== null) {
+					if (seenSkillToolUseIds.has(inv.toolUseId)) continue
+					seenSkillToolUseIds.add(inv.toolUseId)
+				}
+				skillInvocations.push({
+					thread: item.threadId,
+					seq,
+					name: inv.name,
+					toolUseId: inv.toolUseId,
+				})
+			}
+		}
+
 		const existing = draftsByMsgId.get(msgId)
 		if (existing) {
 			// Later content blocks sharing message.id carry the cumulative final usage.
@@ -1383,6 +1548,7 @@ async function parseTranscriptFile(
 			if (existing.branch === null && branch !== null) existing.branch = branch
 			if (existing.cwd === null && cwd !== null) existing.cwd = cwd
 			addNonThinkingChars(existing)
+			recordSkillInvocations(existing.seq)
 		} else {
 			if (pendingPrefixSignals.size > 0) {
 				for (const signalName of pendingPrefixSignals) {
@@ -1419,6 +1585,7 @@ async function parseTranscriptFile(
 				seenToolUseChars: new Map(),
 			}
 			addNonThinkingChars(draft)
+			recordSkillInvocations(draft.seq)
 			draftsByMsgId.set(msgId, draft)
 			nextSeq += 1
 		}
@@ -1465,7 +1632,16 @@ async function parseTranscriptFile(
 		? extractCostStateObservations(lastCostStateRecord, latestAt > 0 ? latestAt : fallbackTime)
 		: []
 
-	return { thread, requests, additions, prefixMutations, costStates }
+	return {
+		thread,
+		requests,
+		additions,
+		catalogs: fileCatalogs,
+		skillInvocations,
+		catalogStats,
+		prefixMutations,
+		costStates,
+	}
 }
 
 function yieldToEventLoop(): Promise<void> {
@@ -1495,6 +1671,15 @@ export async function readClaudeCorpus(
 	const threads: Thread[] = []
 	const requests: Request[] = []
 	const additions: Addition[] = []
+	const catalogsByHash = new Map<string, Catalog>()
+	const skillInvocations: SkillInvocation[] = []
+	const catalogStats: MutableCatalogStats = {
+		listingsSeen: 0,
+		parsedEntries: 0,
+		expectedNames: 0,
+		mismatchedListings: 0,
+		mismatchedEntries: 0,
+	}
 	const prefixMutations: PrefixMutationEvent[] = []
 	const costStates: CostStateObservation[] = []
 	const parseErrors: ParseErrorRecord[] = []
@@ -1510,6 +1695,19 @@ export async function readClaudeCorpus(
 		for (const addition of parsed.additions) {
 			additions.push(addition)
 		}
+		for (const [hash, catalog] of parsed.catalogs.entries()) {
+			if (!catalogsByHash.has(hash)) {
+				catalogsByHash.set(hash, catalog)
+			}
+		}
+		for (const inv of parsed.skillInvocations) {
+			skillInvocations.push(inv)
+		}
+		catalogStats.listingsSeen += parsed.catalogStats.listingsSeen
+		catalogStats.parsedEntries += parsed.catalogStats.parsedEntries
+		catalogStats.expectedNames += parsed.catalogStats.expectedNames
+		catalogStats.mismatchedListings += parsed.catalogStats.mismatchedListings
+		catalogStats.mismatchedEntries += parsed.catalogStats.mismatchedEntries
 		for (const mutation of parsed.prefixMutations) {
 			prefixMutations.push(mutation)
 		}
@@ -1524,10 +1722,22 @@ export async function readClaudeCorpus(
 
 	throwIfAborted(options?.signal)
 
+	const catalogs = [...catalogsByHash.values()].sort((a, b) => a.hash.localeCompare(b.hash))
+
 	return {
 		threads,
 		requests,
 		additions,
+		catalogs,
+		skillInvocations,
+		skillCatalogStats: {
+			listingsSeen: catalogStats.listingsSeen,
+			distinctCatalogs: catalogs.length,
+			parsedEntries: catalogStats.parsedEntries,
+			expectedNames: catalogStats.expectedNames,
+			mismatchedListings: catalogStats.mismatchedListings,
+			mismatchedEntries: catalogStats.mismatchedEntries,
+		},
 		prefixMutations,
 		costStates,
 		parseErrors,

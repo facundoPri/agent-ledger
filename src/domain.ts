@@ -53,6 +53,36 @@ export interface Addition {
 	readonly persistedBytes?: number | null
 }
 
+/** FACT. One skill entry parsed from a skill_listing attachment. Name and length only, never description text. */
+export interface CatalogEntry {
+	readonly name: string
+	readonly chars: number
+}
+
+/** FACT. One distinct skill listing, shared by every thread that loaded it. */
+export interface Catalog {
+	readonly hash: string
+	readonly entries: readonly CatalogEntry[]
+}
+
+/** FACT. One explicit Skill tool invocation captured from an assistant tool_use block. */
+export interface SkillInvocation {
+	readonly thread: ThreadId
+	readonly seq: number
+	readonly name: string
+	readonly toolUseId: string | null
+}
+
+/** FACT. Aggregate parser verification counts for skill_listing attachments vs attachment.names[]. */
+export interface SkillCatalogStats {
+	readonly listingsSeen: number
+	readonly distinctCatalogs: number
+	readonly parsedEntries: number
+	readonly expectedNames: number
+	readonly mismatchedListings: number
+	readonly mismatchedEntries: number
+}
+
 export interface TokenCounts {
 	readonly uncached: number
 	readonly cacheRead: number

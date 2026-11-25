@@ -26,7 +26,7 @@ const DEFAULT_CLAUDE_RATIOS: Readonly<Record<AdditionKind, number>> = {
 	user: 2.3,
 	tool_result: 2.37,
 	skill_body: 3.15,
-	skill_catalog: 3.15,
+	skill_catalog: 2.61,
 	injected: 2.61,
 	compaction_summary: 3.0,
 }
@@ -495,7 +495,8 @@ function reconcileLiveSpansToPrompt(
 	currPrompt: number,
 	confirmedCacheRead: number,
 ): LiveSpan[] {
-	if (currPrompt <= 0) return []
+	// Zero-prompt requests (for example empty usage stubs) carry no prompt and must not erase spans before the next populated turn.
+	if (currPrompt <= 0) return liveSpans
 	const liveSum = liveSpans.reduce((s, span) => s + span.tokens, 0)
 	if (liveSum > currPrompt) {
 		// Preserve spans inside the confirmed cache-read prefix unchanged; reconcile only the unconfirmed suffix.
