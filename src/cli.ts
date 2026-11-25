@@ -3,7 +3,9 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
+import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveTimeRange } from './engine/range.ts'
+import { loadOrcaMailCoverage } from './mail-coverage.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -535,6 +537,8 @@ export function formatOrcaSync(result: OrcaSyncResult, format: CliOutputFormat):
 		`runs_joined: ${result.stats.runsJoined}`,
 		`item_links: ${result.stats.itemLinks}`,
 		`bot_work: ${result.stats.botWork}`,
+		`item_events: ${result.mail.itemEvents}`,
+		`messages: ${result.mail.messages}`,
 		`records_seen: ${result.totalSeen}`,
 		`lines_appended: ${result.appended}`,
 		`parse_errors: ${result.stats.parseErrors}`,
@@ -567,6 +571,8 @@ export function formatFullSync(result: FullSyncResult, format: CliOutputFormat):
 		`claude_duration_ms: ${result.claude.durationMs}`,
 		`orca_dispatches: ${result.orca.stats.dispatches}`,
 		`orca_dispatches_joined: ${result.orca.stats.dispatchesJoined}`,
+		`orca_item_events: ${result.orca.mail.itemEvents}`,
+		`orca_messages: ${result.orca.mail.messages}`,
 		`orca_lines_appended: ${result.orca.appended}`,
 		`orca_parse_errors: ${result.orca.stats.parseErrors}`,
 	]
@@ -621,6 +627,13 @@ export function formatSummaryView(view: SummaryView, format: CliOutputFormat): s
 	}
 
 	return lines.join('\n')
+}
+
+function formatDoctorWithOrcaMail(view: DoctorView, orcaMail: OrcaMailCoverage, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify({ ...view, orcaMail }, null, 2)
+	}
+	return [formatDoctorView(view, format), ...formatOrcaMailCoverage(orcaMail)].join('\n')
 }
 
 export function formatDoctorView(view: DoctorView, format: CliOutputFormat): string {
@@ -1127,7 +1140,8 @@ export async function runCli(
 				range: command.range,
 				nowMs,
 			})
-			io.stdout(formatDoctorView(view, command.format))
+			const orcaMail = await loadOrcaMailCoverage(syncOptions)
+			io.stdout(formatDoctorWithOrcaMail(view, orcaMail, command.format))
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {

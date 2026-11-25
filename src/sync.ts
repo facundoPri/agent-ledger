@@ -5,7 +5,8 @@ import {
 	type ClaudeAdapterOptions,
 	type DiscoveredClaudeFile,
 } from './adapters/claude.ts'
-import { readOrcaSnapshot, type OrcaAdapterOptions, type OrcaSnapshotStats } from './adapters/orca.ts'
+import type { OrcaAdapterOptions, OrcaSnapshotStats } from './adapters/orca.ts'
+import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import type {
 	Addition,
 	Catalog,
@@ -61,6 +62,8 @@ export interface OrcaSyncResult {
 	readonly unchanged: number
 	readonly totalSeen: number
 	readonly stats: OrcaSnapshotStats
+	/** P2: records seen per family, not lines appended. */
+	readonly mail: { readonly itemEvents: number; readonly messages: number }
 	readonly parseErrors: readonly ParseErrorRecord[]
 }
 
@@ -250,7 +253,7 @@ async function runFullRebuild(
 
 export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResult> {
 	const { snapshot, written } = await appendOrcaJournalFromSnapshot(
-		() => readOrcaSnapshot(options),
+		() => readOrcaFullSnapshot(options),
 		options,
 	)
 
@@ -260,6 +263,7 @@ export async function syncOrca(options?: SyncOrcaOptions): Promise<OrcaSyncResul
 		unchanged: written.unchanged,
 		totalSeen: written.totalSeen,
 		stats: snapshot.stats,
+		mail: snapshot.mail,
 		parseErrors: snapshot.parseErrors,
 	}
 }

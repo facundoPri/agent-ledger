@@ -315,12 +315,80 @@ export interface BotWorkJournalPayload {
 	readonly closed_at: number | string | null
 }
 
+// P2: journal item events and messages
+export interface ItemEventJournalPayload {
+	readonly kind: 'item_event'
+	readonly id: string
+	readonly item_uid: string
+	readonly at: number
+	readonly event_kind: string
+	readonly from: string | null
+	readonly to: string | null
+	readonly actor: string
+	readonly chars: number
+	readonly answers: string | null
+	readonly cause: string | null
+	readonly ref: string | null
+}
+
+export interface MessageJournalPayload {
+	readonly kind: 'message'
+	readonly id: string
+	readonly message_type: string
+	readonly at: number
+	readonly delivered_at: number | null
+	readonly from: string | null
+	readonly to: string | null
+	readonly from_kind: string
+	readonly to_kind: string
+	readonly task_id: string | null
+	readonly dispatch_id: string | null
+	readonly thread_id: string | null
+	readonly chars: number
+	readonly outcome: string | null
+}
+
+export interface ItemEvent {
+	readonly id: string
+	readonly itemUid: string
+	readonly at: number
+	readonly kind: string
+	readonly from: string | null
+	readonly to: string | null
+	readonly actor: string
+	readonly chars: number
+	readonly answers: string | null
+	readonly cause: string | null
+	readonly ref: string | null
+	readonly firstSeen: number
+}
+
+export interface OrcaMessage {
+	readonly id: string
+	readonly type: string
+	readonly at: number
+	readonly deliveredAt: number | null
+	readonly from: string | null
+	readonly to: string | null
+	readonly fromKind: string
+	readonly toKind: string
+	readonly taskId: string | null
+	readonly dispatchId: string | null
+	readonly threadId: string | null
+	readonly chars: number
+	readonly outcome: string | null
+	readonly firstSeen: number
+}
+// end P2
+
 export type OrcaJournalPayload =
 	| DispatchJournalPayload
 	| TaskJournalPayload
 	| RunJournalPayload
 	| ItemLinkJournalPayload
 	| BotWorkJournalPayload
+	| ItemEventJournalPayload
+	| MessageJournalPayload
 
 export type OrcaJournalKind = OrcaJournalPayload['kind']
 
@@ -364,6 +432,21 @@ export const JOURNAL_PAYLOAD_KEYS = {
 	run: ['coordinator_orca_session_id', 'coordinator_session', 'created_at', 'updated_at'],
 	item_link: ['item_uid', 'link_kind', 'ref'],
 	bot_work: ['bot_id', 'task_id', 'dispatch_id', 'created_at', 'closed_at'],
+	item_event: ['item_uid', 'at', 'event_kind', 'from', 'to', 'actor', 'chars', 'answers', 'cause', 'ref'],
+	message: [
+		'message_type',
+		'at',
+		'delivered_at',
+		'from',
+		'to',
+		'from_kind',
+		'to_kind',
+		'task_id',
+		'dispatch_id',
+		'thread_id',
+		'chars',
+		'outcome',
+	],
 } as const satisfies { readonly [K in OrcaJournalKind]: readonly PayloadFieldKey<K>[] }
 
 type AssertPayloadKeysExact<T extends { readonly [K in OrcaJournalKind]: readonly string[] }> = {

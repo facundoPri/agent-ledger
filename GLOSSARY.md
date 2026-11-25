@@ -39,7 +39,7 @@ One reading of a plan window's used percentage at a time, from Codex `rate_limit
 _Avoid_: Quota snapshot, usage reading
 
 **Journal**:
-The append-only NDJSON files that hold facts with no other home, such as Orca dispatch rows that Orca may prune.
+The append-only NDJSON files that hold facts with no other home, such as Orca dispatch rows, bot item events, and orchestration messages that Orca may prune. Item events and messages keep ids, kinds, statuses, times, and text lengths, never text.
 _Avoid_: Log, history
 
 **Cache database**:
