@@ -209,7 +209,7 @@ Moved up and extended as P7 in `docs/process/003-tools-plan.md`: one PR covers t
 
 ## Phase 5: optional, only on owner request
 
-- A Gemini and Antigravity adapter, when their volume justifies it.
+- A Gemini and Antigravity adapter. Done in `docs/process/003-tools-plan.md` as P8 (`src/adapters/antigravity.ts`).
 - A statusline tee that wraps the owner's existing `statusLine` command, appends `rate_limits` to the journal, and passes stdin and stdout through unchanged.
 - An HTML panel for a time chart, if a table proves insufficient.
 

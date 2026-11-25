@@ -27,6 +27,7 @@ import {
 	type CodexThreadFacts,
 	type CompactionEvent,
 	type CostStateObservation,
+	type AntigravityCorpus,
 	type Dispatch,
 	type ItemEvent,
 	type OrcaMessage,
@@ -61,6 +62,7 @@ import {
 	type WindowSample,
 	type WorkRef,
 } from './domain.ts'
+import { ANTIGRAVITY_DDL, readAntigravityFacts, writeAntigravityFacts, type AntigravityFileFacts } from './store-antigravity.ts'
 
 export interface JournalOptions {
 	readonly ledgerHome?: string
@@ -94,7 +96,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 3
+export const CACHE_SCHEMA_VERSION = 4
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1113,6 +1115,8 @@ export interface CacheClaudeFileInput {
 	readonly costStates: readonly CostStateObservation[]
 	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
+	/** P8. Set only for an Antigravity transcript. */
+	readonly antigravity?: AntigravityFileFacts
 	readonly evidence?: readonly Evidence[]
 	readonly windowSamples?: readonly WindowSample[]
 	/** P7. Present for a Codex thread. */
@@ -1426,7 +1430,7 @@ CREATE TABLE dispatch (
 	first_seen INTEGER NOT NULL,
 	last_seen INTEGER NOT NULL
 );
-`
+${ANTIGRAVITY_DDL}`
 
 function ensureLedgerHomeDir(ledgerHome: string): void {
 	if (!existsSync(ledgerHome)) {
@@ -1748,7 +1752,7 @@ function querySourceFilesFromDb(
 
 const EMPTY_TIMELINE: TimelineFacts = { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 }
 
-function readTimelineFacts(db: DatabaseSync, provider: 'claude' | 'codex' = 'claude'): TimelineFacts {
+function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): TimelineFacts {
 	const claudeThreads = `thread IN (SELECT id FROM thread WHERE provider = '${provider}')`
 	const toolSpans = (
 		db
@@ -1986,6 +1990,7 @@ function createBatchWriter(
 					stmts.insertErrorEvent.run(event.thread, ord, event.at, event.kind, event.resetsAtMs)
 				}
 				stmts.insertTimelineFile.run(input.sourcePath, timeline.outOfOrder)
+				if (input.antigravity) writeAntigravityFacts(db, input.antigravity)
 
 				for (let ord = 0; ord < input.parseErrors.length; ord += 1) {
 					const err = input.parseErrors[ord]!
@@ -2774,6 +2779,63 @@ export class CacheStore {
 					dispatchIds: JSON.parse(row.dispatch_ids as string) as string[],
 				}),
 			)
+		})
+	}
+
+	/** P8. The Antigravity corpus: threads, requests, timeline facts, and the side facts of each transcript. */
+	loadAntigravityData(options?: { readonly includeTimeline?: boolean }): AntigravityCorpus {
+		return this.withReadSnapshot((db) => {
+			const threads = (
+				db.prepare("SELECT * FROM thread WHERE provider = 'gemini' ORDER BY file ASC").all() as Record<string, unknown>[]
+			).map(
+				(row): Thread => ({
+					id: row.id as ThreadId,
+					provider: row.provider as Provider,
+					sessionId: row.session_id as string,
+					parent: null,
+					agentType: (row.agent_type as string | null) ?? null,
+					source: row.source as string,
+					startedAt: row.started_at as number,
+					file: row.file as string,
+				}),
+			)
+			const requests = (
+				db
+					.prepare(
+						`SELECT r.* FROM request r JOIN thread t ON t.id = r.thread
+						WHERE t.provider = 'gemini' ORDER BY r.thread ASC, r.seq ASC`,
+					)
+					.all() as Record<string, unknown>[]
+			).map(
+				(row): Request => ({
+					id: row.id as RequestId,
+					thread: row.thread as ThreadId,
+					seq: row.seq as number,
+					segment: row.segment as number,
+					at: row.at as number,
+					model: row.model as ModelId,
+					tokens: {
+						uncached: row.uncached as number,
+						cacheRead: row.cache_read as number,
+						cacheWrite5m: row.cache_write_5m as number,
+						cacheWrite1h: row.cache_write_1h as number,
+						output: row.output as number,
+						reasoning: row.reasoning as number,
+					},
+					usageTrust: row.usage_trust as UsageTrust,
+					skill: (row.skill as string | null) ?? null,
+					branch: (row.branch as string | null) ?? null,
+					cwd: (row.cwd as string | null) ?? null,
+					replayOf: null,
+					window: null,
+				}),
+			)
+			return {
+				threads,
+				requests,
+				timeline: options?.includeTimeline === false ? EMPTY_TIMELINE : readTimelineFacts(db, 'gemini'),
+				...readAntigravityFacts(db),
+			}
 		})
 	}
 

@@ -5,8 +5,14 @@ import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, t
 import { buildCodexView, formatCodexView } from './engine/codex-runs.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
+import { resolveOrcaDir } from './adapters/orca.ts'
 import { resolveTimeRange } from './engine/range.ts'
+import { groupSessions, resolveSessionPrefix } from './engine/session-view.ts'
+import { readRepoRoots } from './repo-roots.ts'
+import { formatSessionsView, formatSessionView } from './session-format.ts'
 import { loadOrcaMailCoverage } from './mail-coverage.ts'
+import { loadAntigravityDoctor } from './antigravity-doctor.ts'
+import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { CacheStore } from './store.ts'
@@ -24,6 +30,8 @@ import {
 	buildDoctorView,
 	buildExplainBreakView,
 	buildSkillsView,
+	buildSessionsView,
+	buildSessionView,
 	buildSummaryView,
 	buildToolsView,
 	buildWasteView,
@@ -35,6 +43,8 @@ import {
 	type ToolsView,
 	type WasteView,
 } from './views.ts'
+import { buildWaitingView } from './views.ts'
+import { formatWaitingView, loadWaitingNow } from './waiting.ts'
 
 export type CliOutputFormat = 'text' | 'json' | 'summary'
 
@@ -96,6 +106,15 @@ export type CliCommand =
 	  }
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
 	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| {
+			readonly kind: 'sessions'
+			readonly project: string | null
+			readonly range: TimeRange
+			readonly noCache: boolean
+			readonly format: CliOutputFormat
+	  }
+	| { readonly kind: 'session'; readonly prefix: string; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| { readonly kind: 'waits-now'; readonly at: number; readonly format: CliOutputFormat }
 	| { readonly kind: 'error'; readonly message: string }
 
 function readPluginVersion(): string {
@@ -402,6 +421,45 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return { kind: 'explain-break', requestId: id as RequestId, noCache, format: format ?? 'text' }
 	}
 
+	if (command === 'sessions') {
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'sessions', nowMs, extraValueFlags: new Set(['--project']) })
+		if (!parsed.ok) return { kind: 'error', message: parsed.message }
+		let project: string | null = null
+		for (let i = 0; i < parsed.extras.length; i += 1) {
+			const token = parsed.extras[i]!
+			const value = token === '--project' ? parsed.extras[i + 1] : token.slice('--project='.length)
+			if (token === '--project') i += 1
+			if (value === undefined || value.length === 0) return { kind: 'error', message: 'Missing value for --project' }
+			if (project !== null) return { kind: 'error', message: 'Duplicate option: --project' }
+			project = value
+		}
+		return { kind: 'sessions', project, range: parsed.range, noCache: parsed.noCache, format: parsed.format }
+	}
+
+	if (command === 'session') {
+		let noCache = false
+		let format: CliOutputFormat | null = null
+		const positionals: string[] = []
+		for (const token of rest) {
+			if (token === '--no-cache') {
+				noCache = true
+				continue
+			}
+			const parsed = parseFormatFlag(token, format)
+			if (parsed.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			if (token.startsWith('-')) return { kind: 'error', message: `Unknown option for session: ${token}` }
+			positionals.push(token)
+		}
+		if (format === 'summary') return { kind: 'error', message: 'session does not support --summary' }
+		if (positionals.length === 0) return { kind: 'error', message: 'Missing session id prefix' }
+		if (positionals.length > 1) return { kind: 'error', message: `Unexpected extra argument for session: ${positionals[1]}` }
+		return { kind: 'session', prefix: positionals[0]!, noCache, format: format ?? 'text' }
+	}
+
 	if (command === 'sync') {
 		let orca = false
 		let rebuild = false
@@ -435,6 +493,43 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return orca
 			? { kind: 'sync-orca', format: resolvedFormat }
 			: { kind: 'sync', rebuild, format: resolvedFormat }
+	}
+
+	if (command === 'waits') {
+		let now = false
+		let rawAt: string | null = null
+		let format: CliOutputFormat | null = null
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--now') {
+				now = true
+				continue
+			}
+			if (token === '--at' || token.startsWith('--at=')) {
+				if (rawAt !== null) return { kind: 'error', message: 'Duplicate option: --at' }
+				const value = token === '--at' ? rest[i + 1] : token.slice('--at='.length)
+				if (token === '--at') i += 1
+				if (value === undefined || value.length === 0) {
+					return { kind: 'error', message: 'Missing value for --at (expected ISO-8601 timestamp)' }
+				}
+				rawAt = value
+				continue
+			}
+			const parsed = parseFormatFlag(token, format)
+			if (parsed.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			return { kind: 'error', message: `Unknown option for waits: ${token}` }
+		}
+		if (!now && rawAt === null) return { kind: 'error', message: 'waits needs --now (the history mode is not available yet)' }
+		let at = nowMs
+		if (rawAt !== null) {
+			at = Date.parse(rawAt)
+			if (!Number.isFinite(at)) return { kind: 'error', message: `Invalid value for --at: ${rawAt} (expected ISO-8601 timestamp)` }
+		}
+		return { kind: 'waits-now', at, format: format ?? 'text' }
 	}
 
 	if (command === 'spec') {
@@ -638,11 +733,20 @@ export function formatSummaryView(view: SummaryView, format: CliOutputFormat): s
 	return lines.join('\n')
 }
 
-function formatDoctorWithOrcaMail(view: DoctorView, orcaMail: OrcaMailCoverage, format: CliOutputFormat): string {
+function formatDoctorWithOrcaMail(
+	view: DoctorView,
+	orcaMail: OrcaMailCoverage,
+	format: CliOutputFormat,
+	antigravity: AntigravityDoctor | null,
+): string {
 	if (format === 'json') {
-		return JSON.stringify({ ...view, orcaMail }, null, 2)
+		return JSON.stringify({ ...view, orcaMail, antigravity }, null, 2)
 	}
-	return [formatDoctorView(view, format), ...formatOrcaMailCoverage(orcaMail)].join('\n')
+	return [
+		formatDoctorView(view, format),
+		...formatOrcaMailCoverage(orcaMail),
+		...(antigravity === null ? [] : formatAntigravityDoctor(antigravity)),
+	].join('\n')
 }
 
 export function formatDoctorView(view: DoctorView, format: CliOutputFormat): string {
@@ -1080,8 +1184,11 @@ const USAGE = [
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
+	'  agent-ledger sessions [--project <name>] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger session <id-prefix> [--no-cache] [--json]',
 	'  agent-ledger spec lint <file> [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger spec clauses [--class implementation|arena|retro] [--json|--summary]',
+	'  agent-ledger waits --now [--at <ISO>] [--json|--summary]',
 	'  agent-ledger doctor --runtime [--json|--summary]',
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
@@ -1161,7 +1268,8 @@ export async function runCli(
 				nowMs,
 			})
 			const orcaMail = await loadOrcaMailCoverage(syncOptions)
-			io.stdout(formatDoctorWithOrcaMail(view, orcaMail, command.format))
+			const antigravity = command.noCache ? null : loadAntigravityDoctor(syncOptions ?? {}, command.range)
+			io.stdout(formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity))
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
@@ -1335,6 +1443,45 @@ export async function runCli(
 			} finally {
 				store.close()
 			}
+			return 0
+		}
+		case 'sessions': {
+			const synced = await loadClaudeFromCache({ ...syncOptions, noCache: command.noCache, includeTimeline: true })
+			const view = buildSessionsView({
+				sessions: groupSessions(synced),
+				snapshots: synced.snapshots,
+				roots: readRepoRoots(resolveOrcaDir(syncOptions)),
+				range: command.range,
+				project: command.project,
+			})
+			io.stdout(formatSessionsView(view, command.format))
+			return 0
+		}
+		case 'session': {
+			const synced = await loadClaudeFromCache({ ...syncOptions, noCache: command.noCache, includeTimeline: true })
+			const sessions = groupSessions(synced)
+			const match = resolveSessionPrefix(
+				sessions.map((session) => session.sessionId),
+				command.prefix,
+			)
+			if (match.kind === 'many') {
+				io.stderr(`Ambiguous session prefix: ${match.count} sessions match`)
+				return 2
+			}
+			if (match.kind === 'none') {
+				io.stderr('No session matches the prefix')
+				return 1
+			}
+			const facts = sessions.find((session) => session.sessionId === match.sessionId)!
+			const view = buildSessionView({ facts, snapshots: synced.snapshots, roots: readRepoRoots(resolveOrcaDir(syncOptions)) })
+			io.stdout(formatSessionView(view, command.format === 'json' ? 'json' : 'text'))
+			return 0
+		}
+		case 'waits-now': {
+			// Sync first so item events and messages reach the journal, then read the cache.
+			await syncAll(syncOptions)
+			const waiting = await loadWaitingNow(syncOptions, command.at)
+			io.stdout(formatWaitingView(buildWaitingView({ waiting, generatedAt: nowMs }), command.format))
 			return 0
 		}
 		case 'error': {

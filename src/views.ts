@@ -10,6 +10,7 @@ import type {
 	Provider,
 	Request,
 	RequestId,
+	SessionFacts,
 	SkillCatalogStats,
 	SkillInvocation,
 	Thread,
@@ -54,6 +55,8 @@ import {
 	type SkillsThreadClassSplit,
 	type SkillsTotals,
 } from './engine/skills.ts'
+import { buildSessionRow, buildSessionView as buildSessionModel, costOf, type CostFigure, type SessionRow, type SessionViewModel } from './engine/session-view.ts'
+import type { RepoRoot } from './engine/project.ts'
 import { buildTimelineDoctor, type TimelineDoctor } from './engine/timeline-doctor.ts'
 import {
 	analyzeTools,
@@ -1130,5 +1133,133 @@ export function buildWasteView(params: {
 		totals: analysis.totals,
 		topDriver: analysis.topDriver,
 		drivers: analysis.drivers,
+	}
+}
+
+// P4: sessions list and session view.
+
+const MODEL_FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'] as const
+
+export function modelFamilyOf(model: string): string {
+	return MODEL_FAMILIES.find((family) => model.includes(family)) ?? 'other'
+}
+
+export interface SessionsView {
+	readonly view: 'sessions'
+	readonly generatedAt: number
+	readonly range?: TimeRange
+	readonly project: string | null
+	readonly totals: {
+		readonly sessions: number
+		readonly requests: number
+		readonly cost: CostFigure
+		readonly byFamily: readonly {
+			readonly family: string
+			readonly requests: number
+			readonly costUsd: number
+			readonly costShare: number | null
+		}[]
+	}
+	readonly sessions: readonly SessionRow[]
+}
+
+export function buildSessionsView(params: {
+	readonly sessions: readonly SessionFacts[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly roots?: readonly RepoRoot[]
+	readonly range?: TimeRange
+	readonly project?: string | null
+	readonly generatedAt?: number
+}): SessionsView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const project = params.project ?? null
+	const roots = params.roots ?? []
+	const rows: SessionRow[] = []
+	const inRangeRequests: Request[] = []
+	for (const facts of params.sessions) {
+		const built = buildSessionRow(facts, params.snapshots, roots, { contains: (atMs) => isInTimeRange(atMs, range), sinceMs: range.sinceMs, untilMs: range.untilMs })
+		if (built === null || (project !== null && built.row.project !== project)) continue
+		rows.push(built.row)
+		for (const request of built.requests) inRangeRequests.push(request)
+	}
+	rows.sort((a, b) => (a.firstAt ?? 0) - (b.firstAt ?? 0) || a.sessionId.localeCompare(b.sessionId))
+
+	const families = new Map<string, { requests: number; costUsd: number }>()
+	for (const request of inRangeRequests) {
+		if (request.replayOf !== null) continue
+		const priced = priceRequest(params.snapshots, request)
+		const entry = families.get(modelFamilyOf(request.model)) ?? { requests: 0, costUsd: 0 }
+		entry.requests += 1
+		entry.costUsd += priced.kind === 'priced' ? priced.costUsd : 0
+		families.set(modelFamilyOf(request.model), entry)
+	}
+	const cost = costOf(inRangeRequests, params.snapshots)
+	return {
+		view: 'sessions',
+		generatedAt: params.generatedAt ?? Date.now(),
+		range,
+		project,
+		totals: {
+			sessions: rows.length,
+			requests: rows.reduce((sum, row) => sum + row.requests, 0),
+			cost,
+			byFamily: [...families.entries()]
+				.map(([family, entry]) => ({
+					family,
+					requests: entry.requests,
+					costUsd: entry.costUsd,
+					costShare: cost.usd !== null && cost.usd > 0 ? entry.costUsd / cost.usd : null,
+				}))
+				.sort((a, b) => b.costUsd - a.costUsd || a.family.localeCompare(b.family)),
+		},
+		sessions: rows,
+	}
+}
+
+export interface SessionView {
+	readonly view: 'session'
+	readonly generatedAt: number
+	readonly session: SessionViewModel
+}
+
+export function buildSessionView(params: {
+	readonly facts: SessionFacts
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly roots?: readonly RepoRoot[]
+	readonly generatedAt?: number
+}): SessionView {
+	return {
+		view: 'session',
+		generatedAt: params.generatedAt ?? Date.now(),
+		session: buildSessionModel(params.facts, params.snapshots, params.roots ?? []),
+	}
+}
+
+// P5: waiting now
+import type { WaitingFor, WaitingNow, WaitingRow } from './domain.ts'
+
+export interface WaitingView {
+	readonly view: 'waiting'
+	readonly at: number
+	readonly generatedAt: number
+	readonly counts: Readonly<Record<WaitingFor, number>> & { readonly stale: number; readonly idleDone: number }
+	readonly rows: readonly WaitingRow[]
+}
+
+export function buildWaitingView(params: { readonly waiting: WaitingNow; readonly generatedAt?: number }): WaitingView {
+	const { waiting } = params
+	const count = (waitingFor: WaitingFor) => waiting.rows.filter((row) => row.waitingFor === waitingFor).length
+	return {
+		view: 'waiting',
+		at: waiting.at,
+		generatedAt: params.generatedAt ?? Date.now(),
+		counts: {
+			owner: count('owner'),
+			coordinator: count('coordinator'),
+			unknown: count('unknown'),
+			stale: waiting.rows.filter((row) => row.stale).length,
+			idleDone: waiting.idleDone,
+		},
+		rows: waiting.rows,
 	}
 }

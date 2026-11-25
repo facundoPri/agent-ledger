@@ -609,3 +609,82 @@ export interface CodexLaunch {
 	readonly via: 'codex_call' | 'same_cwd' | 'timing'
 }
 // end P7
+
+// P4: one session is every thread that shares a session id: the main file, its subagents, and its workflow files.
+
+export interface SessionFacts {
+	readonly sessionId: string
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly timeline: TimelineFacts
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+}
+
+// P8: Antigravity facts. The transcript has no cwd or branch, so a session's project and branch come from the Orca join
+// and carry the `estimated` basis. Ids, counts, and times only, never message, thinking, or tool text.
+
+export const QUOTA_ATTACH_METHODS = ['id_on_line', 'id_nearby', 'id_in_file', 'time_overlap'] as const
+
+export type QuotaAttachMethod = (typeof QUOTA_ATTACH_METHODS)[number]
+
+/** FACT. What a transcript carries beyond the shared thread, request, and timeline rows. */
+export interface AntigravityThreadFacts {
+	readonly thread: ThreadId
+	/** The workspace folder from `conversation_summaries.db`, or null when the summary row is missing. */
+	readonly workspace: string | null
+	readonly orcaSessionId: string | null
+	readonly taskIds: readonly string[]
+	readonly dispatchIds: readonly string[]
+	/** Planner steps that carry token usage. */
+	readonly plannerSteps: number
+	/** Of those, the steps that name no model. */
+	readonly plannerStepsWithoutModel: number
+}
+
+/** FACT. How a `quota_rejected` ErrorEvent found its session. `ord` is the event's position in the thread's errors. */
+export interface QuotaAttachment {
+	readonly thread: ThreadId
+	readonly ord: number
+	readonly method: QuotaAttachMethod
+}
+
+export interface AntigravityCorpus {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly timeline: TimelineFacts
+	readonly facts: readonly AntigravityThreadFacts[]
+	readonly quotaAttachments: readonly QuotaAttachment[]
+}
+
+// P5: sessions that wait right now. Names, counts, and times only, never content.
+
+/** Who a session's open wait is for, as far as P2 and P3 facts can tell. P10 replaces `unknown` with the Wait owner. */
+export type WaitingFor = 'owner' | 'coordinator' | 'unknown'
+
+/** DERIVED, never stored. One main thread whose last Slice is an open `wait_input`. */
+export interface WaitingRow {
+	readonly thread: ThreadId
+	readonly provider: Provider
+	readonly sessionId: string
+	readonly project: string | null
+	readonly branch: string | null
+	readonly waitingSince: number
+	readonly minutes: number
+	readonly lastRecordAt: number
+	readonly waitingFor: WaitingFor
+	/** Status of the linked item at `at`, or null with no linked item. */
+	readonly itemStatus: string | null
+	/** An unanswered `ask` to the coordinator exists. It never makes the row an owner wait. */
+	readonly ask: boolean
+	/** The last record is 24 hours old or more, and owner evidence keeps the row listed. */
+	readonly stale: boolean
+}
+
+export interface WaitingNow {
+	readonly at: number
+	readonly rows: readonly WaitingRow[]
+	/** Open waits dropped as `idle_done`: a finished worker, or no owner evidence after 24 hours. */
+	readonly idleDone: number
+}
+// end P5

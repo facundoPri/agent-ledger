@@ -988,3 +988,104 @@ test('paginates view responses with offset/limit and keeps every response strict
 	)
 	assert.deepEqual(worker.refusals, [])
 })
+
+// P5: the status bar counts sessions that wait for the owner.
+function writeWaitingFixtures(claudeDir: string, ledgerHome: string, atMs: number): void {
+	const sessionId = 'sess-waiting-001'
+	const projectDir = join(claudeDir, 'projects', 'proj-waiting')
+	mkdirSync(projectDir, { recursive: true })
+	const base = { sessionId, cwd: '/tmp/synthetic-waiting', gitBranch: 'main' }
+	const lines = [
+		JSON.stringify({
+			...base,
+			type: 'user',
+			uuid: 'u1',
+			parentUuid: null,
+			timestamp: new Date(atMs).toISOString(),
+			message: { role: 'user', content: SENTINEL },
+		}),
+		JSON.stringify({
+			...base,
+			type: 'assistant',
+			uuid: 'a1',
+			parentUuid: 'u1',
+			timestamp: new Date(atMs + 2_000).toISOString(),
+			message: {
+				id: 'msg_waiting_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5',
+				stop_reason: 'end_turn',
+				content: [{ type: 'text', text: SENTINEL }],
+				usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 5 },
+			},
+		}),
+	]
+	writeFileSync(join(projectDir, `${sessionId}.jsonl`), `${lines.join('\n')}\n`, 'utf8')
+
+	const envelope = { hash: 'h', observed_at: atMs }
+	const entries = [
+		{
+			...envelope,
+			kind: 'dispatch',
+			id: 'ctx_waiting',
+			task_id: 'task_1',
+			run_id: null,
+			status: 'dispatched',
+			failure_count: 0,
+			retry_of_dispatch_id: null,
+			creator_dispatch_id: null,
+			follow_up_of_dispatch_id: null,
+			origin_ref: null,
+			assignee_orca_session_id: null,
+			creator_orca_session_id: null,
+			coordinator_orca_session_id: null,
+			depth: 0,
+			created_at: new Date(atMs).toISOString(),
+			dispatched_at: null,
+			completed_at: null,
+			last_heartbeat_at: null,
+			worker_session: { provider: 'claude', sessionId, threadId: null },
+			creator_session: null,
+			coordinator_session: null,
+		},
+		{ ...envelope, kind: 'item_link', id: 'l1', item_uid: 'item_1', link_kind: 'dispatch', ref: 'ctx_waiting' },
+		{
+			...envelope,
+			kind: 'item_event',
+			id: 'e1',
+			item_uid: 'item_1',
+			at: atMs + 60_000,
+			event_kind: 'status',
+			from: 'working',
+			to: 'needs_you',
+			actor: 'bot',
+			chars: 0,
+			answers: null,
+			cause: null,
+			ref: null,
+		},
+	]
+	mkdirSync(join(ledgerHome, 'journal'), { recursive: true })
+	writeFileSync(
+		join(ledgerHome, 'journal', 'orca-2026-01.ndjson'),
+		`${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`,
+		'utf8',
+	)
+}
+
+test('P5: a session whose item is in Needs you shows in the status bar count and warns', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const ledgerHome = process.env.AGENT_LEDGER_HOME!
+	writeWaitingFixtures(claudeDir, ledgerHome, Date.now() - 30 * 60_000)
+
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const calls = worker.host.callsOf('statusBar.update') as { text?: string; tone?: string; tooltip?: string }[]
+	const latest = calls.at(-1)!
+	assert.match(latest.text ?? '', /^1 waiting for you · /)
+	assert.equal(latest.tone, 'warning')
+	assert.ok(!JSON.stringify(calls).includes(SENTINEL))
+	assert.deepEqual(worker.refusals, [])
+})
