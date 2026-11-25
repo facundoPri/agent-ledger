@@ -1,4 +1,5 @@
 import type {
+	Addition,
 	ClaudeThreadClass,
 	CostStateObservation,
 	MetricBasis,
@@ -32,6 +33,21 @@ import {
 	type CostStateCheckResult,
 	type PriceSnapshot,
 } from './engine/cost.ts'
+import {
+	analyzeLedger,
+	type FittedRatio,
+	type LedgerAnalysis,
+	type LedgerClosureSummary,
+} from './engine/ledger.ts'
+import {
+	analyzeTools,
+	type PersistedOutputsSummary,
+	type ToolGroupRow,
+	type ToolsGroupBy,
+	type ToolsRecommendation,
+	type ToolsTotals,
+	type TopToolResultRow,
+} from './engine/tools.ts'
 
 export type SummaryThreadClass = ClaudeThreadClass | 'other'
 
@@ -131,6 +147,8 @@ export interface DoctorView {
 		readonly derivedByModel: readonly { readonly model: ModelId; readonly requests: number }[]
 	}
 	readonly priceCheck: CostStateCheckResult
+	readonly ledgerClosure: LedgerClosureSummary
+	readonly ratios: readonly FittedRatio[]
 	readonly parseErrors: {
 		readonly basis: MetricBasis
 		readonly count: number
@@ -527,6 +545,8 @@ export function buildSummaryView(params: {
 export function buildDoctorView(params: {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
+	readonly additions?: readonly Addition[]
+	readonly ledger?: LedgerAnalysis
 	readonly costStates: readonly CostStateObservation[]
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly snapshots: readonly PriceSnapshot[]
@@ -536,6 +556,14 @@ export function buildDoctorView(params: {
 	const generatedAt = params.generatedAt ?? Date.now()
 	const latestAvailableSnapshotId = latestSnapshotId(snapshots)
 	const usedSnapshots = new Set<string>()
+	const ledger =
+		params.ledger ??
+		analyzeLedger({
+			threads,
+			requests,
+			additions: params.additions ?? [],
+			snapshots,
+		})
 
 	let mainThreads = 0
 	let subagentThreads = 0
@@ -613,7 +641,7 @@ export function buildDoctorView(params: {
 	return {
 		view: 'doctor',
 		generatedAt,
-		ok: priceCheck.status !== 'failed',
+		ok: priceCheck.status !== 'failed' && ledger.closure.ok,
 		priceSnapshotId,
 		priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
@@ -636,6 +664,8 @@ export function buildDoctorView(params: {
 			derivedByModel: sortCounts(derivedByModelMap),
 		},
 		priceCheck,
+		ledgerClosure: ledger.closure,
+		ratios: ledger.ratios,
 		parseErrors: {
 			basis: 'exact',
 			count: parseErrors.length,
@@ -755,5 +785,61 @@ export function buildExplainBreakView(params: {
 		priceSnapshotId,
 		latestAvailableSnapshotId,
 		result,
+	}
+}
+
+export const TOOLS_VIEW_MAX_ROWS = 200
+
+export interface ToolsView {
+	readonly view: 'tools'
+	readonly by: ToolsGroupBy
+	readonly generatedAt: number
+	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
+	readonly spanDays: number | null
+	readonly totalGroups: number
+	readonly recommendation: ToolsRecommendation
+	readonly totals: ToolsTotals
+	readonly rows: readonly ToolGroupRow[]
+	readonly topResults: readonly TopToolResultRow[]
+	readonly persisted: PersistedOutputsSummary
+}
+
+export function buildToolsView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly by?: ToolsGroupBy
+	readonly ledger?: LedgerAnalysis
+	readonly generatedAt?: number
+}): ToolsView {
+	const generatedAt = params.generatedAt ?? Date.now()
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const analysis = analyzeTools({
+		threads: params.threads,
+		requests: params.requests,
+		additions: params.additions,
+		snapshots: params.snapshots,
+		by: params.by,
+		ledger: params.ledger,
+	})
+	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+
+	return {
+		view: 'tools',
+		by: analysis.by,
+		generatedAt,
+		priceSnapshotId,
+		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
+		spanDays: analysis.spanDays,
+		totalGroups: analysis.rows.length,
+		recommendation: analysis.recommendation,
+		totals: analysis.totals,
+		rows: analysis.rows.slice(0, TOOLS_VIEW_MAX_ROWS),
+		topResults: analysis.topResults,
+		persisted: analysis.persisted,
 	}
 }
