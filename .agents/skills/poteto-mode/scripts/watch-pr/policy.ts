@@ -414,6 +414,26 @@ async function pollUntilTerminal<V>(args: {
     }
   }
 }
+const isCoderabbit = (check: T.Check): boolean =>
+  /coderabbit/i.test(check.name);
+/**
+ * CodeRabbit posts its status after the head is pushed, so a ready-looking
+ * head can simply not have the status yet. `pending` always counts. `missing`
+ * counts only when the caller says this repo uses CodeRabbit.
+ */
+export function coderabbitState(
+  rows: readonly T.PrSnapshot[],
+  requireCoderabbit: boolean
+): "pending" | "missing" | null {
+  let missing = false;
+  for (const row of rows) {
+    if (row.kind !== "open") continue;
+    const check = row.ci.all.find(isCoderabbit);
+    if (check === undefined) missing = true;
+    else if (check.kind === "pending") return "pending";
+  }
+  return missing && requireCoderabbit ? "missing" : null;
+}
 export async function runSimple(args: {
   readonly dependencies: RunDependencies;
   readonly contexts: T.NonEmpty<T.PrContext>;
@@ -422,6 +442,7 @@ export async function runSimple(args: {
   readonly options: T.PollingOptions;
 }): Promise<T.TerminalVerdict> {
   const stamp = verdictFactory(args.dependencies.clock, args.mode);
+  const startedAt = args.dependencies.clock.now();
   const step = async (): Promise<StepResult<T.TerminalVerdict>> => {
     const rows: T.PrSnapshot[] = [];
     for (const context of args.contexts)
@@ -464,6 +485,34 @@ export async function runSimple(args: {
         kind: "terminal",
         verdict: blockerVerdict(stamp, decision.blocker),
       };
+    const reviewState =
+      args.options.coderabbitWait > 0
+        ? coderabbitState(rows, args.options.requireCoderabbit)
+        : null;
+    if (reviewState !== null) {
+      if (
+        args.dependencies.clock.now() - startedAt >=
+        args.options.coderabbitWait
+      )
+        return {
+          kind: "terminal",
+          verdict: stamp({
+            kind: "TIMEOUT",
+            terminal: true,
+            exitCode: 5,
+            reason: { kind: "coderabbit-not-reviewed" },
+          }),
+        };
+      args.dependencies.emit(
+        stamp({
+          kind: "WAITING",
+          terminal: false,
+          frontier: complete[0].context,
+          reason: { kind: "coderabbit", state: reviewState },
+        })
+      );
+      return { kind: "sleep", seconds: args.options.interval };
+    }
     if (decision.kind === "ready" || decision.kind === "merged")
       return {
         kind: "terminal",
