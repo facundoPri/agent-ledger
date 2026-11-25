@@ -409,7 +409,8 @@ function firstCommandTokens(segments: readonly (readonly string[])[]): string[] 
 		let tokens = stripWrappers(segment)
 		while (tokens.length > 0 && LEADING_KEYWORDS.has(tokens[0]!)) tokens = stripWrappers(tokens.slice(1))
 		if (tokens.length === 0) {
-			// A segment of only assignments (`RUNNER=gh`) defines variables. `FOO=1 git log` leaves a command, so it defines none.
+			// Only a segment that is assignments from the start (`RUNNER=gh`) defines variables. `FOO=1 git log` and `env RUNNER=gh` define none.
+			if (!segment.every((token) => ENV_ASSIGNMENT.test(token))) continue
 			for (const token of segment) {
 				const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(token)
 				if (assignment !== null) variables.set(assignment[1]!, assignment[2]!)
@@ -721,13 +722,13 @@ export async function scanTranscript(path: string, thread: number, isMain: boole
 			const prompt = body.prompt
 			if (prompt !== null) {
 				const rule = classifyPrompt(prompt)
-				// The first prompt feeds the Orca join and the spec, so companion records and ignored echoes never count as it.
-				if (!prompt.meta && !prompt.companion && rule.outcome !== 'ignore' && scan.firstPrompt === null && body.results.length === 0) scan.firstPrompt = prompt
+				// The first prompt feeds the Orca join and the spec, so sidechain records, companion records and ignored echoes never count as it. A companion also never sets `startedBy`.
+				if (!record.sidechain && !prompt.meta && !prompt.companion && rule.outcome !== 'ignore' && scan.firstPrompt === null && body.results.length === 0) scan.firstPrompt = prompt
 				if (rule.error !== undefined) scan.errors.push({ at, thread, kind: rule.error })
 				if (timed && (body.results.length === 0 || rule.outcome === 'end_turn')) {
 					if (rule.outcome === 'end_turn') timeline.endTurn(at)
 					else if (rule.outcome !== 'ignore' && body.results.length === 0) {
-						scan.startedBy ??= rule.outcome
+						if (!prompt.companion) scan.startedBy ??= rule.outcome
 						timeline.wake(at, rule.outcome, rule.detail)
 					}
 				}

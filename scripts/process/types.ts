@@ -433,7 +433,7 @@ export interface OrcaFile {
 		kind: string
 		createdAt: EpochMs | null
 		firesAt: EpochMs | null
-		/** Scheduled time and status of each recorded run. */
+		/** Scheduled time and status of each recorded run. Absent when the run lookup failed. */
 		runs?: { at: EpochMs; status: string }[]
 	}[]
 	worktrees?: OrcaWorktree[]

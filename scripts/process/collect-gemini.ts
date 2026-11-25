@@ -773,8 +773,7 @@ export async function readQuotaEvents(since: EpochMs, sessions: readonly Session
 		const lines = (await readFile(path, 'utf8')).split('\n')
 		const idsInFile = new Set(lines.flatMap((line) => (line.match(UUID) ?? []).filter((id) => byId.has(id))))
 		let lastSeen: { sessionId: string; at: EpochMs } | null = null
-		let lastEventAt = Number.NEGATIVE_INFINITY
-		let lastEventSession: string | null = null
+		const recent = new Map<string | null, { event: QuotaEvent; lastAt: EpochMs }>()
 		for (const line of lines) {
 			const time = GLOG_TIME.exec(line)
 			if (time === null) continue
@@ -803,12 +802,19 @@ export async function readQuotaEvents(since: EpochMs, sessions: readonly Session
 							method = 'time_overlap'
 						}
 					}
-					// Two log lines for one rejection resolve to the same session. A close line of another session is its own rejection.
-					const duplicate = at - lastEventAt <= SAME_ERROR_MS && sessionId === lastEventSession
-					if (!duplicate) events.push({ at, resetsAtMs: resetSec > 0 ? at + resetSec * 1000 : null, file: name, sessionId, method })
-					lastEventSession = sessionId
+					// Two log lines for one rejection resolve to the same session, so each session keeps its own recent rejection.
+					// A close line of another session is its own rejection, and a duplicate may supply the reset countdown the first line lacked.
+					const resetsAtMs = resetSec > 0 ? at + resetSec * 1000 : null
+					const previous = recent.get(sessionId)
+					if (previous !== undefined && at - previous.lastAt <= SAME_ERROR_MS) {
+						previous.lastAt = at
+						previous.event.resetsAtMs ??= resetsAtMs
+					} else {
+						const event: QuotaEvent = { at, resetsAtMs, file: name, sessionId, method }
+						events.push(event)
+						recent.set(sessionId, { event, lastAt: at })
+					}
 				}
-				lastEventAt = at
 			}
 			if (lineSessions.length > 0) lastSeen = { sessionId: lineSessions[0]!, at }
 		}

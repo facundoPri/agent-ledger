@@ -302,7 +302,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A malformed root, account list, or window is skipped; `warn` gets a count only, never source data. */
+/** A malformed root, account list, or window (no numeric `windowMinutes` or no `entries` list) is skipped; `warn` gets a count only, never source data. */
 export function parseHistory(raw: unknown, warn: (message: string) => void = () => {}): LoadedAccount[] {
 	if (!isObject(raw)) {
 		warn('history root is not an object')
@@ -313,8 +313,9 @@ export function parseHistory(raw: unknown, warn: (message: string) => void = () 
 	const accounts = isObject(history.accounts) ? history.accounts : {}
 	let skipped = 0
 	const loaded = Object.entries(accounts).map(([key, windows], index) => {
+		if (!Array.isArray(windows)) skipped += 1
 		const valid = (Array.isArray(windows) ? windows : []).filter((window): window is RawWindow => {
-			if (isObject(window)) return true
+			if (isObject(window) && typeof window.windowMinutes === 'number' && Array.isArray(window.entries)) return true
 			skipped += 1
 			return false
 		})
@@ -323,7 +324,7 @@ export function parseHistory(raw: unknown, warn: (message: string) => void = () 
 			preferred: key === preferredKey,
 			windows: valid.map((window) => ({
 				name: typeof window.name === 'string' ? window.name : undefined,
-				windowMinutes: typeof window.windowMinutes === 'number' ? window.windowMinutes : 0,
+				windowMinutes: window.windowMinutes as number,
 				samples: toSamples(window.entries),
 			})),
 		}
@@ -434,7 +435,6 @@ async function main(argv: readonly string[]): Promise<void> {
 			}
 		}
 	}
-	if (untilArg === undefined && argv.includes('--until')) throw new Error('--until: missing date')
 	const until = untilArg === undefined ? newest : parseUtc(untilArg)
 	if (until === null) throw new Error('--until: expected an ISO date')
 

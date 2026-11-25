@@ -572,6 +572,14 @@ function earliest(values: readonly number[]): EpochMs | null {
 }
 
 /**
+ * A successful bot check is a review only when its result class says it finished. A check
+ * collected before `result` existed has none and keeps counting, so old data still reads.
+ */
+function countsAsFinished(check: PrCheck): boolean {
+	return check.result === undefined || check.result === 'finished'
+}
+
+/**
  * When CodeRabbit finished reviewing a push: its first review on any commit of the push, or its
  * check run completing successfully (a review with nothing to say posts no review object).
  */
@@ -585,6 +593,7 @@ export function codeRabbitResultAt(pr: PrFact, push: Push): EpochMs | null {
 		(check) =>
 			check.isReviewBot &&
 			check.conclusion === 'SUCCESS' &&
+			countsAsFinished(check) &&
 			check.completedAt !== null &&
 			check.completedAt >= push.pushedAt &&
 			shas.has(check.headSha),
@@ -637,7 +646,7 @@ function noticesOf(ctx: NoResultContext, kind: string): PrComment[] {
  */
 const NO_RESULT_CAUSES: readonly { outcome: PushOutcome; test: (ctx: NoResultContext) => boolean }[] = [
 	{ outcome: 'rate_limited', test: (ctx) => botChecksOf(ctx).some(isRateLimitedCheck) },
-	{ outcome: 'skipped', test: (ctx) => botChecksOf(ctx).some((check) => check.conclusion === 'SKIPPED') },
+	{ outcome: 'skipped', test: (ctx) => botChecksOf(ctx).some(isSkippedCheck) },
 	{ outcome: 'superseded', test: (ctx) => ctx.hasNext && botChecksOf(ctx).some((check) => check.conclusion === 'CANCELLED') },
 	{
 		outcome: 'closed_first',
@@ -649,6 +658,11 @@ const NO_RESULT_CAUSES: readonly { outcome: PushOutcome; test: (ctx: NoResultCon
 	{ outcome: 'running', test: (ctx) => botChecksOf(ctx).some((check) => check.completedAt === null) },
 	{ outcome: 'none', test: () => true },
 ]
+
+/** A skipped check run, or a successful status whose description says the review was skipped or paused. */
+function isSkippedCheck(check: PrCheck): boolean {
+	return check.conclusion === 'SKIPPED' || check.result === 'skipped' || check.result === 'paused'
+}
 
 function isRateLimitedCheck(check: PrCheck): boolean {
 	return check.rateLimitWaitSec !== undefined || check.result === 'rate_limited'

@@ -3,7 +3,7 @@
  * Run: `node scripts/process/report-flow.ts --summary [--since ISO] [--until ISO]`.
  * Writes `report-flow.json` to the process home; `--summary` prints Markdown tables of aggregates.
  */
-import { dist, pushReports, readyAt } from './collect-github.ts'
+import { dist, pushesOf, pushReports } from './collect-github.ts'
 import { KNOWN_PROJECTS, loadProcessData, prKey, repoName, type ProcessData, type ProcessSession } from './join.ts'
 import {
 	attributeWait,
@@ -142,13 +142,29 @@ interface StatusPeriod {
 	endKind: string | null
 }
 
-/** Status periods as of `until`: moves at or after it are not known yet, so the last period stays open. */
+/** Time an item sat in `needs_you` after the owner's reply and before its next move: the bot's turn, not the owner's wait. */
+export const ANSWERED = 'needs_you_answered'
+
+/**
+ * Status periods as of `until`: moves at or after it are not known yet, so the last period stays open.
+ * As in the collector, the owner's first `owner_reply` ends a `needs_you` period; the time after it is
+ * `ANSWERED` until the next move. A move back to `needs_you` from `ANSWERED` opens a new owner wait.
+ */
 export function statusPeriods(item: ItemFact, until: number): StatusPeriod[] {
 	const periods: StatusPeriod[] = []
 	let status = 'planned'
 	let since = item.createdAt
-	const moves = item.events.filter((e) => (e.kind === 'status' || e.kind === 'owner_status') && e.to !== undefined && e.at < until).sort((a, b) => a.at - b.at)
+	const moves = item.events
+		.filter((e) => e.at < until && (e.kind === 'owner_reply' || ((e.kind === 'status' || e.kind === 'owner_status') && e.to !== undefined)))
+		.sort((a, b) => a.at - b.at)
 	for (const move of moves) {
+		if (move.kind === 'owner_reply') {
+			if (status !== 'needs_you') continue
+			periods.push({ status, start: since, end: move.at, endActor: move.actor ?? null, endKind: move.kind })
+			status = ANSWERED
+			since = move.at
+			continue
+		}
 		if (move.to === status) continue
 		periods.push({ status, start: since, end: move.at, endActor: move.actor ?? null, endKind: move.kind })
 		status = move.to as string
@@ -199,9 +215,21 @@ function roundsAt(pr: PrFact, until: number): number | null {
 }
 
 /**
- * Limitation: `readyAt` reads the PR's final push, so a PR that was ready before `until` and pushed
- * again after it counts as not ready at `until`.
+ * `readyAt` of collect-github.ts as of `until`: the later of the last check completion and the last
+ * bot review on the head that was current at `until`, counting only times before `until` (and the merge).
  */
+export function readyAtUntil(pr: PrFact, until: number): number | null {
+	const head = pushesOf(pr).filter((push) => push.pushedAt < until).at(-1)
+	if (head === undefined) return null
+	const shas = new Set(head.shas)
+	const cutoff = pr.mergedAt ?? Number.POSITIVE_INFINITY
+	const times: number[] = []
+	for (const check of pr.checks) if (shas.has(check.headSha) && check.completedAt !== null) times.push(check.completedAt)
+	for (const review of pr.reviews) if (review.isBot && review.commitSha !== null && shas.has(review.commitSha)) times.push(review.submittedAt)
+	const before = times.filter((time) => time <= cutoff && time < until)
+	return before.length === 0 ? null : Math.max(...before)
+}
+
 function indexPr(pr: PrFact, until: number): PrIndex {
 	const end = Math.min(pr.mergedAt ?? pr.closedAt ?? until, until)
 	const ci = mergeIntervals(
@@ -218,8 +246,7 @@ function indexPr(pr: PrFact, until: number): PrIndex {
 		coderabbit.push({ start: report.push.pushedAt, end: report.resultAt ?? next })
 		if (report.resultAt !== null && reports[index + 1] !== undefined) fix.push({ start: report.resultAt, end: next })
 	})
-	const ready = readyAt(pr)
-	return { ci, coderabbit: mergeIntervals(coderabbit), fix: mergeIntervals(fix), readyAt: ready !== null && ready < until ? ready : null, end }
+	return { ci, coderabbit: mergeIntervals(coderabbit), fix: mergeIntervals(fix), readyAt: readyAtUntil(pr, until), end }
 }
 
 // ---------- per-session slices ----------
@@ -1124,11 +1151,12 @@ function reactions(ctx: Context): { reactions: Reaction[]; unlinked: number } {
 	return { reactions: out, unlinked }
 }
 
-/** 0 when delivery falls in an active turn; otherwise the end of the wait it fell in (or the next one), if that end is before `until`. */
+/** 0 when delivery falls in an active turn; otherwise the end of the wait it fell in (or the next one), if that end is before `until`. Null for a delivery at or after `until`. */
 export function reactionMs(timeline: readonly TimelineSlice[], sentAt: number, deliveredAt: number, until: number): number | null {
+	if (deliveredAt >= until) return null
 	if (timeline.some((slice) => slice.state !== 'wait_input' && slice.start <= deliveredAt && deliveredAt < slice.end)) return 0
 	const wake = timeline.find((slice) => slice.state === 'wait_input' && slice.end >= deliveredAt)
-	if (wake === undefined || wake.end > until) return null
+	if (wake === undefined || wake.end >= until) return null
 	return Math.max(0, wake.end - sentAt)
 }
 
@@ -1389,6 +1417,7 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 
 	// ---- PR lead time
 	const prs = prBreakdowns(ctx, allRecords, allRequests, parks)
+	const incompleteChecks = prs.filter((p) => p.pr.incompleteChecks === true).length
 	const prRows: (string | number)[][] = []
 	for (const project of [...new Set(prs.map((p) => p.project))].sort()) {
 		for (const kind of ['impl', 'arena_docs', 'retro'] as const) {
@@ -1403,7 +1432,7 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 	}
 	out.push(
 		table(
-			`PR lead time by project and kind (created in window; open PRs run to ${fmtUtc(until)}Z). Cells: median / sum minutes. Basis: exact intervals, partitioned by precedence agent_active > gpt_run > ci > coderabbit > owner > quota > fix_idle > idle (each minute counted once); agent_active = model/tool slices of linked non-Codex sessions; gpt_run = linked Codex runs; owner = ready→merge plus linked item Needs-you; fix_idle = CodeRabbit result → next push with no agent active. "raw CR" = push→CodeRabbit result summed over rounds before the partition. Flow eff. = agent_active / lead.`,
+			`PR lead time by project and kind (created in window; open PRs run to ${fmtUtc(until)}Z). Cells: median / sum minutes. Basis: exact intervals, partitioned by precedence agent_active > gpt_run > ci > coderabbit > owner > quota > fix_idle > idle (each minute counted once); agent_active = model/tool slices of linked non-Codex sessions; gpt_run = linked Codex runs; owner = ready→merge plus linked item Needs-you; fix_idle = CodeRabbit result → next push with no agent active. "raw CR" = push→CodeRabbit result summed over rounds before the partition. Flow eff. = agent_active / lead. Incomplete CI data: ${incompleteChecks} of ${prs.length} PRs have more checks than the collector read, so their ci minutes undercount.`,
 			['project', 'kind', 'PRs', 'merged', 'lead med', 'lead p90', 'lead sum', ...PR_PARTS, 'raw CR med', 'flow eff.'],
 			prRows,
 		),

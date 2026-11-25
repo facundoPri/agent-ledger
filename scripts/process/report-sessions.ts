@@ -1999,10 +1999,10 @@ export function renderSummary(r: Report): string {
 
 async function loadFiles(): Promise<Files> {
 	return {
-		claude: await readProcessFile<SessionsFile>('claude-sessions.json'),
-		codex: await readProcessFile<SessionsFile>('codex-sessions.json'),
-		gemini: await readProcessFile<SessionsFile>('gemini-sessions.json'),
-		orca: await readProcessFile<OrcaFile>('orca.json'),
+		claude: await readProcessFile<SessionsFile>('claude-sessions.json', ['sessions']),
+		codex: await readProcessFile<SessionsFile>('codex-sessions.json', ['sessions']),
+		gemini: await readProcessFile<SessionsFile>('gemini-sessions.json', ['sessions']),
+		orca: await readProcessFile<OrcaFile>('orca.json', ['items', 'dispatches', 'messages']),
 	}
 }
 

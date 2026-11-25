@@ -185,11 +185,11 @@ export interface LoadOptions {
 
 export async function loadProcessData(options: LoadOptions): Promise<ProcessData> {
 	const [claude, codex, gemini, orcaFile, github] = await Promise.all([
-		readProcessFile<SessionsFile>('claude-sessions.json'),
-		readProcessFile<SessionsFile>('codex-sessions.json'),
-		readProcessFile<SessionsFile>('gemini-sessions.json'),
-		readProcessFile<OrcaFile>('orca.json'),
-		readProcessFile<GithubFile>('github.json'),
+		readProcessFile<SessionsFile>('claude-sessions.json', ['sessions']),
+		readProcessFile<SessionsFile>('codex-sessions.json', ['sessions']),
+		readProcessFile<SessionsFile>('gemini-sessions.json', ['sessions']),
+		readProcessFile<OrcaFile>('orca.json', ['items', 'dispatches', 'messages']),
+		readProcessFile<GithubFile>('github.json', ['prs']),
 	])
 	if (orcaFile === null) throw new Error('orca.json is missing: run scripts/process/collect-orca.ts first')
 	if (github === null) throw new Error('github.json is missing: run scripts/process/collect-github.ts first')

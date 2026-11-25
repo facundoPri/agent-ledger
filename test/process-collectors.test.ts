@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, test } from 'node:test'
 import {
 	bashFacts,
@@ -56,8 +57,10 @@ import {
 	orcaJson,
 	parseOrcaTime,
 	periodMsInWindow,
+	readAutomations,
 	showItem,
 	statusPeriods,
+	windowedWaits,
 } from '../scripts/process/collect-orca.ts'
 import {
 	buildCells,
@@ -82,6 +85,7 @@ import {
 	type SubagentThread,
 	usdPerMPrompt,
 } from '../scripts/process/report-sessions.ts'
+import { planRun } from '../scripts/process/run.ts'
 import {
 	argValue,
 	coverageNote,
@@ -169,11 +173,12 @@ describe('shared', () => {
 			writeFileSync(script, '')
 			writeFileSync(other, '')
 			symlinkSync(script, link)
-			assert.equal(isMainModule(`file://${script}`, script), true)
-			assert.equal(isMainModule(`file://${script}`, link), true)
-			assert.equal(isMainModule(`file://${script}`, other), false)
-			assert.equal(isMainModule(`file://${script}`, undefined), false)
-			assert.equal(isMainModule(`file://${join(dir, 'missing.ts')}`, script), false)
+			const url = pathToFileURL(script).href
+			assert.equal(isMainModule(url, script), true)
+			assert.equal(isMainModule(url, link), true)
+			assert.equal(isMainModule(url, other), false)
+			assert.equal(isMainModule(url, undefined), false)
+			assert.equal(isMainModule(pathToFileURL(join(dir, 'missing.ts')).href, script), false)
 		})
 	})
 
@@ -229,6 +234,42 @@ describe('shared', () => {
 			await Promise.all([writeProcessFile('same.json', { n: 1 }), writeProcessFile('same.json', { n: 2 })])
 			assert.deepEqual(await readdir(dir), ['blocked.json', 'same.json'])
 		})
+	})
+
+	test('readProcessFile names the file and the keys it lacks when a required top-level key is missing or null', async () => {
+		await withProcessHome(async (dir) => {
+			writeFileSync(join(dir, 'part.json'), JSON.stringify({ items: [], messages: null }))
+			await assert.rejects(readProcessFile('part.json', ['items', 'dispatches', 'messages']), /part\.json lacks dispatches, messages/)
+			assert.deepEqual(await readProcessFile('part.json', ['items']), { items: [], messages: null })
+			assert.deepEqual(await readProcessFile('part.json'), { items: [], messages: null })
+		})
+	})
+
+	test('planRun resolves relative ranges once and gives the collectors the earlier of the look-back and the report start', () => {
+		const now = Date.UTC(2026, 10, 25, 12, 0, 0)
+		const day = 24 * HOUR
+		const iso = (ms: number): string => new Date(ms).toISOString()
+		assert.deepEqual(planRun(['--since', '30d', '--until', '1h'], now), {
+			collectSince: iso(now - 30 * day),
+			reportArgs: ['--summary', '--since', iso(now - 30 * day), '--until', iso(now - HOUR)],
+			endsAtCollection: false,
+		})
+		assert.deepEqual(planRun(['--since', '2d', '--collect-since', '5d'], now), {
+			collectSince: iso(now - 5 * day),
+			reportArgs: ['--summary', '--since', iso(now - 2 * day)],
+			endsAtCollection: true,
+		})
+		assert.equal(planRun([], now).collectSince, iso(now - 14 * day))
+	})
+
+	test('planRun passes no --until with --no-collect unless one is given, and collects nothing', () => {
+		const now = Date.UTC(2026, 10, 25, 12, 0, 0)
+		assert.deepEqual(planRun(['--no-collect', '--since', '3d'], now), {
+			collectSince: null,
+			reportArgs: ['--summary', '--since', new Date(now - 72 * HOUR).toISOString()],
+			endsAtCollection: false,
+		})
+		assert.deepEqual(planRun(['--no-collect', '--until', '2026-11-25T10:00:00Z'], now).reportArgs, ['--summary', '--until', '2026-11-25T10:00:00.000Z'])
 	})
 
 	test('readProcessFile names the file when it is not valid JSON or not an object', async () => {
@@ -812,6 +853,17 @@ describe('collect-github', () => {
 		assert.equal(reports[0].outcome, 'skipped')
 	})
 
+	test('pushReports does not count a successful bot check whose result class is not finished', () => {
+		const outcomeOf = (check: PrCheck) => pushReports(pr({ commits: [commit('c1', T0)], checks: [check] }))[0]
+		const skippedStatus = outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN, result: 'skipped' }))
+		assert.deepEqual([skippedStatus.outcome, skippedStatus.latencyMin], ['skipped', null])
+		assert.equal(outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN, result: 'paused' })).outcome, 'skipped')
+		assert.equal(outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN, result: 'rate_limited' })).outcome, 'rate_limited')
+		assert.equal(outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN, result: 'finished' })).outcome, 'reviewed')
+		// A check collected before `result` existed keeps counting as a review.
+		assert.equal(outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN })).outcome, 'reviewed')
+	})
+
 	test('pushReports reads a rate-limited check by its result class', () => {
 		const reports = pushReports(pr({ commits: [commit('c1', T0)], checks: [botCheck('c1', { conclusion: 'FAILURE', completedAt: T0 + MIN, result: 'rate_limited' })] }))
 		assert.equal(reports[0].outcome, 'rate_limited')
@@ -843,8 +895,16 @@ describe('collect-github', () => {
 	test('buildPrFact tolerates null check suite and check run connections', () => {
 		const base = rawCommit('a1', T0, T0)
 		const noSuites = { commit: { ...base.commit, checkSuites: null } }
-		const noRuns = rawCommit('a2', T0 + MIN, T0 + MIN)
-		noRuns.commit.checkSuites.nodes[0].checkRuns = null as never
+		const withRuns = rawCommit('a2', T0 + MIN, T0 + MIN)
+		const noRuns: RawPr['commits'][number] = {
+			commit: {
+				...withRuns.commit,
+				checkSuites: {
+					pageInfo: { hasNextPage: false, endCursor: null },
+					nodes: [{ createdAt: new Date(T0 + MIN).toISOString(), app: { slug: 'github-actions' }, checkRuns: null }],
+				},
+			},
+		}
 		const fact = buildPrFact('acme/widgets', rawPr({ commits: [noSuites, noRuns] }))
 		assert.deepEqual(fact.commits.map((c) => [c.sha, c.pushedSource]), [
 			['a1', 'same_push'],
@@ -1341,6 +1401,22 @@ describe('collect-codex', () => {
 		assert.equal(b.fact.codex?.windowBurn[0].attributedPct, 5)
 	})
 
+	test('attributeWindows bounds a quota reading by when it was observed, and dates a limit hit by that reading', () => {
+		const draft = foldSession(FILE, [
+			meta(),
+			tokenCount(usage(100, 0, 1), usage(100, 0, 1), T0 + MIN, 10),
+			line('token_usage_record', { usage: usage(100, 0, 1) }, T0 + 2 * MIN),
+			tokenCount(usage(200, 0, 2), usage(100, 0, 1), T0 + 2 * HOUR, 100),
+		])
+		assert.ok(draft?.fact.codex)
+		assert.equal(draft.fact.requests[1].at, T0 + 2 * MIN)
+		assert.deepEqual(draft.fact.codex.limitHits.map((hit) => hit.at), [T0 + 2 * HOUR])
+		attributeWindows([draft], T0, T0 + HOUR)
+		assert.equal(draft.fact.codex.windowBurn[0].attributedPct, 0)
+		attributeWindows([draft], T0, T0 + 3 * HOUR)
+		assert.equal(draft.fact.codex.windowBurn[0].attributedPct, 90)
+	})
+
 	test('attributeWindows keeps a quota step with no request behind it unattributed but moves the baseline', () => {
 		const resetsAt = Date.UTC(2026, 10, 25, 17) / 1000
 		const quotaOnly = (at: number, pct: number) => event('token_count', { info: null, rate_limits: { primary: { window_minutes: 300, used_percent: pct, resets_at: resetsAt } } }, at)
@@ -1607,6 +1683,17 @@ describe('collect-claude', () => {
 		])
 		assert.equal(result.firstPrompt?.head.startsWith('You are working inside Orca'), true)
 		assert.equal(buildOrcaJoin(result.firstPrompt!.text, result.cwd).taskIds[0], 'task_0123456789ab')
+		assert.equal(result.startedBy, 'dispatch')
+	})
+
+	test('scanTranscript keeps a sidechain prompt out of the first prompt', async () => {
+		const result = await scan([
+			userLine(T0, 'side question', { isSidechain: true, origin: { kind: 'human' } }),
+			userLine(T0 + 1000, 'You are working inside Orca. Your task ID is task_0123456789ab', { origin: { kind: 'human' } }),
+			assistant('m1', T0 + 2000, 'end_turn', [{ type: 'text', text: 'ok' }]),
+		])
+		assert.equal(result.firstPrompt?.head.startsWith('You are working inside Orca'), true)
+		assert.equal(result.startedBy, 'dispatch')
 	})
 
 	test('scanTranscript ends the tool slice at an API error that arrives while a tool is pending', async () => {
@@ -1628,6 +1715,7 @@ describe('collect-claude', () => {
 	test('bashFacts resolves a command head through a standalone assignment but not an inline one', () => {
 		assert.deepEqual(bashFacts({ command: 'RUNNER=gh; $RUNNER pr checks 5' }), { program: 'gh', sub: 'pr checks' })
 		assert.notEqual(bashFacts({ command: 'RUNNER=gh $RUNNER pr checks' }).program, 'gh')
+		assert.notEqual(bashFacts({ command: 'env RUNNER=gh; $RUNNER pr checks 5' }).program, 'gh')
 	})
 
 	test('the facts the collector derives from a transcript hold no prompt, command, or result text', async () => {
@@ -1920,12 +2008,16 @@ describe('collect-gemini', () => {
 				[
 					`${stamp(10)} agent executor error: ResourceExhausted session ${idA}`,
 					`${stamp(12)} agent executor error: ResourceExhausted session ${idB}`,
-					`${stamp(13)} generating and executing: ResourceExhausted`,
+					`${stamp(13)} generating and executing: ResourceExhausted Resets in 5m session ${idA}`,
 					`${stamp(40)} ResourceExhausted session ${idA}`,
 				].join('\n'),
 			)
 			const events = await readQuotaEvents(0, [sessionAt(idA), sessionAt(idB)], home)
 			assert.deepEqual(events.map((event) => [event.sessionId === idA ? 'A' : event.sessionId === idB ? 'B' : null, event.method]), [['A', 'id_on_line'], ['B', 'id_on_line'], ['A', 'id_on_line']])
+			// A's continuation at second 13 merges into A's first line and supplies the reset countdown that line lacked.
+			assert.equal(events[0].at, base + 10_000)
+			assert.equal(events[0].resetsAtMs, base + 13_000 + 5 * MIN)
+			assert.equal(events[1].resetsAtMs, null)
 		})
 	})
 })
@@ -2160,6 +2252,38 @@ describe('collect-orca', () => {
 		assert.equal(periodMsInWindow({ start: 100, end: 400 }, 250, 1000), 150)
 		assert.equal(periodMsInWindow({ start: 100, end: 400 }, 400, 1000), null)
 		assert.equal(periodMsInWindow({ start: 100, end: null }, 250, 1000), 750)
+		assert.equal(periodMsInWindow({ start: 100, end: 2000 }, 0, 1000), 900)
+		assert.equal(periodMsInWindow({ start: 1500, end: null }, 0, 1000), null)
+		assert.equal(periodMsInWindow({ start: 1500, end: 1800 }, 0, 1000), null)
+		assert.equal(periodMsInWindow({ start: 500, end: 500 }, 0, 1000), null)
+	})
+
+	test('windowedWaits clips each wait to the window and leaves out waits with no overlap', () => {
+		const waits = windowedWaits(
+			[
+				item({
+					number: 2,
+					events: [event('ev_1', 100, 'status', { to: 'needs_you' }), event('ev_2', 700, 'owner_reply', { actor: 'owner' })],
+				}),
+				item({
+					number: 1,
+					events: [
+						event('ev_3', 50, 'status', { to: 'waiting' }),
+						event('ev_4', 150, 'status', { to: 'working' }),
+						event('ev_5', 800, 'status', { to: 'needs_you' }),
+					],
+				}),
+			],
+			500,
+			1000,
+		)
+		assert.deepEqual(
+			waits.map((w) => [w.item.number, w.period.status, w.ms]),
+			[
+				[1, 'needs_you', 200],
+				[2, 'needs_you', 200],
+			],
+		)
 	})
 
 	test('itemTouchesWindow keeps an item that is still waiting on someone, whatever its last update', () => {
@@ -2197,6 +2321,29 @@ describe('collect-orca', () => {
 		assert.equal(found?.bot, 'helper')
 		assert.deepEqual(found?.events.map((e) => e.id), ['ev_1', 'ev_2'])
 		assert.deepEqual(seen, [['bot', 'item', 'show', '4'], ['bot', 'item', 'show', '4', '--after', 'ev_1']])
+	})
+
+	test('showItem throws, naming the item, when a successful lookup has no valid uid or createdAt', async () => {
+		const noUid = { ok: true, code: null, result: { item: { createdAt: 5 }, events: [], nextCursor: null } }
+		const noCreated = { ok: true, code: null, result: { item: { uid: 'u1' }, events: [], nextCursor: null } }
+		for (const page of [noUid, noCreated]) {
+			await assert.rejects(showItem(8, new Map(), async () => page), /orca bot item show 8 returned no valid uid or createdAt/)
+		}
+	})
+
+	test('readAutomations leaves runs out for an automation whose run lookup failed and keeps [] for an empty success', async () => {
+		const call = async (args: readonly string[]) => {
+			if (args[1] === 'list') {
+				return { ok: true, code: null, result: { automations: [{ id: 'a1', rrule: 'x' }, { id: 'a2', rrule: 'x' }, { id: 'a3', rrule: 'x' }] } }
+			}
+			const id = args[args.indexOf('--id') + 1]
+			if (id === 'a1') return { ok: false, code: 'internal', result: {} }
+			if (id === 'a2') return { ok: true, code: null, result: { runs: [] } }
+			return { ok: true, code: null, result: { runs: [{ scheduledFor: 5, status: 'ok' }] } }
+		}
+		const automations = await readAutomations(new Set(), call)
+		assert.deepEqual(automations.map((a) => [a.id, a.runs ?? null]), [['a1', null], ['a2', []], ['a3', [{ at: 5, status: 'ok' }]]])
+		await assert.rejects(readAutomations(new Set(), async () => ({ ok: false, code: 'internal', result: {} })), /orca automations list failed/)
 	})
 
 	test('showItem returns null for not_found and throws for any other failure, naming the item and page', async () => {
@@ -2762,7 +2909,7 @@ describe('collect-windows', () => {
 			{
 				preferredAccountKey: 'k1',
 				accounts: {
-					k1: [null, { name: 'x', windowMinutes: 300, entries: [{ capturedAt: '2026-11-25T12:00:00Z', usedPercent: 5, resetsAt: '2026-11-25T17:00:00Z' }] }, 'junk'],
+					k1: [null, { name: 'x', windowMinutes: 300, entries: [{ capturedAt: '2026-11-25T12:00:00Z', usedPercent: 5, resetsAt: '2026-11-25T17:00:00Z' }] }, 'junk', {}, { windowMinutes: 300 }],
 					k2: 'not a list',
 				},
 			},
@@ -2773,7 +2920,7 @@ describe('collect-windows', () => {
 		assert.equal(accounts[0].windows.length, 1)
 		assert.equal(accounts[0].windows[0].samples.length, 1)
 		assert.deepEqual(accounts[1].windows, [])
-		assert.deepEqual(warnings, ['skipped 2 invalid window entries'])
+		assert.deepEqual(warnings, ['skipped 5 invalid window entries'])
 	})
 
 	test('parseHistory returns no accounts for a root that is not an object', () => {

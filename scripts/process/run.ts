@@ -1,11 +1,16 @@
 /**
  * Runs the collectors, then the three reports, over one range. Two runs at the same time share one
  * output folder, so their files can mix. Give each run its own `AGENT_LEDGER_PROCESS_HOME`.
+ *
+ * Relative `--since`, `--until`, and `--collect-since` values are resolved once and passed to every
+ * child as ISO timestamps. Without `--until`, a run that collects ends its reports at the time the
+ * collection finished. With `--no-collect` and no `--until`, no `--until` is passed, so each report
+ * ends at the time its own data was collected. An explicit `--until` always wins.
  */
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { argValue, parseSince } from './shared.ts'
+import { argValue, isMainModule, parseSince } from './shared.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -25,20 +30,41 @@ function run(script: string, args: readonly string[], quiet: boolean): void {
 	}
 }
 
-function main(argv: readonly string[]): void {
-	const since = argValue(argv, '--since')
-	// One upper bound for all three reports, so they count the same requests.
-	const until = argValue(argv, '--until') ?? new Date().toISOString()
-	const reportArgs = ['--summary', '--until', until]
-	if (since !== undefined) reportArgs.push('--since', since)
+export interface RunPlan {
+	/** ISO start for the collectors, or null with `--no-collect`. */
+	collectSince: string | null
+	/** Arguments for the three reports. Lacks `--until` when `endsAtCollection` is true or collection is skipped. */
+	reportArgs: string[]
+	/** True when the reports should end at the time the collection finished. */
+	endsAtCollection: boolean
+}
 
-	if (!argv.includes('--no-collect')) {
-		let collectSince = argValue(argv, '--collect-since') ?? COLLECT_SINCE
-		// The collectors must reach back at least as far as the reports.
-		if (since !== undefined && parseSince(since) < parseSince(collectSince)) collectSince = since
-		for (const script of COLLECTORS) run(script, ['--since', collectSince], true)
+export function planRun(argv: readonly string[], nowMs: number): RunPlan {
+	const toIso = (raw: string): string => new Date(parseSince(raw, nowMs)).toISOString()
+	const sinceRaw = argValue(argv, '--since')
+	const untilRaw = argValue(argv, '--until')
+	const reportArgs = ['--summary']
+	if (sinceRaw !== undefined) reportArgs.push('--since', toIso(sinceRaw))
+	if (untilRaw !== undefined) reportArgs.push('--until', toIso(untilRaw))
+
+	if (argv.includes('--no-collect')) return { collectSince: null, reportArgs, endsAtCollection: false }
+	// The collectors must reach back at least as far as the reports.
+	const collectMs = parseSince(argValue(argv, '--collect-since') ?? COLLECT_SINCE, nowMs)
+	const sinceMs = sinceRaw === undefined ? collectMs : parseSince(sinceRaw, nowMs)
+	return {
+		collectSince: new Date(Math.min(collectMs, sinceMs)).toISOString(),
+		reportArgs,
+		endsAtCollection: untilRaw === undefined,
 	}
+}
+
+function main(argv: readonly string[]): void {
+	const plan = planRun(argv, Date.now())
+	if (plan.collectSince !== null) {
+		for (const script of COLLECTORS) run(script, ['--since', plan.collectSince], true)
+	}
+	const reportArgs = plan.endsAtCollection ? [...plan.reportArgs, '--until', new Date().toISOString()] : plan.reportArgs
 	for (const script of REPORTS) run(script, reportArgs, false)
 }
 
-main(process.argv.slice(2))
+if (isMainModule(import.meta.url)) main(process.argv.slice(2))

@@ -40,8 +40,11 @@ export async function writeProcessFile(name: string, value: unknown): Promise<st
 	return target
 }
 
-/** Null when the file is missing. Throws when it is not JSON or not an object. Fields inside are not validated. */
-export async function readProcessFile<T>(name: string): Promise<T | null> {
+/**
+ * Null when the file is missing. Throws when it is not JSON, not an object, or lacks one of
+ * `requiredKeys`. Nothing below the top level is checked: per-artifact decoders are declined for this prototype.
+ */
+export async function readProcessFile<T>(name: string, requiredKeys: readonly string[] = []): Promise<T | null> {
 	let text: string
 	try {
 		text = await readFile(join(resolveProcessHome(), name), 'utf8')
@@ -58,6 +61,8 @@ export async function readProcessFile<T>(name: string): Promise<T | null> {
 	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
 		throw new Error(`${name} does not hold a JSON object. Rerun its collector.`)
 	}
+	const missing = requiredKeys.filter((key) => (parsed as Record<string, unknown>)[key] == null)
+	if (missing.length > 0) throw new Error(`${name} lacks ${missing.join(', ')}. Rerun its collector.`)
 	return parsed as T
 }
 

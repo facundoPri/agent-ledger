@@ -13,8 +13,8 @@ import {
 	type WaitSignals,
 } from '../scripts/process/phases.ts'
 import { joinProcessData, linkCodexLauncher, type ProcessSession } from '../scripts/process/join.ts'
-import { dispatchWorking, isWorkerSignal, modelResumeAt, prStateAt, reactionMs, statusPeriods } from '../scripts/process/report-flow.ts'
-import type { DispatchFact, GithubFile, ItemFact, OrcaFile, OrcaMessage, PrFact, SessionFact, TimelineSlice, ToolCall } from '../scripts/process/types.ts'
+import { ANSWERED, dispatchWorking, isWorkerSignal, modelResumeAt, prStateAt, reactionMs, readyAtUntil, statusPeriods } from '../scripts/process/report-flow.ts'
+import type { CodexSessionFacts, DispatchFact, GithubFile, ItemEvent, ItemFact, OrcaFile, OrcaMessage, PrFact, SessionFact, TimelineSlice, ToolCall } from '../scripts/process/types.ts'
 
 function phaseSignals(overrides: Partial<PhaseSignals> = {}): PhaseSignals {
 	return {
@@ -215,7 +215,7 @@ function fact(overrides: Partial<SessionFact>): SessionFact {
 		branch: null,
 		startedAt: T0 - 60 * MIN,
 		endedAt: T0 + 60 * MIN,
-		orca: { orcaSessionId: null, role: 'plain', dispatchIds: [], taskIds: [] },
+		orca: { orcaSessionId: null, role: 'plain', dispatchIds: [], taskIds: [], bot: null },
 		firstUserChars: 0,
 		catalogSkills: null,
 		threads: [],
@@ -227,7 +227,48 @@ function fact(overrides: Partial<SessionFact>): SessionFact {
 		cacheBreaks: [],
 		errors: [],
 		...overrides,
-	} as SessionFact
+	}
+}
+
+function codexFacts(overrides: Partial<CodexSessionFacts>): CodexSessionFacts {
+	return {
+		originator: null,
+		source: 'cli',
+		threadSource: null,
+		parentSessionId: null,
+		oneShot: false,
+		kind: 'other',
+		planType: null,
+		windowBurn: [],
+		hitLimit: false,
+		limitHits: [],
+		badLines: [],
+		...overrides,
+	}
+}
+
+function pr(overrides: Partial<PrFact>): PrFact {
+	return {
+		repo: 'owner/repo-a',
+		number: 1,
+		branch: 'ticket-1',
+		baseBranch: 'main',
+		state: 'open',
+		createdAt: T0 - 120 * MIN,
+		mergedAt: null,
+		closedAt: null,
+		mergedBy: null,
+		additions: 0,
+		deletions: 0,
+		changedFiles: 0,
+		commits: [],
+		checks: [],
+		reviews: [],
+		comments: [],
+		reviewThreads: { total: 0, resolved: 0 },
+		forcePushes: [],
+		...overrides,
+	}
 }
 
 function shellCall(program: string, start: number, end: number | null): ToolCall {
@@ -283,7 +324,7 @@ function item(number: number, moves: { at: number; to: string }[]): ItemFact {
 		events: moves.map((move, index) => ({ id: `e-${index}`, at: move.at, kind: 'status', to: move.to, chars: 0 })),
 		dispatchIds: [],
 		prs: [],
-	} as ItemFact
+	}
 }
 
 test('joinProcessData: an item still in Needs you at the window start stays in the window with no later event', () => {
@@ -296,8 +337,8 @@ test('joinProcessData: an item still in Needs you at the window start stays in t
 
 test('joinProcessData: a Codex parent resolves only among Codex sessions', () => {
 	const window = { since: T0 - 60 * MIN, until: T0 + 60 * MIN }
-	const parent = fact({ provider: 'codex', sessionId: 'shared-id', codex: { kind: 'other', oneShot: false, parentSessionId: null, source: 'cli' } as SessionFact['codex'] })
-	const child = fact({ provider: 'codex', sessionId: 'child', codex: { kind: 'other', oneShot: false, parentSessionId: 'shared-id', source: 'subagent' } as SessionFact['codex'] })
+	const parent = fact({ provider: 'codex', sessionId: 'shared-id', codex: codexFacts({}) })
+	const child = fact({ provider: 'codex', sessionId: 'child', codex: codexFacts({ parentSessionId: 'shared-id', source: 'subagent' }) })
 	const clash = fact({ provider: 'gemini', sessionId: 'shared-id' })
 	const data = joinProcessData(window, [null, { provider: 'codex', collectedAt: T0, since: 0, sessions: [parent, child] }, { provider: 'gemini', collectedAt: T0, since: 0, sessions: [clash] }], orcaFile([]), GITHUB)
 	assert.equal(data.sessions.find((s) => s.fact.sessionId === 'child')?.codexParent?.key, 'codex:shared-id')
@@ -314,10 +355,10 @@ test('statusPeriods: moves at or after until are not known, so a later done or r
 })
 
 test('prStateAt: a merge or close after until leaves the PR open', () => {
-	const pr = { mergedAt: T0 + MIN, closedAt: T0 + MIN } as PrFact
-	assert.equal(prStateAt(pr, T0), 'open')
-	assert.equal(prStateAt(pr, T0 + 2 * MIN), 'merged')
-	assert.equal(prStateAt({ mergedAt: null, closedAt: T0 - MIN } as PrFact, T0), 'closed')
+	const merged = pr({ mergedAt: T0 + MIN, closedAt: T0 + MIN })
+	assert.equal(prStateAt(merged, T0), 'open')
+	assert.equal(prStateAt(merged, T0 + 2 * MIN), 'merged')
+	assert.equal(prStateAt(pr({ closedAt: T0 - MIN }), T0), 'closed')
 })
 
 test('dispatchWorking: a dispatch that never started has no working time; a legacy row starts at creation', () => {
@@ -340,6 +381,8 @@ test('reactionMs: a delivery during an active turn is 0; a pickup after until is
 	assert.equal(reactionMs(timeline, T0 + MIN, T0 + MIN, T0 + 60 * MIN), 0)
 	assert.equal(reactionMs(timeline, T0 + 10 * MIN, T0 + 10 * MIN, T0 + 60 * MIN), 35 * MIN)
 	assert.equal(reactionMs(timeline, T0 + 10 * MIN, T0 + 10 * MIN, T0 + 30 * MIN), null)
+	assert.equal(reactionMs(timeline, T0 + 10 * MIN, T0 + 10 * MIN, T0 + 45 * MIN), null, 'a wake exactly at until is not observed')
+	assert.equal(reactionMs(timeline, T0 + MIN, T0 + 2 * MIN, T0 + 2 * MIN), null, 'a delivery at until is not observed')
 })
 
 test('isWorkerSignal: a coordinator status tagged with the dispatch is not the worker speaking', () => {
@@ -348,4 +391,33 @@ test('isWorkerSignal: a coordinator status tagged with the dispatch is not the w
 	assert.equal(isWorkerSignal({ ...base, fromOrcaSessionId: 'coordinator-1', fromKind: 'session', toKind: 'dispatch' }, 'd-1', workerIds), false)
 	assert.equal(isWorkerSignal({ ...base, fromOrcaSessionId: 'run-1', fromKind: 'structured', toKind: 'run' }, 'd-1', workerIds), true)
 	assert.equal(isWorkerSignal({ ...base, fromOrcaSessionId: 'worker-1', dispatchId: null, fromKind: 'session' }, 'd-1', workerIds), true)
+})
+
+test('statusPeriods: the owner reply ends the Needs-you wait even when the item stays in needs_you', () => {
+	const events: ItemEvent[] = [
+		{ id: 'e-0', at: T0, kind: 'status', to: 'needs_you', chars: 0 },
+		{ id: 'e-1', at: T0 + 10 * MIN, kind: 'owner_reply', actor: 'owner', chars: 0 },
+	]
+	const periods = statusPeriods({ ...item(5, []), events }, T0 + 60 * MIN)
+	assert.deepEqual(periods.slice(-2), [
+		{ status: 'needs_you', start: T0, end: T0 + 10 * MIN, endActor: 'owner', endKind: 'owner_reply' },
+		{ status: ANSWERED, start: T0 + 10 * MIN, end: T0 + 60 * MIN, endActor: null, endKind: null },
+	])
+})
+
+test('readyAtUntil: readiness comes from the head current at until, not a push after it', () => {
+	const ready = pr({
+		commits: [
+			{ sha: 'a', authoredAt: T0 - 60 * MIN, committedAt: T0 - 60 * MIN, pushedAt: T0 - 60 * MIN },
+			{ sha: 'b', authoredAt: T0 + 30 * MIN, committedAt: T0 + 30 * MIN, pushedAt: T0 + 30 * MIN },
+		],
+		checks: [
+			{ name: 'ci', headSha: 'a', startedAt: T0 - 59 * MIN, completedAt: T0 - 50 * MIN, conclusion: 'success', isReviewBot: false },
+			{ name: 'ci', headSha: 'b', startedAt: T0 + 31 * MIN, completedAt: T0 + 40 * MIN, conclusion: 'success', isReviewBot: false },
+		],
+		reviews: [{ author: 'review-bot', isBot: true, state: 'COMMENTED', submittedAt: T0 - 45 * MIN, commitSha: 'a', inlineComments: 0 }],
+	})
+	assert.equal(readyAtUntil(ready, T0), T0 - 45 * MIN)
+	assert.equal(readyAtUntil(ready, T0 + 35 * MIN), null, 'head b had no finished check yet')
+	assert.equal(readyAtUntil(ready, T0 + 60 * MIN), T0 + 40 * MIN)
 })

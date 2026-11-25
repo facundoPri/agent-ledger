@@ -326,7 +326,7 @@ export async function showItem(
 	const botId = str(owner.botId)
 	const uid = str(item.uid)
 	const createdAt = num(item.createdAt)
-	if (uid === null || createdAt === null) return null
+	if (uid === null || createdAt === null) throw new Error(`orca bot item show ${number} returned no valid uid or createdAt`)
 	return {
 		number,
 		uid,
@@ -728,8 +728,8 @@ function automationKind(automation: Json): string {
 	return str(automation.rrule) === null ? 'other' : 'recurring'
 }
 
-async function readAutomations(linkedRefs: ReadonlySet<string>): Promise<OrcaFile['automations']> {
-	const result = await orcaResult(['automations', 'list'])
+export async function readAutomations(linkedRefs: ReadonlySet<string>, call: OrcaCall = orcaJson): Promise<OrcaFile['automations']> {
+	const result = await orcaResult(['automations', 'list'], call)
 	const automations: OrcaFile['automations'] = []
 	const seen = new Set<string>()
 	for (const raw of arr(result.automations)) {
@@ -737,18 +737,23 @@ async function readAutomations(linkedRefs: ReadonlySet<string>): Promise<OrcaFil
 		const id = str(automation.id)
 		if (id === null) continue
 		seen.add(id)
-		const runsResult = await orcaJson(['automations', 'runs', '--id', id, '--limit', '100'])
-		const runs = arr(runsResult.result.runs).flatMap((run) => {
-			const at = num(rec(run).scheduledFor)
-			return at === null ? [] : [{ at, status: str(rec(run).status) ?? 'unknown' }]
-		})
-		automations.push({
+		const runsResult = await call(['automations', 'runs', '--id', id, '--limit', '100'])
+		const fact: OrcaFile['automations'][number] = {
 			id,
 			kind: automationKind(automation),
 			createdAt: num(automation.createdAt),
 			firesAt: num(rec(automation.once).by) ?? num(automation.nextRunAt),
-			runs,
-		})
+		}
+		if (runsResult.ok) {
+			fact.runs = arr(runsResult.result.runs).flatMap((run) => {
+				const at = num(rec(run).scheduledFor)
+				return at === null ? [] : [{ at, status: str(rec(run).status) ?? 'unknown' }]
+			})
+		} else {
+			// One failed lookup leaves this automation's history unavailable (no `runs`) instead of stopping the collection.
+			process.stderr.write(`orca automations runs failed for ${id}${runsResult.code === null ? '' : ` (${runsResult.code})`}\n`)
+		}
+		automations.push(fact)
 	}
 	for (const id of linkedRefs) {
 		if (!seen.has(id)) automations.push({ id, kind: 'removed', createdAt: null, firesAt: null })
@@ -842,10 +847,11 @@ export function statusPeriods(item: ItemFact): Period[] {
 	return periods
 }
 
-/** Length of a period inside the window: clipped to `sinceMs` at the start, `nowMs` for an open period. Null when it ended before the window. */
+/** Length of a period inside `[sinceMs, nowMs]`. An open period ends at `nowMs`. Null when no positive overlap remains. */
 export function periodMsInWindow(period: Pick<Period, 'start' | 'end'>, sinceMs: EpochMs, nowMs: EpochMs): number | null {
-	const end = period.end ?? nowMs
-	return end <= sinceMs ? null : end - Math.max(period.start, sinceMs)
+	const start = Math.max(period.start, sinceMs)
+	const end = Math.min(period.end ?? nowMs, nowMs)
+	return end > start ? end - start : null
 }
 
 const OPEN_WAIT_STATUSES = new Set(['needs_you', 'waiting'])
@@ -880,6 +886,23 @@ function formatCounts(counts: ReadonlyMap<string, number>): string {
 const iso = (at: EpochMs | null): string => (at === null ? '-' : new Date(at).toISOString().slice(0, 19).concat('Z'))
 const minutes = (ms: number): string => (ms / 60_000).toFixed(1)
 
+/** Every `needs_you` and `waiting` period that overlaps `[sinceMs, nowMs]`, with its clipped length. Ordered by item number. */
+export function windowedWaits(
+	items: readonly ItemFact[],
+	sinceMs: EpochMs,
+	nowMs: EpochMs,
+): { item: ItemFact; period: Period; ms: number }[] {
+	const waits: { item: ItemFact; period: Period; ms: number }[] = []
+	for (const item of [...items].sort((a, b) => a.number - b.number)) {
+		for (const period of statusPeriods(item)) {
+			if (period.status !== 'needs_you' && period.status !== 'waiting') continue
+			const ms = periodMsInWindow(period, sinceMs, nowMs)
+			if (ms !== null) waits.push({ item, period, ms })
+		}
+	}
+	return waits
+}
+
 function printSummary(file: OrcaFile): void {
 	const log = (line = ''): void => void process.stdout.write(`${line}\n`)
 	log(`items ${file.items.length}  dispatches ${file.dispatches.length}  messages ${file.messages.length}  sessions ${file.sessionMap.length}`)
@@ -891,16 +914,13 @@ function printSummary(file: OrcaFile): void {
 	log('needs_you and waiting periods (item, status, start, minutes, ended by, question before)')
 	const waits: number[] = []
 	const needsYou: number[] = []
-	for (const item of [...file.items].sort((a, b) => a.number - b.number)) {
-		for (const period of statusPeriods(item)) {
-			if (period.status !== 'needs_you' && period.status !== 'waiting') continue
-			const open = period.end === null
-			const length = (period.end ?? file.collectedAt) - period.start
-			;(period.status === 'needs_you' ? needsYou : waits).push(length)
-			const lag = period.questionBefore === null ? 'no' : `yes (${((period.start - period.questionBefore) / 1000).toFixed(1)}s before)`
-			const extra = period.status === 'needs_you' ? `question ${lag}${period.questionDuring ? ', asked again during' : ''}` : `note ${period.noteChars} chars`
-			log(`#${item.number} ${period.status} ${iso(period.start)} ${minutes(length)}m${open ? '+ (open)' : ''}${period.start < file.since ? ' (clipped to window start)' : ''} by ${period.endedBy ?? '-'}/${period.endKind ?? '-'}; started by ${period.startedBy}; ${extra}`)
-		}
+	for (const { item, period, ms: length } of windowedWaits(file.items, file.since, file.collectedAt)) {
+		const open = period.end === null
+		const shownStart = Math.max(period.start, file.since)
+		;(period.status === 'needs_you' ? needsYou : waits).push(length)
+		const lag = period.questionBefore === null ? 'no' : `yes (${((period.start - period.questionBefore) / 1000).toFixed(1)}s before)`
+		const extra = period.status === 'needs_you' ? `question ${lag}${period.questionDuring ? ', asked again during' : ''}` : `note ${period.noteChars} chars`
+		log(`#${item.number} ${period.status} ${iso(shownStart)} ${minutes(length)}m${open ? '+ (open)' : ''}${period.start < file.since ? ' (clipped to window start)' : ''} by ${period.endedBy ?? '-'}/${period.endKind ?? '-'}; started by ${period.startedBy}; ${extra}`)
 	}
 	for (const [label, lengths] of [['needs_you', needsYou], ['waiting', waits]] as const) {
 		const sorted = [...lengths].sort((a, b) => a - b)

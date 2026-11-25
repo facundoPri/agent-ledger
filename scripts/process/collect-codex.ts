@@ -580,7 +580,10 @@ interface CallDraft {
 }
 
 interface WindowSample {
+	/** Time of the matched usage record; the lower window bound and request time. */
 	at: EpochMs
+	/** When the reading that carried this quota value was observed; the upper window bound and limit-hit time. */
+	observedAt: EpochMs
 	minutes: number
 	usedPct: number
 	resetsAt: EpochMs
@@ -719,14 +722,14 @@ const HANDLERS: Handlers = {
 		state.planType = planType ?? state.planType
 		const repeated = total !== null && cursor.prevTotal !== null && sameUsage(cursor.prevTotal, total)
 		if (total === null || last === null || repeated) {
-			for (const window of windows) state.samples.push({ at: event.at, ...window, fromRequest: false })
+			for (const window of windows) state.samples.push({ at: event.at, observedAt: event.at, ...window, fromRequest: false })
 			return
 		}
 		cursor.prevTotal = total
 		const matched = cursor.pendingUsage.findIndex((entry) => sameUsage(entry.usage, last))
 		const at = matched === -1 ? event.at : cursor.pendingUsage[matched].at
 		if (matched !== -1) cursor.pendingUsage.splice(0, matched + 1)
-		for (const window of windows) state.samples.push({ at, ...window, fromRequest: true })
+		for (const window of windows) state.samples.push({ at, observedAt: event.at, ...window, fromRequest: true })
 		const model = cursor.model ?? 'unknown'
 		state.requests.push({
 			at,
@@ -1024,7 +1027,7 @@ function assemble(state: Folded): SessionDraft {
 		if (seen.some((resetsAt) => Math.abs(resetsAt - sample.resetsAt) <= SAME_WINDOW_TOLERANCE_MS)) continue
 		seen.push(sample.resetsAt)
 		maxed.set(sample.minutes, seen)
-		limitHits.push({ at: sample.at, resetsAt: sample.resetsAt, source: 'used_percent' })
+		limitHits.push({ at: sample.observedAt, resetsAt: sample.resetsAt, source: 'used_percent' })
 	}
 
 	const browserCalls = toolCalls.filter((call) => call.browser === true).length
@@ -1156,7 +1159,7 @@ const SAME_WINDOW_TOLERANCE_MS = 15 * 60_000
 export function attributeWindows(drafts: readonly SessionDraft[], since: EpochMs, until: EpochMs): { unattributed: Map<number, number> } {
 	const samples = drafts
 		.flatMap((draft, order) => draft.samples.map((sample) => ({ sample, draft, order })))
-		.filter(({ sample }) => sample.at >= since && sample.at <= until)
+		.filter(({ sample }) => sample.at >= since && sample.observedAt <= until)
 		.sort((a, b) => a.sample.at - b.sample.at || a.order - b.order)
 	const state = new Map<number, { resetsAt: EpochMs; high: number }>()
 	const credited = new Map<SessionDraft, Map<number, number>>()
