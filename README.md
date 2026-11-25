@@ -5,6 +5,16 @@ Local-first AI FinOps & session analytics tool (inspired by Revenium.ai) for dee
 - **Headless CLI** for ingestion, analysis, querying, and reports.
 - **Orca Plugin** for interactive optimization dashboards right inside Orca.
 
+## Development
+
+Requires Node.js 24 or newer. Running `npm run typecheck` or Orca plugin commands also requires the Orca CLI (`orca`) on your `PATH` so `pretypecheck` can generate `src/.orca/types`.
+
+```sh
+npm install
+npm test
+npm run typecheck
+```
+
 ## Workflow
 
 - **Architecture & design**: Opus + Fable Arena (`docs/architecture/`).

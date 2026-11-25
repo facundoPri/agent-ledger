@@ -12,7 +12,7 @@
 	"scripts": {
 		"pretypecheck": "orca plugin types src",
 		"typecheck": "tsc -p .",
-		"test": "node --test test/"
+		"test": "node --test \"test/**/*.test.ts\""
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.7",

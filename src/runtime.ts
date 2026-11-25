@@ -111,12 +111,14 @@ function probeWorkerThreads(): Promise<ProbeCheck> {
 }
 
 function probeReadOnlyWriteRefusal(): ProbeCheck {
-	const dir = mkdtempSync(join(tmpdir(), 'agent-ledger-probe-'))
-	const dbPath = join(dir, 'probe.db')
+	let dir: string | undefined
 	let writer: DatabaseSync | undefined
 	let reader: DatabaseSync | undefined
 
 	try {
+		dir = mkdtempSync(join(tmpdir(), 'agent-ledger-probe-'))
+		const dbPath = join(dir, 'probe.db')
+
 		writer = new DatabaseSync(dbPath)
 		writer.exec('CREATE TABLE probe (id INTEGER PRIMARY KEY)')
 		writer.close()
@@ -135,7 +137,9 @@ function probeReadOnlyWriteRefusal(): ProbeCheck {
 	} finally {
 		reader?.close()
 		writer?.close()
-		rmSync(dir, { recursive: true, force: true })
+		if (dir) {
+			rmSync(dir, { recursive: true, force: true })
+		}
 	}
 }
 

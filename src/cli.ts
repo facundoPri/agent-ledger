@@ -13,8 +13,15 @@ export type CliCommand =
 
 function readPluginVersion(): string {
 	const manifestUrl = new URL('./orca-plugin.json', import.meta.url)
-	const parsed = JSON.parse(readFileSync(manifestUrl, 'utf8')) as { version?: unknown }
-	return typeof parsed.version === 'string' ? parsed.version : '0.0.0'
+	const parsed: unknown = JSON.parse(readFileSync(manifestUrl, 'utf8'))
+	if (typeof parsed !== 'object' || parsed === null || !('version' in parsed)) {
+		throw new Error('Invalid plugin manifest: missing version')
+	}
+	const { version } = parsed as { version: unknown }
+	if (typeof version !== 'string' || version.length === 0) {
+		throw new Error('Invalid plugin manifest: version must be a non-empty string')
+	}
+	return version
 }
 
 export function parseArgs(argv: readonly string[]): CliCommand {

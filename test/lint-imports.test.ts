@@ -95,18 +95,27 @@ function extractImports(source: string): ParsedImport[] {
 	const cleaned = stripComments(source)
 	const found: ParsedImport[] = []
 
-	const fromPattern =
-		/\b(import|export)\s+(type\s+)?([\s\S]*?)\s+from\s+(['"])([^'"]+)\4/g
-	for (const match of cleaned.matchAll(fromPattern)) {
-		const isTypeKeyword = Boolean(match[2])
-		const clause = match[3] ?? ''
-		const specifier = match[5] ?? ''
-		if (clause.includes(';')) continue
+	const importFromPattern =
+		/(?:^|[;\n])[ \t]*import[ \t]+(type[ \t]+)?(\*[ \t]+as[ \t]+[\w$]+|\{[^;{}]*\}|[\w$]+(?:[ \t]*,[ \t]*(?:\*[ \t]+as[ \t]+[\w$]+|\{[^;{}]*\}))?)[ \t]+from[ \t]+(['"])([^'"]+)\3/g
+	for (const match of cleaned.matchAll(importFromPattern)) {
+		const isTypeKeyword = Boolean(match[1])
+		const clause = match[2] ?? ''
+		const specifier = match[4] ?? ''
 		const typeOnly = isTypeKeyword || isNamedClauseAllTypeOnly(clause)
 		found.push({ specifier, typeOnly })
 	}
 
-	const sideEffectPattern = /\bimport\s+(['"])([^'"]+)\1/g
+	const exportFromPattern =
+		/(?:^|[;\n])[ \t]*export[ \t]+(type[ \t]+)?(\*(?:[ \t]+as[ \t]+[\w$]+)?|\{[^;{}]*\})[ \t]+from[ \t]+(['"])([^'"]+)\3/g
+	for (const match of cleaned.matchAll(exportFromPattern)) {
+		const isTypeKeyword = Boolean(match[1])
+		const clause = match[2] ?? ''
+		const specifier = match[4] ?? ''
+		const typeOnly = isTypeKeyword || isNamedClauseAllTypeOnly(clause)
+		found.push({ specifier, typeOnly })
+	}
+
+	const sideEffectPattern = /(?:^|[;\n])[ \t]*import[ \t]+(['"])([^'"]+)\1/g
 	for (const match of cleaned.matchAll(sideEffectPattern)) {
 		found.push({ specifier: match[2] ?? '', typeOnly: false })
 	}
@@ -137,6 +146,8 @@ test('extractImports distinguishes runtime imports, type-only imports, and comme
 		"// import { readFileSync } from 'node:fs'",
 		"import type { Foo } from '../runtime.ts'",
 		"import { type Bar, type Baz } from './types.ts'",
+		'export type Alias = string',
+		"import { readFileSync } from 'node:fs'",
 		"import { probe } from './runtime.ts'",
 		"const mod = await import('node:path')",
 	].join('\n')
@@ -145,6 +156,7 @@ test('extractImports distinguishes runtime imports, type-only imports, and comme
 	assert.deepEqual(parsed, [
 		{ specifier: '../runtime.ts', typeOnly: true },
 		{ specifier: './types.ts', typeOnly: true },
+		{ specifier: 'node:fs', typeOnly: false },
 		{ specifier: './runtime.ts', typeOnly: false },
 		{ specifier: 'node:path', typeOnly: false },
 	])

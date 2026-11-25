@@ -24,6 +24,7 @@ type PingState =
 	| { readonly kind: 'error'; readonly code: string }
 
 const pingState = atom<PingState>('ledger.ping.state', { kind: 'loading' })
+let latestPingSeq = 0
 
 function getErrorCode(error: unknown): string {
 	if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -36,13 +37,14 @@ function getErrorCode(error: unknown): string {
 }
 
 async function fetchPing(signal?: AbortSignal): Promise<void> {
+	const seq = ++latestPingSeq
 	set(pingState, { kind: 'loading' })
 	try {
 		const result = await plugin.request('ledger.ping', undefined, signal ? { signal } : undefined)
-		if (signal?.aborted) return
+		if (signal?.aborted || seq !== latestPingSeq) return
 		set(pingState, { kind: 'ready', probe: result })
 	} catch (error) {
-		if (signal?.aborted) return
+		if (signal?.aborted || seq !== latestPingSeq) return
 		set(pingState, { kind: 'error', code: getErrorCode(error) })
 	}
 }
