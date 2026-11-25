@@ -7,6 +7,15 @@ import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveOrcaDir } from './adapters/orca.ts'
 import { resolveTimeRange } from './engine/range.ts'
+import {
+	parsePrsArgs,
+	readGithubDoctorStats,
+	parseSyncGithubArgs,
+	runPrs,
+	runSyncGithub,
+	withGithubDoctor,
+	type GithubCliCommand,
+} from './github-cli.ts'
 import { groupSessions, resolveSessionPrefix } from './engine/session-view.ts'
 import { readRepoRoots } from './repo-roots.ts'
 import { formatSessionsView, formatSessionView } from './session-format.ts'
@@ -124,6 +133,7 @@ export type CliCommand =
 			readonly format: CliOutputFormat
 	  }
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
+	| Exclude<GithubCliCommand, { readonly kind: 'error' }>
 	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
 	| {
 			readonly kind: 'sessions'
@@ -561,6 +571,14 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		if (positionals.length === 0) return { kind: 'error', message: 'Missing session id prefix' }
 		if (positionals.length > 1) return { kind: 'error', message: `Unexpected extra argument for session: ${positionals[1]}` }
 		return { kind: 'session', prefix: positionals[0]!, noCache, format: format ?? 'text' }
+	}
+
+	if (command === 'sync' && rest.includes('--github')) {
+		return parseSyncGithubArgs(rest, nowMs)
+	}
+
+	if (command === 'prs') {
+		return parsePrsArgs(rest, nowMs)
 	}
 
 	if (command === 'sync') {
@@ -1406,6 +1424,8 @@ const USAGE = [
 	'  agent-ledger waste [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger --version',
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
+	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
+	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1504,7 +1524,13 @@ export async function runCli(
 			})
 			const orcaMail = await loadOrcaMailCoverage(syncOptions)
 			const antigravity = command.noCache ? null : loadAntigravityDoctor(syncOptions ?? {}, command.range)
-			io.stdout(formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity))
+			io.stdout(
+				withGithubDoctor(
+					formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity),
+					command.format,
+					readGithubDoctorStats(syncOptions),
+				),
+			)
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
@@ -1712,6 +1738,10 @@ export async function runCli(
 			io.stdout(formatSpecClauses(loadClauseTable(), command.workerClass, command.format))
 			return 0
 		}
+		case 'sync-github':
+			return await runSyncGithub(command, syncOptions, io)
+		case 'prs':
+			return await runPrs(command, syncOptions, io)
 		case 'codex': {
 			if (command.noCache) {
 				io.stderr('codex reads the cache only; drop --no-cache')

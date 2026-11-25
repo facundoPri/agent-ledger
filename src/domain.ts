@@ -696,3 +696,113 @@ export interface WaitingNow {
 	readonly idleDone: number
 }
 // end P5
+
+// ---- P9: GitHub PR facts ----
+
+export type PullRequestState = 'open' | 'merged' | 'closed'
+
+export type PushSource = 'force_push' | 'check_suite' | 'same_push' | 'committer_date'
+
+export type BotResultClass = 'finished' | 'paused' | 'skipped' | 'rate_limited' | 'other'
+
+export type PrCommentKind =
+	| 'review_summary'
+	| 'rate_limited'
+	| 'review_skipped'
+	| 'review_in_progress'
+	| 'review_failed'
+	| 'verify'
+	| 'bot_reply'
+	| 'command'
+	| 'review_body'
+	| 'other'
+
+export type PrSkipReason = 'paused' | 'draft' | 'no_reviewable_changes' | 'disabled' | 'other'
+
+/** FACT. Commits that share `pushedAt` were pushed together. */
+export interface PullRequestCommit {
+	readonly sha: string
+	readonly authoredAt: number
+	readonly committedAt: number
+	readonly pushedAt: number
+	readonly pushedSource: PushSource
+}
+
+/** FACT. A CI job or a review bot's status. The result text is reduced to `result` and never stored. */
+export interface PullRequestCheck {
+	readonly name: string
+	readonly headSha: string
+	readonly startedAt: number | null
+	readonly completedAt: number | null
+	readonly conclusion: string | null
+	readonly isReviewBot: boolean
+	readonly app: string | null
+	readonly result: BotResultClass | null
+	readonly rateLimitWaitSec: number | null
+}
+
+/** FACT. `author` is kept only for bots; a human reviewer is stored as `null`. */
+export interface PullRequestReview {
+	readonly author: string | null
+	readonly isBot: boolean
+	readonly state: string
+	readonly submittedAt: number
+	readonly commitSha: string | null
+	readonly inlineComments: number
+}
+
+/** FACT. Kind and length only; the comment text is never stored. */
+export interface PullRequestComment {
+	readonly author: string | null
+	readonly isBot: boolean
+	readonly at: number
+	readonly editedAt: number | null
+	readonly kind: PrCommentKind
+	readonly chars: number
+	readonly rateLimitWaitSec: number | null
+	readonly reason: PrSkipReason | null
+}
+
+/** FACT. One GitHub pull request. It has no title, body, or comment text. */
+export interface PullRequest {
+	readonly repo: string
+	readonly number: number
+	readonly branch: string
+	readonly baseBranch: string
+	readonly state: PullRequestState
+	readonly createdAt: number
+	readonly mergedAt: number | null
+	readonly closedAt: number | null
+	readonly additions: number
+	readonly deletions: number
+	readonly changedFiles: number
+	readonly commits: readonly PullRequestCommit[]
+	readonly checks: readonly PullRequestCheck[]
+	readonly reviews: readonly PullRequestReview[]
+	readonly comments: readonly PullRequestComment[]
+	readonly reviewThreads: { readonly total: number; readonly resolved: number }
+	readonly forcePushes: readonly number[]
+	/** True when a commit has more check suites, or a suite more check runs, than one page holds. */
+	readonly incompleteChecks: boolean
+}
+
+/** FACT. A PR that an Orca item links to by a `pr` item link. */
+export interface PrItemLink {
+	readonly repo: string
+	readonly number: number
+	readonly itemUid: string | null
+}
+
+/** Sync cursor of a cached PR: GitHub's `updatedAt` and the state when it was fetched. Not a fact. */
+export interface CachedPrCursor {
+	readonly updatedAt: number
+	readonly state: PullRequestState
+}
+
+export interface FetchedPr {
+	readonly pr: PullRequest
+	/** GitHub's `updatedAt`, kept as a cursor and not as a fact. */
+	readonly updatedAt: number
+	/** When the detail request started. A later observation wins when two syncs write the same PR. */
+	readonly observedAt: number
+}

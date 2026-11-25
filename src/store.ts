@@ -22,6 +22,7 @@ import {
 	PROVIDER_SESSION_KEYS,
 	type Addition,
 	type AdditionKind,
+	type CachedPrCursor,
 	type Catalog,
 	type CatalogEntry,
 	type CodexThreadFacts,
@@ -36,6 +37,7 @@ import {
 	type ErrorKind,
 	type Evidence,
 	type EvidenceSource,
+	type FetchedPr,
 	type FileSkillCatalogStats,
 	type ItemLinkJournalPayload,
 	type ModelId,
@@ -47,6 +49,7 @@ import {
 	type PrefixMutationSignal,
 	type Provider,
 	type ProviderSessionRef,
+	type PullRequest,
 	type Request,
 	type RequestId,
 	type SkillCatalogStats,
@@ -63,6 +66,15 @@ import {
 	type WindowSample,
 	type WorkRef,
 } from './domain.ts'
+import {
+	carryOverPullRequests,
+	loadPullRequestCursors,
+	loadPullRequests,
+	PULL_REQUEST_DDL,
+	pullRequestStats,
+	upsertPullRequests,
+	type PullRequestStats,
+} from './store-prs.ts'
 import { ANTIGRAVITY_DDL, readAntigravityFacts, writeAntigravityFacts, type AntigravityFileFacts } from './store-antigravity.ts'
 
 export interface JournalOptions {
@@ -97,7 +109,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 5
+export const CACHE_SCHEMA_VERSION = 6
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1215,6 +1227,7 @@ export interface CacheBatchWriter {
 		readonly requests: readonly Request[]
 	}
 	pruneOrphanCatalogs(): number
+	upsertPullRequests(items: readonly FetchedPr[]): void
 }
 
 const CACHE_SCHEMA_DDL = `
@@ -1477,6 +1490,8 @@ CREATE TABLE dispatch (
 	last_seen INTEGER NOT NULL
 );
 ${ANTIGRAVITY_DDL}`
+
+const CACHE_SCHEMA_DDL_FULL = CACHE_SCHEMA_DDL + PULL_REQUEST_DDL
 
 function ensureLedgerHomeDir(ledgerHome: string): void {
 	if (!existsSync(ledgerHome)) {
@@ -2374,6 +2389,12 @@ function createBatchWriter(
 			if (pruned > 0) onWrite?.()
 			return pruned
 		},
+
+		upsertPullRequests(items: readonly FetchedPr[]): void {
+			if (items.length === 0) return
+			runImmediateTransaction(db, () => upsertPullRequests(db, items))
+			onWrite?.()
+		},
 	}
 }
 
@@ -3187,6 +3208,18 @@ export class CacheStore {
 		})
 	}
 
+	loadPullRequests(): readonly PullRequest[] {
+		return this.withReadSnapshot((db) => loadPullRequests(db))
+	}
+
+	getPullRequestCursors(repo: string): Map<number, CachedPrCursor> {
+		return this.withReadSnapshot((db) => loadPullRequestCursors(db, repo))
+	}
+
+	getPullRequestStats(): PullRequestStats {
+		return this.withReadSnapshot((db) => pullRequestStats(db))
+	}
+
 	async withWriteLock<T>(
 		fn: (writer: CacheBatchWriter) => Promise<T> | T,
 	): Promise<T> {
@@ -3242,7 +3275,7 @@ export class CacheStore {
 			// Build in DELETE mode so the temp DB is a single self-contained file with no WAL sidecar.
 			tmpDb.exec('PRAGMA journal_mode = DELETE')
 			tmpDb.exec('PRAGMA synchronous = OFF')
-			tmpDb.exec(CACHE_SCHEMA_DDL)
+			tmpDb.exec(CACHE_SCHEMA_DDL_FULL)
 			tmpDb
 				.prepare('INSERT INTO schema_version (id, version, updated_at) VALUES (1, ?, ?)')
 				.run(CACHE_SCHEMA_VERSION, Date.now())
@@ -3271,6 +3304,9 @@ export class CacheStore {
 					throw abortError
 				}
 				this.close()
+				// A rebuild cannot refill PR facts offline, so carry them over under the lock, before the swap.
+				carryOverPullRequests(this.dbPath, tmpPath)
+				fsyncPath(tmpPath)
 				// Publish tmpPath (built in DELETE mode) atomically BEFORE touching any WAL/SHM sidecars.
 				// If renameSync fails or the process stops before rename, the live DB and its WAL stay intact.
 				// Once renamed, the new inode has DELETE journal mode, so SQLite ignores any leftover sidecars
