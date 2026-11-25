@@ -1,6 +1,6 @@
 # 001: agent-ledger design
 
-Status: proposed, pending owner review. Produced by the architecture arena described in [001-arena-process.md](001-arena-process.md). The implementation plan is [001-roadmap.md](001-roadmap.md). Terms are defined in [GLOSSARY.md](../../GLOSSARY.md).
+Status: accepted (2026-11-25, owner approved all 10 arena defaults). Produced by the architecture arena described in [001-arena-process.md](001-arena-process.md). The implementation plan is [001-roadmap.md](001-roadmap.md). Terms are defined in [GLOSSARY.md](../../GLOSSARY.md).
 
 agent-ledger answers one question for the owner of this Mac: where do my agent sessions spend tokens, dollars, and plan-window percentage, and what should I change to spend less? It reads the transcripts that Claude Code, Codex, and Orca already write, stores derived facts in a local cache, and shows the answers in a headless CLI and in one Orca plugin panel.
 

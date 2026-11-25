@@ -108,9 +108,9 @@ An Opus auditor attacked the synthesis and the roadmap, ran its own checks, and 
 
 The auditor also confirmed several points: `DatabaseSync(path, { readOnly: true })` refuses writes (the lowercase `readonly` is silently ignored), a manifest in `src/` with `main: "plugin/worker.ts"` passes `validate`, `check`, and `inspect`, and the event payload, `Table` props, `Badge` tones, and status-bar worker lifetime match the Orca reference.
 
-## Decisions for the owner before PR 1
+## Decisions confirmed by the owner before PR 1 (2026-11-25)
 
-Each item has a default that the roadmap already assumes. Neon can start PR 1 on the defaults, and items 1 and 2 must be settled before PR 1 and PR 2 merge.
+Owner approved all 10 defaults below (including live plugin approval when PR 1 asks and keeping the dev plugin loaded with `orca plugin dev load src` from PR 2 on), plus creating a private GitHub repository (`facundoPri/agent-ledger`) for PR-based implementation by Gemini 4 Neon.
 
 1. **Live plugin approval.** PR 1's final check loads a `trusted-worker` plugin with `storage:own`, `agent:read`, and `workspace:read`. The worker reads `~/.claude`, `~/.codex`, and Orca's databases with your user account. Default: you approve it when PR 1 asks.
 2. **Journal capture schedule.** Orca prunes dispatch history, and the journal only grows while something runs the snapshot. Default: keep the dev plugin loaded with `orca plugin dev load src` from PR 2 on. The alternative is a launchd job that runs `agent-ledger sync --orca` every 10 minutes.

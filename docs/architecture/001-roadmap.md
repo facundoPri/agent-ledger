@@ -1,6 +1,6 @@
 # 001: agent-ledger roadmap
 
-Status: proposed, pending owner review. This plan implements [001-design.md](001-design.md). Read the design first. Its sections are cited below as "design 5.3". Open owner decisions are listed in [001-arena-process.md](001-arena-process.md).
+Status: accepted (2026-11-25, owner approved all 10 arena defaults, dev plugin loaded for Orca journal capture, and private GitHub repo for PRs). This plan implements [001-design.md](001-design.md). Read the design first. Its sections are cited below as "design 5.3". Owner decisions are recorded in [001-arena-process.md](001-arena-process.md).
 
 ## Who this plan is for
 

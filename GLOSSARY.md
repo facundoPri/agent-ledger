@@ -1,6 +1,6 @@
 # agent-ledger
 
-> **Pending owner review.** These terms come from the architecture arena ([docs/architecture/001-design.md](docs/architecture/001-design.md)). Confirm or rename them before implementation starts.
+> **Accepted (2026-11-25).** These terms come from the architecture arena ([docs/architecture/001-design.md](docs/architecture/001-design.md)).
 
 agent-ledger measures what local coding-agent sessions spend in tokens, API-equivalent dollars, and plan-window percentage, and says what to change to spend less.
 
