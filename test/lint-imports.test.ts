@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { dirname, extname, relative, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SRC_ROOT = resolve(REPO_ROOT, 'src')
+const ENGINE_ROOT = resolve(SRC_ROOT, 'engine')
 const PANEL_ENTRY = resolve(SRC_ROOT, 'plugin/panel.tsx')
 
 interface ParsedImport {
@@ -120,7 +121,7 @@ function extractImports(source: string): ParsedImport[] {
 		found.push({ specifier: match[2] ?? '', typeOnly: false })
 	}
 
-	const callPattern = /\b(?:import|require)\s*\(\s*(['"])([^'"]+)\1\s*\)/g
+	const callPattern = /\b(?:import|require)\s*\(\s*(['"])([^'"]+)\1(?:\s*,|\s*\))/g
 	for (const match of cleaned.matchAll(callPattern)) {
 		found.push({ specifier: match[2] ?? '', typeOnly: false })
 	}
@@ -139,6 +140,81 @@ function isNodeSpecifier(specifier: string): boolean {
 
 function isOrcaSpecifier(specifier: string): boolean {
 	return specifier === 'orca' || specifier.startsWith('orca/')
+}
+
+const ENGINE_DISALLOWED_SRC_PREFIXES = ['adapters/', 'plugin/'] as const
+const ENGINE_DISALLOWED_SRC_FILES = new Set(['store.ts', 'sync.ts', 'cli.ts'])
+
+function isDisallowedEngineTarget(targetPath: string, srcRoot: string): boolean {
+	const relFromSrc = relative(srcRoot, targetPath).replaceAll('\\', '/')
+	if (ENGINE_DISALLOWED_SRC_FILES.has(relFromSrc)) return true
+	return ENGINE_DISALLOWED_SRC_PREFIXES.some((prefix) => relFromSrc.startsWith(prefix))
+}
+
+function findEngineImportViolations(
+	entryFiles: readonly string[],
+	readSource: (filePath: string) => string | null,
+	repoRoot: string = REPO_ROOT,
+	srcRoot: string = SRC_ROOT,
+): string[] {
+	const visited = new Set<string>()
+	const queue = [...entryFiles]
+	const violations: string[] = []
+
+	while (queue.length > 0) {
+		const current = queue.shift()!
+		if (visited.has(current)) continue
+		visited.add(current)
+
+		const source = readSource(current)
+		const relCurrent = relative(repoRoot, current).replaceAll('\\', '/')
+		if (source === null) {
+			violations.push(`${relCurrent} could not be resolved`)
+			continue
+		}
+
+		for (const imp of extractImports(source)) {
+			if (isNodeSpecifier(imp.specifier)) {
+				violations.push(`${relCurrent} reaches Node built-in: ${imp.specifier}`)
+				continue
+			}
+
+			if (isOrcaSpecifier(imp.specifier)) {
+				violations.push(`${relCurrent} reaches Orca module: ${imp.specifier}`)
+				continue
+			}
+
+			if (imp.specifier.startsWith('.') || imp.specifier.startsWith('/')) {
+				const target = resolve(dirname(current), imp.specifier)
+				const relTarget = relative(srcRoot, target).replaceAll('\\', '/')
+				if (relTarget === '' || relTarget.startsWith('..') || relTarget.startsWith('/')) {
+					violations.push(`${relCurrent} reaches outside src/: ${imp.specifier}`)
+					continue
+				}
+				if (isDisallowedEngineTarget(target, srcRoot)) {
+					violations.push(`${relCurrent} reaches impure layer: ${imp.specifier}`)
+					continue
+				}
+				const ext = extname(target)
+				if (ext === '.ts' || ext === '.tsx') {
+					queue.push(target)
+					continue
+				}
+				if (ext === '.json') {
+					if (readSource(target) === null) {
+						violations.push(`${relCurrent} reaches missing asset: ${imp.specifier}`)
+					}
+					continue
+				}
+				violations.push(`${relCurrent} uses non-.ts relative import: ${imp.specifier}`)
+				continue
+			}
+
+			violations.push(`${relCurrent} reaches disallowed bare package: ${imp.specifier}`)
+		}
+	}
+
+	return violations
 }
 
 test('extractImports distinguishes runtime imports, type-only imports, and comments', () => {
@@ -230,5 +306,63 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 	}
 
 	assert.ok(visited.has(PANEL_ENTRY), 'expected panel entry to be traversed')
+	assert.deepEqual(violations, [])
+})
+
+test('findEngineImportViolations rejects node:*, orca, dynamic import options, unresolved imports, and impure layers', () => {
+	const fakeRoot = resolve(REPO_ROOT, '__fake_engine_test__')
+	const fakeSrc = resolve(fakeRoot, 'src')
+	const costFile = resolve(fakeSrc, 'engine/cost.ts')
+	const domainFile = resolve(fakeSrc, 'domain.ts')
+	const pricesFile = resolve(fakeSrc, 'prices/2026-11-25.json')
+	const helperFile = resolve(fakeSrc, 'engine/helper.ts')
+	const badFile = resolve(fakeSrc, 'engine/bad.ts')
+
+	const files = new Map<string, string>([
+		[
+			costFile,
+			[
+				"import type { Request } from '../domain.ts'",
+				"import prices from '../prices/2026-11-25.json' with { type: 'json' }",
+				"import { helper } from './helper.ts'",
+			].join('\n'),
+		],
+		[domainFile, 'export interface Request { id: string }'],
+		[pricesFile, '{}'],
+		[helperFile, "const fsMod = await import('node:fs', {})"],
+		[
+			badFile,
+			[
+				"import type { PluginContext } from 'orca'",
+				"import { readOrcaSnapshot } from '../adapters/orca.ts'",
+				"import { appendOrcaJournal } from '../store.ts'",
+				"import { missing } from './missing.ts'",
+			].join('\n'),
+		],
+	])
+
+	const violations = findEngineImportViolations(
+		[costFile, badFile],
+		(filePath) => files.get(filePath) ?? null,
+		fakeRoot,
+		fakeSrc,
+	)
+
+	assert.deepEqual(violations, [
+		'src/engine/bad.ts reaches Orca module: orca',
+		'src/engine/bad.ts reaches impure layer: ../adapters/orca.ts',
+		'src/engine/bad.ts reaches impure layer: ../store.ts',
+		'src/engine/helper.ts reaches Node built-in: node:fs',
+		'src/engine/missing.ts could not be resolved',
+	])
+})
+
+test('import graph of src/engine/ stays pure (no node:*, no orca, no adapters/store/sync/plugin/cli)', () => {
+	if (!existsSync(ENGINE_ROOT)) return
+	const engineFiles = listSourceFiles(ENGINE_ROOT)
+	const violations = findEngineImportViolations(engineFiles, (filePath) =>
+		existsSync(filePath) ? readFileSync(filePath, 'utf8') : null,
+	)
+
 	assert.deepEqual(violations, [])
 })

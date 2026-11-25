@@ -14,8 +14,10 @@
 - Read `docs/architecture/001-design.md` for data sources, architecture, and metric definitions.
 - Read `docs/architecture/001-roadmap.md` for PR specs, implementation rules, and real-data checks.
 - Read `GLOSSARY.md` for exact domain terms.
+- Read `CODING_STANDARDS.md` before reviewing diffs or changing locking, storage, or adapter boundaries.
 
 ## Checks
 
 - Run `npm ci` once in a fresh worktree before `npm run check` (`typecheck`, Node tests, and Orca plugin `validate`, `check`, and `test`).
+- Before opening or updating a PR that touches storage, locking, parsing, or concurrency, run a local diff review against `origin/main...HEAD` with `codex exec -m gpt-6.2-sol` against `CODING_STANDARDS.md`.
 - Local `orca plugin test` runs on system Node, while live Orca runs Electron Node 24. Rely on Node 24 CI (`npm test`) and live `orca plugin dev` checks whenever a PR touches runtime APIs or plugin boundaries.
