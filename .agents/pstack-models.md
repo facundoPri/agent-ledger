@@ -16,8 +16,7 @@ This applies to Luna in Codex and Haiku in Claude Code.
 
 Give exact files, acceptance criteria and a bounded report. Suitable work includes
 an explicit replacement, locating call sites, removing redundant narration in
-comments, checking links, collecting test failures, or running the checks
-(`bun run typecheck`, `bun test`, and `verify-linklog` for UI and API behavior).
+comments, checking links, collecting test failures, or running `npm run check`.
 Prefer a script for deterministic transformations. Running checks in the owning
 agent is usually cheaper than spawning a new agent just to launch one command.
 
