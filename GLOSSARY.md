@@ -46,6 +46,18 @@ _Avoid_: Log, history
 The deletable SQLite file of facts derived from source files. A rebuild recreates it.
 _Avoid_: Index, ledger database
 
+**Tool span**:
+One tool call with a start time and an end time, taken from the `tool_use` and `tool_result` records of a Thread. It is a time fact. The derived tool call of design section 4 has no clock.
+_Avoid_: Tool call (no time), Addition (an Addition is what entered the context)
+
+**Slice**:
+A stretch of a Thread's wall-clock time in one state, `model`, `tool`, or `wait_input`. Slices do not overlap. `tool` wins over `model`, and `model` wins over `wait_input`. Slices are derived on read and never stored.
+_Avoid_: Turn, step, Segment (a Segment is the run of Requests between two compactions)
+
+**Wake source**:
+The class of the record that started a turn after a wait: `human`, `dispatch`, `orca_message`, `task_notification`, `scheduled`, `system`, or `unknown`.
+_Avoid_: Trigger, cause
+
 ## Tokens and money
 
 **Prompt**:

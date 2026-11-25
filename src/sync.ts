@@ -18,6 +18,7 @@ import type {
 	SkillInvocation,
 	SourceFileRecord,
 	Thread,
+	TimelineFacts,
 } from './domain.ts'
 import type { PriceSnapshot } from './engine/cost.ts'
 import { dedupeRequests } from './engine/dedupe.ts'
@@ -77,6 +78,7 @@ export interface ClaudeSyncResult {
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly replayCount: number
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly filesScanned: number
@@ -284,6 +286,7 @@ export async function syncClaude(options?: SyncClaudeOptions): Promise<ClaudeSyn
 		prefixMutations: corpus.prefixMutations,
 		replayCount: deduped.replayCount,
 		costStates: corpus.costStates,
+		timeline: corpus.timeline,
 		parseErrors: corpus.parseErrors,
 		snapshots,
 		filesScanned: corpus.filesScanned,
@@ -539,6 +542,7 @@ export async function loadClaudeFromCache(
 			includeSkillInvocations: options?.includeSkillInvocations,
 			includeCostStates: options?.includeCostStates,
 			includeParseErrors: options?.includeParseErrors,
+			includeTimeline: options?.includeTimeline,
 		})
 		const deduped = dedupeRequests(cached.threads, cached.requests)
 		const snapshots = loadPriceSnapshots(options?.pricesDir)
@@ -553,6 +557,7 @@ export async function loadClaudeFromCache(
 			prefixMutations: cached.prefixMutations,
 			replayCount: deduped.replayCount,
 			costStates: cached.costStates,
+			timeline: cached.timeline,
 			parseErrors: cached.parseErrors,
 			snapshots,
 			filesScanned: filesScanned || cached.threads.length,

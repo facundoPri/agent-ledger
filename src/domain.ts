@@ -487,3 +487,89 @@ export interface SpecLintResult {
 	/** Clauses found in the spec that the class does not require. */
 	readonly extra: readonly string[]
 }
+
+// P3: timeline facts for Claude threads. Lengths, names, and times only, never content.
+
+export const WAKE_SOURCES = [
+	'human',
+	'dispatch',
+	'orca_message',
+	'task_notification',
+	'scheduled',
+	'system',
+	'unknown',
+] as const
+
+export type WakeSource = (typeof WAKE_SOURCES)[number]
+
+/** FACT. One tool call with a clock, paired from `tool_use` and `tool_result` by id. `end` is null for a torn pair. */
+export interface ToolSpan {
+	readonly thread: ThreadId
+	readonly toolUseId: string
+	readonly tool: string
+	readonly program: string | null
+	readonly sub: string | null
+	readonly start: number
+	readonly end: number | null
+	readonly background: boolean
+	readonly resultChars: number
+	readonly isError: boolean
+	readonly subagentType: string | null
+	readonly subagentModel: string | null
+}
+
+/** FACT. The record that started a turn after a wait. `detail` names the classification rule. */
+export interface Wake {
+	readonly thread: ThreadId
+	readonly at: number
+	readonly source: WakeSource
+	readonly detail: string
+}
+
+export interface CompactionEvent {
+	readonly thread: ThreadId
+	readonly at: number
+	readonly trigger: string | null
+	readonly preTokens: number | null
+	readonly postTokens: number | null
+}
+
+export const ERROR_KINDS = [
+	'quota_rejected',
+	'rate_limit_429',
+	'overloaded_529',
+	'api_error',
+	'tool_error',
+	'interrupted',
+] as const
+
+export type ErrorKind = (typeof ERROR_KINDS)[number]
+
+export interface ErrorEvent {
+	readonly thread: ThreadId
+	readonly at: number
+	readonly kind: ErrorKind
+	readonly resetsAtMs: number | null
+}
+
+/** All timeline facts of one thread, or of a corpus. */
+export interface TimelineFacts {
+	readonly toolSpans: readonly ToolSpan[]
+	readonly wakes: readonly Wake[]
+	readonly compactions: readonly CompactionEvent[]
+	readonly errors: readonly ErrorEvent[]
+	/** Records whose timestamp went backwards. Counted, never reordered. */
+	readonly outOfOrder: number
+}
+
+export type SliceState = 'model' | 'tool' | 'wait_input'
+
+/** DERIVED, never stored. Slices of one thread do not overlap. A `wait_input` slice names the Wake that ended it. */
+export type Slice = {
+	readonly thread: ThreadId
+	readonly start: number
+	readonly end: number
+} & (
+	| { readonly state: 'model' | 'tool'; readonly wake: null }
+	| { readonly state: 'wait_input'; readonly wake: Wake }
+)

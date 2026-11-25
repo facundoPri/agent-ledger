@@ -699,6 +699,14 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 		}
 	}
 
+	const tl = view.timeline
+	lines.push(
+		`timeline_wakes: ${tl.wakes} unknown=${tl.unknownWakes} (${formatPct(tl.unknownWakeShare)}) human=${tl.wakesBySource.human} dispatch=${tl.wakesBySource.dispatch} orca_message=${tl.wakesBySource.orca_message} task_notification=${tl.wakesBySource.task_notification} scheduled=${tl.wakesBySource.scheduled} system=${tl.wakesBySource.system} (${tl.basis})`,
+	)
+	lines.push(
+		`timeline_spans: ${tl.toolSpans} torn=${tl.tornSpans} out_of_order_timestamps=${tl.outOfOrderTimestamps}${fullLedgerTag}`,
+	)
+
 	if (format === 'text' && view.parseErrors.records.length > 0) {
 		lines.push(`parse_error_samples${fullLedgerTag}:`)
 		for (const err of view.parseErrors.records.slice(0, 10)) {
@@ -1126,6 +1134,7 @@ export async function runCli(
 			const synced = await loadClaudeFromCache({
 				...syncOptions,
 				noCache: command.noCache,
+				includeTimeline: true,
 			})
 			const view = buildDoctorView({
 				threads: synced.threads,
@@ -1135,6 +1144,7 @@ export async function runCli(
 				skillInvocations: synced.skillInvocations,
 				skillCatalogStats: synced.skillCatalogStats,
 				costStates: synced.costStates,
+				timeline: synced.timeline,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
 				range: command.range,
