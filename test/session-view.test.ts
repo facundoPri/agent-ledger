@@ -135,6 +135,21 @@ test('timeline runs are ordered by time across lanes, and the session worktree n
 	assert.equal(projectOf('/Users/someone', []).worktree, null)
 })
 
+test('a lane keeps one run while another lane runs in parallel', () => {
+	const facts = treeFacts()
+	const timeline = {
+		...facts.timeline,
+		toolSpans: [agentSpan('main', 'toolu_x', 6, 12)],
+		wakes: [
+			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed' },
+			{ thread: 'sub-a' as ThreadId, at: BASE + 5_000, source: 'dispatch' as const, detail: 'dispatch' },
+		],
+	}
+	const requests = [request('main', 0, 0, 1), request('main', 1, 10, 1), request('main', 2, 20, 1), request('sub-a', 0, 5, 1), request('sub-a', 1, 8, 1)]
+	const model = buildSessionView({ ...facts, requests, timeline }, SNAPSHOTS)
+	assert.equal(model.runs.filter((run) => run.kind === 'active' && run.lane === 0).length, 1)
+})
+
 test('the list clips active and wait time to the range', async () => {
 	const { buildSessionsView } = await import('../src/views.ts')
 	const facts = treeFacts()

@@ -415,6 +415,7 @@ function foldSubagents(
 
 function runsOf(unsorted: readonly Slice[], laneOf: ReadonlyMap<ThreadId, number>, spans: readonly ToolSpan[]): TimelineRun[] {
 	const runs: TimelineRun[] = []
+	const lastActive = new Map<number, number>()
 	const slices = [...unsorted].sort((a, b) => a.start - b.start || (laneOf.get(a.thread) ?? 0) - (laneOf.get(b.thread) ?? 0))
 	for (const slice of slices) {
 		const lane = laneOf.get(slice.thread) ?? -1
@@ -422,16 +423,18 @@ function runsOf(unsorted: readonly Slice[], laneOf: ReadonlyMap<ThreadId, number
 			runs.push({ kind: 'wait', lane, start: slice.start, end: slice.end, wake: { source: slice.wake.source, detail: slice.wake.detail } })
 			continue
 		}
-		const last = runs.at(-1)
 		const length = slice.end - slice.start
-		if (last !== undefined && last.kind === 'active' && last.lane === lane && last.end === slice.start) {
-			runs[runs.length - 1] = {
+		const lastIndex = lastActive.get(lane)
+		const last = lastIndex === undefined ? undefined : runs[lastIndex]
+		if (last !== undefined && last.kind === 'active' && last.end === slice.start) {
+			runs[lastIndex!] = {
 				...last,
 				end: slice.end,
 				modelMs: last.modelMs + (slice.state === 'model' ? length : 0),
 				toolMs: last.toolMs + (slice.state === 'tool' ? length : 0),
 			}
 		} else {
+			lastActive.set(lane, runs.length)
 			runs.push({
 				kind: 'active',
 				lane,
