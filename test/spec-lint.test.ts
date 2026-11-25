@@ -117,6 +117,7 @@ test('a soft line wrap does not break a clause, but a list item boundary does', 
 	assert.deepEqual(lintSpec(wrapped, table, 'implementation').missing, [])
 	const separate = lintSpec('- CodeRabbit\n- cap 12 minutes', table, 'implementation')
 	assert.ok(separate.missing.includes('coderabbit_cap'))
+	assert.ok(lintSpec('## CodeRabbit\ncap: 12 minutes', table, 'implementation').missing.includes('coderabbit_cap'))
 	assert.ok(lintSpec('CodeRabbit\n\ncap 12 minutes', table, 'implementation').missing.includes('coderabbit_cap'))
 })
 

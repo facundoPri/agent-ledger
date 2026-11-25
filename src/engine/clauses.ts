@@ -1,7 +1,8 @@
 import { WORKER_CLASSES, type SpecClause, type SpecLintResult, type WorkerClass } from '../domain.ts'
 
 const ALLOWED_FLAGS = /^[imsu]*$/
-const SOFT_WRAP = /([^\n])\r?\n(?!\s*(?:[-*+>]\s|\d+[.)]\s|#|\r?\n|$))/g
+const BLOCK_START = /^\s*(?:[-*+>]\s|\d+[.)]\s|#)/
+const HEADING = /^\s*#{1,6}(?:\s|$)/
 
 export function isWorkerClass(value: string): value is WorkerClass {
 	return (WORKER_CLASSES as readonly string[]).includes(value)
@@ -53,6 +54,21 @@ export function requiredClauses(table: readonly SpecClause[], workerClass: Worke
 	return table.filter((clause) => clause.classes.includes(workerClass))
 }
 
+/** Joins soft-wrapped lines. A blank line, a list item, a quote, a heading, or the line after a heading stays a boundary. */
+function unwrap(text: string): string {
+	const lines = text.split(/\r?\n/)
+	let out = ''
+	for (const [i, line] of lines.entries()) {
+		if (i > 0) {
+			const previous = lines[i - 1]!
+			const joins = previous.trim() !== '' && line.trim() !== '' && !HEADING.test(previous) && !BLOCK_START.test(line)
+			out += joins ? ' ' : '\n'
+		}
+		out += line
+	}
+	return out
+}
+
 function carries(text: string, clause: SpecClause): boolean {
 	return clause.patterns.some((pattern) => new RegExp(pattern.source, pattern.flags).test(text))
 }
@@ -61,7 +77,7 @@ function carries(text: string, clause: SpecClause): boolean {
 export function lintSpec(text: string, table: readonly SpecClause[], workerClass: WorkerClass): SpecLintResult {
 	// A soft line wrap must not break a phrase, but a blank line, list item, quote, or heading still does.
 	// Markdown emphasis ("Un **PR** por ticket") is dropped after that, so list markers are still visible.
-	const plain = text.replace(SOFT_WRAP, '$1 ').replaceAll('*', '')
+	const plain = unwrap(text).replaceAll('*', '')
 	const required: string[] = []
 	const present: string[] = []
 	const missing: string[] = []
