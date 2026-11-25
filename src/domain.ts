@@ -511,4 +511,6 @@ export interface FetchedPr {
 	readonly pr: PullRequest
 	/** GitHub's `updatedAt`, kept as a cursor and not as a fact. */
 	readonly updatedAt: number
+	/** When the detail request started. A later observation wins when two syncs write the same PR. */
+	readonly observedAt: number
 }

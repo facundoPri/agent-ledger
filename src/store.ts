@@ -969,7 +969,7 @@ export interface CacheBatchWriter {
 	removeSourceFiles(paths: readonly string[]): number
 	replaceOrcaJournal(input: CacheJournalInput, parsedAt?: number): void
 	pruneOrphanCatalogs(): number
-	upsertPullRequests(items: readonly FetchedPr[], fetchedAt?: number): void
+	upsertPullRequests(items: readonly FetchedPr[]): void
 }
 
 const CACHE_SCHEMA_DDL = `
@@ -1699,9 +1699,9 @@ function createBatchWriter(
 			return pruned
 		},
 
-		upsertPullRequests(items: readonly FetchedPr[], fetchedAt = Date.now()): void {
+		upsertPullRequests(items: readonly FetchedPr[]): void {
 			if (items.length === 0) return
-			runImmediateTransaction(db, () => upsertPullRequests(db, items, fetchedAt))
+			runImmediateTransaction(db, () => upsertPullRequests(db, items))
 			onWrite?.()
 		},
 	}

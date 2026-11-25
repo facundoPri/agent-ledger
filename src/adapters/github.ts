@@ -316,6 +316,7 @@ export const runGh: GhRunner = async (args) => {
 export interface GithubClientOptions {
 	readonly gh?: GhRunner
 	readonly sleep?: (ms: number) => Promise<void>
+	readonly nowMs?: number
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -638,9 +639,9 @@ export async function fetchRepoPrs(
 		const known = cached.get(entry.number)
 		return known === undefined || known.state === 'open' || known.updatedAt !== Date.parse(entry.updatedAt)
 	})
-	const fetched = await mapPool(stale, DETAIL_CONCURRENCY, async (entry) => ({
-		pr: buildPullRequest(repo, await fetchRawPr(options, entry)),
-		updatedAt: Date.parse(entry.updatedAt),
-	}))
+	const fetched = await mapPool(stale, DETAIL_CONCURRENCY, async (entry) => {
+		const observedAt = options.nowMs ?? Date.now()
+		return { pr: buildPullRequest(repo, await fetchRawPr(options, entry)), updatedAt: Date.parse(entry.updatedAt), observedAt }
+	})
 	return { fetched, unchanged: entries.length - stale.length }
 }

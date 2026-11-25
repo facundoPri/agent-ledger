@@ -484,10 +484,10 @@ test('an older snapshot never replaces a row from a later fetch', async () => {
 	const store = new CacheStore({ ledgerHome: harness.home })
 	const done = buildPullRequest('owner/repo', rawPr(42))
 	const pending = { ...done, checks: [] }
-	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: done, updatedAt: 5 }], 2000))
-	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: pending, updatedAt: 5 }], 1000))
+	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: done, updatedAt: 5, observedAt: 2000 }]))
+	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: pending, updatedAt: 5, observedAt: 1000 }]))
 	assert.deepEqual(store.loadPullRequests(), [done])
-	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: pending, updatedAt: 5 }], 3000))
+	await store.withWriteLock((writer) => writer.upsertPullRequests([{ pr: pending, updatedAt: 5, observedAt: 3000 }]))
 	assert.deepEqual(store.loadPullRequests(), [pending])
 	store.close()
 })
@@ -525,4 +525,22 @@ test('doctor still prints when the PR cache cannot be opened', async () => {
 	const result = await capture(['doctor', '--no-cache', '--summary'], harness)
 	assert.match(result.stdout, /status:/)
 	assert.match(result.stdout, /github_prs: 0 \(oldest_fetch=never/)
+})
+
+test('each detail fetch records its own observation time', async () => {
+	const harness = createHarness(['owner/repo'])
+	const root = rootOf(harness)
+	let clock = 1000
+	const gh = async (args: readonly string[]): Promise<string> =>
+		readFileSync(join(root, args.join(' ').includes('pullRequests(') ? 'list.json' : 'detail.json'), 'utf8')
+	const options = {
+		gh,
+		get nowMs() {
+			clock += 10
+			return clock
+		},
+	}
+	const { fetched } = await fetchRepoPrs(options, 'owner/repo', 0, new Map())
+	assert.equal(fetched.length, 1)
+	assert.equal(fetched[0]!.observedAt, 1010)
 })

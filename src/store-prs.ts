@@ -35,7 +35,7 @@ export interface PullRequestStats {
 }
 
 /** A snapshot never replaces a row from a later fetch, so two overlapping syncs cannot leave the older one in place. */
-export function upsertPullRequests(db: DatabaseSync, items: readonly FetchedPr[], fetchedAt: number): void {
+export function upsertPullRequests(db: DatabaseSync, items: readonly FetchedPr[]): void {
 	const stmt = db.prepare(`
 		INSERT INTO pull_request (repo, number, state, updated_at, fetched_at, data)
 		VALUES (?, ?, ?, ?, ?, ?)
@@ -46,8 +46,8 @@ export function upsertPullRequests(db: DatabaseSync, items: readonly FetchedPr[]
 			data = excluded.data
 		WHERE excluded.fetched_at >= pull_request.fetched_at
 	`)
-	for (const { pr, updatedAt } of items) {
-		stmt.run(pr.repo, pr.number, pr.state, updatedAt, fetchedAt, JSON.stringify(pr))
+	for (const { pr, updatedAt, observedAt } of items) {
+		stmt.run(pr.repo, pr.number, pr.state, updatedAt, observedAt, JSON.stringify(pr))
 	}
 }
 
