@@ -14,6 +14,7 @@ import type {
 	SkillInvocation,
 	Thread,
 	ThreadId,
+	TimeRange,
 	TokenCounts,
 } from './domain.ts'
 import {
@@ -38,10 +39,12 @@ import {
 } from './engine/cost.ts'
 import {
 	analyzeLedger,
+	canReuseLedger,
 	type FittedRatio,
 	type LedgerAnalysis,
 	type LedgerClosureSummary,
 } from './engine/ledger.ts'
+import { ALL_TIME_RANGE, isBoundedTimeRange, isInTimeRange } from './engine/range.ts'
 import {
 	analyzeSkills,
 	type SkillNameMatchSummary,
@@ -60,6 +63,11 @@ import {
 	type ToolSummaryRow,
 	type TopToolResultRow,
 } from './engine/tools.ts'
+import {
+	analyzeWaste,
+	type WasteDriver,
+	type WasteTotals,
+} from './engine/waste.ts'
 
 export type SummaryThreadClass = ClaudeThreadClass | 'other'
 
@@ -110,6 +118,7 @@ export interface SummaryThreadClassRow {
 export interface SummaryView {
 	readonly view: 'summary'
 	readonly generatedAt: number
+	readonly range?: TimeRange
 	readonly priceSnapshotId: string | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly latestAvailableSnapshotId: string | null
@@ -150,6 +159,7 @@ export interface DoctorSkillsSummary {
 export interface DoctorView {
 	readonly view: 'doctor'
 	readonly generatedAt: number
+	readonly range?: TimeRange
 	readonly ok: boolean
 	readonly priceSnapshotId: string | null
 	readonly priceSnapshotIdsUsed: readonly string[]
@@ -325,9 +335,12 @@ export function buildSummaryView(params: {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
 	readonly snapshots: readonly PriceSnapshot[]
+	readonly range?: TimeRange
 	readonly generatedAt?: number
 }): SummaryView {
 	const { threads, requests, snapshots } = params
+	const range = params.range ?? ALL_TIME_RANGE
+	const boundedRange = isBoundedTimeRange(range)
 	const generatedAt = params.generatedAt ?? Date.now()
 	const latestAvailableSnapshotId = latestSnapshotId(snapshots)
 	const usedSnapshots = new Set<string>()
@@ -350,9 +363,12 @@ export function buildSummaryView(params: {
 
 	for (const thread of threads) {
 		threadById.set(thread.id, thread)
-		getClassBucket(classifyThreadSource(thread.source)).threads += 1
+		if (!boundedRange) {
+			getClassBucket(classifyThreadSource(thread.source)).threads += 1
+		}
 	}
 
+	const activeThreadsInRange = new Set<ThreadId>()
 	const modelBuckets = new Map<ModelId, MutableModelBucket>()
 	const totalTokens = makeTokenBucket()
 	let totalRequests = 0
@@ -370,10 +386,17 @@ export function buildSummaryView(params: {
 	let totalClaudePartial = 0
 
 	for (const request of requests) {
+		if (!isInTimeRange(request.at, range)) {
+			continue
+		}
 		const thread = threadById.get(request.thread)
 		const provider: Provider = thread?.provider ?? 'claude'
 		const threadClass = classifyThreadSource(thread?.source ?? 'other')
 		const clsBucket = getClassBucket(threadClass)
+		if (boundedRange && !activeThreadsInRange.has(request.thread)) {
+			activeThreadsInRange.add(request.thread)
+			clsBucket.threads += 1
+		}
 		const claudeFamily = isClaudeModel(request.model)
 
 		let modelBucket = modelBuckets.get(request.model)
@@ -541,12 +564,13 @@ export function buildSummaryView(params: {
 	return {
 		view: 'summary',
 		generatedAt,
+		range,
 		priceSnapshotId,
 		priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
 		totals: {
 			countsBasis: 'exact',
-			threads: threads.length,
+			threads: boundedRange ? activeThreadsInRange.size : threads.length,
 			requests: totalRequests,
 			claudeFamilyRequests: totalClaudeRequests,
 			replays: totalReplays,
@@ -580,23 +604,30 @@ export function buildDoctorView(params: {
 	readonly costStates: readonly CostStateObservation[]
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly snapshots: readonly PriceSnapshot[]
+	readonly range?: TimeRange
+	readonly nowMs?: number
 	readonly generatedAt?: number
 }): DoctorView {
 	const { threads, requests, costStates, parseErrors, snapshots } = params
+	const range = params.range ?? ALL_TIME_RANGE
+	const boundedRange = isBoundedTimeRange(range)
 	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
 	const latestAvailableSnapshotId = latestSnapshotId(snapshots)
 	const usedSnapshots = new Set<string>()
 	const additions = params.additions ?? []
 	const catalogs = params.catalogs ?? []
 	const skillInvocations = params.skillInvocations ?? []
-	const ledger =
-		params.ledger ??
-		analyzeLedger({
-			threads,
-			requests,
-			additions,
-			snapshots,
-		})
+	const ledger = canReuseLedger(params.ledger, range, nowMs)
+		? params.ledger
+		: analyzeLedger({
+				threads,
+				requests,
+				additions,
+				snapshots,
+				range,
+				nowMs,
+			})
 	const skillsAnalysis = analyzeSkills({
 		threads,
 		requests,
@@ -605,6 +636,8 @@ export function buildDoctorView(params: {
 		invocations: skillInvocations,
 		snapshots,
 		ledger,
+		range,
+		nowMs,
 	})
 	const catalogStats: SkillCatalogStats = params.skillCatalogStats ?? {
 		listingsSeen: 0,
@@ -622,12 +655,23 @@ export function buildDoctorView(params: {
 				catalogStats.comparedEntries
 			: null
 
+	const activeThreadIds = new Set<ThreadId>()
+	for (const request of requests) {
+		if (isInTimeRange(request.at, range)) {
+			activeThreadIds.add(request.thread)
+		}
+	}
+
+	const scopedThreads = boundedRange
+		? threads.filter((thread) => activeThreadIds.has(thread.id))
+		: threads
+
 	let mainThreads = 0
 	let subagentThreads = 0
 	let workflowThreads = 0
 	let unlinkedSubagents = 0
 
-	for (const thread of threads) {
+	for (const thread of scopedThreads) {
 		if (thread.source === 'main') {
 			mainThreads += 1
 		} else if (thread.source === 'subagent') {
@@ -653,6 +697,9 @@ export function buildDoctorView(params: {
 	const derivedByModelMap = new Map<ModelId, number>()
 
 	for (const request of requests) {
+		if (!isInTimeRange(request.at, range)) {
+			continue
+		}
 		if (request.replayOf !== null) {
 			replays += 1
 			continue
@@ -688,7 +735,10 @@ export function buildDoctorView(params: {
 			.map(([model, count]) => ({ model, requests: count }))
 			.sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model))
 
-	const priceCheck = checkCostStatePrices(snapshots, costStates)
+	const scopedCostStates = boundedRange
+		? costStates.filter((obs) => isInTimeRange(obs.at, range))
+		: costStates
+	const priceCheck = checkCostStatePrices(snapshots, scopedCostStates)
 	const priceSnapshotIdsUsed = [...usedSnapshots].sort((a, b) => a.localeCompare(b))
 	const priceSnapshotId =
 		priceSnapshotIdsUsed.at(-1) ??
@@ -698,13 +748,14 @@ export function buildDoctorView(params: {
 	return {
 		view: 'doctor',
 		generatedAt,
+		range,
 		ok: priceCheck.status !== 'failed' && ledger.closure.ok,
 		priceSnapshotId,
 		priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
 		coverage: {
 			countsBasis: 'exact',
-			threads: threads.length,
+			threads: scopedThreads.length,
 			mainThreads,
 			subagentThreads,
 			workflowThreads,
@@ -750,10 +801,12 @@ export const CACHE_VIEW_IDLE_RESUME_LIMIT = 20
 export interface CacheView {
 	readonly view: 'cache'
 	readonly generatedAt: number
+	readonly range?: TimeRange
 	readonly priceSnapshotId: string | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly latestAvailableSnapshotId: string | null
 	readonly spanDays: number | null
+	readonly spanWeeks?: number | null
 	readonly recommendation: CacheRecommendation
 	readonly totals: {
 		readonly countsBasis: MetricBasis
@@ -794,25 +847,33 @@ export function buildCacheView(params: {
 	readonly requests: readonly Request[]
 	readonly prefixMutations?: readonly PrefixMutationEvent[]
 	readonly snapshots: readonly PriceSnapshot[]
+	readonly range?: TimeRange
+	readonly nowMs?: number
 	readonly generatedAt?: number
 }): CacheView {
+	const range = params.range ?? ALL_TIME_RANGE
 	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
 	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
 	const analysis = analyzeCacheBreaks({
 		threads: params.threads,
 		requests: params.requests,
 		prefixMutations: params.prefixMutations,
 		snapshots: params.snapshots,
+		range,
+		nowMs,
 	})
 	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
 
 	return {
 		view: 'cache',
 		generatedAt,
+		range,
 		priceSnapshotId,
 		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
 		spanDays: analysis.spanDays,
+		spanWeeks: analysis.spanWeeks,
 		recommendation: analysis.recommendation,
 		totals: analysis.totals,
 		byCause: analysis.byCause,
@@ -864,10 +925,12 @@ export interface ToolsView {
 	readonly view: 'tools'
 	readonly by: ToolsGroupBy
 	readonly generatedAt: number
+	readonly range?: TimeRange
 	readonly priceSnapshotId: string | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly latestAvailableSnapshotId: string | null
 	readonly spanDays: number | null
+	readonly spanWeeks?: number | null
 	readonly totalGroups: number
 	readonly recommendation: ToolsRecommendation
 	readonly totals: ToolsTotals
@@ -884,9 +947,13 @@ export function buildToolsView(params: {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly by?: ToolsGroupBy
 	readonly ledger?: LedgerAnalysis
+	readonly range?: TimeRange
+	readonly nowMs?: number
 	readonly generatedAt?: number
 }): ToolsView {
+	const range = params.range ?? ALL_TIME_RANGE
 	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
 	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
 	const analysis = analyzeTools({
 		threads: params.threads,
@@ -895,6 +962,8 @@ export function buildToolsView(params: {
 		snapshots: params.snapshots,
 		by: params.by,
 		ledger: params.ledger,
+		range,
+		nowMs,
 	})
 	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
 
@@ -902,10 +971,12 @@ export function buildToolsView(params: {
 		view: 'tools',
 		by: analysis.by,
 		generatedAt,
+		range,
 		priceSnapshotId,
 		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
 		spanDays: analysis.spanDays,
+		spanWeeks: analysis.spanWeeks,
 		totalGroups: analysis.rows.length,
 		recommendation: analysis.recommendation,
 		totals: analysis.totals,
@@ -922,10 +993,12 @@ export interface SkillsView {
 	readonly view: 'skills'
 	readonly unusedOnly: boolean
 	readonly generatedAt: number
+	readonly range?: TimeRange
 	readonly priceSnapshotId: string | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly latestAvailableSnapshotId: string | null
 	readonly spanDays: number | null
+	readonly spanWeeks?: number | null
 	readonly totalRows: number
 	readonly recommendation: SkillsRecommendation
 	readonly totals: SkillsTotals
@@ -943,9 +1016,13 @@ export function buildSkillsView(params: {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly unusedOnly?: boolean
 	readonly ledger?: LedgerAnalysis
+	readonly range?: TimeRange
+	readonly nowMs?: number
 	readonly generatedAt?: number
 }): SkillsView {
+	const range = params.range ?? ALL_TIME_RANGE
 	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
 	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
 	const analysis = analyzeSkills({
 		threads: params.threads,
@@ -956,6 +1033,8 @@ export function buildSkillsView(params: {
 		snapshots: params.snapshots,
 		unusedOnly: params.unusedOnly,
 		ledger: params.ledger,
+		range,
+		nowMs,
 	})
 	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
 
@@ -963,15 +1042,77 @@ export function buildSkillsView(params: {
 		view: 'skills',
 		unusedOnly: analysis.unusedOnly,
 		generatedAt,
+		range,
 		priceSnapshotId,
 		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
 		spanDays: analysis.spanDays,
+		spanWeeks: analysis.spanWeeks,
 		totalRows: analysis.totalRows,
 		recommendation: analysis.recommendation,
 		totals: analysis.totals,
 		byThreadClass: analysis.byThreadClass,
 		nameMatch: analysis.nameMatch,
 		rows: analysis.rows.slice(0, SKILLS_VIEW_MAX_ROWS),
+	}
+}
+
+export interface WasteView {
+	readonly view: 'waste'
+	readonly generatedAt: number
+	readonly range: TimeRange
+	readonly priceSnapshotId: string | null
+	readonly priceSnapshotIdsUsed: readonly string[]
+	readonly latestAvailableSnapshotId: string | null
+	readonly spanDays: number | null
+	readonly spanWeeks: number | null
+	readonly totals: WasteTotals
+	readonly topDriver: WasteDriver | null
+	readonly drivers: readonly WasteDriver[]
+}
+
+export function buildWasteView(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly catalogs: readonly Catalog[]
+	readonly invocations?: readonly SkillInvocation[]
+	readonly prefixMutations?: readonly PrefixMutationEvent[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly range?: TimeRange
+	readonly nowMs?: number
+	readonly ledger?: LedgerAnalysis
+	readonly generatedAt?: number
+}): WasteView {
+	const range = params.range ?? ALL_TIME_RANGE
+	const generatedAt = params.generatedAt ?? Date.now()
+	const nowMs = params.nowMs ?? generatedAt
+	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
+	const analysis = analyzeWaste({
+		threads: params.threads,
+		requests: params.requests,
+		additions: params.additions,
+		catalogs: params.catalogs,
+		invocations: params.invocations,
+		prefixMutations: params.prefixMutations,
+		snapshots: params.snapshots,
+		range,
+		nowMs,
+		ledger: params.ledger,
+	})
+	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
+
+	return {
+		view: 'waste',
+		generatedAt,
+		range: analysis.range,
+		priceSnapshotId,
+		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
+		latestAvailableSnapshotId,
+		spanDays: analysis.spanDays,
+		spanWeeks: analysis.spanWeeks,
+		totals: analysis.totals,
+		topDriver: analysis.topDriver,
+		drivers: analysis.drivers,
 	}
 }

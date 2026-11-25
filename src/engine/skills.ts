@@ -7,9 +7,11 @@ import type {
 	SkillInvocation,
 	Thread,
 	ThreadId,
+	TimeRange,
 } from '../domain.ts'
 import { priceRequest, type PriceSnapshot } from './cost.ts'
-import { analyzeLedger, type LedgerAnalysis } from './ledger.ts'
+import { analyzeLedger, canReuseLedger, type LedgerAnalysis } from './ledger.ts'
+import { isBoundedTimeRange, isInTimeRange, scaleUsdPerWeek } from './range.ts'
 
 export const DEAD_WEIGHT_MIN_THREADS = 20
 
@@ -133,6 +135,7 @@ export interface SkillsAnalysis {
 	readonly unusedOnly: boolean
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 	readonly totals: SkillsTotals
 	readonly byThreadClass: readonly SkillsThreadClassSplit[]
 	readonly nameMatch: SkillNameMatchSummary
@@ -150,6 +153,8 @@ export interface AnalyzeSkillsParams {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly ledger?: LedgerAnalysis
 	readonly unusedOnly?: boolean
+	readonly range?: TimeRange
+	readonly nowMs?: number
 }
 
 interface MutableClassTaxBucket {
@@ -332,10 +337,9 @@ function buildRecommendation(params: {
 	readonly unusedTaxCostUsd: number | null
 	readonly unusedTaxBasis: MetricBasis
 	readonly unusedThreads: number
-	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 }): SkillsRecommendation {
-	const scalePerWeek = (usd: number): number | null =>
-		params.spanDays !== null && params.spanDays >= 1 ? (usd / params.spanDays) * 7 : null
+	const scalePerWeek = (usd: number): number | null => scaleUsdPerWeek(usd, params.spanWeeks)
 
 	if (
 		params.deadWeightSkills > 0 &&
@@ -390,22 +394,26 @@ function buildRecommendation(params: {
 		grossUsd: 0,
 		premiumUsd: 0,
 		netUsd: 0,
-		netPerWeekUsd: params.spanDays !== null && params.spanDays >= 1 ? 0 : null,
+		netPerWeekUsd: scalePerWeek(0),
 		basis: 'exact',
 	}
 }
 
 export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const unusedOnly = params.unusedOnly === true
+	const boundedRange = isBoundedTimeRange(params.range)
+	const untilMs = params.range?.untilMs ?? null
 	const invocations = params.invocations ?? []
-	const ledger =
-		params.ledger ??
-		analyzeLedger({
-			threads: params.threads,
-			requests: params.requests,
-			additions: params.additions,
-			snapshots: params.snapshots,
-		})
+	const ledger = canReuseLedger(params.ledger, params.range, params.nowMs)
+		? params.ledger
+		: analyzeLedger({
+				threads: params.threads,
+				requests: params.requests,
+				additions: params.additions,
+				snapshots: params.snapshots,
+				range: params.range,
+				nowMs: params.nowMs,
+			})
 
 	const threadById = new Map<ThreadId, Thread>()
 	for (const thread of params.threads) {
@@ -419,6 +427,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 	const usedSnapshots = new Set<string>(ledger.priceSnapshotIdsUsed)
 	const replaySeqsByThread = new Map<ThreadId, Set<number>>()
+	const requestAtByThreadSeq = new Map<string, number>()
 	const activeThreadIds = new Set<ThreadId>()
 	// All skills invoked in a thread (including replayed prefix) suppress Unused Skill Context Tax on forked continuations.
 	const invokedSkillsByThread = new Map<ThreadId, Set<string>>()
@@ -445,7 +454,8 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	let totalWorkPartial = 0
 
 	for (const request of params.requests) {
-		if (request.skill !== null) {
+		requestAtByThreadSeq.set(`${request.thread}\u0000${request.seq}`, request.at)
+		if (request.skill !== null && (untilMs === null || !(request.at > untilMs))) {
 			addToThreadSetMap(invokedSkillsByThread, request.thread, request.skill)
 		}
 		if (request.replayOf !== null) {
@@ -455,6 +465,10 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 				replaySeqsByThread.set(request.thread, seqs)
 			}
 			seqs.add(request.seq)
+			continue
+		}
+
+		if (!isInTimeRange(request.at, params.range)) {
 			continue
 		}
 
@@ -493,14 +507,24 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const explicitInvocationsByThreadSkill = new Map<string, number>()
 
 	for (const inv of invocations) {
-		addToThreadSetMap(invokedSkillsByThread, inv.thread, inv.name)
+		const invAt = requestAtByThreadSeq.get(`${inv.thread}\u0000${inv.seq}`)
+		if (untilMs === null || invAt === undefined || invAt <= untilMs) {
+			addToThreadSetMap(invokedSkillsByThread, inv.thread, inv.name)
+		}
 		const isReplay = replaySeqsByThread.get(inv.thread)?.has(inv.seq) === true
 		if (isReplay) continue
-		addToThreadSetMap(nonReplayInvokedSkillsByThread, inv.thread, inv.name)
+		// Reserve explicit Skill tool_use IDs before range filtering so a same-ID skill_body
+		// arriving after `since` is never miscounted as a brand-new invocation.
 		if (inv.toolUseId !== null) {
 			if (countedToolUseIds.has(inv.toolUseId)) continue
 			countedToolUseIds.add(inv.toolUseId)
 		}
+		if (boundedRange) {
+			if (invAt === undefined || !isInTimeRange(invAt, params.range)) {
+				continue
+			}
+		}
+		addToThreadSetMap(nonReplayInvokedSkillsByThread, inv.thread, inv.name)
 		const bucket = getBucket(inv.name)
 		bucket.invocations += 1
 		const pairKey = `${inv.thread}\u0000${inv.name}`
@@ -528,14 +552,22 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 				: null
 
 		if (skillName !== null) {
-			addToThreadSetMap(invokedSkillsByThread, entry.addition.thread, skillName)
-			if (!entry.introducedOnReplay) {
+			const bodyAt =
+				requestAtByThreadSeq.get(`${entry.addition.thread}\u0000${entry.addition.seq}`) ??
+				(entry.introducedAt > 0 ? entry.introducedAt : undefined)
+			if (untilMs === null || bodyAt === undefined || bodyAt <= untilMs) {
+				addToThreadSetMap(invokedSkillsByThread, entry.addition.thread, skillName)
+			}
+			const alreadyAccountedExplicitCall =
+				entry.addition.toolUseId !== null && countedToolUseIds.has(entry.addition.toolUseId)
+			if (!entry.introducedOnReplay && entry.introducedInRange && !alreadyAccountedExplicitCall) {
 				addToThreadSetMap(nonReplayInvokedSkillsByThread, entry.addition.thread, skillName)
 			}
 			if (
 				!entry.introducedOnReplay &&
+				entry.introducedInRange &&
 				entry.addition.toolUseId !== null &&
-				!countedToolUseIds.has(entry.addition.toolUseId)
+				!alreadyAccountedExplicitCall
 			) {
 				countedToolUseIds.add(entry.addition.toolUseId)
 				const bucket = getBucket(skillName)
@@ -548,7 +580,9 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 			}
 		}
 
-		if (!entry.introducedOnReplay) {
+		if (!entry.introducedInRange && entry.carryRequests === 0) continue
+
+		if (!entry.introducedOnReplay && entry.introducedInRange) {
 			totalBodyOwnTokens += entry.ownTokens
 		}
 		totalBodyCarryTokens += entry.carriedTokens
@@ -565,7 +599,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 		if (skillName !== null) {
 			const bucket = getBucket(skillName)
-			if (!entry.introducedOnReplay) {
+			if (!entry.introducedOnReplay && entry.introducedInRange) {
 				bucket.bodyCarryOwnTokens += entry.ownTokens
 			}
 			bucket.bodyCarryTokens += entry.carriedTokens
@@ -618,6 +652,9 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	for (const addition of params.additions) {
 		if (addition.kind !== 'skill_catalog') continue
 		const threadId = addition.thread
+		const addAt = requestAtByThreadSeq.get(`${threadId}\u0000${addition.seq}`)
+		// Exclude catalogs introduced after the report's upper bound while keeping pre-range catalogs carried into range.
+		if (untilMs !== null && addAt !== undefined && addAt > untilMs) continue
 		const isActiveThread = !hasRequests || activeThreadIds.has(threadId)
 		const catalog = addition.key !== null ? catalogByHash.get(addition.key) : undefined
 
@@ -822,8 +859,12 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		const listedCount = bucket.listedThreads.size
 		const invokedThreadCount = bucket.invokedThreads.size
 		const unusedThreadCount = bucket.unusedThreads.size
-		const isDeadWeight = listedCount >= DEAD_WEIGHT_MIN_THREADS && invokedThreadCount === 0
-		const isUnused = listedCount > 0 && invokedThreadCount === 0
+		// Use the same historical thread-level invocation evidence that suppresses Unused Skill Context Tax:
+		// a skill is unused across active threads only if it was never invoked in any of them (not even pre-`since`).
+		const neverInvokedInListedThreads =
+			listedCount > 0 && invokedThreadCount === 0 && unusedThreadCount === listedCount
+		const isDeadWeight = listedCount >= DEAD_WEIGHT_MIN_THREADS && neverInvokedInListedThreads
+		const isUnused = neverInvokedInListedThreads
 
 		if (listedCount > 0) listedSkills += 1
 		if (invokedThreadCount > 0) invokedSkills += 1
@@ -949,7 +990,12 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	})
 
 	const filteredRows = unusedOnly
-		? allRows.filter((row) => row.listedThreads > 0 && row.invocations === 0)
+		? allRows.filter(
+				(row) =>
+					row.listedThreads > 0 &&
+					row.invocations === 0 &&
+					row.unusedThreads === row.listedThreads,
+			)
 		: allRows
 
 	const totalContextTokens = ledger.closure.totalPromptTokens
@@ -1006,16 +1052,19 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		unusedTaxCostUsd,
 		unusedTaxBasis,
 		unusedThreads: unusedThreadSet.size,
-		spanDays: ledger.spanDays,
+		spanWeeks: ledger.spanWeeks,
 	})
 
 	return {
 		unusedOnly,
 		priceSnapshotIdsUsed: [...usedSnapshots].sort((a, b) => a.localeCompare(b)),
 		spanDays: ledger.spanDays,
+		spanWeeks: ledger.spanWeeks,
 		totals: {
 			countsBasis: 'exact',
-			distinctCatalogs: Math.max(params.catalogs.length, seenCatalogHashes.size),
+			distinctCatalogs: boundedRange
+				? seenCatalogHashes.size
+				: Math.max(params.catalogs.length, seenCatalogHashes.size),
 			threadsWithCatalog: threadsWithCatalog.size,
 			mainThreadsWithCatalog: mainCls.threads.size,
 			subagentThreadsWithCatalog: subCls.threads.size,

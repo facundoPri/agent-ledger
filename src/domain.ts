@@ -31,6 +31,47 @@ export type UsageTrust = 'exact' | 'partial'
 export type ClaudeThreadClass = 'main' | 'subagent' | 'workflow'
 export type WriteTier = '5m' | '1h'
 
+export const TIME_RANGE_PRESETS = ['7d', '30d', 'all'] as const
+export type TimeRangePreset = (typeof TIME_RANGE_PRESETS)[number]
+export type BoundedTimeRangePreset = Exclude<TimeRangePreset, 'all'>
+
+/** Unparsed time range parameters crossing a CLI or protocol boundary. */
+export interface TimeRangeInput {
+	readonly since?: string | null
+	readonly until?: string | null
+}
+
+/**
+ * Validated inclusive time window `[sinceMs, untilMs]` in epoch milliseconds.
+ * Discriminated by `kind` so illegal combinations (e.g. an all-history range with `explicitDays`)
+ * cannot be represented. When both bounds are non-null, `sinceMs <= untilMs`.
+ */
+export type TimeRange =
+	| {
+			readonly kind: 'all'
+			readonly preset: 'all'
+			readonly sinceMs: null
+			readonly untilMs: null
+			readonly explicitDays: null
+			readonly label: 'all'
+	  }
+	| {
+			readonly kind: 'preset'
+			readonly preset: BoundedTimeRangePreset
+			readonly sinceMs: number
+			readonly untilMs: null
+			readonly explicitDays: 7 | 30
+			readonly label: BoundedTimeRangePreset
+	  }
+	| {
+			readonly kind: 'custom'
+			readonly preset: 'custom'
+			readonly sinceMs: number | null
+			readonly untilMs: number | null
+			readonly explicitDays: 7 | 30 | null
+			readonly label: string
+	  }
+
 export const PREFIX_MUTATION_SIGNALS = [
 	'deferred_tools_delta',
 	'mcp_instructions_delta',

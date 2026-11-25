@@ -9,7 +9,7 @@ import {
 } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
-import type { CacheView, SkillsView, SummaryView, ToolsView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
 import * as panelModule from './panel.tsx'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
 
@@ -19,6 +19,88 @@ afterEach(async () => {
 	await panel?.unmount()
 	panel = undefined
 })
+
+function makeWasteView(topNetPerWeekUsd = 14.2): WasteView {
+	const bashDriver = {
+		id: 'tools:bash_amplification',
+		sourceView: 'tools' as const,
+		kind: 'filter_bash_output' as const,
+		title: 'Filter large Bash outputs before returning them to context',
+		action: `Bash results over 10k tokens (12 calls) carry $${topNetPerWeekUsd.toFixed(2)} (~$${topNetPerWeekUsd.toFixed(2)}/week). Pipe test or command output through a filter or write it to a file.`,
+		evidence: '12 Bash call(s) >10k tokens',
+		grossUsd: topNetPerWeekUsd,
+		premiumUsd: 0,
+		netUsd: topNetPerWeekUsd,
+		netPerWeekUsd: topNetPerWeekUsd,
+		basis: 'exact' as const,
+	}
+	const idleDriver = {
+		id: 'cache:idle_resume',
+		sourceView: 'cache' as const,
+		kind: 'idle_resume' as const,
+		title: 'Compact or start fresh before resuming idle main threads',
+		action:
+			'4 main-thread resumes after >1h idle wasted $6.50 (~$6.50/week) across 2 thread(s). Compact or start a new thread before resuming a large idle session.',
+		evidence: '4 break(s) >1h idle across 2 main thread(s)',
+		grossUsd: 6.5,
+		premiumUsd: 0,
+		netUsd: 6.5,
+		netPerWeekUsd: 6.5,
+		basis: 'estimated' as const,
+	}
+	const skillDriver = {
+		id: 'skills:dead_weight',
+		sourceView: 'skills' as const,
+		kind: 'prune_dead_weight_skills' as const,
+		title: 'Remove or shorten dead-weight skills',
+		action:
+			'2 dead-weight skills were listed in 25 threads and never invoked, costing $2.10 (~$2.10/week) in Unused Skill Context Tax. Remove them or shorten their descriptions.',
+		evidence: '2 dead-weight skill(s) across 25 thread(s)',
+		grossUsd: 2.1,
+		premiumUsd: 0,
+		netUsd: 2.1,
+		netPerWeekUsd: 2.1,
+		basis: 'allocated' as const,
+	}
+	const drivers = [bashDriver, idleDriver, skillDriver].sort(
+		(a, b) => (b.netPerWeekUsd ?? b.netUsd) - (a.netPerWeekUsd ?? a.netUsd),
+	)
+	const totalNet = drivers.reduce((sum, d) => sum + d.netUsd, 0)
+	return {
+		view: 'waste',
+		generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+		range: {
+			kind: 'all',
+			preset: 'all',
+			sinceMs: null,
+			untilMs: null,
+			explicitDays: null,
+			label: 'all',
+		},
+		priceSnapshotId: '2026-11-25',
+		priceSnapshotIdsUsed: ['2026-11-25'],
+		latestAvailableSnapshotId: '2026-11-25',
+		spanDays: 7,
+		spanWeeks: 1,
+		totals: {
+			countsBasis: 'exact',
+			driverCount: drivers.length,
+			ttlSwitchesRecommended: 0,
+			driversMayOverlap: drivers.length > 1,
+			totalGrossUsd: totalNet,
+			totalPremiumUsd: 0,
+			totalNetUsd: totalNet,
+			totalNetPerWeekUsd: totalNet,
+			basis: 'estimated',
+			totalApiEquivalentUsd: 35.0,
+			totalApiEquivalentBasis: 'exact',
+			requestsInRange: 40,
+			threadsInRange: 6,
+		},
+		topDriver: drivers[0] ?? null,
+		drivers,
+	}
+}
 
 function makeSummary(totalCostUsd: number): SummaryView {
 	return {
@@ -160,14 +242,62 @@ function makeSummary(totalCostUsd: number): SummaryView {
 	}
 }
 
-test('renders summary view in Table with basis badges and supports sorting', async () => {
-	const summary = makeSummary(12.34)
+test('renders Top Waste Drivers as the first default tab with Callout, KeyValue, ranked Table, and basis badges', async () => {
+	const waste = makeWasteView(14.2)
+	const requestedNames: string[] = []
 	const host = mockHost({
 		requests: {
-			view: () => ({ status: 'ready', view: summary }),
+			view: (input: ViewRequestInput): ViewResponse => {
+				requestedNames.push(input.name)
+				return { status: 'ready', view: waste }
+			},
 		},
 	})
 	panel = await mount(panelModule, { host })
+
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+	assert.deepEqual(requestedNames, ['waste'])
+
+	assert.ok(panel.find({ type: 'Callout', text: /Filter large Bash outputs/ }))
+	assert.ok(panel.find({ type: 'KeyValue', label: 'Top waste summary' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'net: estimated' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'exact' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'allocated' }))
+
+	const table = panel.find({ type: 'Table', label: 'Ranked waste drivers' })
+	assert.ok(table)
+	assert.deepEqual(panel.rowsOf(table), [
+		'tools:bash_amplification',
+		'cache:idle_resume',
+		'skills:dead_weight',
+	])
+
+	await panel.sort(table, 'sourceView')
+	assert.deepEqual(panel.rowsOf(table), [
+		'cache:idle_resume',
+		'skills:dead_weight',
+		'tools:bash_amplification',
+	])
+})
+
+test('renders summary view in Table with basis badges and supports sorting', async () => {
+	const waste = makeWasteView(14.2)
+	const summary = makeSummary(12.34)
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => ({
+				status: 'ready',
+				view: input.name === 'summary' ? summary : waste,
+			}),
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'summary')
 
 	assert.deepEqual(panel.errors, [])
 	assert.deepEqual(panel.warnings, [])
@@ -199,9 +329,9 @@ test('renders spinner while syncing and refreshes on ledger.changed', async () =
 	panel = await mount(panelModule, { host })
 	assert.ok(panel.find({ type: 'Spinner' }))
 
-	response = { status: 'ready', view: makeSummary(42.5) }
+	response = { status: 'ready', view: makeWasteView(42.5) }
 	await panel.post('ledger.changed', { updatedAt: Date.now() })
-	assert.ok(panel.find({ type: 'Table', label: 'Spend by model' }))
+	assert.ok(panel.find({ type: 'Table', label: 'Ranked waste drivers' }))
 	assert.ok(panel.find({ text: /\$42\.50/ }))
 })
 
@@ -218,7 +348,7 @@ test('ignores stale out-of-order async responses via sequence guard', async () =
 			view: () => {
 				callCount += 1
 				if (callCount === 1) {
-					return { status: 'ready', view: makeSummary(5.0) }
+					return { status: 'ready', view: makeWasteView(15.0) }
 				}
 				if (callCount === 2) {
 					return new Promise<ViewResponse>((resolve) => {
@@ -226,13 +356,13 @@ test('ignores stale out-of-order async responses via sequence guard', async () =
 						slowStarted()
 					})
 				}
-				return { status: 'ready', view: makeSummary(99.99) }
+				return { status: 'ready', view: makeWasteView(99.99) }
 			},
 		},
 	})
 
 	panel = await mount(panelModule, { host })
-	assert.ok(panel.find({ text: /\$5\.00/ }))
+	assert.ok(panel.find({ text: /\$15\.00/ }))
 
 	// Start a slow refresh (call 2), then start a newer fast refresh (call 3) before call 2 finishes.
 	const slowRefresh = panel.post('ledger.changed', { updatedAt: 1 })
@@ -241,12 +371,12 @@ test('ignores stale out-of-order async responses via sequence guard', async () =
 
 	// Resolve call 2 after call 3 has already started; its stale payload must be ignored.
 	await new Promise((resolve) => setTimeout(resolve, 10))
-	resolveSlow({ status: 'ready', view: makeSummary(1.11) })
+	resolveSlow({ status: 'ready', view: makeWasteView(11.11) })
 	await Promise.all([slowRefresh, fastRefresh])
 
 	assert.equal(callCount, 3)
 	assert.ok(panel.find({ text: /\$99\.99/ }))
-	assert.equal(panel.find({ text: /\$1\.11/ }), null)
+	assert.equal(panel.find({ text: /\$11\.11/ }), null)
 })
 
 test('renders an error callout when view request fails', async () => {
@@ -266,13 +396,13 @@ test('renders an error callout when view request fails', async () => {
 	assert.ok(panel.find({ text: /unavailable/ }))
 })
 
-test('renders cached summary with stale-data warning when background refresh fails after prior sync', async () => {
+test('renders cached waste view with stale-data warning when background refresh fails after prior sync', async () => {
 	const host = mockHost({
 		requests: {
 			view: () => ({
 				status: 'error',
 				errorName: 'EACCES',
-				view: makeSummary(77.77),
+				view: makeWasteView(77.77),
 			}),
 		},
 	})
@@ -281,7 +411,7 @@ test('renders cached summary with stale-data warning when background refresh fai
 	assert.deepEqual(panel.errors, [])
 	assert.deepEqual(panel.warnings, [])
 	assert.deepEqual(panel.refusals, [])
-	assert.ok(panel.find({ type: 'Table', label: 'Spend by model' }))
+	assert.ok(panel.find({ type: 'Table', label: 'Ranked waste drivers' }))
 	assert.ok(panel.find({ text: /\$77\.77/ }))
 	assert.ok(panel.find({ text: /EACCES/ }))
 })
@@ -487,7 +617,7 @@ function makeCacheView(wasteUsd: number): CacheView {
 }
 
 test('switches to Cache Break Autopsy tab and renders Callout, KeyValue, Tables, and basis Badges', async () => {
-	const summary = makeSummary(12.34)
+	const waste = makeWasteView(14.2)
 	const cache = makeCacheView(4.6)
 	const requestedNames: string[] = []
 
@@ -495,18 +625,18 @@ test('switches to Cache Break Autopsy tab and renders Callout, KeyValue, Tables,
 		requests: {
 			view: (input: ViewRequestInput): ViewResponse => {
 				requestedNames.push(input.name)
-				return { status: 'ready', view: input.name === 'cache' ? cache : summary }
+				return { status: 'ready', view: input.name === 'cache' ? cache : waste }
 			},
 		},
 	})
 	panel = await mount(panelModule, { host })
 
-	assert.deepEqual(requestedNames, ['summary'])
+	assert.deepEqual(requestedNames, ['waste'])
 	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
 	assert.ok(tabs)
 
 	await panel.select(tabs, 'cache')
-	assert.deepEqual(requestedNames, ['summary', 'cache'])
+	assert.deepEqual(requestedNames, ['waste', 'cache'])
 	assert.deepEqual(panel.errors, [])
 	assert.deepEqual(panel.warnings, [])
 	assert.deepEqual(panel.refusals, [])
@@ -534,7 +664,7 @@ test('switches to Cache Break Autopsy tab and renders Callout, KeyValue, Tables,
 })
 
 test('shows stale-data warning above empty state when cache refresh fails after an empty sync', async () => {
-	const summary = makeSummary(1.0)
+	const waste = makeWasteView(1.0)
 	const emptyCache: CacheView = {
 		...makeCacheView(0),
 		totals: {
@@ -566,7 +696,7 @@ test('shows stale-data warning above empty state when cache refresh fails after 
 			view: (input: ViewRequestInput): ViewResponse =>
 				input.name === 'cache'
 					? { status: 'error', errorName: 'EACCES', view: emptyCache }
-					: { status: 'ready', view: summary },
+					: { status: 'ready', view: waste },
 		},
 	})
 	panel = await mount(panelModule, { host })
@@ -737,7 +867,7 @@ function makeToolsView(by: ToolsGroupBy = 'tool'): ToolsView {
 }
 
 test('switches to Context Amplification tab, renders Callout/Badges/Tables, and switches grouping via Select', async () => {
-	const summary = makeSummary(12.34)
+	const waste = makeWasteView(12.34)
 	const requested: ViewRequestInput[] = []
 
 	const host = mockHost({
@@ -747,7 +877,7 @@ test('switches to Context Amplification tab, renders Callout/Badges/Tables, and 
 				if (input.name === 'tools') {
 					return { status: 'ready', view: makeToolsView(input.by ?? 'tool') }
 				}
-				return { status: 'ready', view: summary }
+				return { status: 'ready', view: waste }
 			},
 		},
 	})
@@ -782,7 +912,7 @@ test('switches to Context Amplification tab, renders Callout/Badges/Tables, and 
 	assert.deepEqual(
 		requested.map((r) => ({ name: r.name, by: r.name === 'tools' ? r.by : undefined })),
 		[
-			{ name: 'summary', by: undefined },
+			{ name: 'waste', by: undefined },
 			{ name: 'tools', by: 'tool' },
 			{ name: 'tools', by: 'program' },
 		],
@@ -790,7 +920,7 @@ test('switches to Context Amplification tab, renders Callout/Badges/Tables, and 
 })
 
 test('shows loading spinner while switching tools grouping instead of rendering mismatched rows under the new heading', async () => {
-	const summary = makeSummary(12.34)
+	const waste = makeWasteView(12.34)
 	let resolveProgram!: (value: ViewResponse) => void
 	let programStarted!: () => void
 	const programStartedPromise = new Promise<void>((resolve) => {
@@ -809,7 +939,7 @@ test('shows loading spinner while switching tools grouping instead of rendering 
 				if (input.name === 'tools') {
 					return { status: 'ready', view: makeToolsView('tool') }
 				}
-				return { status: 'ready', view: summary }
+				return { status: 'ready', view: waste }
 			},
 		},
 	})
@@ -984,7 +1114,7 @@ function makeSkillsView(unusedOnly = false): SkillsView {
 }
 
 test('switches to Skill ROI & Dead Weight tab, renders Callout/KeyValue/Badges/Table, and filters unused via Select', async () => {
-	const summary = makeSummary(12.34)
+	const waste = makeWasteView(12.34)
 	const requested: ViewRequestInput[] = []
 
 	const host = mockHost({
@@ -994,7 +1124,7 @@ test('switches to Skill ROI & Dead Weight tab, renders Callout/KeyValue/Badges/T
 				if (input.name === 'skills') {
 					return { status: 'ready', view: makeSkillsView(input.unusedOnly === true) }
 				}
-				return { status: 'ready', view: summary }
+				return { status: 'ready', view: waste }
 			},
 		},
 	})
@@ -1036,7 +1166,7 @@ test('switches to Skill ROI & Dead Weight tab, renders Callout/KeyValue/Badges/T
 			unusedOnly: r.name === 'skills' ? r.unusedOnly : undefined,
 		})),
 		[
-			{ name: 'summary', unusedOnly: undefined },
+			{ name: 'waste', unusedOnly: undefined },
 			{ name: 'skills', unusedOnly: false },
 			{ name: 'skills', unusedOnly: true },
 		],
@@ -1044,7 +1174,7 @@ test('switches to Skill ROI & Dead Weight tab, renders Callout/KeyValue/Badges/T
 })
 
 test('discloses truncation and displayed-row sorting when totalRows exceeds retained skills rows', async () => {
-	const summary = makeSummary(12.34)
+	const waste = makeWasteView(12.34)
 	const truncatedSkills: SkillsView = {
 		...makeSkillsView(false),
 		totalRows: 250,
@@ -1054,7 +1184,7 @@ test('discloses truncation and displayed-row sorting when totalRows exceeds reta
 			view: (input: ViewRequestInput): ViewResponse =>
 				input.name === 'skills'
 					? { status: 'ready', view: truncatedSkills }
-					: { status: 'ready', view: summary },
+					: { status: 'ready', view: waste },
 		},
 	})
 	panel = await mount(panelModule, { host })

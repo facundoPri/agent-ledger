@@ -8,8 +8,10 @@ import {
 	type RequestId,
 	type Thread,
 	type ThreadId,
+	type TimeRange,
 } from '../domain.ts'
 import { promptTokens, resolveRequestTierPrices, type PriceSnapshot, type PriceTier } from './cost.ts'
+import { ALL_TIME_RANGE, computeEffectiveSpan, isInTimeRange, timeRangesEqual } from './range.ts'
 
 export type ModelFamily = 'claude' | 'gpt' | 'gemini' | 'other'
 
@@ -17,7 +19,6 @@ export const RATIO_FIT_MIN_CHARS = 2_000
 export const LEDGER_CLOSURE_MIN_RATIO = 0.99
 
 const TOKENS_PER_MILLION = 1_000_000
-const MS_PER_DAY = 24 * 60 * 60 * 1_000
 const IMAGE_FALLBACK_TOKENS = 1_600
 const LEGACY_STRIPPED_THINKING_MODEL = /^claude-(?:haiku|sonnet|opus)-4-5\b/
 
@@ -47,6 +48,8 @@ export interface AdditionLedgerEntry {
 	readonly addition: Addition
 	readonly segment: number
 	readonly modelFamily: ModelFamily
+	readonly introducedAt: number
+	readonly introducedInRange: boolean
 	readonly introducedOnReplay: boolean
 	readonly ownTokens: number
 	readonly ownBasis: MetricBasis
@@ -93,12 +96,35 @@ export interface LedgerClosureSummary {
 }
 
 export interface LedgerAnalysis {
+	readonly range: TimeRange
+	readonly effectiveNowMs: number | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly spanDays: number | null
+	readonly spanWeeks: number | null
 	readonly ratios: readonly FittedRatio[]
 	readonly closure: LedgerClosureSummary
 	readonly entries: readonly AdditionLedgerEntry[]
 	readonly requestBands: readonly RequestBandSummary[]
+}
+
+export function canReuseLedger(
+	ledger: LedgerAnalysis | undefined,
+	range: TimeRange | undefined,
+	nowMs: number | undefined,
+): ledger is LedgerAnalysis {
+	if (!ledger) return false
+	if (!timeRangesEqual(ledger.range, range)) return false
+	const targetRange = range ?? ALL_TIME_RANGE
+	// Only open-ended `--since <ISO>` (without `--until`) depends on effectiveNowMs for its span.
+	if (
+		targetRange.kind === 'custom' &&
+		targetRange.sinceMs !== null &&
+		targetRange.untilMs === null &&
+		targetRange.explicitDays === null
+	) {
+		return ledger.effectiveNowMs === (nowMs ?? null)
+	}
+	return true
 }
 
 export interface AnalyzeLedgerParams {
@@ -106,12 +132,16 @@ export interface AnalyzeLedgerParams {
 	readonly requests: readonly Request[]
 	readonly additions: readonly Addition[]
 	readonly snapshots: readonly PriceSnapshot[]
+	readonly range?: TimeRange
+	readonly nowMs?: number
 }
 
 interface MutableEntryState {
 	readonly addition: Addition
 	readonly segment: number
 	readonly modelFamily: ModelFamily
+	readonly introducedAt: number
+	readonly introducedInRange: boolean
 	readonly introducedOnReplay: boolean
 	readonly ownTokens: number
 	readonly ownBasis: MetricBasis
@@ -425,7 +455,7 @@ function computeCallAllocation(
 	addition: Addition,
 	prevRequest: Request | null,
 	snapshots: readonly PriceSnapshot[],
-	usedSnapshots: Set<string>,
+	usedSnapshots?: Set<string>,
 ): {
 	readonly callTokens: number
 	readonly callCostUsd: number | null
@@ -460,7 +490,7 @@ function computeCallAllocation(
 		return { callTokens, callCostUsd: null, callCostBasis: 'estimated' }
 	}
 
-	usedSnapshots.add(resolved.snapshotId)
+	usedSnapshots?.add(resolved.snapshotId)
 	const isDerived = resolved.derived.includes('output')
 	const isPartial = prevRequest.usageTrust === 'partial'
 	return {
@@ -485,6 +515,8 @@ function makeMutableEntry(params: {
 	readonly addition: Addition
 	readonly segment: number
 	readonly modelFamily: ModelFamily
+	readonly introducedAt: number
+	readonly introducedInRange: boolean
 	readonly introducedOnReplay: boolean
 	readonly ownTokens: number
 	readonly ownBasis: MetricBasis
@@ -496,6 +528,8 @@ function makeMutableEntry(params: {
 		addition: params.addition,
 		segment: params.segment,
 		modelFamily: params.modelFamily,
+		introducedAt: params.introducedAt,
+		introducedInRange: params.introducedInRange,
 		introducedOnReplay: params.introducedOnReplay,
 		ownTokens: params.ownTokens,
 		ownBasis: params.ownBasis,
@@ -595,6 +629,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 		let prevChronologicalReq: Request | null = null
 		let pendingStubAdditions: {
 			readonly addition: Addition
+			readonly introducedAt: number
+			readonly introducedInRange: boolean
 			readonly introducedOnReplay: boolean
 			readonly producerReq: Request | null
 		}[] = []
@@ -614,9 +650,10 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			const family = modelFamily(curr.model)
 			const rawStepAdditions = bySeq?.get(curr.seq) ?? []
 			const introducedOnReplay = curr.replayOf !== null
+			const inRange = isInTimeRange(curr.at, params.range)
 			const producerReq = prevChronologicalReq
 
-			if (curr.replayOf === null && curr.at > 0) {
+			if (curr.replayOf === null && curr.at > 0 && inRange) {
 				if (curr.at < earliestAt) earliestAt = curr.at
 				if (curr.at > latestAt) latestAt = curr.at
 			}
@@ -624,7 +661,13 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			// Keep additions and outputs from zero-prompt stubs pending until the next populated request.
 			if (currPrompt <= 0) {
 				for (const addition of rawStepAdditions) {
-					pendingStubAdditions.push({ addition, introducedOnReplay, producerReq })
+					pendingStubAdditions.push({
+						addition,
+						introducedAt: curr.at,
+						introducedInRange: inRange,
+						introducedOnReplay,
+						producerReq,
+					})
 				}
 				if (prevReq !== null) {
 					pendingStubRequests.push(curr)
@@ -638,6 +681,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 
 			const stepItems: readonly {
 				readonly addition: Addition
+				readonly introducedAt: number
+				readonly introducedInRange: boolean
 				readonly introducedOnReplay: boolean
 				readonly producerReq: Request | null
 			}[] =
@@ -646,12 +691,16 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 							...pendingStubAdditions,
 							...rawStepAdditions.map((addition) => ({
 								addition,
+								introducedAt: curr.at,
+								introducedInRange: inRange,
 								introducedOnReplay,
 								producerReq,
 							})),
 						]
 					: rawStepAdditions.map((addition) => ({
 							addition,
+							introducedAt: curr.at,
+							introducedInRange: inRange,
 							introducedOnReplay,
 							producerReq,
 						}))
@@ -664,11 +713,15 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 
 				const nonBaseItems: {
 					readonly addition: Addition
+					readonly introducedAt: number
+					readonly introducedInRange: boolean
 					readonly introducedOnReplay: boolean
 					readonly producerReq: Request | null
 				}[] = []
 				const explicitBaseItems: {
 					readonly addition: Addition
+					readonly introducedAt: number
+					readonly introducedInRange: boolean
 					readonly introducedOnReplay: boolean
 					readonly producerReq: Request | null
 				}[] = []
@@ -703,6 +756,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 							addition: item.addition,
 							segment: curr.segment,
 							modelFamily: family,
+							introducedAt: item.introducedAt,
+							introducedInRange: item.introducedInRange,
 							introducedOnReplay: item.introducedOnReplay,
 							ownTokens,
 							ownBasis: 'estimated',
@@ -732,6 +787,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 						addition: syntheticBase,
 						segment: curr.segment,
 						modelFamily: family,
+						introducedAt: curr.at,
+						introducedInRange: inRange,
 						introducedOnReplay,
 						ownTokens: baseRemainder,
 						ownBasis: 'estimated',
@@ -750,12 +807,14 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 						item.addition,
 						item.producerReq,
 						snapshots,
-						usedSnapshots,
+						item.introducedInRange ? usedSnapshots : undefined,
 					)
 					const entry = makeMutableEntry({
 						addition: item.addition,
 						segment: curr.segment,
 						modelFamily: family,
+						introducedAt: item.introducedAt,
+						introducedInRange: item.introducedInRange,
 						introducedOnReplay: item.introducedOnReplay,
 						ownTokens,
 						ownBasis: 'estimated',
@@ -811,12 +870,14 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 							item.addition,
 							item.producerReq,
 							snapshots,
-							usedSnapshots,
+							item.introducedInRange ? usedSnapshots : undefined,
 						)
 						const entry = makeMutableEntry({
 							addition: item.addition,
 							segment: curr.segment,
 							modelFamily: family,
+							introducedAt: item.introducedAt,
+							introducedInRange: item.introducedInRange,
 							introducedOnReplay: item.introducedOnReplay,
 							ownTokens,
 							ownBasis,
@@ -835,7 +896,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			// Reconcile layout to currPrompt for every request (including replays) so contractions and uncovered growth persist.
 			liveSpans = reconcileLiveSpansToPrompt(liveSpans, currPrompt, curr.tokens.cacheRead)
 
-			if (curr.replayOf === null && currPrompt > 0) {
+			if (curr.replayOf === null && currPrompt > 0 && inRange) {
 				const r = curr.tokens.cacheRead
 				const w = curr.tokens.cacheWrite5m + curr.tokens.cacheWrite1h
 				const bands = resolveInputBands(snapshots, curr)
@@ -941,6 +1002,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			addition: entry.addition,
 			segment: entry.segment,
 			modelFamily: entry.modelFamily,
+			introducedAt: entry.introducedAt,
+			introducedInRange: entry.introducedInRange,
 			introducedOnReplay: entry.introducedOnReplay,
 			ownTokens: entry.ownTokens,
 			ownBasis: entry.ownBasis,
@@ -967,14 +1030,19 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 	const closureBasis: MetricBasis =
 		unpricedInputRequests > 0 || derivedInputRequests > 0 ? 'estimated' : 'exact'
 
-	const spanDays =
-		Number.isFinite(earliestAt) && latestAt > earliestAt
-			? Math.max(1, (latestAt - earliestAt) / MS_PER_DAY)
-			: null
+	const span = computeEffectiveSpan({
+		range: params.range,
+		earliestObservedAt: Number.isFinite(earliestAt) ? earliestAt : null,
+		latestObservedAt: latestAt > 0 ? latestAt : null,
+		nowMs: params.nowMs,
+	})
 
 	return {
+		range: params.range ?? ALL_TIME_RANGE,
+		effectiveNowMs: params.nowMs ?? null,
 		priceSnapshotIdsUsed: [...usedSnapshots].sort((a, b) => a.localeCompare(b)),
-		spanDays,
+		spanDays: span.spanDays,
+		spanWeeks: span.spanWeeks,
 		ratios,
 		closure: {
 			ok: closureOk,

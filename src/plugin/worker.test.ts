@@ -362,6 +362,46 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	)
 	assert.ok(!JSON.stringify(skillsUnused).includes(SENTINEL))
 
+	const wasteReady = await worker.request('view', { name: 'waste' })
+	assert.equal(wasteReady.status, 'ready')
+	assert.equal(wasteReady.view.view, 'waste')
+	if (wasteReady.view.view !== 'waste') throw new Error('Expected waste view')
+	assert.equal(wasteReady.view.totals.requestsInRange, 2)
+	// Fixture has a 20m 5m-TTL break rewriting 50k tokens vs 10k cold write -> 5m->1h net = +$0.21 > 0.
+	assert.equal(wasteReady.view.totals.ttlSwitchesRecommended, 1)
+	const ttlDriver = wasteReady.view.drivers.find((d) => d.kind === 'ttl_change')
+	assert.ok(ttlDriver && ttlDriver.netUsd > 0)
+	assert.ok(wasteReady.view.drivers.some((d) => d.sourceView === 'skills'))
+	assert.ok(JSON.stringify(wasteReady).length < 1_048_576)
+	assert.ok(!JSON.stringify(wasteReady).includes(SENTINEL))
+
+	// Optional range filtering works purely in-memory off the sync path.
+	const wasteScoped = await worker.request('view', {
+		name: 'waste',
+		range: { since: '2026-11-25T00:10:00Z', until: '2026-11-25T01:00:00Z' },
+	})
+	assert.equal(wasteScoped.status, 'ready')
+	assert.equal(wasteScoped.view.view, 'waste')
+	if (wasteScoped.view.view !== 'waste') throw new Error('Expected waste view')
+	assert.equal(wasteScoped.view.totals.requestsInRange, 1)
+
+	const summaryEmptyRange = await worker.request('view', {
+		name: 'summary',
+		range: { since: '2026-11-01', until: '2026-11-02' },
+	})
+	assert.equal(summaryEmptyRange.status, 'ready')
+	assert.equal(summaryEmptyRange.view.view, 'summary')
+	if (summaryEmptyRange.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(summaryEmptyRange.view.totals.requests, 0)
+
+	const waste7d = await worker.request('view', { name: 'waste', range: '7d' })
+	assert.equal(waste7d.status, 'ready')
+	assert.equal(waste7d.view.view, 'waste')
+	if (waste7d.view.view !== 'waste') throw new Error('Expected waste view')
+	assert.equal(waste7d.view.range.preset, '7d')
+	assert.equal(waste7d.view.spanDays, 7)
+	assert.equal(waste7d.view.spanWeeks, 1)
+
 	const syncedSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
 	assert.equal(
 		syncedSummary,
@@ -414,6 +454,28 @@ test('rejects unsupported view names and tools groupings with invalid_params', a
 				name: 'summary',
 				unusedOnly: true,
 			} as unknown as { name: 'summary' }),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+	await assert.rejects(
+		() =>
+			worker!.request('view', {
+				name: 'waste',
+				range: '99d' as unknown as '7d',
+			}),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+	await assert.rejects(
+		() =>
+			worker!.request('view', {
+				name: 'waste',
+				range: { since: '2026-11-25', until: '2026-11-20' },
+			}),
 		(error: unknown) =>
 			typeof error === 'object' &&
 			error !== null &&

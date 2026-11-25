@@ -28,7 +28,15 @@ import type { MetricBasis } from '../domain.ts'
 import type { CacheBreakEvent, CacheCauseRow, TtlCounterfactualRow } from '../engine/breaks.ts'
 import type { SkillRow } from '../engine/skills.ts'
 import type { ToolGroupRow, ToolsGroupBy, TopToolResultRow } from '../engine/tools.ts'
-import type { CacheView, SkillsView, SummaryModelRow, SummaryView, ToolsView } from '../views.ts'
+import type { WasteDriver } from '../engine/waste.ts'
+import type {
+	CacheView,
+	SkillsView,
+	SummaryModelRow,
+	SummaryView,
+	ToolsView,
+	WasteView,
+} from '../views.ts'
 import type { ViewName, ViewRequestInput } from './protocol.ts'
 
 type ViewLoadState<T> =
@@ -42,6 +50,24 @@ const BASIS_TONE: Readonly<Record<MetricBasis, Tone>> = {
 	allocated: 'accent',
 	estimated: 'warning',
 }
+
+const WASTE_DRIVER_COLUMNS: readonly TableColumn[] = [
+	{ key: 'title', label: 'Action', width: 'auto', minWidth: 'md', sortable: true },
+	{ key: 'sourceView', label: 'Source', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'evidence', label: 'Evidence', width: 'md', hideBelow: 'md', sortable: true },
+	{ key: 'grossUsd', label: 'Gross', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
+	{
+		key: 'premiumUsd',
+		label: 'Premium',
+		align: 'end',
+		width: 'xs',
+		hideBelow: 'md',
+		sortable: true,
+	},
+	{ key: 'netUsd', label: 'Net', align: 'end', width: 'xs', sortable: true },
+	{ key: 'netPerWeekUsd', label: 'Net / week', align: 'end', width: 'sm', sortable: true },
+	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
+]
 
 const MODEL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'model', label: 'Model', width: 'auto', minWidth: 'md', sortable: true },
@@ -160,13 +186,18 @@ const SKILL_COLUMNS: readonly TableColumn[] = [
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
 ]
 
-const activeTab = atom<ViewName>('ledger.activeTab', 'summary')
+const activeTab = atom<ViewName>('ledger.activeTab', 'waste')
+const wasteState = atom<ViewLoadState<WasteView>>('ledger.waste.state', { kind: 'loading' })
 const summaryState = atom<ViewLoadState<SummaryView>>('ledger.summary.state', { kind: 'loading' })
 const cacheState = atom<ViewLoadState<CacheView>>('ledger.cache.state', { kind: 'loading' })
 const toolsState = atom<ViewLoadState<ToolsView>>('ledger.tools.state', { kind: 'loading' })
 const skillsState = atom<ViewLoadState<SkillsView>>('ledger.skills.state', { kind: 'loading' })
 const toolsGroupBy = atom<ToolsGroupBy>('ledger.tools.by', 'tool')
 const skillsFilter = atom<SkillsFilter>('ledger.skills.filter', 'all')
+const wasteSort = atom<TableSort>('ledger.waste.sort', {
+	column: 'netPerWeekUsd',
+	direction: 'desc',
+})
 const modelSort = atom<TableSort>('ledger.summary.sort', {
 	column: 'costUsd',
 	direction: 'desc',
@@ -192,7 +223,13 @@ const skillsTableSort = atom<TableSort>('ledger.skills.sort', {
 	direction: 'desc',
 })
 
-const latestViewSeq: Record<ViewName, number> = { summary: 0, cache: 0, tools: 0, skills: 0 }
+const latestViewSeq: Record<ViewName, number> = {
+	waste: 0,
+	summary: 0,
+	cache: 0,
+	tools: 0,
+	skills: 0,
+}
 let activeSignal: AbortSignal | undefined
 
 function getErrorCode(error: unknown): string {
@@ -206,7 +243,13 @@ function getErrorCode(error: unknown): string {
 }
 
 function isViewName(value: string): value is ViewName {
-	return value === 'summary' || value === 'cache' || value === 'tools' || value === 'skills'
+	return (
+		value === 'waste' ||
+		value === 'summary' ||
+		value === 'cache' ||
+		value === 'tools' ||
+		value === 'skills'
+	)
 }
 
 function isToolsGroupBy(value: string): value is ToolsGroupBy {
@@ -226,12 +269,15 @@ async function fetchView(
 	const seq = (latestViewSeq[name] += 1)
 	const updateState = (
 		next:
+			| ViewLoadState<WasteView>
 			| ViewLoadState<SummaryView>
 			| ViewLoadState<CacheView>
 			| ViewLoadState<ToolsView>
 			| ViewLoadState<SkillsView>,
 	) => {
-		if (name === 'summary') {
+		if (name === 'waste') {
+			set(wasteState, next as ViewLoadState<WasteView>)
+		} else if (name === 'summary') {
 			set(summaryState, next as ViewLoadState<SummaryView>)
 		} else if (name === 'cache') {
 			set(cacheState, next as ViewLoadState<CacheView>)
@@ -261,7 +307,7 @@ async function fetchView(
 					: { name }
 
 	const matchesRequestedView = (
-		view: SummaryView | CacheView | ToolsView | SkillsView,
+		view: WasteView | SummaryView | CacheView | ToolsView | SkillsView,
 	): boolean => {
 		if (view.view !== name) return false
 		if (view.view === 'tools' && requestedBy !== undefined && view.by !== requestedBy) {
@@ -287,6 +333,7 @@ async function fetchView(
 				return
 			}
 			updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
+				| ViewLoadState<WasteView>
 				| ViewLoadState<SummaryView>
 				| ViewLoadState<CacheView>
 				| ViewLoadState<ToolsView>
@@ -294,6 +341,7 @@ async function fetchView(
 		} else if (response.status === 'syncing') {
 			if (response.view !== null && matchesRequestedView(response.view)) {
 				updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
+					| ViewLoadState<WasteView>
 					| ViewLoadState<SummaryView>
 					| ViewLoadState<CacheView>
 					| ViewLoadState<ToolsView>
@@ -307,6 +355,7 @@ async function fetchView(
 				data: response.view,
 				staleErrorCode: response.errorName,
 			} as
+				| ViewLoadState<WasteView>
 				| ViewLoadState<SummaryView>
 				| ViewLoadState<CacheView>
 				| ViewLoadState<ToolsView>
@@ -323,6 +372,100 @@ async function fetchView(
 function formatUsd(value: number | null): string {
 	if (value === null) return 'unpriced'
 	return `$${value.toFixed(2)}`
+}
+
+function formatUsdPerWeek(value: number | null): string {
+	if (value === null) return 'n/a'
+	return `$${value.toFixed(2)}/wk`
+}
+
+function sortWasteDrivers(
+	rows: readonly WasteDriver[],
+	sort: TableSort,
+): readonly WasteDriver[] {
+	const dir = sort.direction === 'asc' ? 1 : -1
+	return rows.slice().sort((a, b) => {
+		switch (sort.column) {
+			case 'title':
+				return a.title.localeCompare(b.title) * dir
+			case 'sourceView':
+				return a.sourceView.localeCompare(b.sourceView) * dir
+			case 'evidence':
+				return a.evidence.localeCompare(b.evidence) * dir
+			case 'grossUsd':
+				return (a.grossUsd - b.grossUsd) * dir
+			case 'premiumUsd':
+				return (a.premiumUsd - b.premiumUsd) * dir
+			case 'netUsd':
+				return (a.netUsd - b.netUsd) * dir
+			case 'basis':
+				return a.basis.localeCompare(b.basis) * dir
+			case 'netPerWeekUsd':
+			default: {
+				const aVal = a.netPerWeekUsd ?? a.netUsd
+				const bVal = b.netPerWeekUsd ?? b.netUsd
+				if (aVal !== bVal) return (aVal - bVal) * dir
+				if (a.netUsd !== b.netUsd) return (b.netUsd - a.netUsd)
+				return a.id.localeCompare(b.id)
+			}
+		}
+	})
+}
+
+function toWasteDriverTableRows(
+	rows: readonly WasteDriver[],
+	sort: TableSort,
+): TableRow[] {
+	return sortWasteDrivers(rows, sort).map((row) => ({
+		key: row.id,
+		cells: {
+			title: row.title,
+			sourceView: row.sourceView,
+			evidence: row.evidence,
+			grossUsd: formatUsd(row.grossUsd),
+			premiumUsd: formatUsd(row.premiumUsd),
+			netUsd: formatUsd(row.netUsd),
+			netPerWeekUsd: formatUsdPerWeek(row.netPerWeekUsd),
+			basis: row.basis,
+		},
+	}))
+}
+
+function buildWasteHeadlineItems(view: WasteView): readonly KeyValueItem[] {
+	const t = view.totals
+	const top = view.topDriver
+	const spanLabel =
+		view.spanDays !== null
+			? `${view.spanDays.toFixed(1)}d${view.spanWeeks !== null ? ` (${view.spanWeeks.toFixed(2)} wk)` : ''}`
+			: 'n/a'
+	const sumNote = t.driversMayOverlap ? ' (non-additive)' : ''
+	return [
+		{
+			label: 'Top driver net / week',
+			value: top
+				? `${formatUsdPerWeek(top.netPerWeekUsd)} (${top.sourceView} · ${t.driverCount} drivers)`
+				: `n/a (0 drivers)`,
+			tone: top ? 'warning' : 'success',
+			code: true,
+		},
+		{
+			label: `Driver net sum${sumNote}`,
+			value: `${formatUsd(t.totalNetUsd)} (gross ${formatUsd(t.totalGrossUsd)} - premium ${formatUsd(t.totalPremiumUsd)})`,
+			tone: BASIS_TONE[t.basis],
+			code: true,
+		},
+		{
+			label: 'Spend in range',
+			value: `${formatUsd(t.totalApiEquivalentUsd)} (${t.requestsInRange} reqs · ${t.threadsInRange} threads)`,
+			tone: BASIS_TONE[t.totalApiEquivalentBasis],
+			code: true,
+		},
+		{
+			label: 'Range / Span',
+			value: `${view.range.label} · ${spanLabel} · TTL switches: ${t.ttlSwitchesRecommended}`,
+			code: true,
+		},
+	]
 }
 
 function formatSignedUsd(value: number): string {
@@ -808,9 +951,10 @@ function buildSkillsHeadlineItems(skills: SkillsView): KeyValueItem[] {
 
 export function setup(ctx: PanelContext): () => void {
 	activeSignal = ctx.signal
-	set(activeTab, 'summary')
+	set(activeTab, 'waste')
 	set(toolsGroupBy, 'tool')
 	set(skillsFilter, 'all')
+	set(wasteState, { kind: 'loading' })
 	set(summaryState, { kind: 'loading' })
 	set(cacheState, { kind: 'loading' })
 	set(toolsState, { kind: 'loading' })
@@ -823,12 +967,124 @@ export function setup(ctx: PanelContext): () => void {
 		})
 	})
 	ctx.subscriptions.push(sub)
-	void fetchView('summary', ctx.signal)
+	void fetchView('waste', ctx.signal)
 	return () => {
 		if (activeSignal === ctx.signal) {
 			activeSignal = undefined
 		}
 	}
+}
+
+function renderWasteTab(state: ViewLoadState<WasteView>, sort: TableSort) {
+	if (state.kind === 'loading' || state.kind === 'syncing') {
+		return (
+			<Spinner
+				label={
+					state.kind === 'syncing'
+						? 'Scanning local transcripts in background'
+						: 'Loading top waste drivers'
+				}
+			/>
+		)
+	}
+
+	if (state.kind === 'error') {
+		return (
+			<Stack gap="sm">
+				<Callout tone="danger" title="Failed to load top waste drivers">
+					<Text>Worker request failed with code: {state.code}.</Text>
+				</Callout>
+				<Row>
+					<Button
+						variant="outline"
+						icon="refresh"
+						onPress={() => void fetchView('waste', activeSignal, true)}
+					>
+						Retry
+					</Button>
+				</Row>
+			</Stack>
+		)
+	}
+
+	const { data: waste, staleErrorCode } = state
+	const { totals, topDriver } = waste
+
+	return (
+		<Stack gap="md">
+			<Row gap="xs" align="center" wrap={true}>
+				<Badge tone={BASIS_TONE[totals.basis]}>net: {totals.basis}</Badge>
+				<Badge tone={BASIS_TONE[totals.totalApiEquivalentBasis]}>
+					spend: {totals.totalApiEquivalentBasis}
+				</Badge>
+				<Badge tone="neutral">range: {waste.range.label}</Badge>
+			</Row>
+
+			{staleErrorCode !== null && (
+				<Callout tone="warning" title="Showing last synced waste analysis">
+					<Text>
+						Latest background refresh failed ({staleErrorCode}). Press Refresh to retry.
+					</Text>
+				</Callout>
+			)}
+
+			{totals.requestsInRange === 0 ? (
+				<EmptyState
+					title="No Claude requests found"
+					description="Run a Claude session or widen the time range to surface top waste drivers."
+					icon="flag"
+				/>
+			) : (
+				<Stack gap="md">
+					{topDriver !== null ? (
+						<Callout tone="warning" title={topDriver.title} icon="lightbulb">
+							<Stack gap="xs">
+								<Text>{topDriver.action}</Text>
+								<Row gap="xs" align="center" wrap={true}>
+									<Text size="sm" muted={true}>
+										Net/wk {formatUsdPerWeek(topDriver.netPerWeekUsd)} · Gross{' '}
+										{formatUsd(topDriver.grossUsd)} · Premium {formatUsd(topDriver.premiumUsd)} ·
+										Net {formatSignedUsd(topDriver.netUsd)}
+									</Text>
+									<Badge tone={BASIS_TONE[topDriver.basis]}>{topDriver.basis}</Badge>
+								</Row>
+							</Stack>
+						</Callout>
+					) : (
+						<Callout tone="success" title="No actionable waste drivers detected" icon="check">
+							<Text>
+								No cache, tool, or skill recommendation has positive net savings in this range.
+							</Text>
+						</Callout>
+					)}
+
+					<KeyValue label="Top waste summary" items={buildWasteHeadlineItems(waste)} />
+
+					{waste.drivers.length > 0 && (
+						<Row gap="sm" wrap={true} align="center">
+							{waste.drivers.map((driver) => (
+								<Row key={driver.id} gap="xs" align="center">
+									<Text size="sm" weight="medium">
+										{driver.sourceView}: {formatUsdPerWeek(driver.netPerWeekUsd)}
+									</Text>
+									<Badge tone={BASIS_TONE[driver.basis]}>{driver.basis}</Badge>
+								</Row>
+							))}
+						</Row>
+					)}
+
+					<Table
+						label="Ranked waste drivers"
+						columns={WASTE_DRIVER_COLUMNS}
+						rows={toWasteDriverTableRows(waste.drivers, sort)}
+						sort={sort}
+						onSortChange={(next) => set(wasteSort, next)}
+						emptyText="No actionable waste drivers detected in this range."
+					/>
+				</Stack>
+			)}
+		</Stack>
+	)
 }
 
 function renderSummaryTab(
@@ -1339,12 +1595,14 @@ function renderSkillsTab(
 
 export default function LedgerPanel() {
 	const tab = read(activeTab)
+	const waste = read(wasteState)
 	const summary = read(summaryState)
 	const cache = read(cacheState)
 	const tools = read(toolsState)
 	const skills = read(skillsState)
 	const currentBy = read(toolsGroupBy)
 	const currentSkillsFilter = read(skillsFilter)
+	const currentWasteSort = read(wasteSort)
 	const currentModelSort = read(modelSort)
 	const currentCauseSort = read(causeSort)
 	const currentWorstSort = read(worstBreakSort)
@@ -1353,8 +1611,17 @@ export default function LedgerPanel() {
 	const currentSkillsSort = read(skillsTableSort)
 
 	const activeState =
-		tab === 'summary' ? summary : tab === 'cache' ? cache : tab === 'tools' ? tools : skills
+		tab === 'waste'
+			? waste
+			: tab === 'summary'
+				? summary
+				: tab === 'cache'
+					? cache
+					: tab === 'tools'
+						? tools
+						: skills
 	const hasAnyReady =
+		waste.kind === 'ready' ||
 		summary.kind === 'ready' ||
 		cache.kind === 'ready' ||
 		tools.kind === 'ready' ||
@@ -1373,13 +1640,15 @@ export default function LedgerPanel() {
 					label={
 						activeState.kind === 'syncing'
 							? 'Scanning local transcripts in background'
-							: tab === 'summary'
-								? 'Loading ledger summary'
-								: tab === 'cache'
-									? 'Loading cache break autopsy'
-									: tab === 'tools'
-										? 'Loading context amplification'
-										: 'Loading skill ROI & dead weight'
+							: tab === 'waste'
+								? 'Loading top waste drivers'
+								: tab === 'summary'
+									? 'Loading ledger summary'
+									: tab === 'cache'
+										? 'Loading cache break autopsy'
+										: tab === 'tools'
+											? 'Loading context amplification'
+											: 'Loading skill ROI & dead weight'
 					}
 				/>
 			</Stack>
@@ -1393,13 +1662,15 @@ export default function LedgerPanel() {
 				<Callout
 					tone="danger"
 					title={
-						tab === 'summary'
-							? 'Failed to load summary'
-							: tab === 'cache'
-								? 'Failed to load cache breaks'
-								: tab === 'tools'
-									? 'Failed to load context amplification'
-									: 'Failed to load skill ROI'
+						tab === 'waste'
+							? 'Failed to load top waste drivers'
+							: tab === 'summary'
+								? 'Failed to load summary'
+								: tab === 'cache'
+									? 'Failed to load cache breaks'
+									: tab === 'tools'
+										? 'Failed to load context amplification'
+										: 'Failed to load skill ROI'
 					}
 				>
 					<Text>Worker request failed with code: {activeState.code}.</Text>
@@ -1438,6 +1709,9 @@ export default function LedgerPanel() {
 			</Row>
 
 			<Tabs label="Ledger views" value={tab} onChange={handleTabChange}>
+				<Tab value="waste" label="Top Waste Drivers" icon="flag">
+					{renderWasteTab(waste, currentWasteSort)}
+				</Tab>
 				<Tab value="summary" label="Summary" icon="bar-chart-3">
 					{renderSummaryTab(summary, currentModelSort)}
 				</Tab>

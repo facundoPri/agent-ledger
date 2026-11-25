@@ -1,18 +1,32 @@
+import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import type { RuntimeProbe } from '../runtime.ts'
-import type { CacheView, SkillsView, SummaryView, ToolsView } from '../views.ts'
+import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
 
-export type ViewName = 'summary' | 'cache' | 'tools' | 'skills'
+export type ViewName = 'waste' | 'summary' | 'cache' | 'tools' | 'skills'
 
-export type LedgerView = SummaryView | CacheView | ToolsView | SkillsView
+export type ViewRangeParam = TimeRangePreset | TimeRangeInput
+
+export type LedgerView = WasteView | SummaryView | CacheView | ToolsView | SkillsView
 
 export type ViewRequestInput =
-	| { readonly name: 'summary'; readonly refresh?: boolean }
-	| { readonly name: 'cache'; readonly refresh?: boolean }
-	| { readonly name: 'tools'; readonly by?: ToolsGroupBy; readonly refresh?: boolean }
-	| { readonly name: 'skills'; readonly unusedOnly?: boolean; readonly refresh?: boolean }
+	| { readonly name: 'waste'; readonly range?: ViewRangeParam; readonly refresh?: boolean }
+	| { readonly name: 'summary'; readonly range?: ViewRangeParam; readonly refresh?: boolean }
+	| { readonly name: 'cache'; readonly range?: ViewRangeParam; readonly refresh?: boolean }
+	| {
+			readonly name: 'tools'
+			readonly by?: ToolsGroupBy
+			readonly range?: ViewRangeParam
+			readonly refresh?: boolean
+	  }
+	| {
+			readonly name: 'skills'
+			readonly unusedOnly?: boolean
+			readonly range?: ViewRangeParam
+			readonly refresh?: boolean
+	  }
 
 export type ViewResponse =
 	| { readonly status: 'syncing'; readonly view: LedgerView | null }
