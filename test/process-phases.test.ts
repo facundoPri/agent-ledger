@@ -12,6 +12,9 @@ import {
 	type PhaseSignals,
 	type WaitSignals,
 } from '../scripts/process/phases.ts'
+import { joinProcessData, linkCodexLauncher, type ProcessSession } from '../scripts/process/join.ts'
+import { dispatchWorking, isWorkerSignal, modelResumeAt, prStateAt, reactionMs, statusPeriods } from '../scripts/process/report-flow.ts'
+import type { DispatchFact, GithubFile, ItemFact, OrcaFile, OrcaMessage, PrFact, SessionFact, TimelineSlice, ToolCall } from '../scripts/process/types.ts'
 
 function phaseSignals(overrides: Partial<PhaseSignals> = {}): PhaseSignals {
 	return {
@@ -31,7 +34,8 @@ function phaseSignals(overrides: Partial<PhaseSignals> = {}): PhaseSignals {
 
 const NOTHING_PENDING: Pending = { ci: false, coderabbit: false, gptRun: false, ownerItem: false, workers: false, quota: false }
 
-function waitSignals(overrides: Partial<WaitSignals> = {}, pending: Partial<Pending> = {}): WaitSignals {
+/** `pending` is set only through the second argument. */
+function waitSignals(overrides: Partial<Omit<WaitSignals, 'pending'>> = {}, pending: Partial<Pending> = {}): WaitSignals {
 	return {
 		kind: 'wait_input',
 		provider: 'claude',
@@ -182,4 +186,166 @@ test('isOvernight: more than 3 h overlapping 01:00-09:00 at UTC-3', () => {
 	assert.equal(isOvernight(at('2030-01-02T05:00:00Z'), at('2030-01-02T07:00:00Z')), false)
 	assert.equal(isOvernight(at('2030-01-02T13:00:00Z'), at('2030-01-02T20:00:00Z')), false)
 	assert.equal(isOvernight(at('2030-01-02T11:30:00Z'), at('2030-01-02T18:00:00Z')), true)
+})
+
+test('classifyPhase: a wait on a launched Codex run takes the phase of the run kind', () => {
+	const wait = { state: 'wait_input' as const, waitOwner: 'gpt_review' as const }
+	assert.deepEqual(classifyPhase(phaseSignals({ ...wait, launchedKind: 'review' })), { phase: 'review_gpt', rule: 'wait.gpt_review' })
+	assert.deepEqual(classifyPhase(phaseSignals({ ...wait, launchedKind: 'browser_qa' })), { phase: 'browser_qa', rule: 'launch.browser_qa' })
+	assert.deepEqual(classifyPhase(phaseSignals({ ...wait, launchedKind: 'other' })), { phase: 'implementation', rule: 'project.default' })
+})
+
+test('isPollingCall: a detached call is never foreground polling', () => {
+	assert.equal(isPollingCall(bash('sleep', { durationMs: 60_000, background: true })), false)
+})
+
+// ---------- join ----------
+
+const T0 = Date.parse('2030-01-02T12:00:00Z')
+const MIN = 60_000
+
+function fact(overrides: Partial<SessionFact>): SessionFact {
+	return {
+		provider: 'claude',
+		sessionId: 's-1',
+		file: 'synthetic.jsonl',
+		cwd: null,
+		project: 'repo-a',
+		worktree: 'ticket-1',
+		branch: null,
+		startedAt: T0 - 60 * MIN,
+		endedAt: T0 + 60 * MIN,
+		orca: { orcaSessionId: null, role: 'plain', dispatchIds: [], taskIds: [] },
+		firstUserChars: 0,
+		catalogSkills: null,
+		threads: [],
+		requests: [],
+		toolCalls: [],
+		timeline: [],
+		skills: [],
+		compactions: [],
+		cacheBreaks: [],
+		errors: [],
+		...overrides,
+	} as SessionFact
+}
+
+function shellCall(program: string, start: number, end: number | null): ToolCall {
+	return { thread: 0, tool: 'Bash', program, start, end, resultChars: 0, isError: false }
+}
+
+function session(f: SessionFact): ProcessSession {
+	return {
+		key: `${f.provider}:${f.sessionId}`,
+		provider: f.provider,
+		fact: f,
+		project: f.project,
+		role: 'worker',
+		worktree: f.worktree,
+		branch: null,
+		orcaSessionIds: [],
+		dispatches: [],
+		items: [],
+		prs: [],
+		launcher: null,
+		launched: [],
+		codexParent: null,
+		start: f.startedAt,
+		end: f.endedAt,
+	}
+}
+
+test('linkCodexLauncher: a concurrent shell call in the same worktree needs timing evidence that it ran the run', () => {
+	const run = fact({ provider: 'codex', sessionId: 'run-1', startedAt: T0, endedAt: T0 + 5 * MIN })
+	const npmTest = shellCall('npm', T0 - 3 * MIN, T0 + 10 * MIN)
+	assert.equal(linkCodexLauncher(run, [session(fact({ toolCalls: [npmTest] }))]), null)
+	const startsIt = shellCall('cat', T0 - 1_000, T0 + 1_000)
+	assert.equal(linkCodexLauncher(run, [session(fact({ toolCalls: [npmTest, startsIt] }))])?.call, startsIt)
+	const waitsForIt = shellCall('sed', T0 - 40_000, T0 + 5 * MIN + 30_000)
+	assert.equal(linkCodexLauncher(run, [session(fact({ toolCalls: [waitsForIt] }))])?.via, 'same_worktree')
+})
+
+function orcaFile(items: ItemFact[]): OrcaFile {
+	return { collectedAt: T0, since: T0 - 30 * 24 * 60 * MIN, items, dispatches: [], messages: [], sessionMap: [], automations: [] }
+}
+
+const GITHUB: GithubFile = { collectedAt: T0, since: T0 - 30 * 24 * 60 * MIN, prs: [] }
+
+function item(number: number, moves: { at: number; to: string }[]): ItemFact {
+	return {
+		number,
+		uid: `item-${number}`,
+		bot: 'helper',
+		project: 'repo-a',
+		status: moves.at(-1)?.to ?? 'planned',
+		chatId: null,
+		createdAt: T0 - 10 * 24 * 60 * MIN,
+		events: moves.map((move, index) => ({ id: `e-${index}`, at: move.at, kind: 'status', to: move.to, chars: 0 })),
+		dispatchIds: [],
+		prs: [],
+	} as ItemFact
+}
+
+test('joinProcessData: an item still in Needs you at the window start stays in the window with no later event', () => {
+	const window = { since: T0, until: T0 + 60 * MIN }
+	const waiting = item(1, [{ at: T0 - 3 * 24 * 60 * MIN, to: 'needs_you' }])
+	const done = item(2, [{ at: T0 - 3 * 24 * 60 * MIN, to: 'done' }])
+	const data = joinProcessData(window, [], orcaFile([waiting, done]), GITHUB)
+	assert.deepEqual(data.items.map((i) => i.number), [1])
+})
+
+test('joinProcessData: a Codex parent resolves only among Codex sessions', () => {
+	const window = { since: T0 - 60 * MIN, until: T0 + 60 * MIN }
+	const parent = fact({ provider: 'codex', sessionId: 'shared-id', codex: { kind: 'other', oneShot: false, parentSessionId: null, source: 'cli' } as SessionFact['codex'] })
+	const child = fact({ provider: 'codex', sessionId: 'child', codex: { kind: 'other', oneShot: false, parentSessionId: 'shared-id', source: 'subagent' } as SessionFact['codex'] })
+	const clash = fact({ provider: 'gemini', sessionId: 'shared-id' })
+	const data = joinProcessData(window, [null, { provider: 'codex', collectedAt: T0, since: 0, sessions: [parent, child] }, { provider: 'gemini', collectedAt: T0, since: 0, sessions: [clash] }], orcaFile([]), GITHUB)
+	assert.equal(data.sessions.find((s) => s.fact.sessionId === 'child')?.codexParent?.key, 'codex:shared-id')
+})
+
+// ---------- report-flow, as of --until ----------
+
+test('statusPeriods: moves at or after until are not known, so a later done or reopen does not change the state', () => {
+	const until = T0
+	const laterDone = item(3, [{ at: T0 - 30 * MIN, to: 'in_progress' }, { at: T0 + 30 * MIN, to: 'done' }])
+	assert.deepEqual(statusPeriods(laterDone, until).at(-1), { status: 'in_progress', start: T0 - 30 * MIN, end: until, endActor: null, endKind: null })
+	const laterReopen = item(4, [{ at: T0 - 30 * MIN, to: 'done' }, { at: T0 + 30 * MIN, to: 'in_progress' }])
+	assert.equal(statusPeriods(laterReopen, until).at(-1)?.status, 'done')
+})
+
+test('prStateAt: a merge or close after until leaves the PR open', () => {
+	const pr = { mergedAt: T0 + MIN, closedAt: T0 + MIN } as PrFact
+	assert.equal(prStateAt(pr, T0), 'open')
+	assert.equal(prStateAt(pr, T0 + 2 * MIN), 'merged')
+	assert.equal(prStateAt({ mergedAt: null, closedAt: T0 - MIN } as PrFact, T0), 'closed')
+})
+
+test('dispatchWorking: a dispatch that never started has no working time; a legacy row starts at creation', () => {
+	const dispatch = { createdAt: T0, settledAt: T0 + 10 * MIN } as DispatchFact
+	assert.equal(dispatchWorking({ ...dispatch, startedAt: null }, T0 + 60 * MIN), null)
+	assert.deepEqual(dispatchWorking(dispatch, T0 + 60 * MIN), { start: T0, end: T0 + 10 * MIN })
+})
+
+test('modelResumeAt: a resume after until is not a resume', () => {
+	const timeline: TimelineSlice[] = [{ state: 'wait_input', start: T0, end: T0 + 45 * MIN }, { state: 'model', start: T0 + 45 * MIN, end: T0 + 46 * MIN }]
+	assert.equal(modelResumeAt(timeline, T0, T0 + 30 * MIN), null)
+	assert.equal(modelResumeAt(timeline, T0, T0 + 60 * MIN), T0 + 45 * MIN)
+})
+
+test('reactionMs: a delivery during an active turn is 0; a pickup after until is not observed', () => {
+	const timeline: TimelineSlice[] = [
+		{ state: 'model', start: T0, end: T0 + 5 * MIN },
+		{ state: 'wait_input', start: T0 + 5 * MIN, end: T0 + 45 * MIN },
+	]
+	assert.equal(reactionMs(timeline, T0 + MIN, T0 + MIN, T0 + 60 * MIN), 0)
+	assert.equal(reactionMs(timeline, T0 + 10 * MIN, T0 + 10 * MIN, T0 + 60 * MIN), 35 * MIN)
+	assert.equal(reactionMs(timeline, T0 + 10 * MIN, T0 + 10 * MIN, T0 + 30 * MIN), null)
+})
+
+test('isWorkerSignal: a coordinator status tagged with the dispatch is not the worker speaking', () => {
+	const base = { at: T0, type: 'status', toOrcaSessionId: null, taskId: null, dispatchId: 'd-1', chars: 0 } as OrcaMessage
+	const workerIds = new Set(['worker-1'])
+	assert.equal(isWorkerSignal({ ...base, fromOrcaSessionId: 'coordinator-1', fromKind: 'session', toKind: 'dispatch' }, 'd-1', workerIds), false)
+	assert.equal(isWorkerSignal({ ...base, fromOrcaSessionId: 'run-1', fromKind: 'structured', toKind: 'run' }, 'd-1', workerIds), true)
+	assert.equal(isWorkerSignal({ ...base, fromOrcaSessionId: 'worker-1', dispatchId: null, fromKind: 'session' }, 'd-1', workerIds), true)
 })

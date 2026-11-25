@@ -12,7 +12,7 @@ import { promisify } from 'node:util'
 import { readOrcaSnapshot, openOrcaDatabaseReadOnly, resolveOrcaDir } from '../../src/adapters/orca.ts'
 import type { DispatchJournalPayload } from '../../src/domain.ts'
 import { readOrcaJournal } from '../../src/store.ts'
-import { argValue, parseSince, writeProcessFile } from './shared.ts'
+import { argValue, isMainModule, parseSince, writeProcessFile } from './shared.ts'
 import type {
 	DispatchFact,
 	EpochMs,
@@ -70,14 +70,20 @@ interface CliResult {
 	code: string | null
 }
 
-export async function orcaJson(args: readonly string[]): Promise<CliResult> {
+type OrcaExec = (args: string[]) => Promise<{ stdout: string }>
+type OrcaCall = (args: readonly string[]) => Promise<CliResult>
+
+const execOrca: OrcaExec = (args) => execFileAsync('orca', args, { maxBuffer: 256 * 1024 * 1024 })
+
+/** `exec` is the launch boundary. It is called only for a command on the read-only list. */
+export async function orcaJson(args: readonly string[], exec: OrcaExec = execOrca): Promise<CliResult> {
 	const line = `${args.join(' ')} `
 	if (!READ_ONLY_COMMANDS.some((command) => line.startsWith(`${command} `))) {
 		throw new Error(`refusing non-read-only orca command: ${args.slice(0, 3).join(' ')}`)
 	}
 	let stdout: string
 	try {
-		;({ stdout } = await execFileAsync('orca', [...args, '--json'], { maxBuffer: 256 * 1024 * 1024 }))
+		;({ stdout } = await exec([...args, '--json']))
 	} catch (error) {
 		// A failed lookup (unknown item number) exits non-zero but still prints the JSON error.
 		const printed = (error as { stdout?: unknown }).stdout
@@ -90,6 +96,13 @@ export async function orcaJson(args: readonly string[]): Promise<CliResult> {
 		result: rec(parsed.result),
 		code: str(rec(parsed.error).code),
 	}
+}
+
+/** The `result` of a list or lookup command. A JSON error stops the collection instead of passing as an empty list. */
+async function orcaResult(args: readonly string[], call: OrcaCall = orcaJson): Promise<Json> {
+	const { ok, result, code } = await call(args)
+	if (!ok) throw new Error(`orca ${args.slice(0, 3).join(' ')} failed${code === null ? '' : ` (${code})`}`)
+	return result
 }
 
 async function mapPool<T, R>(inputs: readonly T[], limit: number, work: (input: T) => Promise<R>): Promise<R[]> {
@@ -113,7 +126,7 @@ interface RepoIndex {
 }
 
 async function readRepos(): Promise<RepoIndex> {
-	const { result } = await orcaJson(['repo', 'list'])
+	const result = await orcaResult(['repo', 'list'])
 	const nameById = new Map<string, string>()
 	for (const raw of arr(result.repos)) {
 		const repo = rec(raw)
@@ -239,7 +252,7 @@ export function mapItemEvents(rawEvents: readonly Json[]): ItemEvent[] {
 
 // ---------- Items ----------
 
-interface RawItem {
+export interface RawItem {
 	number: number
 	uid: string
 	bot: string
@@ -254,7 +267,7 @@ interface RawItem {
 }
 
 async function listBots(): Promise<Map<string, string>> {
-	const { result } = await orcaJson(['bot', 'list'])
+	const result = await orcaResult(['bot', 'list'])
 	const names = new Map<string, string>()
 	for (const raw of arr(result.bots)) {
 		const bot = rec(raw)
@@ -271,7 +284,7 @@ async function listedItemNumbers(botNames: readonly string[]): Promise<number[]>
 		let cursor: string | null = null
 		do {
 			const args = ['bot', 'item', 'list', '--bot', name, '--all', '--limit', '100']
-			const { result } = await orcaJson(cursor === null ? args : [...args, '--cursor', cursor])
+			const result = await orcaResult(cursor === null ? args : [...args, '--cursor', cursor])
 			for (const raw of arr(result.items)) {
 				const number = num(rec(raw).number)
 				if (number !== null) numbers.push(number)
@@ -282,15 +295,28 @@ async function listedItemNumbers(botNames: readonly string[]): Promise<number[]>
 	return numbers
 }
 
-/** `show` addresses an item by its global number, so it also reaches items of bots that no longer exist. */
-async function showItem(number: number, botNames: ReadonlyMap<string, string>): Promise<RawItem | null> {
+/**
+ * `show` addresses an item by its global number, so it also reaches items of bots that no longer exist.
+ * Returns null only for `not_found` on the first page. Any other error throws, so a failed page never
+ * passes as a missing item or a shortened event list.
+ */
+export async function showItem(
+	number: number,
+	botNames: ReadonlyMap<string, string>,
+	call: OrcaCall = orcaJson,
+): Promise<RawItem | null> {
 	const rawEvents: Json[] = []
 	let item: Json | null = null
 	let after: string | null = null
+	let page = 0
 	do {
+		page += 1
 		const args = ['bot', 'item', 'show', String(number)]
-		const { ok, result } = await orcaJson(after === null ? args : [...args, '--after', after])
-		if (!ok) return null
+		const { ok, result, code } = await call(after === null ? args : [...args, '--after', after])
+		if (!ok) {
+			if (code === 'not_found' && page === 1) return null
+			throw new Error(`orca bot item show ${number} failed on page ${page}${code === null ? '' : ` (${code})`}`)
+		}
 		item ??= rec(result.item)
 		for (const event of arr(result.events)) rawEvents.push(rec(event))
 		after = rawEvents.length > 0 ? str(result.nextCursor) : null
@@ -445,7 +471,7 @@ interface AgentHints {
 async function readAgentHints(botNames: readonly string[], worktrees: readonly OrcaWorktree[]): Promise<AgentHints> {
 	const byDispatch = new Map<string, string>()
 	for (const name of botNames) {
-		const { result } = await orcaJson(['bot', 'work', 'list', '--bot', name])
+		const result = await orcaResult(['bot', 'work', 'list', '--bot', name])
 		for (const raw of arr(result.items)) {
 			const work = rec(raw)
 			const dispatchId = str(work.dispatchId)
@@ -703,7 +729,7 @@ function automationKind(automation: Json): string {
 }
 
 async function readAutomations(linkedRefs: ReadonlySet<string>): Promise<OrcaFile['automations']> {
-	const { result } = await orcaJson(['automations', 'list'])
+	const result = await orcaResult(['automations', 'list'])
 	const automations: OrcaFile['automations'] = []
 	const seen = new Set<string>()
 	for (const raw of arr(result.automations)) {
@@ -732,7 +758,7 @@ async function readAutomations(linkedRefs: ReadonlySet<string>): Promise<OrcaFil
 
 async function readWorktrees(sinceMs: number, nowMs: number): Promise<OrcaWorktree[]> {
 	const days = Math.max(1, Math.ceil((nowMs - sinceMs) / 86_400_000))
-	const { result } = await orcaJson(['worktree', 'ps', '--since', `${days}d`])
+	const result = await orcaResult(['worktree', 'ps', '--since', `${days}d`])
 	return arr(result.worktrees).map((raw) => {
 		const worktree = rec(raw)
 		return {
@@ -773,26 +799,31 @@ interface Period {
 
 const MOVE_KINDS = new Set(['made', 'status', 'owner_status'])
 
-/** A `needs_you` period ends at the owner's first reply or at the status move, whichever comes first. */
+/**
+ * A `needs_you` period ends at the owner's first reply or at the status move, whichever comes first.
+ * The reply ends the wait where it happens, even when the item stays in `needs_you` afterwards.
+ */
 export function statusPeriods(item: ItemFact): Period[] {
 	const periods: Period[] = []
 	let current: Period | null = null
-	let firstReply: ItemEvent | null = null
 	let lastQuestion: EpochMs | null = null
 	for (const event of item.events) {
 		if (event.kind === 'question') {
 			lastQuestion = event.at
 			if (current !== null && current.status === 'needs_you') current.questionDuring = true
 		}
-		if (event.kind === 'owner_reply' && current?.status === 'needs_you' && firstReply === null) firstReply = event
+		if (event.kind === 'owner_reply' && current?.status === 'needs_you' && current.end === null) {
+			current.end = event.at
+			current.endedBy = event.actor ?? null
+			current.endKind = event.kind
+		}
 		if (event.kind === 'wait_set' && current?.status === 'waiting') current.noteChars = event.chars
 		if (!MOVE_KINDS.has(event.kind) || event.to === undefined) continue
 		if (current !== null && event.to === current.status) continue
-		if (current !== null) {
-			const ender: ItemEvent = current.status === 'needs_you' && firstReply !== null ? firstReply : event
-			current.end = ender.at
-			current.endedBy = ender.actor ?? null
-			current.endKind = ender.kind
+		if (current !== null && current.end === null) {
+			current.end = event.at
+			current.endedBy = event.actor ?? null
+			current.endKind = event.kind
 		}
 		current = {
 			status: event.to,
@@ -806,10 +837,29 @@ export function statusPeriods(item: ItemFact): Period[] {
 			noteChars: 0,
 		}
 		periods.push(current)
-		firstReply = null
 		lastQuestion = null
 	}
 	return periods
+}
+
+/** Length of a period inside the window: clipped to `sinceMs` at the start, `nowMs` for an open period. Null when it ended before the window. */
+export function periodMsInWindow(period: Pick<Period, 'start' | 'end'>, sinceMs: EpochMs, nowMs: EpochMs): number | null {
+	const end = period.end ?? nowMs
+	return end <= sinceMs ? null : end - Math.max(period.start, sinceMs)
+}
+
+const OPEN_WAIT_STATUSES = new Set(['needs_you', 'waiting'])
+
+/**
+ * An item belongs to the window when it was created, updated, or had an event inside it. An item
+ * still in `needs_you` or `waiting` stays in the window too, because that wait has run since `sinceMs`.
+ */
+export function itemTouchesWindow(
+	item: Pick<RawItem, 'status' | 'createdAt' | 'updatedAt' | 'events'>,
+	sinceMs: EpochMs,
+): boolean {
+	if (OPEN_WAIT_STATUSES.has(item.status)) return true
+	return item.createdAt >= sinceMs || item.updatedAt >= sinceMs || item.events.some((event) => event.at >= sinceMs)
 }
 
 function percentile(sorted: readonly number[], fraction: number): number | null {
@@ -831,7 +881,7 @@ const iso = (at: EpochMs | null): string => (at === null ? '-' : new Date(at).to
 const minutes = (ms: number): string => (ms / 60_000).toFixed(1)
 
 function printSummary(file: OrcaFile): void {
-	const log = (line = ''): void => console.log(line)
+	const log = (line = ''): void => void process.stdout.write(`${line}\n`)
 	log(`items ${file.items.length}  dispatches ${file.dispatches.length}  messages ${file.messages.length}  sessions ${file.sessionMap.length}`)
 	log(`items by bot/status: ${formatCounts(tally(file.items, (item) => `${item.bot}/${item.status}`))}`)
 	log(`items by project: ${formatCounts(tally(file.items, (item) => item.project))}`)
@@ -849,7 +899,7 @@ function printSummary(file: OrcaFile): void {
 			;(period.status === 'needs_you' ? needsYou : waits).push(length)
 			const lag = period.questionBefore === null ? 'no' : `yes (${((period.start - period.questionBefore) / 1000).toFixed(1)}s before)`
 			const extra = period.status === 'needs_you' ? `question ${lag}${period.questionDuring ? ', asked again during' : ''}` : `note ${period.noteChars} chars`
-			log(`#${item.number} ${period.status} ${iso(period.start)} ${minutes(length)}m${open ? '+ (open)' : ''} by ${period.endedBy ?? '-'}/${period.endKind ?? '-'}; started by ${period.startedBy}; ${extra}`)
+			log(`#${item.number} ${period.status} ${iso(period.start)} ${minutes(length)}m${open ? '+ (open)' : ''}${period.start < file.since ? ' (clipped to window start)' : ''} by ${period.endedBy ?? '-'}/${period.endKind ?? '-'}; started by ${period.startedBy}; ${extra}`)
 		}
 	}
 	for (const [label, lengths] of [['needs_you', needsYou], ['waiting', waits]] as const) {
@@ -891,7 +941,7 @@ async function main(): Promise<void> {
 
 	const [repos, botNames, worktrees] = await Promise.all([readRepos(), listBots(), readWorktrees(since, nowMs)])
 	const hints = await readAgentHints([...botNames.values()], worktrees)
-	const rawItems = (await readItems(botNames)).filter((item) => item.createdAt >= since || item.updatedAt >= since)
+	const rawItems = (await readItems(botNames)).filter((item) => itemTouchesWindow(item, since))
 
 	const allMessages = readMessages(orcaDir)
 	const merged = await readDispatches(orcaDir, repos, hints)
@@ -914,14 +964,16 @@ async function main(): Promise<void> {
 	const linkedAutomations = new Set(
 		rawItems.flatMap((item) => item.links.filter((link) => link.kind === 'automation').map((link) => link.ref)),
 	)
+	const automations = await readAutomations(linkedAutomations)
 	const file: OrcaFile = {
-		collectedAt: nowMs,
+		/** Taken after the reads, so an open wait never starts after this time. */
+		collectedAt: Date.now(),
 		since,
 		items: allItems,
 		dispatches: merged.facts.filter((fact) => fact.createdAt >= since || (fact.settledAt ?? nowMs) >= since),
 		messages: allMessages.filter((message) => message.at >= since),
 		sessionMap: readSessionMap(orcaDir),
-		automations: await readAutomations(linkedAutomations),
+		automations,
 		worktrees,
 		coverage: {
 			oldestItemEventAt: oldest(allItems.flatMap((item) => item.events.map((event) => event.at))),
@@ -934,8 +986,8 @@ async function main(): Promise<void> {
 	}
 
 	const target = await writeProcessFile('orca.json', file)
-	console.log(`wrote ${target}`)
+	process.stdout.write(`wrote ${target}\n`)
 	if (argv.includes('--summary')) printSummary(file)
 }
 
-if (import.meta.main) await main()
+if (isMainModule(import.meta.url)) await main()

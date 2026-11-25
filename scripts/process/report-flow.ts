@@ -3,7 +3,7 @@
  * Run: `node scripts/process/report-flow.ts --summary [--since ISO] [--until ISO]`.
  * Writes `report-flow.json` to the process home; `--summary` prints Markdown tables of aggregates.
  */
-import { dist, pushReports, readyAt, reviewRounds } from './collect-github.ts'
+import { dist, pushReports, readyAt } from './collect-github.ts'
 import { KNOWN_PROJECTS, loadProcessData, prKey, repoName, type ProcessData, type ProcessSession } from './join.ts'
 import {
 	attributeWait,
@@ -20,7 +20,7 @@ import {
 	type WaitKind,
 	type WakeCause,
 } from './phases.ts'
-import { argValue, parseSince, writeProcessFile } from './shared.ts'
+import { argValue, coverageNote, isMainModule, parseSince, writeProcessFile } from './shared.ts'
 import {
 	PHASES,
 	WAIT_OWNERS,
@@ -142,11 +142,12 @@ interface StatusPeriod {
 	endKind: string | null
 }
 
-function statusPeriods(item: ItemFact, until: number): StatusPeriod[] {
+/** Status periods as of `until`: moves at or after it are not known yet, so the last period stays open. */
+export function statusPeriods(item: ItemFact, until: number): StatusPeriod[] {
 	const periods: StatusPeriod[] = []
 	let status = 'planned'
 	let since = item.createdAt
-	const moves = item.events.filter((e) => (e.kind === 'status' || e.kind === 'owner_status') && e.to !== undefined).sort((a, b) => a.at - b.at)
+	const moves = item.events.filter((e) => (e.kind === 'status' || e.kind === 'owner_status') && e.to !== undefined && e.at < until).sort((a, b) => a.at - b.at)
 	for (const move of moves) {
 		if (move.to === status) continue
 		periods.push({ status, start: since, end: move.at, endActor: move.actor ?? null, endKind: move.kind })
@@ -157,7 +158,9 @@ function statusPeriods(item: ItemFact, until: number): StatusPeriod[] {
 	return periods
 }
 
-function dispatchWorking(dispatch: DispatchFact, until: number): Interval {
+/** The worker's working interval. A dispatch that never started (`startedAt` null) has none; legacy rows without the field start at creation. */
+export function dispatchWorking(dispatch: DispatchFact, until: number): Interval | null {
+	if (dispatch.startedAt === null) return null
 	const start = dispatch.startedAt ?? dispatch.createdAt
 	const end = dispatch.workerDoneAt ?? dispatch.settledAt ?? until
 	return { start, end: Math.max(start, end) }
@@ -172,6 +175,33 @@ interface PrIndex {
 	end: number
 }
 
+/** PR state as of `until`: a merge or close at or after it has not happened yet. A close later undone by a reopen is not in the facts. */
+export function prStateAt(pr: PrFact, until: number): 'merged' | 'closed' | 'open' {
+	if (pr.mergedAt !== null && pr.mergedAt < until) return 'merged'
+	if (pr.closedAt !== null && pr.closedAt < until) return 'closed'
+	return 'open'
+}
+
+/** CodeRabbit reports as of `until`: pushes at or after it are dropped and results at or after it are not in yet. */
+function reportsAt(pr: PrFact, until: number): ReturnType<typeof pushReports> {
+	return pushReports(pr)
+		.filter((report) => report.push.pushedAt < until)
+		.map((report) => (report.resultAt !== null && report.resultAt >= until ? { ...report, resultAt: null, latencyMin: null } : report))
+}
+
+/** Pushes after CodeRabbit's first result, as of `until` (`reviewRounds` cut at the window end). */
+function roundsAt(pr: PrFact, until: number): number | null {
+	const reports = reportsAt(pr, until)
+	const results = reports.flatMap((report) => (report.resultAt === null ? [] : [report.resultAt]))
+	if (results.length === 0) return null
+	const first = Math.min(...results)
+	return reports.filter((report) => report.push.pushedAt > first).length
+}
+
+/**
+ * Limitation: `readyAt` reads the PR's final push, so a PR that was ready before `until` and pushed
+ * again after it counts as not ready at `until`.
+ */
 function indexPr(pr: PrFact, until: number): PrIndex {
 	const end = Math.min(pr.mergedAt ?? pr.closedAt ?? until, until)
 	const ci = mergeIntervals(
@@ -179,7 +209,7 @@ function indexPr(pr: PrFact, until: number): PrIndex {
 			.filter((check) => !check.isReviewBot && check.startedAt !== null)
 			.map((check) => ({ start: check.startedAt as number, end: check.completedAt ?? end })),
 	)
-	const reports = pushReports(pr)
+	const reports = reportsAt(pr, until)
 	const coderabbit: Interval[] = []
 	const fix: Interval[] = []
 	reports.forEach((report, index) => {
@@ -188,7 +218,8 @@ function indexPr(pr: PrFact, until: number): PrIndex {
 		coderabbit.push({ start: report.push.pushedAt, end: report.resultAt ?? next })
 		if (report.resultAt !== null && reports[index + 1] !== undefined) fix.push({ start: report.resultAt, end: next })
 	})
-	return { ci, coderabbit: mergeIntervals(coderabbit), fix: mergeIntervals(fix), readyAt: readyAt(pr), end }
+	const ready = readyAt(pr)
+	return { ci, coderabbit: mergeIntervals(coderabbit), fix: mergeIntervals(fix), readyAt: ready !== null && ready < until ? ready : null, end }
 }
 
 // ---------- per-session slices ----------
@@ -309,11 +340,12 @@ function turnCauseOf(slice: TimelineSlice, wake: WakeCause): TurnCause {
 	}
 }
 
-function quotaPendingAt(session: ProcessSession, start: number): boolean {
+/** See `Pending.quota`: the rejection must also come before the wait ended. */
+function quotaPendingAt(session: ProcessSession, start: number, end: number): boolean {
 	const errors = session.fact.errors.some(
-		(e) => e.kind === 'quota_rejected' && e.resetsAtMs !== undefined && e.at <= start + MIN && e.at >= start - 30 * MIN && e.resetsAtMs > start,
+		(e) => e.kind === 'quota_rejected' && e.resetsAtMs !== undefined && e.at <= start + MIN && e.at < end && e.at >= start - 30 * MIN && e.resetsAtMs > start,
 	)
-	const hits = session.fact.codex?.limitHits.some((hit) => hit.resetsAt !== null && hit.at <= start + MIN && hit.resetsAt > start) ?? false
+	const hits = session.fact.codex?.limitHits.some((hit) => hit.resetsAt !== null && hit.at <= start + MIN && hit.at < end && hit.resetsAt > start) ?? false
 	return errors || hits
 }
 
@@ -321,14 +353,14 @@ function pendingFor(ctx: Context, session: ProcessSession, start: number, end: n
 	const ci = mergeIntervals(session.prs.flatMap((pr) => ctx.prIndex.get(pr)?.ci ?? []))
 	const coderabbit = mergeIntervals(session.prs.flatMap((pr) => ctx.prIndex.get(pr)?.coderabbit ?? []))
 	const owner = mergeIntervals(linkedItems(ctx, session).flatMap((item) => ctx.needsYou.get(item) ?? []))
-	const workers = mergeIntervals((ctx.coordinatorDispatches.get(session) ?? []).map((d) => dispatchWorking(d, ctx.until)))
+	const workers = mergeIntervals((ctx.coordinatorDispatches.get(session) ?? []).flatMap((d) => dispatchWorking(d, ctx.until) ?? []))
 	return {
 		ci: mostly(ci, start, end),
 		coderabbit: mostly(coderabbit, start, end),
 		gptRun: mostly(launchedRuns, start, end),
 		ownerItem: mostly(owner, start, end),
 		workers: mostly(workers, start, end),
-		quota: quotaPendingAt(session, start),
+		quota: quotaPendingAt(session, start, end),
 	}
 }
 
@@ -374,10 +406,11 @@ function sessionRecords(ctx: Context, session: ProcessSession): SliceRecord[] {
 		const inWindow = end > start
 		if (slice.state === 'wait_input') {
 			const wakeCause = slice.end <= until ? wakeCauseOf(ctx, session, slice.end) : null
-			const background = slice.wokenBy === 'task_notification' ? pickBackground(backgroundCalls, consumed, slice.start) : null
+			const background = slice.end <= until && slice.wokenBy === 'task_notification' ? pickBackground(backgroundCalls, consumed, slice.start) : null
 			if (inWindow) {
 				const pending = pendingFor(ctx, session, start, end, launchedRuns)
 				const signals: PhaseSignals = { ...base, state: 'wait_input', skill: null, call: null, launchedKind: null, turnCause, waitOwner: null }
+				const backgroundKind = background === null ? null : (launchedByCall.get(background) ?? null)
 				const { owner, rule } = attributeWait({
 					kind: 'wait_input',
 					provider: session.provider,
@@ -388,11 +421,12 @@ function sessionRecords(ctx: Context, session: ProcessSession): SliceRecord[] {
 					durationMs: slice.end - slice.start,
 					openAtEnd: slice.end > until,
 					dispatchDone: dispatchDoneAt !== null && dispatchDoneAt <= slice.start,
-					background: background === null ? null : { ...callSignals(background), launchedKind: launchedByCall.get(background) ?? null },
+					background: background === null ? null : { ...callSignals(background), launchedKind: backgroundKind },
 					poll: null,
 					pending,
 				})
-				records.push(waitRecord(session, slice, start, end, 'wait', { ...signals, waitOwner: owner }, owner, rule, pending, wakeCause))
+				const launchedKind = owner === 'gpt_review' ? (backgroundKind ?? launchedKindDuring(session, start, end)) : null
+				records.push(waitRecord(session, slice, start, end, 'wait', { ...signals, launchedKind, waitOwner: owner }, owner, rule, pending, wakeCause))
 			}
 			turnCause = turnCauseOf(slice, wakeCause)
 			continue
@@ -431,6 +465,16 @@ function sessionRecords(ctx: Context, session: ProcessSession): SliceRecord[] {
 		records.push(activeRecord(session, slice, start, end, { ...base, state: slice.state, skill, call: null, launchedKind: null, turnCause, waitOwner: null }))
 	}
 	return records
+}
+
+/** Kind of the launched Codex run that overlaps `[start, end)` the most, or null when none does. */
+function launchedKindDuring(session: ProcessSession, start: number, end: number): CodexKind | null {
+	let best: { kind: CodexKind; ms: number } | null = null
+	for (const run of session.launched) {
+		const ms = Math.min(end, run.fact.endedAt) - Math.max(start, run.fact.startedAt)
+		if (run.fact.codex !== undefined && ms > 0 && (best === null || ms > best.ms)) best = { kind: run.fact.codex.kind, ms }
+	}
+	return best?.kind ?? null
 }
 
 /** The latest unconsumed background call started before the wait: the notification usually answers the newest task. */
@@ -546,7 +590,9 @@ function requestRecords(session: ProcessSession, records: readonly SliceRecord[]
 			turnCause: 'start',
 			waitOwner: null,
 		}
-		const { phase } = classifyPhase({ ...base, state: 'request', skill: request.skill ?? base.skill, waitOwner: null })
+		// A request during a wait is subagent or background work, not the waited-on Codex run: drop the run kind with the owner.
+		const launchedKind = slice !== null && slice.bucket !== 'active' ? null : base.launchedKind
+		const { phase } = classifyPhase({ ...base, state: 'request', skill: request.skill ?? base.skill, launchedKind, waitOwner: null })
 		const nonCached = Math.max(0, request.promptTokens - request.cacheReadTokens)
 		const totals = session.fact.threads[request.thread]?.models.find((m) => m.model === request.model)?.tokens
 		const writeShare = totals === undefined ? 0 : ratio(totals.cacheWrite5m + totals.cacheWrite1h, totals.uncached + totals.cacheWrite5m + totals.cacheWrite1h)
@@ -696,8 +742,10 @@ function ownerEpisodes(ctx: Context, episodes: readonly WaitEpisode[]): OwnerEpi
 
 	for (const pr of ctx.data.prs) {
 		const ready = ctx.prIndex.get(pr)?.readyAt ?? null
-		if (ready === null || pr.closedAt !== null && pr.mergedAt === null) continue
-		const end = pr.mergedAt ?? until
+		const state = prStateAt(pr, until)
+		if (ready === null || state === 'closed') continue
+		const mergedAt = state === 'merged' ? pr.mergedAt : null
+		const end = mergedAt ?? until
 		if (end <= since || ready >= until) continue
 		const items = ctx.data.orca.items.filter((item) => item.prs.some((ref) => prKey(ref.repo, ref.number) === prKey(pr.repo, pr.number)))
 		raw.push({
@@ -707,9 +755,9 @@ function ownerEpisodes(ctx: Context, episodes: readonly WaitEpisode[]): OwnerEpi
 			prs: new Set([pr]),
 			sessions: new Set(),
 			blockedAt: ready,
-			answeredAt: pr.mergedAt,
+			answeredAt: mergedAt,
 			notifiedAt: null,
-			answeredBy: pr.mergedAt === null ? null : 'merge',
+			answeredBy: mergedAt === null ? null : 'merge',
 		})
 	}
 
@@ -814,7 +862,7 @@ function quotaStops(ctx: Context): QuotaStop[] {
 		if (!groups.includes(group)) groups.push(group)
 	}
 	const codexRuns = ctx.data.sessions
-		.filter((s) => s.provider === 'codex' && s.fact.codex?.oneShot === true && s.fact.requests.length > 0)
+		.filter((s) => s.provider === 'codex' && s.fact.codex?.oneShot === true && s.fact.startedAt < until && s.fact.requests.some((r) => r.at < until))
 		.sort((a, b) => a.fact.startedAt - b.fact.startedAt)
 	for (const session of ctx.data.sessions) {
 		if (session.provider === 'codex') {
@@ -827,11 +875,16 @@ function quotaStops(ctx: Context): QuotaStop[] {
 		}
 		for (const error of session.fact.errors) {
 			if (error.kind !== 'quota_rejected' || error.resetsAtMs === undefined || error.at < since || error.at >= until) continue
-			const resumed = session.fact.timeline.find((slice) => slice.state === 'model' && slice.start > error.at)?.start ?? null
-			add(session.provider, session, error.at, error.resetsAtMs, resumed)
+			add(session.provider, session, error.at, error.resetsAtMs, modelResumeAt(session.fact.timeline, error.at, until))
 		}
 	}
 	return groups.sort((a, b) => a.firstAt - b.firstAt)
+}
+
+/** The first model slice after a rejection, if it started before `until`. */
+export function modelResumeAt(timeline: readonly TimelineSlice[], at: number, until: number): number | null {
+	const start = timeline.find((slice) => slice.state === 'model' && slice.start > at)?.start ?? null
+	return start !== null && start < until ? start : null
 }
 
 /** Time a session sat between its rejection and its resume; a session that never resumed in the window parks nothing. */
@@ -895,8 +948,9 @@ function prBreakdowns(ctx: Context, records: readonly SliceRecord[], requests: r
 		const lead: Interval = { start: pr.createdAt, end: index.end }
 		const sessions = ctx.data.sessions.filter((s) => s.prs.includes(pr))
 		const items = ctx.data.orca.items.filter((item) => item.prs.some((ref) => prKey(ref.repo, ref.number) === prKey(pr.repo, pr.number)))
+		const state = prStateAt(pr, until)
 		const ownerSet = mergeIntervals([
-			...(index.readyAt !== null && pr.mergedAt !== null ? [{ start: index.readyAt, end: pr.mergedAt }] : index.readyAt !== null && pr.state === 'open' ? [{ start: index.readyAt, end: index.end }] : []),
+			...(index.readyAt !== null && state !== 'closed' ? [{ start: index.readyAt, end: index.end }] : []),
 			...items.flatMap((item) => ctx.needsYou.get(item) ?? []),
 		])
 		const sets: Record<Exclude<PrPart, 'idle'>, Interval[]> = {
@@ -912,19 +966,19 @@ function prBreakdowns(ctx: Context, records: readonly SliceRecord[], requests: r
 		const leadMs = lead.end - lead.start
 		const sum = PR_PARTS.reduce((total, part) => total + parts[part], 0)
 		if (Math.abs(sum - leadMs) > 1) throw new Error(`reconcile: PR ${prKey(pr.repo, pr.number)} parts ${sum} != lead ${leadMs}`)
-		const rawCodeRabbitMs = pushReports(pr).reduce((total, report) => total + (report.latencyMin ?? 0) * MIN, 0)
+		const rawCodeRabbitMs = reportsAt(pr, until).reduce((total, report) => total + (report.latencyMin ?? 0) * MIN, 0)
 		const prRequests = requests.filter((r) => share.get(r.session)?.has(pr) === true)
 		out.push({
 			pr,
 			project: repoName(pr.repo),
 			kind: prKind(pr),
-			state: pr.state,
+			state,
 			leadMs,
 			parts,
 			rawCodeRabbitMs,
-			rawOwnerReadyMs: index.readyAt !== null && pr.mergedAt !== null ? Math.max(0, pr.mergedAt - index.readyAt) : 0,
+			rawOwnerReadyMs: index.readyAt !== null && state === 'merged' && pr.mergedAt !== null ? Math.max(0, pr.mergedAt - index.readyAt) : 0,
 			needsYouMs: overlapMs(mergeIntervals(items.flatMap((item) => ctx.needsYou.get(item) ?? [])), lead.start, lead.end),
-			rounds: reviewRounds(pr),
+			rounds: roundsAt(pr, until),
 			sessions,
 			lines: pr.additions + pr.deletions,
 			requests: prRequests.reduce((total, r) => total + (share.get(r.session)?.get(pr) ?? 0), 0),
@@ -991,6 +1045,7 @@ function itemLeads(ctx: Context, requests: readonly RequestRecord[]): ItemLead[]
 			if (period.status === 'done') continue
 			statusMs[period.status] = (statusMs[period.status] ?? 0) + ms
 		}
+		// `statusPeriods` stops at `until`, so the last period is the status as of the window end.
 		const doneAt = periods.find((p, index) => p.status === 'done' && index === periods.length - 1)?.start ?? null
 		const end = Math.min(doneAt ?? until, until)
 		const linked = requests.filter((r) => r.session.items.includes(item))
@@ -1026,20 +1081,25 @@ function stalls(ctx: Context, episodes: readonly WaitEpisode[]): Stall[] {
 		if (episode.session.role !== 'worker' || episode.ms < STALL_MIN_MS || episode.owner === 'idle_done') continue
 		const dispatch = episode.session.dispatches.find((d) => {
 			const working = dispatchWorking(d, ctx.until)
-			return working.start <= episode.start && working.end >= episode.end
+			return working !== null && working.start <= episode.start && working.end >= episode.end
 		})
 		if (dispatch === undefined) continue
 		const ids = new Set(episode.session.orcaSessionIds)
-		const spoke = ctx.data.messages.some(
-			(m) =>
-				WORKER_SIGNALS.has(m.type) &&
-				(m.dispatchId === dispatch.id || (m.fromOrcaSessionId !== null && ids.has(m.fromOrcaSessionId))) &&
-				m.at >= episode.start - STALL_QUIET_BEFORE_MS &&
-				m.at <= episode.end,
-		)
+		const spoke = ctx.data.messages.some((m) => isWorkerSignal(m, dispatch.id, ids) && m.at >= episode.start - STALL_QUIET_BEFORE_MS && m.at <= episode.end)
 		if (!spoke) out.push({ session: episode.session, dispatch, episode })
 	}
 	return out.sort((a, b) => b.episode.ms - a.episode.ms)
+}
+
+/**
+ * A message the worker sent: from one of its Orca session ids, or tagged with its dispatch from a
+ * worker-side endpoint (`dispatch` for asks, `structured` for status, escalation, and `worker_done`).
+ * A coordinator's `status` to the dispatch carries the dispatch id too, so the id alone does not name the sender.
+ */
+export function isWorkerSignal(message: OrcaMessage, dispatchId: string, workerIds: ReadonlySet<string>): boolean {
+	if (!WORKER_SIGNALS.has(message.type)) return false
+	if (message.fromOrcaSessionId !== null && workerIds.has(message.fromOrcaSessionId)) return true
+	return message.dispatchId === dispatchId && (message.fromKind === 'dispatch' || message.fromKind === 'structured')
 }
 
 interface Reaction {
@@ -1059,11 +1119,17 @@ function reactions(ctx: Context): { reactions: Reaction[]; unlinked: number } {
 			unlinked++
 			continue
 		}
-		const at = message.deliveredAt ?? message.at
-		const wake = coordinator.fact.timeline.find((slice) => slice.state === 'wait_input' && slice.end >= at)
-		out.push({ type: message.type, at: message.at, reactMs: wake === undefined ? null : Math.max(0, wake.end - message.at) })
+		out.push({ type: message.type, at: message.at, reactMs: reactionMs(coordinator.fact.timeline, message.at, message.deliveredAt ?? message.at, ctx.until) })
 	}
 	return { reactions: out, unlinked }
+}
+
+/** 0 when delivery falls in an active turn; otherwise the end of the wait it fell in (or the next one), if that end is before `until`. */
+export function reactionMs(timeline: readonly TimelineSlice[], sentAt: number, deliveredAt: number, until: number): number | null {
+	if (timeline.some((slice) => slice.state !== 'wait_input' && slice.start <= deliveredAt && deliveredAt < slice.end)) return 0
+	const wake = timeline.find((slice) => slice.state === 'wait_input' && slice.end >= deliveredAt)
+	if (wake === undefined || wake.end > until) return null
+	return Math.max(0, wake.end - sentAt)
 }
 
 // ---------- report ----------
@@ -1083,6 +1149,8 @@ function pctTotals(session: ProcessSession, windowMinutes: number): number {
 
 export interface FlowReport {
 	window: { since: string; until: string }
+	/** One note per collected file that starts after the window start. */
+	coverage: string[]
 	markdown: string
 	counts: Record<string, number>
 }
@@ -1103,8 +1171,14 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 	const episodes = waitEpisodes(allRecords)
 	const stops = quotaStops(ctx)
 	const parks = quotaParks(stops)
+	const coverage = Object.entries(data.collectedSince).flatMap(([name, fileSince]) => {
+		const file = name === 'orca' || name === 'github' ? `${name}.json` : `${name}-sessions.json`
+		const note = fileSince === null ? null : coverageNote(file, fileSince, since)
+		return note === null ? [] : [note]
+	})
 
 	out.push(`# Flow report ${fmtUtc(since)}Z → ${fmtUtc(until)}Z (local UTC-3: ${fmtLocal(since)} → ${fmtLocal(until)})\n`)
+	for (const note of coverage) out.push(`> Coverage: ${note}\n`)
 	out.push(
 		`Sessions in window: ${data.sessions.length} (claude ${data.sessions.filter((s) => s.provider === 'claude').length}, codex ${data.sessions.filter((s) => s.provider === 'codex').length}, gemini ${data.sessions.filter((s) => s.provider === 'gemini').length}). Untracked session time (after the last slice): ${fmtNum(untrackedMs / MIN)} min.\n`,
 	)
@@ -1425,6 +1499,7 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 
 	return {
 		window: { since: new Date(since).toISOString(), until: new Date(until).toISOString() },
+		coverage,
 		markdown: out.join('\n'),
 		counts: { sessions: data.sessions.length, slices: allRecords.length, requests: allRequests.length, waitEpisodes: episodes.length, ownerEpisodes: owners.length, prs: prs.length, items: items.length, untrackedMin: untrackedMs / MIN },
 	}
@@ -1435,12 +1510,13 @@ async function main(argv: readonly string[]): Promise<void> {
 	const untilRaw = argValue(argv, '--until')
 	const data = await loadProcessData({ since, until: untilRaw === undefined ? undefined : parseSince(untilRaw) })
 	const report = buildFlowReport(data)
+	for (const note of report.coverage) process.stderr.write(`coverage: ${note}\n`)
 	const target = await writeProcessFile('report-flow.json', report)
 	process.stderr.write(`wrote ${target}\n`)
 	if (argv.includes('--summary')) process.stdout.write(`${report.markdown}\n`)
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	main(process.argv.slice(2)).catch((error: unknown) => {
 		process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
 		process.exitCode = 1

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -27,9 +27,11 @@ import {
 	resolveClock,
 	shellScriptOf,
 } from '../scripts/process/collect-codex.ts'
-import { buildSession, parseStep } from '../scripts/process/collect-gemini.ts'
+import { buildSession, parseStep, readQuotaEvents } from '../scripts/process/collect-gemini.ts'
+import { buildSeries, holdMinutesAtOrAbove, parseHistory, steepestClimbs } from '../scripts/process/collect-windows.ts'
 import {
 	buildPrFact,
+	classifyBotResult,
 	classifyComment,
 	codeRabbitWaitMin,
 	dist,
@@ -41,6 +43,7 @@ import {
 	rateLimitNotices,
 	readyAt,
 	readyToMergeMin,
+	retryDelayMs,
 	reviewRounds,
 	summarizeRepo,
 	type RawPr,
@@ -48,9 +51,12 @@ import {
 import {
 	buildItem,
 	endpointKind,
+	itemTouchesWindow,
 	mapItemEvents,
 	orcaJson,
 	parseOrcaTime,
+	periodMsInWindow,
+	showItem,
 	statusPeriods,
 } from '../scripts/process/collect-orca.ts'
 import {
@@ -66,15 +72,26 @@ import {
 	computeSkills,
 	computeStandardization,
 	computeSubagents,
+	coverageNotes,
+	parallelism,
+	renderSummary,
+	scanRetries,
 	type Files,
 	type Range,
+	type RetryTally,
+	type SubagentThread,
+	usdPerMPrompt,
 } from '../scripts/process/report-sessions.ts'
 import {
 	argValue,
+	coverageNote,
+	isMainModule,
 	parseOrcaRepos,
 	parseSince,
+	readProcessFile,
 	resolveProcessHome,
 	resolveProject,
+	writeProcessFile,
 } from '../scripts/process/shared.ts'
 import type {
 	DispatchFact,
@@ -136,6 +153,93 @@ describe('shared', () => {
 	test('argValue returns the token after a flag and undefined when the flag is absent', () => {
 		assert.equal(argValue(['--since', '3d', '--summary'], '--since'), '3d')
 		assert.equal(argValue(['--summary'], '--since'), undefined)
+	})
+
+	test('argValue throws when a flag is present without an operand or followed by another flag', () => {
+		assert.throws(() => argValue(['--summary', '--since'], '--since'), /--since needs a value/)
+		assert.throws(() => argValue(['--since', '--until', '1d'], '--since'), /--since needs a value/)
+		assert.equal(argValue(['--since', '--until', '1d'], '--until'), '1d')
+	})
+
+	test('isMainModule is true only for the script Node was started with, also through a symlink', async () => {
+		await withTempDir(async (dir) => {
+			const script = join(dir, 'entry.ts')
+			const other = join(dir, 'other.ts')
+			const link = join(dir, 'link.ts')
+			writeFileSync(script, '')
+			writeFileSync(other, '')
+			symlinkSync(script, link)
+			assert.equal(isMainModule(`file://${script}`, script), true)
+			assert.equal(isMainModule(`file://${script}`, link), true)
+			assert.equal(isMainModule(`file://${script}`, other), false)
+			assert.equal(isMainModule(`file://${script}`, undefined), false)
+			assert.equal(isMainModule(`file://${join(dir, 'missing.ts')}`, script), false)
+		})
+	})
+
+	test('coverageNote warns only when the file starts after the requested start', () => {
+		const requested = Date.UTC(2026, 10, 1)
+		assert.equal(coverageNote('orca.json', requested, requested), null)
+		assert.equal(coverageNote('orca.json', requested - HOUR, requested), null)
+		const note = coverageNote('orca.json', requested + HOUR, requested)
+		assert.ok(note?.startsWith('orca.json was collected from 2026-11-01T01:00:00.000Z'))
+		assert.ok(note?.includes('2026-11-01T00:00:00.000Z'))
+	})
+
+	test('parseOrcaRepos skips null and non-object rows without dropping the valid ones', () => {
+		const stdout = JSON.stringify({ result: { repos: [{ displayName: 'widgets', path: '/w' }, null, 7, [], { displayName: 'gadgets', path: '/g' }] } })
+		assert.deepEqual(parseOrcaRepos(stdout), [
+			{ name: 'widgets', path: '/w' },
+			{ name: 'gadgets', path: '/g' },
+		])
+		assert.deepEqual(parseOrcaRepos('null'), [])
+		assert.deepEqual(parseOrcaRepos(JSON.stringify({ result: { repos: 'nope' } })), [])
+	})
+
+	async function withProcessHome<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+		return withTempDir(async (dir) => {
+			const previous = process.env.AGENT_LEDGER_PROCESS_HOME
+			process.env.AGENT_LEDGER_PROCESS_HOME = dir
+			try {
+				return await fn(dir)
+			} finally {
+				if (previous === undefined) delete process.env.AGENT_LEDGER_PROCESS_HOME
+				else process.env.AGENT_LEDGER_PROCESS_HOME = previous
+			}
+		})
+	}
+
+	test('writeProcessFile and readProcessFile round-trip a value and read a missing file as null', async () => {
+		await withProcessHome(async (dir) => {
+			assert.equal(await readProcessFile('x.json'), null)
+			assert.equal(await writeProcessFile('x.json', { a: 1 }), join(dir, 'x.json'))
+			assert.deepEqual(await readProcessFile('x.json'), { a: 1 })
+			const { readdir } = await import('node:fs/promises')
+			assert.deepEqual(await readdir(dir), ['x.json'])
+		})
+	})
+
+	test('writeProcessFile stages each call in its own file and removes it when the rename fails', async () => {
+		await withProcessHome(async (dir) => {
+			// A directory in place of the target makes the rename fail after the staging file is written.
+			mkdirSync(join(dir, 'blocked.json'))
+			await assert.rejects(writeProcessFile('blocked.json', { a: 1 }), Error)
+			const { readdir } = await import('node:fs/promises')
+			assert.deepEqual(await readdir(dir), ['blocked.json'])
+			await Promise.all([writeProcessFile('same.json', { n: 1 }), writeProcessFile('same.json', { n: 2 })])
+			assert.deepEqual(await readdir(dir), ['blocked.json', 'same.json'])
+		})
+	})
+
+	test('readProcessFile names the file when it is not valid JSON or not an object', async () => {
+		await withProcessHome(async (dir) => {
+			writeFileSync(join(dir, 'bad.json'), '{oops')
+			writeFileSync(join(dir, 'list.json'), '[]')
+			writeFileSync(join(dir, 'null.json'), 'null')
+			await assert.rejects(readProcessFile('bad.json'), /bad\.json is not valid JSON/)
+			await assert.rejects(readProcessFile('list.json'), /list\.json does not hold a JSON object/)
+			await assert.rejects(readProcessFile('null.json'), /null\.json does not hold a JSON object/)
+		})
 	})
 
 	test('resolveProject names the repo and worktree of an Orca workspace path, at any depth', () => {
@@ -619,10 +723,12 @@ describe('collect-github', () => {
 
 	test('buildPrFact flags review-bot checks and classifies issue comments by author side', () => {
 		const run = { name: 'CodeRabbit', title: 'Finished', summary: 'Result: Skipped - Review paused\nmore', startedAt: null, completedAt: new Date(T0).toISOString(), conclusion: 'SKIPPED' }
+		const botCommit = rawCommit('a1', T0, T0, [run])
+		botCommit.commit.checkSuites.nodes[0].app = { slug: 'coderabbitai' }
 		const fact = buildPrFact(
 			'acme/widgets',
 			rawPr({
-				commits: [rawCommit('a1', T0, T0, [run])],
+				commits: [botCommit],
 				comments: [
 					{ author: { login: 'coderabbitai', __typename: 'Bot' }, createdAt: new Date(T0 + 2 * MIN).toISOString(), lastEditedAt: new Date(T0 + 3 * MIN).toISOString(), body: RATE_LIMIT_BODY },
 					{ author: { login: 'maintainer', __typename: 'User' }, createdAt: new Date(T0 + MIN).toISOString(), lastEditedAt: null, body: '@coderabbitai review' },
@@ -634,7 +740,8 @@ describe('collect-github', () => {
 			}),
 		)
 		assert.equal(fact.checks[0].isReviewBot, true)
-		assert.equal(fact.checks[0].detail, 'Result: Skipped - Review paused')
+		assert.equal(fact.checks[0].result, 'paused')
+		assert.equal('title' in fact.checks[0] || 'detail' in fact.checks[0], false)
 		assert.deepEqual(
 			fact.comments.map((c) => [c.kind, c.isBot, c.chars, c.editedAt ?? null]),
 			[
@@ -665,6 +772,109 @@ describe('collect-github', () => {
 		)
 		assert.equal(fact.comments.length, 3)
 		assert.equal(JSON.stringify(fact).includes(SENTINEL), false)
+	})
+
+	test('buildPrFact keeps only a result class for a review-bot check, never its text', () => {
+		const run = { name: 'CodeRabbit', title: SENTINEL, summary: `${SENTINEL}\nmore`, startedAt: null, completedAt: null, conclusion: 'SUCCESS' }
+		const commit = rawCommit('a1', T0, T0, [run])
+		commit.commit.checkSuites.nodes[0].app = { slug: 'coderabbitai' }
+		const fact = buildPrFact('acme/widgets', rawPr({ commits: [commit] }))
+		assert.equal(fact.checks[0].isReviewBot, true)
+		assert.equal(fact.checks[0].result, 'other')
+		assert.equal(JSON.stringify(fact).includes(SENTINEL), false)
+	})
+
+	test('classifyBotResult maps result text to a fixed class', () => {
+		assert.equal(classifyBotResult('Finished', null), 'finished')
+		assert.equal(classifyBotResult('Finished', 'Result: Skipped - Review paused'), 'paused')
+		assert.equal(classifyBotResult(null, 'Result: Skipped - Draft'), 'skipped')
+		assert.equal(classifyBotResult('Rate limit exceeded', null), 'rate_limited')
+		assert.equal(classifyBotResult('Please wait 30 seconds before', null), 'rate_limited')
+		assert.equal(classifyBotResult('anything else', null), 'other')
+		assert.equal(classifyBotResult(null), 'other')
+	})
+
+	test('pushReports does not count a result that predates the push', () => {
+		const restored = pr({ commits: [commit('c1', T0 + 60 * MIN)], reviews: [botReview('c1', T0 + 5 * MIN)], checks: [botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + 6 * MIN })] })
+		assert.deepEqual(pushReports(restored).map((report) => [report.outcome, report.latencyMin]), [['none', null]])
+		const again = pr({ ...restored, reviews: [botReview('c1', T0 + 5 * MIN), botReview('c1', T0 + 63 * MIN)] })
+		assert.deepEqual(pushReports(again).map((report) => [report.outcome, report.latencyMin]), [['reviewed', 3]])
+	})
+
+	test('pushReports lets an exact-sha skip check outrank a PR-level rate-limit notice', () => {
+		const reports = pushReports(
+			pr({
+				commits: [commit('c1', T0)],
+				checks: [botCheck('c1', { conclusion: 'SKIPPED', completedAt: T0 + MIN })],
+				comments: [botComment('rate_limited', T0 + 2 * MIN)],
+			}),
+		)
+		assert.equal(reports[0].outcome, 'skipped')
+	})
+
+	test('pushReports reads a rate-limited check by its result class', () => {
+		const reports = pushReports(pr({ commits: [commit('c1', T0)], checks: [botCheck('c1', { conclusion: 'FAILURE', completedAt: T0 + MIN, result: 'rate_limited' })] }))
+		assert.equal(reports[0].outcome, 'rate_limited')
+	})
+
+	test('pushReports attributes a notice edited after a later push to that push only', () => {
+		const reports = pushReports(
+			pr({
+				commits: [commit('c1', T0), commit('c2', T0 + 30 * MIN)],
+				comments: [botComment('rate_limited', T0 - MIN, { editedAt: T0 + 40 * MIN })],
+			}),
+		)
+		assert.deepEqual(reports.map((report) => report.outcome), ['superseded', 'rate_limited'])
+	})
+
+	test('buildPrFact decides review-bot checks by app slug when there is one, and by name for a status', () => {
+		const lint = { name: 'CodeRabbit config lint', title: null, summary: null, startedAt: null, completedAt: new Date(T0).toISOString(), conclusion: 'SUCCESS' }
+		const base = rawCommit('a1', T0, T0, [lint])
+		const withStatus = {
+			commit: { ...base.commit, status: { contexts: [{ context: 'CodeRabbit', state: 'SUCCESS', description: 'Review completed', createdAt: new Date(T0).toISOString() }] } },
+		}
+		const fact = buildPrFact('acme/widgets', rawPr({ commits: [withStatus] }))
+		assert.deepEqual(fact.checks.map((check) => [check.name, check.isReviewBot, check.result ?? null]), [
+			['CodeRabbit config lint', false, null],
+			['CodeRabbit', true, 'finished'],
+		])
+	})
+
+	test('buildPrFact tolerates null check suite and check run connections', () => {
+		const base = rawCommit('a1', T0, T0)
+		const noSuites = { commit: { ...base.commit, checkSuites: null } }
+		const noRuns = rawCommit('a2', T0 + MIN, T0 + MIN)
+		noRuns.commit.checkSuites.nodes[0].checkRuns = null as never
+		const fact = buildPrFact('acme/widgets', rawPr({ commits: [noSuites, noRuns] }))
+		assert.deepEqual(fact.commits.map((c) => [c.sha, c.pushedSource]), [
+			['a1', 'same_push'],
+			['a2', 'check_suite'],
+		])
+		assert.deepEqual(fact.checks, [])
+		assert.equal(fact.incompleteChecks, undefined)
+	})
+
+	test('buildPrFact flags a PR whose check connections have a next page, and the summary counts it', () => {
+		const suitesPaged = rawCommit('a1', T0, T0)
+		suitesPaged.commit.checkSuites.pageInfo.hasNextPage = true
+		const runsPaged = rawCommit('a2', T0 + MIN, T0 + MIN)
+		runsPaged.commit.checkSuites.nodes[0].checkRuns.pageInfo.hasNextPage = true
+		const complete = buildPrFact('acme/widgets', rawPr({ number: 1, commits: [rawCommit('b1', T0, T0)] }))
+		const first = buildPrFact('acme/widgets', rawPr({ number: 2, commits: [suitesPaged] }))
+		const second = buildPrFact('acme/widgets', rawPr({ number: 3, commits: [runsPaged] }))
+		assert.equal(complete.incompleteChecks, undefined)
+		assert.equal(first.incompleteChecks, true)
+		assert.equal(second.incompleteChecks, true)
+		const summary = summarizeRepo('widgets', [complete, first, second])
+		assert.equal(summary.incompleteChecks, 2)
+		assert.match(formatSummaries([summary]), /PRs with incomplete checks\s+2/)
+	})
+
+	test('retryDelayMs honors Retry-After up to a bound and otherwise backs off briefly', () => {
+		assert.equal(retryDelayMs('HTTP 403 secondary rate limit\nRetry-After: 60', 1), 60_000)
+		assert.equal(retryDelayMs('retry-after=5', 3), 5000)
+		assert.equal(retryDelayMs('Retry-After: 99999', 1), 120_000)
+		assert.equal(retryDelayMs('HTTP 502 bad gateway', 2), 3000)
 	})
 })
 
@@ -773,6 +983,8 @@ describe('collect-codex', () => {
 		assert.deepEqual(parseShellScript('npm run check'), { program: 'npm', sleepSec: null, sub: 'run check' })
 		assert.equal(parseShellScript('sleep 5; sleep 90').sleepSec, 90)
 		assert.equal(parseShellScript('sleep 2m').sleepSec, 120)
+		assert.equal(parseShellScript('sleep 1h').sleepSec, 3600)
+		assert.equal(parseShellScript('sleep 1d').sleepSec, 86_400)
 		assert.equal(parseShellScript('ls src').sub, undefined)
 		assert.equal(parseShellScript('codex exec -m model-a "go"').cliModel, 'model-a')
 	})
@@ -1009,6 +1221,68 @@ describe('collect-codex', () => {
 		assert.equal(draft?.fact.toolCalls[0].sleepSec, 20)
 	})
 
+	test('foldSession flags a call by its own status: a failing inner command in a completed script is not an error', () => {
+		const run = (exit: number, header: string) =>
+			foldSession(FILE, [
+				meta(),
+				event('task_started', {}, T0 + 1000),
+				line('response_item', { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: JSON.stringify({ cmd: 'npm test' }) }, T0 + 2000),
+				event('item_completed', { item: { type: 'CommandExecution', command: ['bash', '-lc', 'npm test'], status: 'completed', exit_code: exit }, started_at_ms: T0 + 2100, completed_at_ms: T0 + 2900 }, T0 + 2900),
+				line('response_item', { type: 'function_call_output', call_id: 'c1', output: header }, T0 + 3000),
+			])
+		assert.equal(run(1, 'Script completed')?.fact.toolCalls[0].isError, false)
+		assert.equal(run(1, 'Script failed')?.fact.toolCalls[0].isError, true)
+		assert.equal(run(0, 'Script completed')?.fact.toolCalls[0].isError, false)
+	})
+
+	test('foldSession bounds an unanswered tool call to the turn it started in', () => {
+		const draft = foldSession(FILE, [
+			meta(),
+			event('task_started', {}, T0 + 1000),
+			line('response_item', { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: JSON.stringify({ cmd: 'sleep 600' }) }, T0 + 2000),
+			event('turn_aborted', {}, T0 + 5000),
+			event('task_started', {}, T0 + 10_000),
+			event('task_complete', {}, T0 + 20_000),
+		])
+		assert.ok(draft)
+		assert.equal(draft.fact.toolCalls[0].end, null)
+		const tool = draft.fact.timeline.filter((slice) => slice.state === 'tool')
+		assert.deepEqual(tool.map((slice) => [slice.start, slice.end]), [[T0 + 2000, T0 + 5000]])
+		const model = draft.fact.timeline.filter((slice) => slice.state === 'model').map((slice) => [slice.start, slice.end])
+		assert.deepEqual(model, [[T0 + 1000, T0 + 2000], [T0 + 10_000, T0 + 20_000]])
+	})
+
+	test('foldSession keeps a call that has a recorded end clipped to its own turn', () => {
+		const draft = foldSession(FILE, [
+			meta(),
+			event('task_started', {}, T0 + 1000),
+			line('response_item', { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: JSON.stringify({ cmd: 'sleep 600' }) }, T0 + 2000),
+			event('turn_aborted', {}, T0 + 5000),
+			line('response_item', { type: 'function_call_output', call_id: 'c1', output: 'Script completed' }, T0 + 15_000),
+			event('task_started', {}, T0 + 10_000),
+			event('task_complete', {}, T0 + 20_000),
+		])
+		assert.ok(draft)
+		const tool = draft.fact.timeline.filter((slice) => slice.state === 'tool').map((slice) => [slice.start, slice.end])
+		assert.deepEqual(tool, [[T0 + 2000, T0 + 5000], [T0 + 10_000, T0 + 15_000]])
+	})
+
+	test('foldSession records one used_percent hit per reset window, not one per window length', () => {
+		const reading = (at: number, pct: number, resetsAtSec: number) =>
+			tokenCount(usage(100 * (at % 97), 0, 1), usage(100 * (at % 97), 0, 1), at, pct).replace(String(Date.UTC(2026, 10, 25, 17) / 1000), String(resetsAtSec))
+		const resetA = Date.UTC(2026, 10, 25, 17) / 1000
+		const resetB = resetA + 5 * 3600
+		const draft = foldSession(FILE, [
+			meta(),
+			reading(T0 + 1000, 100, resetA),
+			reading(T0 + 2000, 100, resetA + 60),
+			reading(T0 + 6 * HOUR, 40, resetB),
+			reading(T0 + 7 * HOUR, 100, resetB),
+		])
+		assert.ok(draft?.fact.codex)
+		assert.deepEqual(draft.fact.codex.limitHits.map((hit) => [hit.at, hit.source]), [[T0 + 1000, 'used_percent'], [T0 + 7 * HOUR, 'used_percent']])
+	})
+
 	test('foldSession records torn lines by number only and returns null without a session record', () => {
 		const draft = foldSession(FILE, [meta(), '{"type":"event_msg","payload":{"message":"' + SENTINEL, event('task_started', {}, T0 + 1000)])
 		assert.deepEqual(draft?.fact.codex?.badLines, [2])
@@ -1065,6 +1339,16 @@ describe('collect-codex', () => {
 		assert.equal(unattributed.get(300), 10)
 		assert.equal(a.fact.codex?.windowBurn[0].attributedPct, 5)
 		assert.equal(b.fact.codex?.windowBurn[0].attributedPct, 5)
+	})
+
+	test('attributeWindows keeps a quota step with no request behind it unattributed but moves the baseline', () => {
+		const resetsAt = Date.UTC(2026, 10, 25, 17) / 1000
+		const quotaOnly = (at: number, pct: number) => event('token_count', { info: null, rate_limits: { primary: { window_minutes: 300, used_percent: pct, resets_at: resetsAt } } }, at)
+		const a = foldSession(FILE, [meta({ id: 'sess-a' }), tokenCount(usage(100, 0, 1), usage(100, 0, 1), T0 + MIN, 10), quotaOnly(T0 + 5 * MIN, 30), tokenCount(usage(200, 0, 2), usage(100, 0, 1), T0 + 6 * MIN, 32)])
+		assert.ok(a)
+		const { unattributed } = attributeWindows([a], T0, T0 + HOUR)
+		assert.equal(unattributed.get(300), 30)
+		assert.equal(a.fact.codex?.windowBurn[0].attributedPct, 2)
 	})
 })
 
@@ -1313,6 +1597,37 @@ describe('collect-claude', () => {
 		])
 		assert.deepEqual(result.parseErrors, [2])
 		assert.equal(result.outOfOrder, 1)
+	})
+
+	test('scanTranscript takes the dispatch, not a companion record that precedes it, as the first prompt', async () => {
+		const result = await scan([
+			userLine(T0, 'Stop hook feedback: x', { turnCompanion: true }),
+			userLine(T0 + 1000, 'You are working inside Orca. Your task ID is task_0123456789ab', { origin: { kind: 'human' } }),
+			assistant('m1', T0 + 2000, 'end_turn', [{ type: 'text', text: 'ok' }]),
+		])
+		assert.equal(result.firstPrompt?.head.startsWith('You are working inside Orca'), true)
+		assert.equal(buildOrcaJoin(result.firstPrompt!.text, result.cwd).taskIds[0], 'task_0123456789ab')
+	})
+
+	test('scanTranscript ends the tool slice at an API error that arrives while a tool is pending', async () => {
+		const result = await scan([
+			userLine(T0, 'go', { origin: { kind: 'human' } }),
+			assistant('m1', T0 + 1000, 'tool_use', [toolUse('t1', 'Bash', { command: 'sleep 600' })]),
+			assistant('m2', T0 + 5000, 'stop_sequence', [], { isApiErrorMessage: true, apiErrorStatus: 529 }),
+			userLine(T0 + 10 * MIN, 'again', { origin: { kind: 'human' } }),
+			assistant('m3', T0 + 10 * MIN + 1000, 'end_turn', [{ type: 'text', text: 'ok' }]),
+		])
+		assert.deepEqual(
+			result.timeline.map((s) => [s.state, s.end - s.start]),
+			[['model', 1000], ['tool', 4000], ['wait_input', 10 * MIN - 5000], ['model', 1000]],
+		)
+		assert.equal(result.timeline[2].wokenBy, 'human')
+		assert.equal(result.calls[0].end, null)
+	})
+
+	test('bashFacts resolves a command head through a standalone assignment but not an inline one', () => {
+		assert.deepEqual(bashFacts({ command: 'RUNNER=gh; $RUNNER pr checks 5' }), { program: 'gh', sub: 'pr checks' })
+		assert.notEqual(bashFacts({ command: 'RUNNER=gh $RUNNER pr checks' }).program, 'gh')
 	})
 
 	test('the facts the collector derives from a transcript hold no prompt, command, or result text', async () => {
@@ -1577,6 +1892,42 @@ describe('collect-gemini', () => {
 		assert.ok(session)
 		assert.equal(JSON.stringify(session).includes(SENTINEL), false)
 	})
+
+	test('buildSession returns no session for a transcript of only noise', () => {
+		const session = buildSession(transcript([rawStep(0, 0, 'EPHEMERAL_MESSAGE', { source: 'SYSTEM', content: 'reminder' })]), undefined, [])
+		assert.equal(session, null)
+	})
+
+	test('readQuotaEvents keeps a rejection of each session when the log lines are seconds apart, and merges the two lines of one rejection', async () => {
+		const day = new Date()
+		day.setDate(day.getDate() - 1)
+		day.setHours(12, 0, 0, 0)
+		const base = day.getTime()
+		const idA = 'aaaaaaaa-1111-2222-3333-444444444444'
+		const idB = 'bbbbbbbb-1111-2222-3333-444444444444'
+		const sessionAt = (sessionId: string) =>
+			buildSession(
+				{ sessionId, file: 'f', steps: [parsed(rawStep(0, base - T0, 'USER_INPUT', { source: 'USER', content: 'go' })), parsed(rawStep(1, base - T0 + 60_000, 'PLANNER_RESPONSE', { source: 'MODEL', model: 'gm-a', ...usage(1, 0, 1) }))], badLines: [] },
+				undefined,
+				[],
+			)!
+		const stamp = (seconds: number) => `E${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')} 12:00:${String(seconds).padStart(2, '0')}.000 1 executor.go:1]`
+		const { mkdirSync } = await import('node:fs')
+		await withTempDir(async (home) => {
+			mkdirSync(join(home, 'antigravity-cli', 'log'), { recursive: true })
+			writeFileSync(
+				join(home, 'antigravity-cli', 'log', 'cli.log'),
+				[
+					`${stamp(10)} agent executor error: ResourceExhausted session ${idA}`,
+					`${stamp(12)} agent executor error: ResourceExhausted session ${idB}`,
+					`${stamp(13)} generating and executing: ResourceExhausted`,
+					`${stamp(40)} ResourceExhausted session ${idA}`,
+				].join('\n'),
+			)
+			const events = await readQuotaEvents(0, [sessionAt(idA), sessionAt(idB)], home)
+			assert.deepEqual(events.map((event) => [event.sessionId === idA ? 'A' : event.sessionId === idB ? 'B' : null, event.method]), [['A', 'id_on_line'], ['B', 'id_on_line'], ['A', 'id_on_line']])
+		})
+	})
 })
 
 describe('collect-orca', () => {
@@ -1592,10 +1943,30 @@ describe('collect-orca', () => {
 		assert.equal(parseOrcaTime(null), null)
 	})
 
-	test('orcaJson refuses any command outside the read-only list before it runs anything', async () => {
-		for (const args of [['worktree', 'create', 'x'], ['bot', 'item', 'listx'], ['repo', 'remove', 'y'], ['bot']]) {
-			await assert.rejects(orcaJson(args), Error, args.join(' '))
+	test('orcaJson refuses any command outside the read-only list before it launches anything', async () => {
+		const launched: string[][] = []
+		const exec = async (args: string[]) => {
+			launched.push(args)
+			return { stdout: JSON.stringify({ ok: true, result: { items: [] } }) }
 		}
+		for (const args of [['worktree', 'create', 'x'], ['bot', 'item', 'listx'], ['repo', 'remove', 'y'], ['bot']]) {
+			await assert.rejects(orcaJson(args, exec), /^Error: refusing non-read-only orca command/, args.join(' '))
+		}
+		assert.deepEqual(launched, [])
+		const allowed = await orcaJson(['bot', 'item', 'list', '--bot', 'helper'], exec)
+		assert.deepEqual(allowed, { ok: true, result: { items: [] }, code: null })
+		assert.deepEqual(launched, [['bot', 'item', 'list', '--bot', 'helper', '--json']])
+	})
+
+	test('orcaJson reads the JSON error that a failed lookup prints with a non-zero exit', async () => {
+		const exec = async () => {
+			throw Object.assign(new Error('exit 1'), { stdout: JSON.stringify({ ok: false, error: { code: 'not_found' } }) })
+		}
+		assert.deepEqual(await orcaJson(['bot', 'item', 'show', '9'], exec), { ok: false, result: {}, code: 'not_found' })
+		const silent = async () => {
+			throw new Error('spawn orca ENOENT')
+		}
+		await assert.rejects(orcaJson(['bot', 'item', 'show', '9'], silent), /ENOENT/)
 	})
 
 	test('endpointKind names the class of a message endpoint by its prefix', () => {
@@ -1737,6 +2108,109 @@ describe('collect-orca', () => {
 				['waiting', 0, 200, 'owner'],
 				['working', 200, null, null],
 			],
+		)
+	})
+
+	test('statusPeriods ends a needs_you wait at the owner reply even when no status move follows', () => {
+		const periods = statusPeriods(
+			item({
+				events: [
+					event('ev_1', 1000, 'status', { to: 'needs_you' }),
+					event('ev_2', 1300, 'owner_reply', { actor: 'owner' }),
+				],
+			}),
+		)
+		assert.deepEqual(
+			periods.map((p) => [p.status, p.start, p.end, p.endedBy, p.endKind]),
+			[['needs_you', 1000, 1300, 'owner', 'owner_reply']],
+		)
+		assert.equal(periodMsInWindow(periods[0], 0, 5000), 300)
+	})
+
+	test('statusPeriods keeps the reply as the end when a status move follows it', () => {
+		const periods = statusPeriods(
+			item({
+				events: [
+					event('ev_1', 1000, 'status', { to: 'needs_you' }),
+					event('ev_2', 1300, 'owner_reply', { actor: 'owner' }),
+					event('ev_3', 1310, 'owner_status', { to: 'working', actor: 'owner', cause: 'answer' }),
+				],
+			}),
+		)
+		assert.deepEqual(
+			periods.map((p) => [p.status, p.start, p.end, p.endKind]),
+			[
+				['needs_you', 1000, 1300, 'owner_reply'],
+				['working', 1310, null, null],
+			],
+		)
+	})
+
+	test('statusPeriods does not end a waiting period at an owner reply', () => {
+		const periods = statusPeriods(
+			item({
+				events: [event('ev_1', 1000, 'status', { to: 'waiting' }), event('ev_2', 1300, 'owner_reply', { actor: 'owner' })],
+			}),
+		)
+		assert.equal(periods[0].end, null)
+	})
+
+	test('periodMsInWindow clips a period to the window start and closes an open one at now', () => {
+		assert.equal(periodMsInWindow({ start: 100, end: 400 }, 0, 1000), 300)
+		assert.equal(periodMsInWindow({ start: 100, end: 400 }, 250, 1000), 150)
+		assert.equal(periodMsInWindow({ start: 100, end: 400 }, 400, 1000), null)
+		assert.equal(periodMsInWindow({ start: 100, end: null }, 250, 1000), 750)
+	})
+
+	test('itemTouchesWindow keeps an item that is still waiting on someone, whatever its last update', () => {
+		const base = { createdAt: 10, updatedAt: 20, events: [] as ItemEvent[] }
+		assert.equal(itemTouchesWindow({ ...base, status: 'done' }, 100), false)
+		assert.equal(itemTouchesWindow({ ...base, status: 'needs_you' }, 100), true)
+		assert.equal(itemTouchesWindow({ ...base, status: 'waiting' }, 100), true)
+		assert.equal(itemTouchesWindow({ ...base, status: 'done', createdAt: 100 }, 100), true)
+		assert.equal(itemTouchesWindow({ ...base, status: 'done', updatedAt: 150 }, 100), true)
+		assert.equal(itemTouchesWindow({ ...base, status: 'done', events: [event('ev_1', 120, 'bot_note')] }, 100), true)
+	})
+
+	function showPage(events: unknown[], nextCursor: string | null) {
+		return {
+			ok: true,
+			code: null,
+			result: {
+				item: { uid: 'u1', status: 'done', createdAt: 5, updatedAt: 9, owner: { botId: 'b1' } },
+				events,
+				nextCursor,
+			},
+		}
+	}
+
+	test('showItem reads every page of an item and maps its events', async () => {
+		const seen: string[][] = []
+		const pages = [
+			showPage([raw('ev_1', 5, 'made', 'bot', { status: 'ready' })], 'ev_1'),
+			showPage([raw('ev_2', 6, 'status', 'bot', { to: 'done' })], null),
+		]
+		const found = await showItem(4, new Map([['b1', 'helper']]), async (args) => {
+			seen.push([...args])
+			return pages[seen.length - 1]
+		})
+		assert.equal(found?.bot, 'helper')
+		assert.deepEqual(found?.events.map((e) => e.id), ['ev_1', 'ev_2'])
+		assert.deepEqual(seen, [['bot', 'item', 'show', '4'], ['bot', 'item', 'show', '4', '--after', 'ev_1']])
+	})
+
+	test('showItem returns null for not_found and throws for any other failure, naming the item and page', async () => {
+		const failing = (code: string | null) => async () => ({ ok: false, code, result: {} })
+		assert.equal(await showItem(7, new Map(), failing('not_found')), null)
+		await assert.rejects(showItem(7, new Map(), failing('invalid_argument')), /orca bot item show 7 failed on page 1 \(invalid_argument\)/)
+		await assert.rejects(showItem(7, new Map(), failing(null)), /orca bot item show 7 failed on page 1$/)
+		let calls = 0
+		await assert.rejects(
+			showItem(7, new Map(), async () => {
+				calls += 1
+				return calls === 1 ? showPage([raw('ev_1', 5, 'made', 'bot')], 'ev_1') : { ok: false, code: 'not_found', result: {} }
+			}),
+			/orca bot item show 7 failed on page 2 \(not_found\)/,
 		)
 	})
 
@@ -2086,7 +2560,7 @@ describe('report-sessions', () => {
 	test('computeSubagents matches a subagent thread to its parent Agent call and splits main from subagent cost', () => {
 		const views = buildViews(files, RANGE)
 		const cells = buildCells(views)
-		const result = computeSubagents(views, cells)
+		const result = computeSubagents(views, cells, RANGE)
 		assert.equal(result.threads, 1)
 		assert.equal(result.matchedToParentCall, 1)
 		assert.equal(result.byType[0].group, 'reviewer')
@@ -2137,5 +2611,192 @@ describe('report-sessions', () => {
 		assert.equal(report.meta.collectedAt.gemini, null)
 		assert.equal(report.session?.length, 1)
 		assert.equal(buildReport(files, RANGE, null).session, null)
+	})
+
+	function bashCall(start: number, end: number, isError: boolean): ToolCall {
+		return { thread: 0, tool: 'Bash', start, end, program: 'gh', sub: 'pr checks', resultChars: 0, isError }
+	}
+
+	function tally(): RetryTally {
+		return { calls: 0, failed: 0, failedRepeated: 0, repeatCalls: 0 }
+	}
+
+	test('scanRetries counts a retry only when the call starts after the failed call ended, within two minutes', () => {
+		const failed = bashCall(0, 60_000, true)
+		const overlapping = bashCall(30_000, 40_000, false)
+		const afterFailure = bashCall(90_000, 95_000, false)
+		const tooLate = bashCall(60_000 + 3 * MIN, 60_000 + 3 * MIN + 1000, false)
+		const keys = new Map<string, number>()
+
+		const onlyOverlap = tally()
+		scanRetries([failed, overlapping], onlyOverlap, null, 'gh pr checks')
+		assert.deepEqual(onlyOverlap, { calls: 2, failed: 1, failedRepeated: 0, repeatCalls: 0 })
+
+		const mixed = tally()
+		scanRetries([failed, overlapping, afterFailure, tooLate], mixed, keys, 'gh pr checks')
+		assert.deepEqual(mixed, { calls: 4, failed: 1, failedRepeated: 1, repeatCalls: 1 })
+		assert.equal(keys.get('gh pr checks'), 1)
+
+		const late = tally()
+		scanRetries([failed, tooLate], late, null, 'gh pr checks')
+		assert.deepEqual(late, { calls: 2, failed: 1, failedRepeated: 0, repeatCalls: 0 })
+	})
+
+	test('parallelism clips thread lifetimes to the range before counting concurrency', () => {
+		const sub = (startedAt: number, endedAt: number): SubagentThread => ({
+			id8: 'aaaaaaaa',
+			project: 'other',
+			cls: 'implementation',
+			type: 'reviewer',
+			requestedModel: 'inherit',
+			model: 'claude-sonnet-5-5',
+			family: 'sonnet',
+			requests: 1,
+			usd: 1,
+			firstPromptTokens: 1,
+			maxPromptTokens: 1,
+			resultChars: null,
+			startedAt,
+			endedAt,
+			sessionId: 'aaaaaaaa-0000-0000-0000-000000000001',
+			sonnetUsd: null,
+		})
+		const threads = [sub(SINCE, SINCE + 50 * MIN), sub(SINCE, SINCE + 80 * MIN)]
+		const clipped = parallelism(threads, { since: SINCE + 45 * MIN, until: SINCE + 2 * HOUR })
+		// Five minutes at two threads, then thirty at one.
+		close(clipped.shareOfSubagentTimeWith2Plus, 5 / 35)
+		assert.equal(clipped.peakMax, 2)
+		assert.equal(parallelism(threads, { since: SINCE + 90 * MIN, until: SINCE + 2 * HOUR }).sessionsWithSubagents, 0)
+		close(parallelism(threads, { since: SINCE, until: SINCE + 2 * HOUR }).shareOfSubagentTimeWith2Plus, 50 / 80)
+	})
+
+	test('usdPerMPrompt is null for unpriced requests and ignores unpriced ones in a mixed group', () => {
+		const unpriced = [request(SINCE, { costUsd: null, promptTokens: 1000 })]
+		assert.equal(usdPerMPrompt(unpriced), null)
+		const mixed = [request(SINCE, { costUsd: 2, promptTokens: 1_000_000 }), request(SINCE, { costUsd: null, promptTokens: 9_000_000 })]
+		close(usdPerMPrompt(mixed), 2)
+	})
+
+	test('coverageNotes names each file collected after the requested start and the report keeps them', () => {
+		assert.deepEqual(coverageNotes(files, SINCE), [])
+		const notes = coverageNotes(files, SINCE - HOUR)
+		assert.equal(notes.length, 3)
+		assert.ok(notes[0].startsWith('Claude sessions was collected from'))
+		assert.ok(notes[2].startsWith('Orca data was collected from'))
+		const report = buildReport(files, { since: SINCE - HOUR, until: SINCE + HOUR }, null)
+		assert.deepEqual(report.meta.coverageNotes, notes)
+		assert.ok(renderSummary(report).includes('Incomplete coverage'))
+		assert.ok(!renderSummary(buildReport(files, RANGE, null)).includes('Incomplete coverage'))
+	})
+
+	test('an unpriced model shows n/a instead of $0 and the report says totals cover priced requests only', () => {
+		const unpriced = session({
+			provider: 'gemini',
+			sessionId: 'gggggggg-0000-0000-0000-000000000005',
+			threads: [thread({ models: [{ model: 'gemini-unpriced', requests: 2, tokens: tokens({ uncached: 200, output: 20 }), costUsd: 0 }], requests: 2 })],
+			requests: [request(SINCE + MIN, { model: 'gemini-unpriced', costUsd: null }), request(SINCE + 2 * MIN, { model: 'gemini-unpriced', costUsd: null })],
+		})
+		const report = buildReport({ ...files, gemini: file('gemini', [unpriced]) }, RANGE, null)
+		const row = report.byModel.models.find((m) => m.model === 'gemini-unpriced')
+		assert.equal(row?.priced, 0)
+		const text = renderSummary(report)
+		const line = text.split('\n').find((l) => l.startsWith('| gemini-unpriced |'))
+		assert.ok(line !== undefined)
+		assert.ok(line.includes('| n/a | n/a | n/a |'))
+		assert.ok(!line.includes('$0.00'))
+		assert.ok(text.includes('priced requests only'))
+	})
+
+	test('an unpriced provider shows n/a for compaction USD', () => {
+		const requests = Array.from({ length: 25 }, (_, i) => request(SINCE + i * MIN, { model: 'gemini-unpriced', costUsd: null }))
+		const long = session({
+			provider: 'gemini',
+			sessionId: 'hhhhhhhh-0000-0000-0000-000000000006',
+			requests,
+			compactions: [{ at: SINCE + 10 * MIN, thread: 0, trigger: null, preTokens: null, postTokens: null }],
+			threads: [thread({ requests: 25 })],
+		})
+		const views = buildViews({ claude: null, codex: null, gemini: file('gemini', [long]), orca: null }, RANGE)
+		const [row] = computeDegradation(views).compaction
+		assert.equal(row.sessionsCompacted, 1)
+		assert.equal(row.compactedUsd, null)
+	})
+
+	test('computeCache reports the measured repricing difference and the models with no price card', () => {
+		const noCard = session({
+			sessionId: 'iiiiiiii-0000-0000-0000-000000000007',
+			threads: [thread({ models: [{ model: 'claude-nocard-1', requests: 1, tokens: tokens({ uncached: 100, output: 10 }), costUsd: 2 }], requests: 1 })],
+			requests: [request(SINCE + MIN, { model: 'claude-nocard-1', costUsd: 2 })],
+		})
+		const withCard = { ...files, claude: file('claude', [sessionA, noCard]) }
+		const views = buildViews(withCard, RANGE)
+		const { repriceCheck } = computeCache(views, buildCells(views), RANGE)
+		assert.deepEqual(repriceCheck.modelsWithoutCard, ['claude-nocard-1'])
+		close(repriceCheck.difference, (repriceCheck.listPriceUsd - repriceCheck.recordedUsd) / repriceCheck.recordedUsd)
+		const text = renderSummary(buildReport(withCard, RANGE, null))
+		assert.ok(text.includes('claude-nocard-1'))
+		assert.ok(!text.includes('within 0.1%'))
+	})
+
+	test('the session breakdown names its own provider collection time and marks allocated rows', () => {
+		const codexLater = { ...file('codex', [sessionB]), collectedAt: SINCE + 2 * HOUR }
+		const report = buildReport({ ...files, codex: codexLater }, RANGE, 'bbbb')
+		const text = renderSummary(report)
+		const local = (ms: number): string => new Date(ms - 3 * HOUR).toISOString().slice(5, 16).replace('T', ' ')
+		assert.ok(text.includes(`source file collected ${local(SINCE + 2 * HOUR)}`))
+		assert.ok(text.includes('allocated for rows marked *'))
+		assert.ok(text.includes('| main* |'))
+		const whole = renderSummary(buildReport(files, RANGE, 'aaaa'))
+		assert.ok(whole.includes('exact for every row'))
+		assert.ok(whole.includes(`source file collected ${local(SINCE + HOUR)}`))
+	})
+})
+
+describe('collect-windows', () => {
+	const RESET = T0 + 5 * HOUR
+	const sample = (at: number, usedPercent: number, resetsAt: number | null = RESET) => ({ at, usedPercent, resetsAt })
+
+	test('parseHistory skips a null window and keeps its valid siblings, reporting only a count', () => {
+		const warnings: string[] = []
+		const accounts = parseHistory(
+			{
+				preferredAccountKey: 'k1',
+				accounts: {
+					k1: [null, { name: 'x', windowMinutes: 300, entries: [{ capturedAt: '2026-11-25T12:00:00Z', usedPercent: 5, resetsAt: '2026-11-25T17:00:00Z' }] }, 'junk'],
+					k2: 'not a list',
+				},
+			},
+			(message) => warnings.push(message),
+		)
+		assert.equal(accounts.length, 2)
+		assert.equal(accounts[0].preferred, true)
+		assert.equal(accounts[0].windows.length, 1)
+		assert.equal(accounts[0].windows[0].samples.length, 1)
+		assert.deepEqual(accounts[1].windows, [])
+		assert.deepEqual(warnings, ['skipped 2 invalid window entries'])
+	})
+
+	test('parseHistory returns no accounts for a root that is not an object', () => {
+		assert.deepEqual(parseHistory(null), [])
+		assert.deepEqual(parseHistory([]), [])
+		assert.deepEqual(parseHistory({ accounts: null }), [])
+	})
+
+	test('holdMinutesAtOrAbove sees the real next poll past the report end when classifying a hold', () => {
+		const history = [sample(T0, 96), sample(T0 + 3 * HOUR, 96)]
+		const held = holdMinutesAtOrAbove(history, 95, T0, T0 + HOUR)
+		assert.deepEqual(held, { minutes: 0, skippedMinutes: 60 })
+		const series = buildSeries(undefined, 300, history, T0, T0 + HOUR)
+		assert.equal(series.minutesAtOrAbove95, 0)
+		assert.equal(series.minutesSkippedForGaps, 60)
+		assert.deepEqual(series.samples, [sample(T0, 96)])
+	})
+
+	test('steepestClimbs reports only readings that rise and leaves a flat or falling pair out', () => {
+		assert.deepEqual(steepestClimbs([sample(T0, 90), sample(T0 + 10 * MIN, 89)]), [])
+		assert.deepEqual(steepestClimbs([sample(T0, 90), sample(T0 + 10 * MIN, 90)]), [])
+		const [climb] = steepestClimbs([sample(T0, 10), sample(T0 + 10 * MIN, 25), sample(T0 + 20 * MIN, 20)])
+		assert.equal(climb.risePp, 15)
+		assert.equal(climb.minutes, 10)
 	})
 })

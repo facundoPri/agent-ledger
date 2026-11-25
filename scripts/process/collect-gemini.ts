@@ -16,7 +16,7 @@ import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { extractBashProgramKey } from '../../src/adapters/claude.ts'
-import { argValue, listOrcaRepos, parseSince, resolveProject, writeProcessFile, type RepoRoot } from './shared.ts'
+import { argValue, isMainModule, listOrcaRepos, parseSince, resolveProject, writeProcessFile, type RepoRoot } from './shared.ts'
 import type {
 	EpochMs,
 	ErrorEvent,
@@ -135,6 +135,7 @@ const SHELL_COMMAND_ARG: Readonly<Record<string, string>> = { run_command: 'Comm
 const FILE_READ_ARG: Readonly<Record<string, string>> = { read_file: 'Path', view_file: 'AbsolutePath' }
 const SKILL_FILE = /\/([^/]+)\/SKILL\.md$/
 
+/** The shell rules below mirror collect-claude.ts on purpose: each prototype collector stays standalone until the product code shares one parser. */
 const SUBCOMMAND_PROGRAMS: ReadonlySet<string> = new Set(['gh', 'git', 'orca', 'codex', 'claude', 'npm', 'bun', 'pnpm', 'agy'])
 const CLI_MODEL_PROGRAMS: ReadonlySet<string> = new Set(['codex', 'claude', 'agy'])
 const WRAPPER_PROGRAMS: ReadonlySet<string> = new Set(['time', 'env', 'nohup', 'command', 'exec', 'sudo', 'timeout', 'gtimeout'])
@@ -430,7 +431,8 @@ interface BuiltTimeline {
 	toolCalls: ToolCall[]
 	skills: SkillUse[]
 	errors: ErrorEvent[]
-	endedAt: EpochMs
+	/** Null when no step is a boundary, such as a transcript of only noise. */
+	endedAt: EpochMs | null
 }
 
 function mergeSlices(slices: readonly TimelineSlice[]): TimelineSlice[] {
@@ -461,7 +463,7 @@ function buildTimeline(steps: readonly Step[], models: readonly string[]): Built
 	const skills: SkillUse[] = []
 	const errors: ErrorEvent[] = []
 	let pending: ToolIntent[] = []
-	let endedAt = chain.at(-1)?.step.at ?? 0
+	let endedAt: EpochMs | null = chain.at(-1)?.step.at ?? null
 
 	for (const [position, { step, model }] of chain.entries()) {
 		const next = chain[position + 1]
@@ -482,7 +484,7 @@ function buildTimeline(steps: readonly Step[], models: readonly string[]): Built
 
 		const start = step.at
 		const end = start + active
-		endedAt = Math.max(endedAt, end)
+		endedAt = Math.max(endedAt ?? end, end)
 		if (state === 'tool') {
 			const intent = pending.shift()
 			const call: ToolCall = {
@@ -566,6 +568,8 @@ export function buildSession(transcript: Transcript, summary: SummaryRow | undef
 	const { project, worktree } = resolveProject(cwd, repos)
 	const models = resolveModels(steps)
 	const timeline = buildTimeline(steps, models)
+	const endedAt = timeline.endedAt
+	if (endedAt === null) return null
 
 	const requests: RequestPoint[] = []
 	const usageByModel = new Map<string, ModelUsage>()
@@ -592,7 +596,6 @@ export function buildSession(transcript: Transcript, summary: SummaryRow | undef
 	}
 
 	const startedAt = first.at
-	const endedAt = timeline.endedAt
 	const prompts = requests.map((request) => request.promptTokens)
 	const thread: ThreadFact = {
 		threadId: sessionId,
@@ -759,9 +762,9 @@ function nearestByTime(sessions: readonly SessionFact[], at: EpochMs): SessionFa
 	return best
 }
 
-async function readQuotaEvents(since: EpochMs, sessions: readonly SessionFact[]): Promise<QuotaEvent[]> {
+export async function readQuotaEvents(since: EpochMs, sessions: readonly SessionFact[], home: string = GEMINI_HOME): Promise<QuotaEvent[]> {
 	const byId = new Map(sessions.map((session) => [session.sessionId, session]))
-	const dir = join(GEMINI_HOME, 'antigravity-cli', 'log')
+	const dir = join(home, 'antigravity-cli', 'log')
 	const events: QuotaEvent[] = []
 	for (const name of (await readdirOrEmpty(dir)).filter((entry) => entry.endsWith('.log')).sort()) {
 		const path = join(dir, name)
@@ -771,13 +774,14 @@ async function readQuotaEvents(since: EpochMs, sessions: readonly SessionFact[])
 		const idsInFile = new Set(lines.flatMap((line) => (line.match(UUID) ?? []).filter((id) => byId.has(id))))
 		let lastSeen: { sessionId: string; at: EpochMs } | null = null
 		let lastEventAt = Number.NEGATIVE_INFINITY
+		let lastEventSession: string | null = null
 		for (const line of lines) {
 			const time = GLOG_TIME.exec(line)
 			if (time === null) continue
 			const at = glogEpoch(time, mtimeMs)
 			const lineSessions = (line.match(UUID) ?? []).filter((id) => byId.has(id))
 			if (line.includes('ResourceExhausted')) {
-				if (at - lastEventAt > SAME_ERROR_MS && at >= since) {
+				if (at >= since) {
 					const resets = RESETS_IN.exec(line)
 					const resetSec = resets === null ? 0 : Number(resets[1] ?? 0) * 3600 + Number(resets[2] ?? 0) * 60 + Number(resets[3] ?? 0)
 					let sessionId: string | null = null
@@ -799,7 +803,10 @@ async function readQuotaEvents(since: EpochMs, sessions: readonly SessionFact[])
 							method = 'time_overlap'
 						}
 					}
-					events.push({ at, resetsAtMs: resetSec > 0 ? at + resetSec * 1000 : null, file: name, sessionId, method })
+					// Two log lines for one rejection resolve to the same session. A close line of another session is its own rejection.
+					const duplicate = at - lastEventAt <= SAME_ERROR_MS && sessionId === lastEventSession
+					if (!duplicate) events.push({ at, resetsAtMs: resetSec > 0 ? at + resetSec * 1000 : null, file: name, sessionId, method })
+					lastEventSession = sessionId
 				}
 				lastEventAt = at
 			}
@@ -918,11 +925,21 @@ function printSummary(sessions: readonly SessionFact[], events: readonly QuotaEv
 
 // ---------- Main ----------
 
+/** Without Orca the collector still works: projects then resolve from cwd paths only. */
+async function loadRepos(): Promise<RepoRoot[]> {
+	try {
+		return await listOrcaRepos()
+	} catch {
+		console.error('orca repo list failed; resolving projects from cwd paths only')
+		return []
+	}
+}
+
 async function main(): Promise<void> {
 	const startedClock = performance.now()
 	const argv = process.argv.slice(2)
 	const since = parseSince(argValue(argv, '--since'))
-	const repos = await listOrcaRepos()
+	const repos = await loadRepos()
 	const { sessions, badLines } = await collectSessions(since, repos)
 	const events = await readQuotaEvents(since, sessions)
 	attachQuotaEvents(events, sessions)
@@ -933,4 +950,4 @@ async function main(): Promise<void> {
 	console.error(`done in ${((performance.now() - startedClock) / 1000).toFixed(1)}s`)
 }
 
-if (import.meta.main) await main()
+if (isMainModule(import.meta.url)) await main()

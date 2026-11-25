@@ -1,6 +1,6 @@
 # 001: process diagnosis
 
-Status: measured on 2026-11-25. Window: 2026-11-24 21:00 to 2026-11-25 14:47 local time (UTC-3), 17.8 hours, the first day of the Orky workflow. Every number comes from the scripts in `scripts/process/` (see "How to rerun"). The research is in [002-research.md](002-research.md) and the tool proposal in [003-tools-plan.md](003-tools-plan.md).
+Status: measured on 2026-11-25. Window: 2026-11-24 21:00 to 2026-11-25 14:47 local time (UTC-3), 17.8 hours, the first day of the Orky workflow. Every table comes from the scripts in `scripts/process/` (see "How to rerun"). A few headline numbers come from one-off queries over the same collected files, and "What this diagnosis cannot see" lists them. The research is in [002-research.md](002-research.md) and the tool proposal in [003-tools-plan.md](003-tools-plan.md).
 
 Labels. **[M]** measured from local data. **[I]** inferred from measured data by a rule this document states. **[G]** a guess. Dollars are API-equivalent at list prices for Claude models only. The owner pays for plans, so dollars compare waste and are not a bill. GPT and Gemini have no price in `src/prices`, so their cost appears as tokens and as plan-window percentage.
 
@@ -10,7 +10,7 @@ Two warnings before the numbers. This is one day of data, and that day included 
 
 1. En 17,8 horas trabajaron 151 sesiones (52 de Claude, 77 de GPT vía Codex, 22 de Gemini) con 9.926 pedidos a modelos. Otras 24 de GPT fueron rechazadas por cuota antes de empezar. En Claude eso equivale a USD 531 a precio de lista.
 2. La plata de Claude se va en implementación (54%) y arena (30%). Opus se lleva el 78%, y casi dos tercios de todo es el hilo principal de Opus con contextos de 164 mil tokens. Los chats de Orky solos cuestan unos USD 74 (14%).
-3. Lo que más frenó fueron las cuotas, no CodeRabbit ni CI. Gemini Neon dejó a agent-ledger parado 292 minutos en tres cortes, y la ventana de 5 horas de GPT se llenó tres veces. Además, en un día se gastó el 85% del semanal de Gemini, el 47% del de GPT y el 26% del de Claude.
+3. Lo que más frenó fueron las cuotas, no CodeRabbit ni CI. Gemini Neon dejó a agent-ledger parado 292 minutos en tres cortes, y la ventana de 5 horas de GPT se llenó tres veces. Además, en un día se gastó el 76% del semanal de Gemini, el 47% del de GPT y el 26% del de Claude.
 4. Desde que se abre un PR, un agente trabaja solo el 18% del tiempo. La mitad del resto figura como "listo, esperando merge o respuesta", pero ese número engaña: un tercio es de agent-ledger (ahí mergea Orky), y de lo demás el 60% cayó de madrugada.
 5. De día respondés rápido: mediana de 3 minutos. La espera diurna real a vos en tus dos repos fue de unos 500 minutos-PR sobre 5.071.
 6. La sospecha de "me esperaban y nadie me avisó" casi no se confirma. La auditoría marca 38 de 96 esperas sin aviso, pero al revisar las 11 peores, 9 sí tenían aviso o no eran tuyas. El problema real es otro: 9 de 53 PRs no están enlazados a su ítem, y un solo ítem junta 10 PRs.
@@ -37,11 +37,11 @@ Ranked by wall-clock minutes or dollars lost in the 17.8-hour window. "Saving" e
 
 | # | Bottleneck | Evidence | Cost in the window | Change | Estimated saving |
 |---|---|---|---|---|---|
-| 1 | Gemini quota stops the whole agent-ledger line | Three `ResourceExhausted` stops parked workers 60, 124, and 108 minutes [M]. Work resumed 3 minutes after each reset [M]. After the first two stops the worker re-sent about 240k tokens with no cache [M]. The Gemini chat that coordinates agent-ledger was parked by the same quota, so nothing else moved either [M]. The Gemini weekly window went from 0% to 85% [M]. | 292 minutes, 27% of the window for that line | A fallback model per role when a quota error names a reset more than 15 minutes away. This changes the rule "the original roadmap is implemented by Neon only", so the owner decides. | Up to 290 minutes [I]. Zero if the fallback model's own window is full: the Claude 5-hour window reached 100% once this day. |
+| 1 | Gemini quota stops the whole agent-ledger line | Three `ResourceExhausted` stops parked workers 60, 124, and 108 minutes [M]. Work resumed 3 minutes after each reset [M]. After the first two stops the worker re-sent about 240k tokens with no cache [M]. The Gemini chat that coordinates agent-ledger was parked by the same quota, so nothing else moved either [M]. The Gemini weekly window went from 0% to 76% [M]. | 292 minutes, 27% of the window for that line | A fallback model per role when a quota error names a reset more than 15 minutes away. This changes the rule "the original roadmap is implemented by Neon only", so the owner decides. | Up to 290 minutes [I]. Zero if the fallback model's own window is full: the Claude 5-hour window reached 100% once this day. |
 | 2 | GPT 5-hour window drained in bursts | The window reached 100% three times: 30 minutes, 2 hours 17 minutes, and 13 minutes after opening [M]. 26 of 57 `codex exec` runs hit the limit, 24 of them before their first request [M]. GPT was unavailable for about 530 minutes of the window by rejection times, or about 400 by plan-window samples [M]. Review used about 138% of a 5-hour window and browser QA about 135% [M]. | About 400 to 530 minutes with no GPT, plus 278 quota PR-minutes on account-entry-manager | The owner already acted on 2026-11-25: CodeRabbit is the base review, Claude reviews only risky PRs, browser work moves to Sonnet, GPT returns only on his word. If GPT returns: at most 3 runs at once, one review per PR on the final diff, and no retry before the reset time the error names. | Not a saving. The load moved to Claude, whose weekly window already grew 26 points in the day [M]. |
 | 3 | Finished PRs wait to be merged | The owner part (ready to merge, plus Needs-you time on the linked item) is 2,645 of 5,071 PR-minutes, 52% [M]. Read it in four parts. 798 are agent-ledger, where Orky merges, and 631 of those are agent-ledger#4, a retro PR open and ready for more than 10 hours [M]. About 860 of the rest fall between 01:00 and 09:00 local [M]. About 280 came before the worker had reported done [M]. Three PRs merged together count the same 80 minutes three times [M]. Daytime waits on the owner in his two repos are about 500 PR-minutes [I]. Daytime answers are fast: median 3 minutes, p90 18 to 45 [M]. | About 500 daytime PR-minutes, about 860 overnight, 798 on agent-ledger | Give agent-ledger#4 an owner. Decide whether retro and environment PRs merge without the owner on the other two repos. That changes the rule "the owner merges his own PRs". | Up to 517 PR-minutes from retro PRs on the two repos, most of them overnight [I] |
 | 4 | Small tickets pay the full process on account-entry-manager | A finished item takes 119 minutes at the median, against 48 on link-log [M]. Median implementation PR: 75 changed lines, 71 minutes lead, 25 minutes of agent activity, 5 dollars [M]. On totals it takes 71 minutes of lead per 100 lines against 38 on link-log, with only 3 link-log PRs to compare [M]. account-entry-manager#18 changed 20 lines, took 5 review rounds, 11 sessions, and 62 active minutes [M]. PRs #2 to #9 opened within 34 minutes and were watched one after another, so each PR's lead includes its siblings [I]. | 617 active agent minutes on 22 implementation PRs | A size tier in the spec. Under about 100 changed lines: one review round, no browser pass unless the UI changed. One worker session per chain of stacked PRs instead of a babysit per PR. | About 300 agent minutes and 60 dollars per window [G] |
-| 5 | Idle gaps nobody owns | 412 PR-minutes inside account-entry-manager implementation PRs with nothing pending and no linked session active [M]. 13 stalls (312 minutes) where a worker waited 15 minutes or more with its dispatch still "working" and sent no message [M]. Workers waited on the coordinator a median of 1 to 5 minutes but a p90 of 24 on account-entry-manager [M]. | About 700 minutes | Enforce the existing rule: a status line before any long wait. 1 of 29 specs carries it. A live "waiting now" list (plan P5). | About 300 minutes [G] |
+| 5 | Idle gaps nobody owns | 412 PR-minutes inside account-entry-manager implementation PRs with nothing pending and no linked session active [M]. 16 stalls (376 minutes) where a worker waited 15 minutes or more with its dispatch still "working" and sent no message [M]. Workers waited on the coordinator a median of 1 to 5 minutes but a p90 of 24 on account-entry-manager [M]. | About 790 minutes | Enforce the existing rule: a status line before any long wait. 1 of 29 specs carries it. A live "waiting now" list (plan P5). | About 300 minutes [G] |
 | 6 | Opus main threads carry large contexts | Opus main threads are 64% of Claude dollars (341 of 531) [M]. Median prompt is 164k tokens [M]. Cache reads are 46% of spend [M]. Implementation main threads on Opus cost 190 dollars [M]. Cost per request is 1.2 to 1.5 times higher in the last third of a session than in the first, in step with prompt size [M]. | 341 dollars | Implementation main threads on Sonnet, Opus for planning and for hard debugging. The owner already chose this split for the new agent-ledger tools. | About 95 dollars per window at the same tokens and turns [I]. Zero if Sonnet needs more rounds. |
 | 7 | Orchestrator chats let their cache expire | The Orky chats cost about 74 dollars, 14% of Claude spend [M]. One-hour cache writes are 104 dollars, 20% of spend [M]. Cache breaks waste 34 dollars, and 31.5 of that is TTL expiry [M]. 11 of the 24 expiry breaks are in bot chats, and 13 of them follow a gap of 1 to 2 hours, just past the one-hour lifetime [M]. The chat with the most breaks paid 9.73 dollars for 5 of them [M]. | 31.5 dollars of rewrite, inside 74 dollars of coordination | When Orky parks a chat for more than an hour, wake it at 55 minutes with a one-line check. A cache read of 164k tokens costs about 3 cents. A rewrite costs about 1.70 dollars per break. | About 20 dollars per window [I] |
 | 8 | Arena spend | Arena is 161 dollars, 30% of Claude spend, 117 of it on account-entry-manager against 134 for its implementation [M]. Arena sessions put 67% of their cost in subagents [M]. Fable subagents in arenas cost 50 dollars and Opus subagents 38 [M]. | 161 dollars | Keep the rule the skill already has: Fable once or twice per ticket and only on the stated trigger. Trying both round-1 debaters on Sonnet would change the owner's choice of Opus plus Sonnet. | At most 39 dollars if every Fable thread ran on Opus and every Opus subagent on Sonnet [I]. Zero if the cheaper debater misses what the stronger one found. |
@@ -62,7 +62,7 @@ The recommendations come in three groups, because most of the rules the data poi
 
 The orchestrator's `implementation-loop` and `grilling-arena` skills already say these. The specs and the behavior do not follow them.
 
-1. A status line before any long wait (CI, tests, CodeRabbit). 1 of 29 specs asks for it, and 13 stalls went unseen.
+1. A status line before any long wait (CI, tests, CodeRabbit). 1 of 29 specs asks for it, and 16 stalls went unseen.
 2. One push per review round, and a review counts only when its commit is the head. 9 of 28 merged account-entry-manager PRs had no CodeRabbit result on the final head.
 3. A local review before the first push on agent-ledger. CodeRabbit is 32% of implementation lead time there.
 4. One PR per ticket (28% of specs say it) and the `poteto-mode` pointer (31%).
@@ -96,11 +96,11 @@ Source: CodexBar history samples, one per 30 to 60 minutes, read by `scripts/pro
 
 | Provider | Weekly window at start | At end | Used in 17.8 h | Left | More days like this one | 5-hour windows that reached 100% | Minutes at 95% or more |
 |---|---|---|---|---|---|---|---|
-| Gemini (Antigravity) | 0% | 85% | 85 points | 15 points | about 0.2 | 3 of 4 | about 200 |
+| Gemini (Antigravity) | 0% | 76% | 76 points | 24 points | about 0.3 | 3 of 3 | about 200 |
 | GPT (Codex) | 0% | 47% | 47 points | 53 points | about 1.1 | 3 of 3 | about 400 |
 | Claude | 3% | 29% | 26 points | 71 points | about 2.7 | 1 of 5 | about 50 |
 
-The 5-hour stops are the visible symptom. The weekly windows are the limit that binds: at this day's pace the Gemini weekly window ends within hours of the next session, the GPT one in about a day, and the Claude one in under three [I]. The pace is a straight line drawn from one day that had a night shift and a first-day backlog, so read it as an upper bound [I]. Two things push the other way. GPT use was held down by its own 5-hour stops, and the owner moved reviews and browser work from GPT to Claude during the window, so Claude use rises from here [I]. In the 7 days before the window the Claude weekly window grew about 6 points per calendar day, so this workflow multiplied Claude use by about 4 [M].
+The 5-hour stops are the visible symptom. The weekly windows are the limit that binds: at this day's pace the Gemini weekly window ends a third of the way into the next day like this one, the GPT one in about a day, and the Claude one in under three [I]. The pace is a straight line drawn from one day that had a night shift and a first-day backlog, so read it as an upper bound [I]. Two things push the other way. GPT use was held down by its own 5-hour stops, and the owner moved reviews and browser work from GPT to Claude during the window, so Claude use rises from here [I]. In the 7 days before the window the Claude weekly window grew about 6 points per calendar day, so this workflow multiplied Claude use by about 4 [M].
 
 A second Claude account appears in the samples at the end of the window with its weekly window at 1% [M]. If work can move to it, the Claude ceiling is higher than this table assumes. The owner knows which account the bots use.
 
@@ -175,13 +175,13 @@ Implementation is 54% and arena is 30% of Claude dollars. Handoff, which is most
 | implementation | account-entry-manager | 18 | 383 | 298 | 2,050 | 380.7 | 134 | 1 / 0 |
 | implementation | agent-ledger | 10 | 343 | 468 | 1,168 | 269.2 | 30 | - |
 | implementation | link-log | 12 | 277 | 239 | 1,891 | 335.3 | 123 | 1 / 0 |
-| browser_qa | account-entry-manager | 13 | 54 | 12 | 330 | 25.2 | 3 | 55 / 7 |
+| browser_qa | account-entry-manager | 13 | 54 | 22 | 330 | 25.2 | 3 | 55 / 7 |
 | browser_qa | link-log | 16 | 24 | 8 | 141 | 8.5 | 0 | 80 / 15 |
 | handoff | account-entry-manager | 22 | 1 | 307 | 15 | 2.9 | 1 | 0 / 0 |
 | handoff | agent-ledger | 9 | 1 | 66 | 1 | 0.3 | 0 | - |
 | handoff | bot:orky | 4 | 37 | 1,856 | 370 | 88.4 | 28 | - |
 | handoff | link-log | 13 | 1 | 80 | 13 | 2.8 | 1 | - |
-| review_gpt | account-entry-manager | 37 | 88 | 23 | 510 | 46.3 | 0 | 96 / 15 |
+| review_gpt | account-entry-manager | 36 | 88 | 13 | 510 | 46.3 | 0 | 96 / 15 |
 | review_gpt | link-log | 11 | 28 | 7 | 128 | 10.4 | 0 | 42 / 6 |
 | coderabbit | account-entry-manager | 8 | 0 | 53 | 0 | 0.0 | 0 | - |
 | coderabbit | link-log | 4 | 0 | 80 | 0 | 0.0 | 0 | - |
@@ -241,8 +241,8 @@ Opus takes 78% of Claude dollars, Fable 12%, and Sonnet 9.3%. The Opus main thre
 | claude-fable-5-2 | 442 | 66.1M | 1.9M | 262.7k | 731.8k | $66 | 12% | 87% | 149.8k | $0.1065 |
 | claude-sonnet-5-5 | 1,342 | 166.6M | 4.9M | 1.2M | 1.6M | $49 | 9.3% | 87% | 118.7k | $0.0286 |
 | claude-haiku-5-5 | 59 | 4.0M | 478.8k | 0 | 77.8k | $0.25 | 0.0% | 100% | 76.0k | $0.0023 |
-| gpt-6.2-sol | 985 | 78.7M | 0 | 0 | 382.9k | $0 | 0% | n/a | 82.1k | - |
-| gemini-4-neon-high | 927 | 239.5M | 0 | 0 | 1.6M | $0 | 0% | n/a | 273.6k | - |
+| gpt-6.2-sol | 985 | 78.7M | 0 | 0 | 382.9k | n/a | n/a | n/a | 82.1k | - |
+| gemini-4-neon-high | 927 | 239.5M | 0 | 0 | 1.6M | n/a | n/a | n/a | 273.6k | - |
 | TOTAL | 9,926 | 1.64B | 13.1M | 13.3M | 8.2M | $531 | 100% | 33% | 145.8k | $0.0544 |
 
 *1b. Model by project: USD (requests). Basis: exact. Projects not among the three named are grouped: bots = Orca bot homes, other = everything else. The GPT and Gemini rows (2,036 requests, $0, not priced) are left out.*
@@ -265,8 +265,8 @@ Opus takes 78% of Claude dollars, Fable 12%, and Sonnet 9.3%. The Opus main thre
 | sonnet | main | 15 | 102 | 11.2M | 78.7k | $6.49 | 1.2% |
 | sonnet | subagent | 32 | 1,240 | 161.5M | 1.5M | $43 | 8.1% |
 | haiku | subagent | 8 | 59 | 4.5M | 77.8k | $0.25 | 0.0% |
-| gpt | main | 77 | 1,095 | 87.1M | 398.2k | $0 | 0% |
-| gemini | main | 22 | 941 | 252.5M | 1.6M | $0 | 0% |
+| gpt | main | 77 | 1,095 | 87.1M | 398.2k | n/a | n/a |
+| gemini | main | 22 | 941 | 252.5M | 1.6M | n/a | n/a |
 
 *1d. Where the Claude dollars go: tokens by tier times list price. Basis: estimated (tier tokens allocated for clipped threads; no large-prompt band; sums to within 0.1% of recorded USD).*
 
@@ -357,7 +357,7 @@ The 25 longest waits mix three kinds. Overnight and over-cap owner waits (1,018,
 | bot:orky | - | 85089bb9 | worker | 02:44 | 109 | - | workers | worker.message_wake | - | - |
 | bot:orky | - | 85089bb9 | worker | 08:00 | 109 | - | ownerItem | worker.message_wake | - | - |
 | agent-ledger | pr8-top-waste | 74837357 | quota | 12:20 | 107 | - | quota | quota.pending | #18 | agent-ledger#10 |
-| bot:orky | - | 40111207 | quota | 12:20 | 106 | - | ownerItem+workers+quota | quota.pending | - | - |
+| bot:orky | - | 40111207 | quota | 12:21 | 106 | - | workers+quota | quota.pending | - | - |
 | bot:orky | - | 0ecbb489 | worker | 11:38 | 73 | - | ownerItem+workers | worker.message_wake | - | - |
 | bot:orky | - | 85089bb9 | owner | 10:26 | 72 | - | ownerItem | owner.item_needs_you | - | - |
 | bot:orky | - | 0ecbb489 | owner | 08:37 | 72 | - | ownerItem | owner.item_needs_you, owner.reply_wake | - | - |
@@ -437,9 +437,9 @@ What "silent" can and cannot mean. The audit sees only Orca. A silent episode ha
 
 ## Stalls and quota stops
 
-Stalls are waits of 15 minutes or more where the worker's dispatch was still "working" and the worker sent no ask, status, escalation, or `worker_done` from 5 minutes before the wait to its end. There are 13 stalls with 312 minutes, split among the coordinator (5, 127 minutes), background work (4, 117), and scheduled timers (4, 68) [M]. Quota stops are separate and larger. Gemini parked workers for 60, 124, and 108 minutes, and each resumed about 3 minutes after the reset [M].
+Stalls are waits of 15 minutes or more where the worker's dispatch was still "working" and the worker sent no ask, status, escalation, or `worker_done` from 5 minutes before the wait to its end. There are 16 stalls with 376 minutes, split among the coordinator (8, 191 minutes), background work (4, 117), and scheduled timers (4, 68) [M]. One of the 16 is the session that wrote this diagnosis, which waited 19 minutes on subagents without a status line. Quota stops are separate and larger. Gemini parked workers for 60, 124, and 108 minutes, and each resumed about 3 minutes after the reset [M].
 
-*Longest 6 of the 13 stalls. Local times; the date is 11-25 unless the cell says 11-24. Pending is "none" in every row.*
+*Longest 6 of the 16 stalls. Local times; the date is 11-25 unless the cell says 11-24. Pending is "none" in every row.*
 
 | Project | Worktree | Session | Owner | Start local | Min | Items | PRs |
 |---|---|---|---|---|---|---|---|
@@ -450,9 +450,9 @@ Stalls are waits of 15 minutes or more where the worker's dispatch was still "wo
 | link-log | fac-163-sleeping-pinned-tabs | 5123d07d | background_work | 11-24 22:27 | 27 | #9, #21 | link-log#34, #44 |
 | account-entry-manager | grill-fac-208-arena | d361a2e6 | coordinator | 10:01 | 26 | #24 | account-entry-manager#27 |
 
-The coordinator reacts fast when it is awake. A worker message reaches a coordinator turn in 0.0 minutes at the median and 0.1 at the p90. The stalls come from workers that sent nothing, not from slow replies.
+The coordinator reacts fast when it is awake. A worker message reaches a coordinator turn in 0.0 minutes at the median and at the p90. The stalls come from workers that sent nothing, not from slow replies.
 
-The basis is exact times with an estimated pickup (message time to the end of the coordinator's next wait, 0 when it was mid-turn). 59 `worker_done` messages, 17 asks, and 27 escalations all have a median of 0.0 minutes and a p90 of 0.1. The worst cases are 5.4 minutes for `worker_done`, 5.3 for an ask, and 1.2 for an escalation [M].
+The basis is exact times with an estimated pickup (message time to the end of the coordinator's next wait, 0 when it was mid-turn). 59 `worker_done` messages, 17 asks, and 27 escalations all have a median and a p90 of 0.0 minutes. The worst cases are 0.1 minutes for `worker_done`, 0.0 for an ask, and 0.9 for an escalation [M].
 
 There are seven quota stops. Claude stopped once and parked sessions for about 1 minute, and one session never resumed in the window. Gemini stopped three times and Codex three times. The last Codex stop had not ended when the window closed.
 
@@ -785,7 +785,7 @@ npm ci
 node scripts/process/run.ts --since 2026-11-24T21:00:00-03:00 --until 2026-11-25T14:47:00-03:00
 ```
 
-`run.ts` runs the five collectors (`collect-claude.ts`, `collect-codex.ts`, `collect-gemini.ts`, `collect-orca.ts`, `collect-github.ts`) with `--since 14d`, so that sessions resumed inside the window keep their history. Pass `--collect-since <value>` to change that look-back. Then it prints the flow report, the session report, and the plan-window summary from `collect-windows.ts`. `--since` and `--until` apply to those three reports. `--since` accepts an ISO date, `7d`, `36h`, `2w`, or `all`. Without `--until`, each report ends at the time its data was collected. Add `--no-collect` to reprint the reports from the collected data.
+`run.ts` runs the five collectors (`collect-claude.ts`, `collect-codex.ts`, `collect-gemini.ts`, `collect-orca.ts`, `collect-github.ts`) with `--since 14d`, so that sessions resumed inside the window keep their history. Pass `--collect-since <value>` to change that look-back. Then it prints the flow report, the session report, and the plan-window summary from `collect-windows.ts`. `--since` and `--until` apply to those three reports. `--since` accepts an ISO date, `7d`, `36h`, `2w`, or `all`. Without `--until`, `run.ts` ends all three reports at the time of the run. A report started alone without `--until` ends at the time its data was collected. Add `--no-collect` to reprint the reports from the collected data.
 
 Each collector and each report also runs alone. Add `--summary` to print its tables. The last command in the next block prints one session's cost by model, so use the 8-character prefix of the session id.
 
@@ -795,5 +795,7 @@ node scripts/process/report-flow.ts --summary --since 2026-11-24T21:00:00-03:00
 node scripts/process/report-sessions.ts --summary
 node scripts/process/report-sessions.ts --session <id-prefix>
 ```
+
+A later rerun for the same window does not print exactly the numbers above, which were collected at the window end. The reports read each PR's final push, so a PR that was ready at the window end and was pushed again later no longer counts as ready. A rerun 45 minutes after the window end gave 5,063 PR-minutes with 2,596 for the owner part (5,071 and 2,645 here), 33 silent of 91 owner-wait episodes (38 of 96 here), and 9,922 requests (9,926 here). Dollars, the wait-owner table, quota stops, stalls, and item medians did not move. No finding changes with these differences.
 
 The scripts write JSON files to `~/.agent-ledger/process/`. Set `AGENT_LEDGER_PROCESS_HOME` to use another folder. The files hold local paths, ids, and times, so do not commit them and do not copy them into the repo. `npm test` runs the rule-table tests in `test/process-phases.test.ts`.

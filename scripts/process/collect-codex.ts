@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import { extractBashProgramKey } from '../../src/adapters/claude.ts'
-import { argValue, listOrcaRepos, parseSince, resolveProject, writeProcessFile } from './shared.ts'
+import { argValue, isMainModule, listOrcaRepos, parseSince, resolveProject, writeProcessFile } from './shared.ts'
 import type { RepoRoot } from './shared.ts'
 import type {
 	CodexLimitHit,
@@ -239,8 +239,8 @@ function isRepoPath(path: string): boolean {
 
 const SUBCOMMAND_PROGRAMS: ReadonlySet<string> = new Set(['gh', 'git', 'orca', 'codex', 'npm', 'bun', 'pnpm'])
 const SHELL_WRAPPER = /(?:^|\/)(?:ba|z|da)?sh$/
-const SLEEP_ARG = /\b(?:sleep|timeout)\s+(\d+(?:\.\d+)?)([smh]?)/g
-const SLEEP_UNIT_SEC: Readonly<Record<string, number>> = { '': 1, s: 1, m: 60, h: 3600 }
+const SLEEP_ARG = /\b(?:sleep|timeout)\s+(\d+(?:\.\d+)?)([smhd]?)/g
+const SLEEP_UNIT_SEC: Readonly<Record<string, number>> = { '': 1, s: 1, m: 60, h: 3600, d: 86_400 }
 const CLI_MODEL = /\b(?:codex|claude)\b[^|;&\n]*?\s(?:-m|--model)[ =]['"]?([\w.:/-]+)/
 
 export function shellScriptOf(command: readonly string[]): string {
@@ -584,6 +584,8 @@ interface WindowSample {
 	minutes: number
 	usedPct: number
 	resetsAt: EpochMs
+	/** False for a quota reading with no request of this session behind it; its steps stay unattributed. */
+	fromRequest: boolean
 }
 
 interface UserEvent {
@@ -717,14 +719,14 @@ const HANDLERS: Handlers = {
 		state.planType = planType ?? state.planType
 		const repeated = total !== null && cursor.prevTotal !== null && sameUsage(cursor.prevTotal, total)
 		if (total === null || last === null || repeated) {
-			for (const window of windows) state.samples.push({ at: event.at, ...window })
+			for (const window of windows) state.samples.push({ at: event.at, ...window, fromRequest: false })
 			return
 		}
 		cursor.prevTotal = total
 		const matched = cursor.pendingUsage.findIndex((entry) => sameUsage(entry.usage, last))
 		const at = matched === -1 ? event.at : cursor.pendingUsage[matched].at
 		if (matched !== -1) cursor.pendingUsage.splice(0, matched + 1)
-		for (const window of windows) state.samples.push({ at, ...window })
+		for (const window of windows) state.samples.push({ at, ...window, fromRequest: true })
 		const model = cursor.model ?? 'unknown'
 		state.requests.push({
 			at,
@@ -847,6 +849,7 @@ function buildToolCalls(state: Folded): ToolCall[] {
 			start: draft.start,
 			end: draft.end,
 			resultChars: draft.chars,
+			// Call-level status only: a failing inner command (such as `rg` with no match) inside a completed script is not a failed call.
 			isError: draft.header === 'failed' || innerMcp.some((item) => item.isError),
 		}
 		if (shell !== null) {
@@ -873,6 +876,8 @@ function pushSlice(slices: TimelineSlice[], slice: TimelineSlice): void {
 function turnSlices(turn: Turn, end: EpochMs, calls: readonly ToolCall[]): TimelineSlice[] {
 	const intervals = calls
 		.flatMap((call, index) => {
+			// An unanswered call belongs to the turn it started in; later turns must not inherit it as tool time.
+			if (call.end === null && (call.start < turn.start || call.start >= end)) return []
 			const start = Math.max(call.start, turn.start)
 			const stop = Math.min(call.end ?? end, end)
 			return stop > start ? [{ start, end: stop, call: index }] : []
@@ -1011,12 +1016,15 @@ function assemble(state: Folded): SessionDraft {
 		const clock = state.clocks.find((entry) => entry.at === hit.at)?.clock
 		return clock === undefined ? hit : { ...hit, resetsAt: resolveClock(clock, hit.at, offset) }
 	})
-	const maxed = new Set<number>()
+	const maxed = new Map<number, EpochMs[]>()
 	for (const sample of state.samples) {
-		if (sample.usedPct >= 100 && !maxed.has(sample.minutes)) {
-			maxed.add(sample.minutes)
-			limitHits.push({ at: sample.at, resetsAt: sample.resetsAt, source: 'used_percent' })
-		}
+		if (sample.usedPct < 100) continue
+		const seen = maxed.get(sample.minutes) ?? []
+		// One hit per reset window; repeated polls near the same reset time are one hit.
+		if (seen.some((resetsAt) => Math.abs(resetsAt - sample.resetsAt) <= SAME_WINDOW_TOLERANCE_MS)) continue
+		seen.push(sample.resetsAt)
+		maxed.set(sample.minutes, seen)
+		limitHits.push({ at: sample.at, resetsAt: sample.resetsAt, source: 'used_percent' })
 	}
 
 	const browserCalls = toolCalls.filter((call) => call.browser === true).length
@@ -1142,7 +1150,8 @@ const SAME_WINDOW_TOLERANCE_MS = 15 * 60_000
 /**
  * Steps `used_percent` through every collected session in time order. A step is credited to the
  * session whose request moved it, so shares add up to the window total. The first reading of a
- * window has no baseline and is credited nothing; the amount is returned as `unattributed`.
+ * window has no baseline and is credited nothing; the amount is returned as `unattributed`. A reading
+ * with no request of its own session behind it moves the baseline but its step is also unattributed.
  */
 export function attributeWindows(drafts: readonly SessionDraft[], since: EpochMs, until: EpochMs): { unattributed: Map<number, number> } {
 	const samples = drafts
@@ -1163,6 +1172,10 @@ export function attributeWindows(drafts: readonly SessionDraft[], since: EpochMs
 		const step = Math.max(0, sample.usedPct - known.high)
 		known.high = Math.max(known.high, sample.usedPct)
 		known.resetsAt = sample.resetsAt
+		if (!sample.fromRequest) {
+			unattributed.set(sample.minutes, (unattributed.get(sample.minutes) ?? 0) + step)
+			continue
+		}
 		const perWindow = credited.get(draft) ?? new Map<number, number>()
 		perWindow.set(sample.minutes, (perWindow.get(sample.minutes) ?? 0) + step)
 		credited.set(draft, perWindow)
@@ -1337,7 +1350,7 @@ function formatSummary(drafts: readonly SessionDraft[], since: EpochMs, until: E
 	out.push(section('longest 8', longestRows.join('\n')))
 	out.push(
 		section(
-			'window readings with no baseline (first reading of each window, not credited)',
+			'window readings not credited to a session (first reading of each window, and steps from readings with no request)',
 			[...unattributed].map(([minutes, pct]) => `${WINDOW_LABELS[minutes] ?? `${minutes}m`}: ${pct}%`).join('  ') || 'none',
 		),
 	)
@@ -1370,7 +1383,7 @@ async function main(argv: readonly string[]): Promise<void> {
 	if (argv.includes('--summary')) process.stdout.write(`${formatSummary(drafts, since, until, unattributed)}\n`)
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	main(process.argv.slice(2)).catch((error: unknown) => {
 		process.stderr.write(`${error instanceof Error ? error.name : 'error'}\n`)
 		process.exitCode = 1

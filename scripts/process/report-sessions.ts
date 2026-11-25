@@ -1,5 +1,5 @@
 import { loadPriceSnapshots } from '../../src/prices/load.ts'
-import { argValue, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
+import { argValue, coverageNote, isMainModule, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
 import type {
 	CacheBreakPoint,
 	CompactionEvent,
@@ -330,6 +330,8 @@ export interface UsageCell {
 	kind: string
 	model: string
 	requests: RequestPoint[]
+	/** Requests with a recorded cost. GPT and Gemini have no price, so their cells have none and their `usd` is not a cost. */
+	priced: number
 	usd: number
 	prompt: number
 	tokens: TokenTotals
@@ -390,6 +392,7 @@ export function buildCells(views: readonly View[]): UsageCell[] {
 					kind: t.fact.kind,
 					model,
 					requests,
+					priced: requests.filter((r) => r.costUsd !== null).length,
 					usd: sum(requests.map((r) => r.costUsd ?? 0)),
 					prompt: sum(requests.map((r) => r.promptTokens)),
 					tokens,
@@ -403,6 +406,8 @@ export function buildCells(views: readonly View[]): UsageCell[] {
 
 interface Agg {
 	requests: number
+	/** Requests with a recorded cost; `usd` sums only these. */
+	priced: number
 	usd: number
 	prompt: number
 	tokens: TokenTotals
@@ -410,9 +415,10 @@ interface Agg {
 }
 
 function aggregate(cells: readonly UsageCell[]): Agg {
-	const agg: Agg = { requests: 0, usd: 0, prompt: 0, tokens: zeroTokens(), exact: true }
+	const agg: Agg = { requests: 0, priced: 0, usd: 0, prompt: 0, tokens: zeroTokens(), exact: true }
 	for (const cell of cells) {
 		agg.requests += cell.requests.length
+		agg.priced += cell.priced
 		agg.usd += cell.usd
 		agg.prompt += cell.prompt
 		agg.exact = agg.exact && cell.exact
@@ -473,6 +479,7 @@ function cacheWriteUsd(model: string, tokens: TokenTotals): number {
 
 interface UsageRow {
 	requests: number
+	priced: number
 	tokens: TokenTotals
 	usd: number
 	shareUsd: number | null
@@ -488,6 +495,7 @@ function usageRow(cells: readonly UsageCell[], totalUsd: number): UsageRow {
 	const priced = requests.filter((r) => r.costUsd !== null).map((r) => r.costUsd as number)
 	return {
 		requests: agg.requests,
+		priced: agg.priced,
 		tokens: agg.tokens,
 		usd: agg.usd,
 		shareUsd: ratio(agg.usd, totalUsd),
@@ -505,7 +513,7 @@ export function computeByModel(cells: readonly UsageCell[], totalUsd: number) {
 	const byModelProject = [...groupBy(cells, (c) => `${c.model}|${c.v.group}`).entries()].map(([key, list]) => {
 		const [model, project] = key.split('|')
 		const agg = aggregate(list)
-		return { model, project, requests: agg.requests, usd: agg.usd }
+		return { model, project, requests: agg.requests, priced: agg.priced, usd: agg.usd }
 	})
 	const byProject = PROJECT_GROUPS.map((project) => {
 		const agg = aggregate(cells.filter((c) => c.v.group === project))
@@ -520,6 +528,7 @@ export function computeByModel(cells: readonly UsageCell[], totalUsd: number) {
 				kind,
 				threads: new Set(list.map((c) => `${c.v.s.sessionId}|${c.thread}`)).size,
 				requests: agg.requests,
+				priced: agg.priced,
 				promptTokens: agg.prompt,
 				outputTokens: agg.tokens.output,
 				usd: agg.usd,
@@ -605,6 +614,7 @@ export function computeSkills(views: readonly View[], totalUsd: number) {
 			a.requests += requests.length
 			a.usd += usd
 			a.usdByGroup[v.group] = (a.usdByGroup[v.group] ?? 0) + usd
+			// Limitation: one span from the first to the last attributed request, so idle time between separate uses of a skill is included and alternating skills overlap. Exact segments need a new attribution model.
 			const times = requests.map((r) => r.at)
 			a.activeMs += activeMsIn(v, Math.min(...times), Math.max(...times))
 		}
@@ -809,6 +819,8 @@ export interface Degradation {
 	compactions: number
 	maxPromptTokens: number
 	breaks: number
+	/** False when no request of the session has a price (GPT, Gemini), so waste USD is unknown rather than zero. */
+	priced: boolean
 	breakWasteUsd: number
 	toolErrorRate: { first: number | null; last: number | null; all: number | null }
 	usdPerRequest: { first: number | null; last: number | null }
@@ -828,9 +840,11 @@ function errorRate(calls: readonly ToolCall[]): number | null {
 	return ratio(calls.filter((c) => c.isError).length, calls.length)
 }
 
-function usdPerMPrompt(requests: readonly RequestPoint[]): number | null {
-	const prompt = sum(requests.map((r) => r.promptTokens))
-	return prompt > 0 ? (sum(requests.map((r) => r.costUsd ?? 0)) / prompt) * 1e6 : null
+/** Cost and prompt tokens are both taken over priced requests, so an unpriced model gives null, not $0. */
+export function usdPerMPrompt(requests: readonly RequestPoint[]): number | null {
+	const priced = requests.filter((r) => r.costUsd !== null)
+	const prompt = sum(priced.map((r) => r.promptTokens))
+	return prompt > 0 ? (sum(priced.map((r) => r.costUsd as number)) / prompt) * 1e6 : null
 }
 
 function degradationOf(v: View): Degradation {
@@ -853,6 +867,7 @@ function degradationOf(v: View): Degradation {
 		compactions: v.compactions.length,
 		maxPromptTokens: Math.max(...main.map((r) => r.promptTokens)),
 		breaks: breaks.length,
+		priced: v.requests.some((r) => r.costUsd !== null),
 		breakWasteUsd: sum(breaks.map((b) => b.wasteUsd ?? 0)),
 		toolErrorRate: { first: errorRate(firstCalls), last: errorRate(lastCalls), all: errorRate(calls) },
 		usdPerRequest: { first: median(priced(first)), last: median(priced(last)) },
@@ -892,7 +907,7 @@ function rankScores(items: Degradation[]): void {
 	}
 }
 
-interface RetryTally {
+export interface RetryTally {
 	calls: number
 	failed: number
 	failedRepeated: number
@@ -901,20 +916,36 @@ interface RetryTally {
 
 const emptyRetryTally = (): RetryTally => ({ calls: 0, failed: 0, failedRepeated: 0, repeatCalls: 0 })
 
-/** Calls of one key on one thread, in start order. A failure is repeated when a same-key call starts within the window after it ended. */
-function scanRetries(calls: readonly ToolCall[], tally: RetryTally, repeatsByKey: Map<string, number> | null, key: string): void {
+/**
+ * Calls of one key on one thread, in start order. A retry is a same-key call that starts at or after a
+ * failure ended and within the window; a call that started before the failure ended is not a retry.
+ * The scan indexes into `calls` instead of slicing, so it allocates nothing per call; it stays
+ * quadratic in the calls of one key on one thread, which is small in practice.
+ */
+export function scanRetries(calls: readonly ToolCall[], tally: RetryTally, repeatsByKey: Map<string, number> | null, key: string): void {
 	const failEnd = (c: ToolCall): number => c.end ?? c.start
-	calls.forEach((call, i) => {
+	const isRetryOf = (failure: ToolCall, next: ToolCall): boolean => {
+		const delay = next.start - failEnd(failure)
+		return delay >= 0 && delay <= RETRY_WINDOW_MS
+	}
+	for (let i = 0; i < calls.length; i++) {
 		tally.calls += 1
-		if (!call.isError) return
+		if (!calls[i].isError) continue
 		tally.failed += 1
-		if (calls.slice(i + 1).some((next) => next.start - failEnd(call) <= RETRY_WINDOW_MS)) tally.failedRepeated += 1
-	})
-	calls.forEach((call, j) => {
-		if (!calls.slice(0, j).some((prev) => prev.isError && call.start - failEnd(prev) <= RETRY_WINDOW_MS)) return
+		for (let j = i + 1; j < calls.length; j++) {
+			if (isRetryOf(calls[i], calls[j])) {
+				tally.failedRepeated += 1
+				break
+			}
+		}
+	}
+	for (let j = 0; j < calls.length; j++) {
+		let repeated = false
+		for (let i = 0; i < j && !repeated; i++) repeated = calls[i].isError && isRetryOf(calls[i], calls[j])
+		if (!repeated) continue
 		tally.repeatCalls += 1
 		repeatsByKey?.set(key, (repeatsByKey.get(key) ?? 0) + 1)
-	})
+	}
 }
 
 function retryCounts(views: readonly View[]) {
@@ -987,6 +1018,7 @@ export function computeDegradation(views: readonly View[]) {
 
 function compactionSummary(considered: readonly View[], provider: string) {
 	const compacted = considered.filter((v) => v.compactions.length > 0)
+	const priced = compacted.some((v) => v.requests.some((r) => r.costUsd !== null))
 	const afterFirst = compacted.map((v) => {
 		const firstAt = Math.min(...v.compactions.map((c) => c.at))
 		const after = v.requests.filter((r) => r.at > firstAt)
@@ -1003,7 +1035,7 @@ function compactionSummary(considered: readonly View[], provider: string) {
 		sessionsCompacted: compacted.length,
 		usdShareAfterFirst: ratio(sum(afterFirst.map((a) => a.usdAfter)), sum(afterFirst.map((a) => a.usd))),
 		requestShareAfterFirst: ratio(sum(afterFirst.map((a) => a.requestsAfter)), sum(afterFirst.map((a) => a.requests))),
-		compactedUsd: sum(afterFirst.map((a) => a.usd)),
+		compactedUsd: priced ? sum(afterFirst.map((a) => a.usd)) : null,
 	}
 }
 
@@ -1144,6 +1176,8 @@ export function computeCache(views: readonly View[], cells: readonly UsageCell[]
 	}
 
 	const repriced = claudeCells.map((c) => ({ usd: c.usd, list: listPriceUsd(c.model, c.tokens) }))
+	const recorded = sum(repriced.map((x) => x.usd))
+	const listed = sum(repriced.map((x) => x.list ?? 0))
 	return {
 		byGroupKind,
 		byProvider,
@@ -1151,15 +1185,19 @@ export function computeCache(views: readonly View[], cells: readonly UsageCell[]
 		ttl: { count: ttl.length, wasteUsd: sum(ttl.map((x) => x.b.wasteUsd ?? 0)), gapDistribution, activity },
 		coldStart,
 		repriceCheck: {
-			recordedUsd: sum(repriced.map((x) => x.usd)),
-			listPriceUsd: sum(repriced.map((x) => x.list ?? 0)),
+			recordedUsd: recorded,
+			listPriceUsd: listed,
+			/** (list - recorded) / recorded; null when nothing is recorded. */
+			difference: recorded > 0 ? (listed - recorded) / recorded : null,
+			/** Claude models with no card in the latest price snapshot: their recorded USD has no repriced counterpart. */
+			modelsWithoutCard: [...new Set(claudeCells.filter((c) => priceCardFor(c.model) === null).map((c) => c.model))].sort(),
 		},
 	}
 }
 
 // ---------- 6. Subagent split ----------
 
-interface SubagentThread {
+export interface SubagentThread {
 	id8: string
 	project: string
 	cls: string
@@ -1254,11 +1292,16 @@ function threadStats(threads: readonly SubagentThread[]) {
 	}
 }
 
-function parallelism(threads: readonly SubagentThread[]) {
+/** Thread lifetimes are clipped to the range first, so time outside the report window does not count as concurrency. */
+export function parallelism(threads: readonly SubagentThread[], range: Range) {
 	const peaks: number[] = []
 	const msAtLevel = new Map<number, number>()
 	for (const list of groupBy(threads, (t) => t.sessionId).values()) {
-		const edges = list.flatMap((t) => [[t.startedAt, 1] as const, [t.endedAt, -1] as const]).sort((a, b) => a[0] - b[0] || a[1] - b[1])
+		const clipped = list
+			.map((t) => ({ start: Math.max(t.startedAt, range.since), end: Math.min(t.endedAt, range.until) }))
+			.filter((t) => t.end >= t.start)
+		if (clipped.length === 0) continue
+		const edges = clipped.flatMap((t) => [[t.start, 1] as const, [t.end, -1] as const]).sort((a, b) => a[0] - b[0] || a[1] - b[1])
 		let level = 0
 		let peak = 0
 		let previous = edges[0][0]
@@ -1287,7 +1330,7 @@ function parallelism(threads: readonly SubagentThread[]) {
 	}
 }
 
-export function computeSubagents(views: readonly View[], cells: readonly UsageCell[]) {
+export function computeSubagents(views: readonly View[], cells: readonly UsageCell[], range: Range) {
 	const threads = subagentThreads(views, cells)
 	const keyed = (key: (t: SubagentThread) => string) =>
 		[...groupBy(threads, key).entries()]
@@ -1365,7 +1408,7 @@ export function computeSubagents(views: readonly View[], cells: readonly UsageCe
 			usdAtSonnet: sonnetPrices.every((x) => x !== null) ? sum(sonnetPrices as number[]) : null,
 		},
 		repriceDown,
-		parallelism: parallelism(threads),
+		parallelism: parallelism(threads, range),
 		perProject,
 		perClass,
 		mainOnlyWorkers,
@@ -1489,6 +1532,16 @@ function reconcile(files: Files, range: Range, cells: readonly UsageCell[], byMo
 	return { expectedUsd: expected, checks }
 }
 
+/** One note per loaded file whose collection starts after the requested start, so a short collection is not read as a quiet period. */
+export function coverageNotes(files: Files, requestedSinceMs: number): string[] {
+	const named = [['Claude sessions', files.claude], ['Codex sessions', files.codex], ['Gemini sessions', files.gemini], ['Orca data', files.orca]] as const
+	return named.flatMap(([name, file]) => {
+		if (file === null || typeof file.since !== 'number') return []
+		const note = coverageNote(name, file.since, requestedSinceMs)
+		return note === null ? [] : [note]
+	})
+}
+
 export function buildReport(files: Files, range: Range, sessionPrefix: string | null) {
 	const views = buildViews(files, range)
 	const cells = buildCells(views)
@@ -1512,6 +1565,7 @@ export function buildReport(files: Files, range: Range, sessionPrefix: string | 
 				(['claude', 'codex', 'gemini', 'orca'] as const).map((k) => [k, files[k]?.collectedAt ?? null]),
 			),
 			longToolShareOfActive: ratio(longToolMs, activeMs),
+			coverageNotes: coverageNotes(files, range.since),
 		},
 		reconciliation,
 		byModel,
@@ -1520,7 +1574,7 @@ export function buildReport(files: Files, range: Range, sessionPrefix: string | 
 		standardization,
 		degradation: computeDegradation(views),
 		cache: computeCache(views, cells, range),
-		subagents: computeSubagents(views, cells),
+		subagents: computeSubagents(views, cells, range),
 		concurrency: computeConcurrency(views, range),
 		session: sessionPrefix === null ? null : computeSessionBreakdown(cells, views, sessionPrefix),
 	}
@@ -1543,6 +1597,9 @@ function fmtTok(n: number | null): string {
 	return String(Math.round(n))
 }
 const fmtLocal = (ms: number): string => new Date(ms + LOCAL_OFFSET_MS).toISOString().slice(5, 16).replace('T', ' ')
+const fmtSignedPct = (n: number | null): string => (n === null ? '-' : `${n >= 0 ? '+' : ''}${(n * 100).toFixed(2)}%`)
+/** An unpriced group has no cost, which is not the same as a cost of zero. */
+const usdOrNa = (usd: number, priced: number): string => (priced === 0 ? 'n/a' : fmtUsd(usd))
 const fmtX = (n: number | null): string => (n === null ? '-' : `${n.toFixed(2)}x`)
 const fmtStat = (s: Stat, f: (n: number | null) => string = (n) => fmtN(n)): string =>
 	s.n === 0 ? '-' : `${f(s.median)} / ${f(s.p90)} / ${s.cv === null ? '-' : s.cv.toFixed(2)}`
@@ -1567,14 +1624,14 @@ function renderModel(r: Report): string {
 	const usageRows = [...m.models.map((x) => ({ name: x.model, ...x })), { name: 'TOTAL', model: 'TOTAL', family: '', ...m.total }]
 	out.push(
 		table(
-			`1a. Model totals. Basis: exact for requests, USD, and median columns; tokens by tier exact for threads wholly in range and allocated for ${m.allocatedCells} of ${m.cells} model-thread cells clipped by the range. USD is Claude list price; GPT and Gemini have no price, so their USD is $0, not free. Excludes requests outside the range.`,
+			`1a. Model totals. Basis: exact for requests, USD, and median columns; tokens by tier exact for threads wholly in range and allocated for ${m.allocatedCells} of ${m.cells} model-thread cells clipped by the range. USD is Claude list price; GPT and Gemini have no price, so their USD and share are n/a (not free) and the TOTAL row covers priced requests only. Excludes requests outside the range.`,
 			['model', 'requests', ...TIER_HEAD, 'USD', 'share USD', 'subagent share of USD', 'median prompt tok / request', 'median USD / request'],
 			usageRows.map((x) => [
 				x.name,
 				fmtN(x.requests),
 				...tierCells(x.tokens),
-				fmtUsd(x.usd),
-				fmtPct(x.shareUsd),
+				usdOrNa(x.usd, x.priced),
+				x.priced === 0 ? 'n/a' : fmtPct(x.shareUsd),
 				x.model.startsWith('claude') || x.model === 'TOTAL' ? fmtPct(x.subagentShareOfUsd) : 'n/a',
 				fmtTok(x.medianPromptTokens),
 				x.medianUsdPerRequest === null ? '-' : `$${x.medianUsdPerRequest.toFixed(4)}`,
@@ -1584,23 +1641,23 @@ function renderModel(r: Report): string {
 	const models = m.models.map((x) => x.model)
 	out.push(
 		table(
-			'1b. Model by project: USD (requests). Basis: exact. Projects not among the three named are grouped: bots = Orca bot homes, other = everything else.',
+			'1b. Model by project: USD (requests). Basis: exact; n/a = unpriced model. Projects not among the three named are grouped: bots = Orca bot homes, other = everything else.',
 			['model', ...PROJECT_GROUPS, 'total'],
 			models.map((model) => {
 				const cellFor = (project: string): string => {
 					const x = m.byModelProject.find((e) => e.model === model && e.project === project)
-					return x === undefined ? '-' : `${fmtUsd(x.usd)} (${fmtN(x.requests)})`
+					return x === undefined ? '-' : `${usdOrNa(x.usd, x.priced)} (${fmtN(x.requests)})`
 				}
 				const total = m.models.find((e) => e.model === model)
-				return [model, ...PROJECT_GROUPS.map(cellFor), `${fmtUsd(total?.usd ?? 0)} (${fmtN(total?.requests ?? 0)})`]
+				return [model, ...PROJECT_GROUPS.map(cellFor), `${usdOrNa(total?.usd ?? 0, total?.priced ?? 0)} (${fmtN(total?.requests ?? 0)})`]
 			}),
 		),
 	)
 	out.push(
 		table(
-			'1c. Model family by thread kind. Basis: exact. Threads counted once per session and thread; tokens are prompt (uncached + read + writes) and output.',
+			'1c. Model family by thread kind. Basis: exact; USD is n/a for unpriced families. Threads counted once per session and thread; tokens are prompt (uncached + read + writes) and output.',
 			['family', 'thread kind', 'threads', 'requests', 'prompt tok', 'output tok', 'USD', 'share USD'],
-			m.familyKind.map((x) => [x.family, x.kind, fmtN(x.threads), fmtN(x.requests), fmtTok(x.promptTokens), fmtTok(x.outputTokens), fmtUsd(x.usd), fmtPct(x.shareUsd)]),
+			m.familyKind.map((x) => [x.family, x.kind, fmtN(x.threads), fmtN(x.requests), fmtTok(x.promptTokens), fmtTok(x.outputTokens), usdOrNa(x.usd, x.priced), x.priced === 0 ? 'n/a' : fmtPct(x.shareUsd)]),
 		),
 	)
 	const tierTotal: TierUsd = { uncached: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0 }
@@ -1608,7 +1665,7 @@ function renderModel(r: Report): string {
 	const tierSum = (t: TierUsd): number => t.uncached + t.cacheRead + t.cacheWrite5m + t.cacheWrite1h + t.output
 	out.push(
 		table(
-			'1d. Where the Claude dollars go: tokens by tier x list price. Basis: estimated (tier tokens allocated for clipped threads; no large-prompt band; sums to within 0.1% of recorded USD, see 5b).',
+			`1d. Where the Claude dollars go: tokens by tier x list price. Basis: estimated (tier tokens allocated for clipped threads; no large-prompt band; the total differs from recorded USD by ${fmtSignedPct(r.cache.repriceCheck.difference)}, see 5b).`,
 			['model', 'uncached input', 'cache read', 'cache write 5m', 'cache write 1h', 'output', 'total'],
 			[...m.tierUsd, { model: 'ALL CLAUDE', ...tierTotal }].map((t) => [
 				t.model,
@@ -1630,7 +1687,7 @@ function renderSkills(r: Report): string {
 	const out: string[] = ['## 2. By skill', '']
 	out.push(
 		table(
-			`2a. Top 25 skills by attributed USD (of ${k.skillsSeen} seen). Basis: invocations and requests exact; USD is the request cost attributed by RequestPoint.skill (allocated: a request carries one skill, the collector's rule); active minutes estimated as main-thread model + tool time between the skill's first and last attributed request. Unattributed requests: ${fmtN(k.unattributed.requests)} requests, ${fmtUsd(k.unattributed.usd)}.`,
+			`2a. Top 25 skills by attributed USD (of ${k.skillsSeen} seen). Basis: invocations and requests exact; USD is the request cost attributed by RequestPoint.skill (allocated: a request carries one skill, the collector's rule); active minutes estimated as main-thread model + tool time between the skill's first and last attributed request in each session, so activity between separate uses of a skill is counted and two skills used in turn overlap; read it as an upper bound that does not add up across skills. Unattributed requests: ${fmtN(k.unattributed.requests)} requests, ${fmtUsd(k.unattributed.usd)}.`,
 			['skill', 'sessions', 'invocations', 'requests', 'USD', 'share USD', 'active min', ...PROJECT_GROUPS.map((p) => `USD ${p}`)],
 			k.top.map((x) => [
 				x.skill,
@@ -1735,7 +1792,7 @@ function renderDegradation(r: Report): string {
 		x.mainRequests,
 		x.compactions,
 		fmtTok(x.maxPromptTokens),
-		`${x.breaks} / ${fmtUsd(x.breakWasteUsd)}`,
+		`${x.breaks} / ${x.priced ? fmtUsd(x.breakWasteUsd) : 'n/a'}`,
 		pair(x.toolErrorRate, fmtPct),
 		pair(x.usdPerRequest, (n) => (n === null ? '-' : `$${n.toFixed(3)}`)),
 		pair(x.usdPerMPrompt, (n) => (n === null ? '-' : `$${n.toFixed(2)}`)),
@@ -1760,7 +1817,7 @@ function renderDegradation(r: Report): string {
 		table(
 			'Compaction. Basis: exact. Share of a compacted session\'s USD and requests that came after its first compaction (Gemini USD is not priced). Compaction happens in long sessions, so "after" is also "late in a big session": compare the two shares.',
 			['provider', 'sessions (in 4b)', 'compacted', 'their USD', 'USD after first compaction', 'requests after first compaction'],
-			d.compaction.map((c) => [c.provider, c.sessionsConsidered, c.sessionsCompacted, fmtUsd(c.compactedUsd), fmtPct(c.usdShareAfterFirst), fmtPct(c.requestShareAfterFirst)]),
+			d.compaction.map((c) => [c.provider, c.sessionsConsidered, c.sessionsCompacted, c.compactedUsd === null ? 'n/a' : fmtUsd(c.compactedUsd), fmtPct(c.usdShareAfterFirst), fmtPct(c.requestShareAfterFirst)]),
 		),
 		table(
 			`4c. Ten strongest degradation signals among ${d.rankedSessions} sessions with at least ${MIN_REQUESTS_FOR_RANKING} main-thread requests. Basis: estimated; score = sum of percentile ranks (0 to 1 each) over: ${d.signals.join('; ')}. Missing signals score 0.`,
@@ -1786,7 +1843,7 @@ function renderCache(r: Report): string {
 			c.byGroupKind.map((x) => [x.project, x.kind, fmtN(x.requests), fmtTok(x.promptTokens), fmtPct(x.cacheReadShare), fmtTok(x.cacheWriteTokens), fmtUsd(x.cacheWriteUsd), fmtUsd(x.usd), fmtPct(ratio(x.cacheWriteUsd, x.usd))]),
 		),
 		table(
-			`5b. Cache-read share by provider (all threads). Basis: exact. Check: Claude cells repriced at list price sum to ${fmtUsd(c.repriceCheck.listPriceUsd)} against ${fmtUsd(c.repriceCheck.recordedUsd)} recorded.`,
+			`5b. Cache-read share by provider (all threads). Basis: exact. Check: Claude cells repriced at list price sum to ${fmtUsd(c.repriceCheck.listPriceUsd)} against ${fmtUsd(c.repriceCheck.recordedUsd)} recorded, a difference of ${fmtSignedPct(c.repriceCheck.difference)}${c.repriceCheck.modelsWithoutCard.length > 0 ? ` (no price card in the latest snapshot for ${c.repriceCheck.modelsWithoutCard.join(', ')}; their recorded USD has no repriced counterpart)` : ''}.`,
 			['provider', 'requests', 'prompt tok', 'cache-read share'],
 			c.byProvider.map((x) => [x.provider, fmtN(x.requests), fmtTok(x.promptTokens), fmtPct(x.cacheReadShare)]),
 		),
@@ -1853,7 +1910,7 @@ function renderSubagents(r: Report): string {
 		),
 	)
 	out.push(
-		`Parallelism. Basis: exact on thread start/end times. ${p.sessionsWithSubagents} sessions used subagents. Peak concurrent subagents per session: median ${fmtN(p.peakMedian, 1)}, p90 ${fmtN(p.peakP90, 1)}, max ${fmtN(p.peakMax)}. Time-weighted median concurrency while any subagent ran: ${fmtN(p.timeWeightedMedianWhileAny)}; ${fmtPct(p.shareOfSubagentTimeWith2Plus)} of subagent time had 2 or more running.`,
+		`Parallelism. Basis: exact on thread start/end times, clipped to the range. ${p.sessionsWithSubagents} sessions used subagents. Peak concurrent subagents per session: median ${fmtN(p.peakMedian, 1)}, p90 ${fmtN(p.peakP90, 1)}, max ${fmtN(p.peakMax)}. Time-weighted median concurrency while any subagent ran: ${fmtN(p.timeWeightedMedianWhileAny)}; ${fmtPct(p.shareOfSubagentTimeWith2Plus)} of subagent time had 2 or more running.`,
 		'',
 		table(
 			'6e. Main versus subagent USD by project (Claude only). Basis: exact. Subagent = every non-main thread.',
@@ -1905,17 +1962,18 @@ function renderConcurrency(r: Report): string {
 
 function renderSession(r: Report): string {
 	if (r.session === null) return ''
-	const collected = r.meta.collectedAt.claude
 	const out: string[] = ['## Session breakdown', '']
 	if (r.session.length === 0) return `${out.join('\n')}No session in range matches the prefix.\n`
 	for (const s of r.session) {
+		const collected = r.meta.collectedAt[s.provider] ?? null
+		const mark = (exact: boolean): string => (exact ? '' : '*')
 		out.push(
 			table(
-				`Session ${s.id8} (${s.provider}, ${s.project}/${s.worktree ?? '-'}) by thread kind and model. Basis: exact requests and USD; tokens exact when the session started in range. Requests from ${fmtLocal(s.firstRequestAt)} to ${fmtLocal(s.lastRequestAt)} (UTC-3); source file collected ${collected === null ? '?' : fmtLocal(collected)} (UTC-3), so a running session may have grown since.`,
+				`Session ${s.id8} (${s.provider}, ${s.project}/${s.worktree ?? '-'}) by thread kind and model. Basis: exact requests and USD; tokens are ${s.total.exact ? 'exact for every row' : 'allocated for rows marked * (threads that extend past the range)'}. Requests from ${fmtLocal(s.firstRequestAt)} to ${fmtLocal(s.lastRequestAt)} (UTC-3); source file collected ${collected === null ? '?' : fmtLocal(collected)} (UTC-3), so a running session may have grown since.`,
 				['thread kind', 'model', 'threads', 'requests', ...TIER_HEAD, 'USD'],
 				[
-					...s.rows.map((x) => [x.kind, x.model, x.threads, fmtN(x.requests), ...tierCells(x.tokens), fmtUsd(x.usd)]),
-					['TOTAL', '', '', fmtN(s.total.requests), ...tierCells(s.total.tokens), fmtUsd(s.total.usd)],
+					...s.rows.map((x) => [`${x.kind}${mark(x.exact)}`, x.model, x.threads, fmtN(x.requests), ...tierCells(x.tokens), fmtUsd(x.usd)]),
+					[`TOTAL${mark(s.total.exact)}`, '', '', fmtN(s.total.requests), ...tierCells(s.total.tokens), fmtUsd(s.total.usd)],
 				],
 			),
 		)
@@ -1928,7 +1986,8 @@ export function renderSummary(r: Report): string {
 	const header = [
 		'# Session process report',
 		'',
-		`Range: ${fmtLocal(m.since)} to ${fmtLocal(m.until)} (UTC-3). ${m.sessions} sessions with requests in range (claude ${m.byProvider.claude}, codex ${m.byProvider.codex}, gemini ${m.byProvider.gemini}); ${m.clippedSessions} started before the range and are clipped to it. ${fmtN(m.requests)} requests, ${fmtUsd(r.reconciliation.expectedUsd)} recorded. Reconciliation passed: by-model, by-project, model x project, family x kind, usage cells, and skills + unattributed all equal the sum of in-range request costUsd.`,
+		...(m.coverageNotes.length > 0 ? ['**Incomplete coverage.** The numbers below cover only what was collected.', '', ...m.coverageNotes.map((note) => `- ${note}`), ''] : []),
+		`Range: ${fmtLocal(m.since)} to ${fmtLocal(m.until)} (UTC-3). ${m.sessions} sessions with requests in range (claude ${m.byProvider.claude}, codex ${m.byProvider.codex}, gemini ${m.byProvider.gemini}); ${m.clippedSessions} started before the range and are clipped to it. ${fmtN(m.requests)} requests, ${fmtUsd(r.reconciliation.expectedUsd)} recorded (priced requests only). Reconciliation passed: by-model, by-project, model x project, family x kind, usage cells, and skills + unattributed all equal the sum of in-range request costUsd.`,
 		'',
 		`Caveats: tool durations are inflated (host load average above 100 while agents ran); ${fmtPct(m.longToolShareOfActive)} of active time sits in tool slices longer than 1 h; wait_input slices are never counted as duration; USD is API-equivalent list price, not billed cost; GPT and Gemini USD is not priced.`,
 		'',
@@ -1957,10 +2016,11 @@ async function main(argv: readonly string[]): Promise<void> {
 		until: untilArg === undefined ? Math.max(...collected) : parseSince(untilArg),
 	}
 	const report = buildReport(files, range, argValue(argv, '--session') ?? null)
+	for (const note of report.meta.coverageNotes) process.stderr.write(`warning: ${note}\n`)
 	await writeProcessFile('report-sessions.json', report)
 	if (argv.includes('--summary')) process.stdout.write(`${renderSummary(report)}\n`)
 	else if (report.session !== null) process.stdout.write(`${renderSession(report)}\n`)
 	else process.stdout.write('wrote report-sessions.json\n')
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main(process.argv.slice(2))
+if (isMainModule(import.meta.url)) await main(process.argv.slice(2))

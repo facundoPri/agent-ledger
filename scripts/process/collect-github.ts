@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { argValue, listOrcaRepos, parseSince, writeProcessFile } from './shared.ts'
+import { argValue, isMainModule, listOrcaRepos, parseSince, writeProcessFile } from './shared.ts'
 import type {
 	EpochMs,
 	GithubFile,
@@ -19,6 +19,9 @@ const REVIEW_BOT_APPS: ReadonlySet<string> = new Set(['coderabbitai'])
 const REVIEW_BOT_CHECK_NAME = /coderabbit/i
 const DETAIL_CONCURRENCY = 4
 const MAX_ATTEMPTS = 4
+const BACKOFF_STEP_MS = 1500
+/** Longest single wait honored from a `Retry-After` header; a longer window still fails the run after the last attempt. */
+const MAX_RETRY_WAIT_MS = 120_000
 
 // ---------- comment classification ----------
 
@@ -113,7 +116,8 @@ interface RawCheckRun {
 interface RawCheckSuite {
 	createdAt: string
 	app: { slug: string } | null
-	checkRuns: Page<RawCheckRun>
+	/** GitHub declares `CheckSuite.checkRuns` nullable. */
+	checkRuns: Page<RawCheckRun> | null
 }
 
 interface RawStatusContext {
@@ -128,7 +132,8 @@ interface RawCommit {
 		oid: string
 		authoredDate: string
 		committedDate: string
-		checkSuites: Page<RawCheckSuite>
+		/** GitHub declares `Commit.checkSuites` nullable. */
+		checkSuites: Page<RawCheckSuite> | null
 		status: { contexts: RawStatusContext[] } | null
 	}
 }
@@ -233,7 +238,17 @@ const DETAIL_QUERY = `query($id:ID!){node(id:$id){... on PullRequest{
 	${(Object.keys(CONNECTIONS) as ConnectionName[]).map((name) => connection(name, null)).join('\n')}
 }}}`
 
-const RETRYABLE = /\b(?:502|503|504)\b|timeout|timed out|rate limit|ECONNRESET|EOF|abuse/i
+const RETRYABLE = /\b(?:502|503|504)\b|timeout|timed out|rate limit|retry-after|ECONNRESET|EOF|abuse/i
+
+/**
+ * Wait before the next attempt: the `Retry-After` seconds when the `gh` error output carries
+ * them, capped at `MAX_RETRY_WAIT_MS`, else a short linear backoff for transient gateway errors.
+ */
+export function retryDelayMs(errorText: string, attempt: number): number {
+	const named = /retry-after[:=\s]+(\d+)/i.exec(errorText)
+	if (named !== null) return Math.min(Number(named[1]) * 1000, MAX_RETRY_WAIT_MS)
+	return BACKOFF_STEP_MS * attempt
+}
 
 async function sleep(ms: number): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, ms))
@@ -256,7 +271,7 @@ async function graphql<T>(query: string, variables: Readonly<Record<string, stri
 		} catch (error) {
 			const text = `${(error as { stderr?: string }).stderr ?? ''} ${(error as Error).message}`
 			if (attempt >= MAX_ATTEMPTS || !RETRYABLE.test(text)) throw new Error(`gh api graphql failed: ${text.trim().slice(0, 400)}`)
-			await sleep(1500 * attempt)
+			await sleep(retryDelayMs(text, attempt))
 		}
 	}
 }
@@ -284,8 +299,6 @@ async function listPrs(repo: string, since: EpochMs): Promise<PrListEntry[]> {
 	}
 }
 
-let truncatedChecks = 0
-
 async function pageRest<T>(id: string, name: ConnectionName, first: Page<T>): Promise<T[]> {
 	const items = first.nodes.filter((node): node is T => node !== null)
 	let page = first
@@ -309,12 +322,6 @@ async function fetchRawPr(entry: PrListEntry): Promise<RawPr> {
 		pageRest(entry.id, 'reviewThreads', node.reviewThreads),
 		pageRest(entry.id, 'timelineItems', node.timelineItems),
 	])
-	for (const { commit } of commits) {
-		if (commit.checkSuites.pageInfo.hasNextPage) truncatedChecks++
-		for (const suite of commit.checkSuites.nodes) {
-			if (suite !== null && suite.checkRuns.pageInfo.hasNextPage) truncatedChecks++
-		}
-	}
 	return { ...node, commits, reviews, comments, reviewThreads, forcePushes }
 }
 
@@ -330,15 +337,37 @@ function msOrNull(iso: string | null): EpochMs | null {
 	return iso === null ? null : ms(iso)
 }
 
+/** The app slug decides when GitHub supplies one; the name is the fallback for a commit status, which has no app. */
 function isReviewBotCheck(app: string | undefined, name: string): boolean {
-	return (app !== undefined && REVIEW_BOT_APPS.has(app)) || REVIEW_BOT_CHECK_NAME.test(name)
+	return app === undefined ? REVIEW_BOT_CHECK_NAME.test(name) : REVIEW_BOT_APPS.has(app)
+}
+
+/** Check suites of a commit; GitHub may return a null connection. */
+function suitesOf(commit: RawCommit['commit']): RawCheckSuite[] {
+	return (commit.checkSuites?.nodes ?? []).filter((suite): suite is RawCheckSuite => suite !== null)
+}
+
+/** True when a nested check connection has a next page that this collector does not request. */
+function hasIncompleteChecks(raw: RawPr): boolean {
+	return raw.commits.some(
+		({ commit }) =>
+			commit.checkSuites?.pageInfo.hasNextPage === true || suitesOf(commit).some((suite) => suite.checkRuns?.pageInfo.hasNextPage === true),
+	)
 }
 
 const PENDING_STATES: ReadonlySet<string> = new Set(['PENDING', 'EXPECTED'])
 
-function firstLine(text: string | null): string | undefined {
-	const line = text?.split('\n').find((candidate) => candidate.trim() !== '')
-	return line === undefined ? undefined : line.trim().slice(0, 120)
+/**
+ * Reduces a review bot's result text to one fixed label. The text itself is never stored: it comes
+ * from GitHub and can carry free text, so only the class survives.
+ */
+export function classifyBotResult(...texts: readonly (string | null)[]): NonNullable<PrCheck['result']> {
+	const text = texts.filter((part): part is string => part !== null).join('\n')
+	if (parseRateLimitWaitSec(text) !== undefined || /rate.?limit/i.test(text)) return 'rate_limited'
+	if (/paused/i.test(text)) return 'paused'
+	if (/skipped/i.test(text)) return 'skipped'
+	if (/finished|review completed/i.test(text)) return 'finished'
+	return 'other'
 }
 
 /**
@@ -357,7 +386,7 @@ function resolveCommits(raw: RawPr): PrCommit[] {
 		const base = { sha: commit.oid, authoredAt: ms(commit.authoredDate), committedAt: ms(commit.committedDate) }
 		const forced = forcePushAt.get(commit.oid)
 		if (forced !== undefined) return { ...base, pushedAt: forced, pushedSource: 'force_push' as const }
-		const suiteTimes = commit.checkSuites.nodes.flatMap((suite) => (suite === null ? [] : [ms(suite.createdAt)]))
+		const suiteTimes = suitesOf(commit).map((suite) => ms(suite.createdAt))
 		if (suiteTimes.length > 0) return { ...base, pushedAt: Math.min(...suiteTimes), pushedSource: 'check_suite' as const }
 		return { ...base, pushedAt: base.committedAt, pushedSource: 'committer_date' as const }
 	})
@@ -374,10 +403,9 @@ function resolveCommits(raw: RawPr): PrCommit[] {
 function resolveChecks(raw: RawPr): PrCheck[] {
 	const checks: PrCheck[] = []
 	for (const { commit } of raw.commits) {
-		for (const suite of commit.checkSuites.nodes) {
-			if (suite === null) continue
+		for (const suite of suitesOf(commit)) {
 			const app = suite.app?.slug
-			for (const run of suite.checkRuns.nodes) {
+			for (const run of suite.checkRuns?.nodes ?? []) {
 				if (run === null) continue
 				const isReviewBot = isReviewBotCheck(app, run.name)
 				const check: PrCheck = {
@@ -390,9 +418,7 @@ function resolveChecks(raw: RawPr): PrCheck[] {
 				}
 				if (app !== undefined) check.app = app
 				if (isReviewBot) {
-					if (run.title !== null && run.title !== '') check.title = run.title.slice(0, 60)
-					const detail = firstLine(run.summary)
-					if (detail !== undefined) check.detail = detail
+					check.result = classifyBotResult(run.title, run.summary)
 					const wait = parseRateLimitWaitSec(run.summary ?? '')
 					if (wait !== undefined) check.rateLimitWaitSec = wait
 				}
@@ -411,8 +437,7 @@ function resolveChecks(raw: RawPr): PrCheck[] {
 				isReviewBot,
 			}
 			if (isReviewBot) {
-				const detail = firstLine(status.description)
-				if (detail !== undefined) check.detail = detail
+				check.result = classifyBotResult(status.description)
 				const wait = parseRateLimitWaitSec(status.description ?? '')
 				if (wait !== undefined) check.rateLimitWaitSec = wait
 			}
@@ -466,7 +491,7 @@ const STATE_BY_GITHUB: Readonly<Record<RawPrScalars['state'], PrFact['state']>> 
 }
 
 export function buildPrFact(repo: string, raw: RawPr): PrFact {
-	return {
+	const fact: PrFact = {
 		repo,
 		number: raw.number,
 		branch: raw.headRefName,
@@ -486,6 +511,8 @@ export function buildPrFact(repo: string, raw: RawPr): PrFact {
 		reviewThreads: { total: raw.reviewThreads.length, resolved: raw.reviewThreads.filter((thread) => thread.isResolved).length },
 		forcePushes: raw.forcePushes.flatMap((event) => (event.createdAt === undefined ? [] : [ms(event.createdAt)])),
 	}
+	if (hasIncompleteChecks(raw)) fact.incompleteChecks = true
+	return fact
 }
 
 // ---------- pure summaries ----------
@@ -550,9 +577,17 @@ function earliest(values: readonly number[]): EpochMs | null {
  */
 export function codeRabbitResultAt(pr: PrFact, push: Push): EpochMs | null {
 	const shas = new Set(push.shas)
-	const reviewed = pr.reviews.filter((review) => isCodeRabbitReview(review) && review.commitSha !== null && shas.has(review.commitSha))
+	// A result older than the push belongs to an earlier push of the same sha (a force push can restore one).
+	const reviewed = pr.reviews.filter(
+		(review) => isCodeRabbitReview(review) && review.commitSha !== null && shas.has(review.commitSha) && review.submittedAt >= push.pushedAt,
+	)
 	const passed = pr.checks.filter(
-		(check) => check.isReviewBot && check.conclusion === 'SUCCESS' && check.completedAt !== null && shas.has(check.headSha),
+		(check) =>
+			check.isReviewBot &&
+			check.conclusion === 'SUCCESS' &&
+			check.completedAt !== null &&
+			check.completedAt >= push.pushedAt &&
+			shas.has(check.headSha),
 	)
 	return earliest([...reviewed.map((review) => review.submittedAt), ...passed.map((check) => check.completedAt as EpochMs)])
 }
@@ -592,7 +627,7 @@ function botChecksOf(ctx: NoResultContext): PrCheck[] {
 function noticesOf(ctx: NoResultContext, kind: string): PrComment[] {
 	return ctx.pr.comments.filter((comment) => {
 		const touched = Math.max(comment.at, comment.editedAt ?? comment.at)
-		return comment.isBot && comment.kind === kind && touched >= ctx.push.pushedAt && comment.at < ctx.until
+		return comment.isBot && comment.kind === kind && touched >= ctx.push.pushedAt && touched < ctx.until
 	})
 }
 
@@ -601,16 +636,14 @@ function noticesOf(ctx: NoResultContext, kind: string): PrComment[] {
  * notice, because a paused banner stays on the walkthrough across many later pushes.
  */
 const NO_RESULT_CAUSES: readonly { outcome: PushOutcome; test: (ctx: NoResultContext) => boolean }[] = [
-	{
-		outcome: 'rate_limited',
-		test: (ctx) => botChecksOf(ctx).some(isRateLimitedCheck) || noticesOf(ctx, 'rate_limited').length > 0,
-	},
+	{ outcome: 'rate_limited', test: (ctx) => botChecksOf(ctx).some(isRateLimitedCheck) },
 	{ outcome: 'skipped', test: (ctx) => botChecksOf(ctx).some((check) => check.conclusion === 'SKIPPED') },
 	{ outcome: 'superseded', test: (ctx) => ctx.hasNext && botChecksOf(ctx).some((check) => check.conclusion === 'CANCELLED') },
 	{
 		outcome: 'closed_first',
 		test: (ctx) => !ctx.hasNext && ctx.pr.closedAt !== null && botChecksOf(ctx).some((check) => check.conclusion === 'CANCELLED'),
 	},
+	{ outcome: 'rate_limited', test: (ctx) => noticesOf(ctx, 'rate_limited').length > 0 },
 	{ outcome: 'skipped', test: (ctx) => noticesOf(ctx, 'review_skipped').length > 0 },
 	{ outcome: 'superseded', test: (ctx) => ctx.hasNext },
 	{ outcome: 'running', test: (ctx) => botChecksOf(ctx).some((check) => check.completedAt === null) },
@@ -618,7 +651,7 @@ const NO_RESULT_CAUSES: readonly { outcome: PushOutcome; test: (ctx: NoResultCon
 ]
 
 function isRateLimitedCheck(check: PrCheck): boolean {
-	return check.rateLimitWaitSec !== undefined || /rate.?limit/i.test(`${check.title ?? ''} ${check.detail ?? ''}`)
+	return check.rateLimitWaitSec !== undefined || check.result === 'rate_limited'
 }
 
 /** True when CodeRabbit left any trace on the PR, so a missing result is the bot's doing and not a repo without it. */
@@ -695,6 +728,8 @@ export function readyToMergeMin(pr: PrFact): number | null {
 export interface RepoSummary {
 	repo: string
 	prs: { total: number; merged: number; open: number; closed: number }
+	/** PRs whose nested check connections have pages this collector never requested. */
+	incompleteChecks: number
 	createdToMergedHours: Dist
 	ci: { runs: number; minutes: Dist; failed: number }
 	codeRabbit: {
@@ -726,6 +761,7 @@ export function summarizeRepo(repo: string, prs: readonly PrFact[]): RepoSummary
 			open: prs.filter((pr) => pr.state === 'open').length,
 			closed: prs.filter((pr) => pr.state === 'closed').length,
 		},
+		incompleteChecks: prs.filter((pr) => pr.incompleteChecks === true).length,
 		createdToMergedHours: dist(prs.flatMap((pr) => (pr.mergedAt === null ? [] : [(pr.mergedAt - pr.createdAt) / HOUR_MS]))),
 		ci: {
 			runs: ciRuns.length,
@@ -759,6 +795,7 @@ function medianP90(d: Dist): string {
 const SUMMARY_ROWS: readonly { label: string; value: (summary: RepoSummary) => string }[] = [
 	{ label: 'PRs total / merged / open', value: (s) => `${s.prs.total} / ${s.prs.merged} / ${s.prs.open}` },
 	{ label: 'created->merged h (med / p90)', value: (s) => medianP90(s.createdToMergedHours) },
+	{ label: 'PRs with incomplete checks', value: (s) => String(s.incompleteChecks) },
 	{ label: 'CI runs', value: (s) => String(s.ci.runs) },
 	{ label: 'CI min per run (med / p90)', value: (s) => medianP90(s.ci.minutes) },
 	{ label: 'CI failed runs', value: (s) => String(s.ci.failed) },
@@ -838,7 +875,8 @@ async function main(argv: readonly string[]): Promise<void> {
 	for (const repo of repos) prs.push(...(await collectRepo(repo, since)))
 	const file: GithubFile = { collectedAt: Date.now(), since, prs }
 	const target = await writeProcessFile('github.json', file)
-	if (truncatedChecks > 0) process.stderr.write(`warning: ${truncatedChecks} check connections exceeded one page and were truncated\n`)
+	const incomplete = prs.filter((pr) => pr.incompleteChecks === true).length
+	if (incomplete > 0) process.stderr.write(`warning: ${incomplete} PRs have check connections beyond the first page; their checks are incomplete\n`)
 	process.stdout.write(`wrote ${prs.length} PRs to ${target}\n`)
 	if (argv.includes('--summary')) {
 		const perRepo = repos.map((repo) => summarizeRepo(repo.split('/')[1], prs.filter((pr) => pr.repo === repo)))
@@ -846,7 +884,7 @@ async function main(argv: readonly string[]): Promise<void> {
 	}
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	main(process.argv.slice(2)).catch((error: unknown) => {
 		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
 		process.exitCode = 1

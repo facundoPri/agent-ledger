@@ -70,6 +70,8 @@ export interface ProcessData {
 	/** Coordinator Orca session id → its bot chat session. */
 	coordinators: Map<string, ProcessSession>
 	collectedAt: Record<'claude' | 'codex' | 'gemini' | 'orca' | 'github', EpochMs | null>
+	/** Each file's collection start: a window that starts earlier holds no data before it. */
+	collectedSince: Record<'claude' | 'codex' | 'gemini' | 'orca' | 'github', EpochMs | null>
 	orca: OrcaFile
 }
 
@@ -124,11 +126,16 @@ export function worktreeBranch(project: string, worktree: string | null, worktre
 	return stripRef(row?.branch ?? null)
 }
 
+const LAUNCH_START_BEFORE_MS = 5_000
+const LAUNCH_END_AFTER_MS = 120_000
+
 /**
  * The shell call that launched a `codex exec` run: a call running when the run started, or a
  * background call started up to 30 s before it. The shell program key is the first program of a
  * pipeline, so `git diff | codex exec` reads as `git`; a call whose key is `codex` wins, then the
- * same worktree, then the same project. Ties go to the latest start.
+ * same worktree, then the same project. Ties go to the latest start. A call with another key needs
+ * timing evidence that it ran the run: it started at most 5 s before the run, or it is a foreground
+ * call that ended within 2 min after the run ended. A concurrent `npm test` matches neither.
  */
 export function linkCodexLauncher(run: SessionFact, candidates: readonly ProcessSession[]): Launch | null {
 	const at = run.startedAt
@@ -144,6 +151,9 @@ export function linkCodexLauncher(run: SessionFact, candidates: readonly Process
 			if (!running && !backgroundStart) continue
 			const isCodex = call.program === 'codex'
 			if (!isCodex && !sameProject) continue
+			const startsRun = call.start >= at - LAUNCH_START_BEFORE_MS && call.start <= at + 2_000
+			const waitsForRun = call.background !== true && call.end !== null && call.end >= run.endedAt - 2_000 && call.end <= run.endedAt + LAUNCH_END_AFTER_MS
+			if (!isCodex && !startsRun && !waitsForRun) continue
 			const via: Launch['via'] = isCodex ? 'codex_call' : sameWorktree ? 'same_worktree' : 'same_project'
 			const rank = (isCodex ? 4 : 0) + (sameWorktree ? 2 : 0) + (sameProject ? 1 : 0)
 			if (best === null || rank > best.rank || (rank === best.rank && call.start > best.launch.call.start)) {
@@ -230,11 +240,11 @@ export function joinProcessData(
 
 	assignItemPrs(sessions, prs)
 
-	const byProviderId = new Map(sessions.map((session) => [session.fact.sessionId, session]))
+	const byKey = new Map(sessions.map((session) => [session.key, session]))
 	for (const session of sessions) {
 		const codex = session.fact.codex
 		if (codex === undefined) continue
-		if (codex.parentSessionId !== null) session.codexParent = byProviderId.get(codex.parentSessionId) ?? null
+		if (codex.parentSessionId !== null) session.codexParent = byKey.get(`codex:${codex.parentSessionId}`) ?? null
 		if (!codex.oneShot) continue
 		session.launcher = linkCodexLauncher(session.fact, sessions)
 		if (session.launcher !== null) session.launcher.session.launched.push(session)
@@ -256,7 +266,7 @@ export function joinProcessData(
 	return {
 		window,
 		sessions,
-		items: orca.items.filter((item) => overlaps(item.createdAt, lastEventAt(item), window)),
+		items: orca.items.filter((item) => overlaps(item.createdAt, itemEndAt(item, window), window)),
 		dispatches: orca.dispatches.filter((dispatch) => overlaps(dispatch.createdAt, dispatch.settledAt ?? window.until, window)),
 		messages: orca.messages.filter((message) => message.at >= window.since && message.at < window.until),
 		prs,
@@ -268,6 +278,13 @@ export function joinProcessData(
 			gemini: sessionFiles[2]?.collectedAt ?? null,
 			orca: orca.collectedAt,
 			github: github.collectedAt,
+		},
+		collectedSince: {
+			claude: sessionFiles[0]?.since ?? null,
+			codex: sessionFiles[1]?.since ?? null,
+			gemini: sessionFiles[2]?.since ?? null,
+			orca: orca.since,
+			github: github.since,
 		},
 		orca,
 	}
@@ -324,6 +341,24 @@ function rootOf(session: ProcessSession): ProcessSession | null {
 
 export function lastEventAt(item: ItemFact): EpochMs {
 	return item.events.reduce((latest, event) => Math.max(latest, event.at), item.createdAt)
+}
+
+/** Status of an item just before `at`, from its status moves. */
+export function itemStatusBefore(item: ItemFact, at: EpochMs): string {
+	let status = 'planned'
+	let movedAt = Number.NEGATIVE_INFINITY
+	for (const event of item.events) {
+		if ((event.kind !== 'status' && event.kind !== 'owner_status') || event.to === undefined || event.at >= at || event.at < movedAt) continue
+		status = event.to
+		movedAt = event.at
+	}
+	return status
+}
+
+/** An item still in Needs you or Waiting at the window start stays open into the window, even when its last event is older. */
+export function itemEndAt(item: ItemFact, window: Window): EpochMs {
+	const status = itemStatusBefore(item, window.since)
+	return status === 'needs_you' || status === 'waiting' ? Math.max(lastEventAt(item), window.until) : lastEventAt(item)
 }
 
 function unique<T>(values: readonly T[]): T[] {

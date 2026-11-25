@@ -258,10 +258,8 @@ export interface PrCheck {
 	isReviewBot: boolean
 	/** App slug of the check suite (`github-actions`, `coderabbitai`); absent for a commit status. */
 	app?: string
-	/** Check run output title, kept for review bots only (`Finished`, `Review paused`). */
-	title?: string
-	/** First line of the review bot's result summary (`Result: Skipped - Review paused`). */
-	detail?: string
+	/** Review bots only: the result class read from the check's title, summary or status description. The text itself is never stored. */
+	result?: 'finished' | 'paused' | 'skipped' | 'rate_limited' | 'other'
 	/** Wait a rate-limit result names, in seconds. */
 	rateLimitWaitSec?: number
 }
@@ -309,6 +307,8 @@ export interface PrFact {
 	comments: PrComment[]
 	reviewThreads: { total: number; resolved: number }
 	forcePushes: EpochMs[]
+	/** True when a commit has more check suites, or a suite more check runs, than one page holds; those checks are not collected. */
+	incompleteChecks?: boolean
 }
 
 export interface GithubFile {
@@ -467,7 +467,7 @@ export const WAIT_OWNERS = [
 	'worker', //       a coordinator waiting on its worker
 	'ci',
 	'coderabbit',
-	'gpt_review',
+	'gpt_review', //   a `codex exec` run the session launched, of any kind; the phase comes from the run's kind
 	'quota', //        a provider limit reset
 	'scheduled', //    a timer with no named external cause
 	'background_work', // a background task or subagent of the same session was running

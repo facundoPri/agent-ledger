@@ -15,6 +15,7 @@ import { dedupeRequests } from '../../src/engine/dedupe.ts'
 import { loadPriceSnapshots } from '../../src/prices/load.ts'
 import {
 	argValue,
+	isMainModule,
 	listOrcaRepos,
 	parseSince,
 	resolveProject,
@@ -407,14 +408,16 @@ function firstCommandTokens(segments: readonly (readonly string[])[]): string[] 
 	for (const segment of segments) {
 		let tokens = stripWrappers(segment)
 		while (tokens.length > 0 && LEADING_KEYWORDS.has(tokens[0]!)) tokens = stripWrappers(tokens.slice(1))
-		if (tokens.length === 0) continue
-		const head = tokens[0]!
-		if (SKIPPED_KEYWORDS.has(head) || PREAMBLE_HEADS.has(basename(head))) continue
-		const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(head)
-		if (assignment !== null) {
-			variables.set(assignment[1]!, assignment[2]!)
+		if (tokens.length === 0) {
+			// A segment of only assignments (`RUNNER=gh`) defines variables. `FOO=1 git log` leaves a command, so it defines none.
+			for (const token of segment) {
+				const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(token)
+				if (assignment !== null) variables.set(assignment[1]!, assignment[2]!)
+			}
 			continue
 		}
+		const head = tokens[0]!
+		if (SKIPPED_KEYWORDS.has(head) || PREAMBLE_HEADS.has(basename(head))) continue
 		const reference = SHELL_VARIABLE.exec(head)
 		const value = reference === null ? undefined : variables.get(reference[1]!)
 		if (value === undefined) return tokens
@@ -489,7 +492,7 @@ interface Timeline {
 	wake: (at: number, source: WakeSource, detail: string) => void
 	endTurn: (at: number) => void
 	results: (at: number, ids: readonly string[]) => void
-	assistant: (at: number, model: string | null, messageId: string | null, startedCalls: readonly number[], ended: boolean) => void
+	assistant: (at: number, model: string | null, messageId: string | null, startedCalls: readonly number[], ended: boolean, apiError?: boolean) => void
 	finish: (at: number) => TimelineSlice[]
 }
 
@@ -554,7 +557,7 @@ function createTimeline(calls: ToolCall[], callIndexById: ReadonlyMap<string, nu
 			}
 			if (mode === 'tool' && pending.size === 0) switchTo('model', at, { call: lastCleared })
 		},
-		assistant(at, model, messageId, startedCalls, ended) {
+		assistant(at, model, messageId, startedCalls, ended, apiError = false) {
 			companionWake = false
 			if (cursor === null) cursor = at
 			if (mode === 'wait_input') {
@@ -566,6 +569,12 @@ function createTimeline(calls: ToolCall[], callIndexById: ReadonlyMap<string, nu
 			if (startedCalls.length > 0 && mode === 'model') switchTo('tool', at, { model: lastModel })
 			else if (ended && mode === 'model' && pending.size === 0) {
 				switchTo('wait_input', at, { model: lastModel })
+				endedMessage = messageId
+			} else if (apiError && mode === 'tool') {
+				// An API error ends the turn with calls still unanswered. They stay open: no result time is invented.
+				const call = endOfPending()
+				pending.clear()
+				switchTo('wait_input', at, { call })
 				endedMessage = messageId
 			}
 		},
@@ -688,7 +697,7 @@ export async function scanTranscript(path: string, thread: number, isMain: boole
 			}
 			if (timed) {
 				const ended = body.apiError !== null || (body.stop !== null && !ENDED_STOP_REASONS_EXCLUDED.has(body.stop))
-				timeline.assistant(at, body.model, body.messageId, started, ended)
+				timeline.assistant(at, body.model, body.messageId, started, ended, body.apiError !== null)
 			}
 		} else if (body.kind === 'user') {
 			clock = at
@@ -710,9 +719,10 @@ export async function scanTranscript(path: string, thread: number, isMain: boole
 			}
 
 			const prompt = body.prompt
-			if (prompt !== null && !prompt.meta && scan.firstPrompt === null && body.results.length === 0) scan.firstPrompt = prompt
 			if (prompt !== null) {
 				const rule = classifyPrompt(prompt)
+				// The first prompt feeds the Orca join and the spec, so companion records and ignored echoes never count as it.
+				if (!prompt.meta && !prompt.companion && rule.outcome !== 'ignore' && scan.firstPrompt === null && body.results.length === 0) scan.firstPrompt = prompt
 				if (rule.error !== undefined) scan.errors.push({ at, thread, kind: rule.error })
 				if (timed && (body.results.length === 0 || rule.outcome === 'end_turn')) {
 					if (rule.outcome === 'end_turn') timeline.endTurn(at)
@@ -891,7 +901,11 @@ function table(header: readonly string[], rows: readonly (readonly (string | num
 
 function printSummary(sessions: readonly SessionFact[], skipped: SkippedStats): void {
 	const byProject = new Map<string, SessionFact[]>()
-	for (const session of sessions) byProject.set(session.project, [...(byProject.get(session.project) ?? []), session])
+	for (const session of sessions) {
+		const bucket = byProject.get(session.project)
+		if (bucket === undefined) byProject.set(session.project, [session])
+		else bucket.push(session)
+	}
 	const stateMs = (list: readonly SessionFact[], state: SliceState, filter: (slice: TimelineSlice) => boolean = () => true) =>
 		list.reduce((sum, s) => sum + s.timeline.filter((slice) => slice.state === state && filter(slice)).reduce((a, slice) => a + slice.end - slice.start, 0), 0)
 	const costOf = (list: readonly SessionFact[]) => list.reduce((sum, s) => sum + s.requests.reduce((a, r) => a + (r.costUsd ?? 0), 0), 0)
@@ -1007,7 +1021,11 @@ async function main(): Promise<void> {
 	}
 	const deduped = dedupeRequests(allThreads, allRequests).requests
 	const requestsByThread = new Map<ThreadId, Request[]>()
-	for (const request of deduped) requestsByThread.set(request.thread, [...(requestsByThread.get(request.thread) ?? []), request])
+	for (const request of deduped) {
+		const bucket = requestsByThread.get(request.thread)
+		if (bucket === undefined) requestsByThread.set(request.thread, [request])
+		else bucket.push(request)
+	}
 
 	const drafts = new Map<string, SessionDraft>()
 	for (const parsed of parsedByThread.values()) {
@@ -1035,8 +1053,12 @@ async function main(): Promise<void> {
 	const selectedRequests = selected.flatMap((draft) => draft.parsed.flatMap((entry) => requestsByThread.get(entry.thread.id) ?? []))
 	const selectedMutations = selected.flatMap((draft) => draft.parsed.flatMap((entry) => entry.prefixMutations))
 	const analysis = analyzeCacheBreaks({ threads: selectedThreads, requests: selectedRequests, prefixMutations: selectedMutations, snapshots })
-	const breaksByThread = new Map<ThreadId, typeof analysis.breaks>()
-	for (const event of analysis.breaks) breaksByThread.set(event.thread, [...(breaksByThread.get(event.thread) ?? []), event])
+	const breaksByThread = new Map<ThreadId, (typeof analysis.breaks)[number][]>()
+	for (const event of analysis.breaks) {
+		const bucket = breaksByThread.get(event.thread)
+		if (bucket === undefined) breaksByThread.set(event.thread, [event])
+		else bucket.push(event)
+	}
 
 	const skipped: SkippedStats = { outOfOrder: 0, parseErrors: 0, noMain: 0 }
 	const sessions: SessionFact[] = []
@@ -1114,11 +1136,11 @@ async function main(): Promise<void> {
 			startedBy: main?.startedBy ?? undefined,
 		}
 		if (orca.role === 'worker' && firstText !== null) session.spec = specOf(firstText)
-		for (const scan of scans) {
+		for (const [index, scan] of scans.entries()) {
 			skipped.outOfOrder += scan.outOfOrder
 			for (const line of scan.parseErrors) {
 				skipped.parseErrors += 1
-				console.error(`parse error: ${draft.parsed[0]!.file.relPath.replace(home, '~')} line ${line}`)
+				console.error(`parse error: ${draft.parsed[index]!.file.relPath.replace(home, '~')} line ${line}`)
 			}
 		}
 		sessions.push(session)
@@ -1131,7 +1153,7 @@ async function main(): Promise<void> {
 	if (argv.includes('--summary')) printSummary(sessions, skipped)
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	main().catch((error: unknown) => {
 		console.error(error instanceof Error ? error.name : 'error')
 		process.exitCode = 1

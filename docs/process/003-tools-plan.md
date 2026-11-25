@@ -170,7 +170,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Scope.**
 
-- `src/engine/waiting.ts` (new, pure): `waitingNow(facts, at)` returns rows with session, provider, project, minutes waiting, the linked item's status, and whether an unanswered `ask` message exists. A session waits when its last Slice is `wait_input` and open, it has waited at least 2 minutes, and its last record is less than 24 hours old. Older sessions are `idle_done` and not listed. It uses P2 and P3 facts only, so it does not need the P10 rule tables.
+- `src/engine/waiting.ts` (new, pure): `waitingNow(facts, at)` returns rows with session, provider, project, minutes waiting, the linked item's status, and whether an unanswered `ask` message exists. A session waits when its last Slice is `wait_input` and open, it has waited at least 2 minutes, and its last record is less than 24 hours old. Older sessions are `idle_done` and not listed. A row counts as waiting for the owner only with owner evidence, which is an unanswered `ask` message or a linked item in Needs you. Every other open wait is listed under "waiting, cause unknown", because a session can also wait on CI or on a worker. It uses P2 and P3 facts only, so it does not need the P10 rule tables. P10 later replaces "cause unknown" with the Wait owner.
 - `src/views.ts`: `buildWaitingView` (new).
 - `src/cli.ts`: `agent-ledger waits --now [--at <ISO>] [--json|--summary]`. `--at` evaluates a past time. The command runs an incremental sync first. P11 adds the history mode of `waits`.
 - Status bar: `src/plugin/worker.ts` calls `statusBar.update` with the count once roadmap PR 9 has merged. Before that, the count ships in P14. Check `orca skills get orca-plugin-authoring` for the tone values.
@@ -224,7 +224,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 - Project and branch have no cwd in the transcript, so the Orca join supplies them and marks the basis `estimated`. `src/domain.ts` already has `'gemini'` in `Provider`.
 - `src/store.ts`: new tables and a schema version bump. `doctor` reports the share of steps with no model (design 1.3 found 24 of 114).
 
-**Tests.** A step with usage and a model prices to a cost, and a step without a model keeps `null`. A quota log line attaches to the nearest session by id and then by time, with the attach method recorded. A tool step's span ends at the next step. The sentinel test covers transcript text, thinking text, tool arguments, and titles.
+**Tests.** A step with usage and a model that has no entry in `src/prices` keeps its tokens and a `null` cost, and the view prints the cost as unavailable and not as zero. A fixture price entry proves that a priced model gets a cost. This PR adds no Gemini price. A step without a model keeps `null`. A quota log line attaches to the nearest session by id and then by time, with the attach method recorded. A tool step's span ends at the next step. The sentinel test covers transcript text, thinking text, tool arguments, and titles.
 
 **Real check.** `sessions --summary` over the window shows 22 Gemini sessions. The three quota stops appear as `quota_rejected` with durations of 60, 124, and 108 minutes ±10%.
 
@@ -275,13 +275,13 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Scope.**
 
-- `src/engine/notify.ts` (new, pure): for each worker Wait with owner `owner`, `blockedAt` is the worker's `ask` message time (the `question` event shares its time with the move to Needs you, so the `ask` is the earliest signal). `notifiedAt` is the item's move into Needs you. `answeredAt` is the owner's reply. Notify delay is `notifiedAt - blockedAt`. A silent wait has no item move and no message. A Stall is a Wait of 15 minutes or more with no explanation (`STALL_AFTER_MS`, new constant). A PR that is ready to merge (all checks and the last bot review done on the final head) with no item in Needs you is a silent wait too, which needs P9 facts. A PR with no linked item cannot be classified and is reported apart.
+- `src/engine/notify.ts` (new, pure): for each worker Wait with owner `owner`, `blockedAt` is the worker's `ask` message time when one exists (the `question` event shares its time with the move to Needs you, so the `ask` is the earliest signal). With no `ask`, `blockedAt` is the start of the Wait, or the ready time for a ready PR. `notifiedAt` is the item's move into Needs you. `answeredAt` is the owner's reply. Notify delay is `notifiedAt - blockedAt`. A silent wait has no item move and no message. A Stall is a Wait of 15 minutes or more with no explanation (`STALL_AFTER_MS`, new constant). A PR that is ready to merge (all checks and the last bot review done on the final head) with no item in Needs you is a silent wait too, which needs P9 facts. A PR with no linked item cannot be classified and is reported apart.
 - View `waits` history: `agent-ledger waits [--since] [--until] [--json|--summary]` lists blocked at, notified at, answered at, notify delay, silent waits, Stalls nobody saw, and quota stops with their reset time. It uses the `wait-cost-estimate` idea to price tokens re-read after a Wait, crossing a TTL when the gap exceeds the Request's write tier.
 - `src/views.ts`: `buildWaitsView` (new). `src/cli.ts`: the history mode of the `waits` command from P5.
 
 **Tests.** A fixture with `ask` at t0, item move at t0, and reply at t1 gives delay 0 and an answer time. A fixture with no message and an owner wait of 40 minutes is silent and a Stall. A quota stop lists its reset time and is not a Stall. A Wait that crosses the TTL gets a re-read cost and a basis of `estimated`.
 
-**Real check.** `agent-ledger waits --summary` over the window reports about 96 owner-wait episodes on the three projects (±10%), at most 38 flagged as silent, and about 13 Stalls (±10%). The flagged count should drop once P2 and P9 link PRs to items, because the audit cannot tell which notice covers which PR until then. Quota stops show the three Gemini stops and the GPT window filling three times.
+**Real check.** `agent-ledger waits --summary` over the window reports about 96 owner-wait episodes on the three projects (±10%), at most 38 flagged as silent, and about 16 Stalls (±10%). The flagged count should drop once P2 and P9 link PRs to items, because the audit cannot tell which notice covers which PR until then. Quota stops show the three Gemini stops and the GPT window filling three times.
 
 **Model.** Sonnet. **Depends on.** P10. **Size.** M.
 
@@ -293,7 +293,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 - `src/engine/projects.ts` (new, pure): per project and per Case, lead time, active time, waits by owner, review rounds, request count, cost with `basis`, and each of those per 100 changed lines. It also reports merged PRs per week next to follow-up fixes and CI reruns, and cost by structure (single worker, worker with subagents, arena).
 - `src/views.ts`: `buildProjectsView` (new). `src/cli.ts`: `agent-ledger projects [--project P] [--by case] [--json|--summary]`.
-- Rows appear only above a usage share of 10% (`share-threshold-rows`) so small projects do not drown the table.
+- Projects under a usage share of 10% (`share-threshold-rows`) fold into one "other projects" row, so small projects do not drown the table and the rows still add up to the summary total. `--all` lists every project.
 - When roadmap PR 10 has merged, this view reuses its `work` refs. A follow-up task in this PR lists the two join paths that must converge.
 
 **Tests.** A project with no PRs reports lead time `null`. Per-100-line figures use `additions + deletions`. Cases with an unknown project land in `other`. Cost sums per project equal the `summary` total over the same range.
@@ -312,11 +312,11 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 - `src/domain.ts`: `ProcessReport` and `Finding` types. The JSON shape is documented in `docs/process/report-json.md` (new), with a test that serializes a fixture and compares its keys to the document.
 - `src/cli.ts`: `agent-ledger process report [--since] [--until] [--json|--summary]`. `--summary` prints aggregates only, with no ids, paths, or names, and is the only form meant for pasting into a PR.
 - `src/engine/waste.ts` (roadmap PR 8, merged on 2026-11-25): process findings with a dollar saving join its ranking as rows of kind `process`. Findings with time only appear in a second block after the ranked rows.
-- Delete `scripts/process/` in this PR once the Real check passes. No file under `src/` imports from it.
+- Delete `scripts/process/` in this PR once the Real check passes, and in the same PR replace the commands in the "How to rerun" section of 001 with the `agent-ledger` commands that print the same tables. No file under `src/` imports from it.
 
 **Tests.** The JSON of a fixture matches the documented shape. Findings sort by saving. A finding with no evidence is rejected. `--summary` holds no ids. The report over a fixture equals the concatenation of the underlying views' numbers.
 
-**Real check.** `agent-ledger process report --summary` over the window lists these three findings first, in this order. First, provider quota stops (292 minutes on Gemini in three stops, three fills of the GPT 5-hour window, and 26 of 57 `codex exec` runs at the limit). Second, finished PRs that wait to be merged (52% of PR-minutes as an upper bound, split by cause as 798 on agent-ledger, about 860 overnight, about 280 before the worker reported done, and about 500 daytime PR-minutes on the owner, each ±10%). Third, per-item overhead on account-entry-manager (119 minutes per finished item at the median against 48 on link-log). Each of its headline numbers matches the corresponding diagnosis number within 10%. `scripts/process/report-sessions.ts` and `report-flow.ts` print the same numbers one last time, and the same PR deletes them and the collectors.
+**Real check.** `agent-ledger process report --summary` over the window lists these three findings first, in this order. First, provider quota stops (292 minutes on Gemini in three stops, three fills of the GPT 5-hour window, and 26 of 57 `codex exec` runs at the limit). Second, finished PRs that wait to be merged (52% of PR-minutes as an upper bound, split by cause as 798 on agent-ledger, about 860 overnight, about 280 before the worker reported done, and about 500 daytime PR-minutes on the owner, each ±10%). Third, per-item overhead on account-entry-manager (119 minutes per finished item at the median against 48 on link-log). Each headline number that `scripts/process/report-sessions.ts` and `report-flow.ts` print matches their output within 10%, compared one last time before the same PR deletes them and the collectors. The numbers that came from one-off queries (001 lists them under "What this diagnosis cannot see", and the four-way split of the owner part is one) have no script to compare against. For those, this PR adds the query to the report with a fixture test, and the check is the value 001 states, within 10%.
 
 **Model.** Opus. The estimated saving per finding is the hard part. It must say what the number assumes and refuse to rank a finding whose saving it cannot support. **Depends on.** P10, P11, P12. **Size.** M.
 
@@ -349,7 +349,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Tests.** A session that follows its path scores 100%. A session that skips verification names that step as first deviation. Each detector fires on its own fixture and on no other. A repeated step with differing `resultChars` does not fire. Sessions with no class use the `CLASS_RULES` fallback and are labeled `estimated`.
 
-**Real check.** `agent-ledger workers --summary` over the window reports a median clause coverage of about 4 of 9 for implementation workers and about 3.3 on average over all classes (±10%), and a median clause share for `implementation` workers of about 44% on account-entry-manager and 61% on link-log. The Claude worker request count varies with a coefficient of variation of 0.69, and Gemini 0.36, within 10%.
+**Real check.** `agent-ledger workers --summary` over the window reports a median clause coverage of about 4 of 9 for implementation workers and about 3.3 on average over all classes (±10%), and a median clause share for `implementation` workers of about 44% on account-entry-manager and on link-log (the link-log mean is 56%). The Claude worker request count varies with a coefficient of variation of 0.69, and Gemini 0.36, within 10%.
 
 **Model.** Opus. Matching a session to an ordered path that tolerates harmless reordering is the hard part. A strict match flags every worker, and a loose match flags none. **Depends on.** P1, P3, P13. **Size.** M.
 

@@ -1,6 +1,19 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** True when `metaUrl` is the script Node was started with. `import.meta.main` needs Node 24.2, and `engines` allows 24.0. */
+export function isMainModule(metaUrl: string, entry: string | undefined = process.argv[1]): boolean {
+	if (entry === undefined) return false
+	try {
+		return realpathSync(fileURLToPath(metaUrl)) === realpathSync(entry)
+	} catch {
+		return false
+	}
+}
 
 /** Collector output holds local paths and ids. It lives outside the repo and is never committed. */
 export function resolveProcessHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -11,23 +24,41 @@ export function resolveProcessHome(env: NodeJS.ProcessEnv = process.env): string
 	return join(base, 'process')
 }
 
+/** Writes through a staging file that only this call uses, then renames it over the target. */
 export async function writeProcessFile(name: string, value: unknown): Promise<string> {
 	const dir = resolveProcessHome()
 	await mkdir(dir, { recursive: true, mode: 0o700 })
 	const target = join(dir, name)
-	const tmp = `${target}.tmp`
-	await writeFile(tmp, JSON.stringify(value), { mode: 0o600 })
-	await rename(tmp, target)
+	const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+	try {
+		await writeFile(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
+		await rename(tmp, target)
+	} catch (error) {
+		await rm(tmp, { force: true })
+		throw error
+	}
 	return target
 }
 
+/** Null when the file is missing. Throws when it is not JSON or not an object. Fields inside are not validated. */
 export async function readProcessFile<T>(name: string): Promise<T | null> {
+	let text: string
 	try {
-		return JSON.parse(await readFile(join(resolveProcessHome(), name), 'utf8')) as T
+		text = await readFile(join(resolveProcessHome(), name), 'utf8')
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
 		throw error
 	}
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(text)
+	} catch {
+		throw new Error(`${name} is not valid JSON. Rerun its collector.`)
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		throw new Error(`${name} does not hold a JSON object. Rerun its collector.`)
+	}
+	return parsed as T
 }
 
 const DURATION_UNITS_MS: Readonly<Record<string, number>> = {
@@ -47,9 +78,13 @@ export function parseSince(raw: string | undefined, nowMs: number = Date.now()):
 	return absolute
 }
 
+/** Undefined only when the flag is absent. A flag with no operand, or followed by another flag, throws. */
 export function argValue(argv: readonly string[], flag: string): string | undefined {
 	const index = argv.indexOf(flag)
-	return index === -1 ? undefined : argv[index + 1]
+	if (index === -1) return undefined
+	const value = argv[index + 1]
+	if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value`)
+	return value
 }
 
 export interface ProjectRef {
@@ -113,15 +148,16 @@ export function resolveProject(cwd: string | null, repos: readonly RepoRoot[]): 
 	return { project: 'other', worktree: basename(cwd) }
 }
 
-interface OrcaRepoListResult {
-	result?: { repos?: { displayName?: unknown; path?: unknown }[] }
+function asRecord(value: unknown): Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
 
 /** Parses `orca repo list --json` output. Pass the command's stdout. */
 export function parseOrcaRepos(stdout: string): RepoRoot[] {
-	const parsed = JSON.parse(stdout) as OrcaRepoListResult
+	const rows = asRecord(asRecord(JSON.parse(stdout)).result).repos
 	const repos: RepoRoot[] = []
-	for (const repo of parsed.result?.repos ?? []) {
+	for (const row of Array.isArray(rows) ? rows : []) {
+		const repo = asRecord(row)
 		if (typeof repo.displayName === 'string' && typeof repo.path === 'string') {
 			repos.push({ name: repo.displayName, path: repo.path })
 		}
@@ -134,4 +170,11 @@ export async function listOrcaRepos(): Promise<RepoRoot[]> {
 	const { promisify } = await import('node:util')
 	const { stdout } = await promisify(execFile)('orca', ['repo', 'list', '--json'], { maxBuffer: 16 * 1024 * 1024 })
 	return parseOrcaRepos(stdout)
+}
+
+/** A warning when a collected file starts after the requested report start, so the report covers less than its label says. Null when the file covers the range. */
+export function coverageNote(name: string, fileSinceMs: number, requestedSinceMs: number): string | null {
+	if (fileSinceMs <= requestedSinceMs) return null
+	const iso = (ms: number): string => new Date(ms).toISOString()
+	return `${name} was collected from ${iso(fileSinceMs)}, after the requested start ${iso(requestedSinceMs)}. Activity before that time is missing. Rerun the collector with an earlier --since.`
 }

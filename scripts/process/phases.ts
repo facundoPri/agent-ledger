@@ -38,7 +38,7 @@ export interface PhaseSignals {
 	state: SliceState | 'request'
 	skill: string | null
 	call: CallSignals | null
-	/** A shell call that launched a `codex exec` run: that run's kind. */
+	/** A shell call that launched a `codex exec` run, or a wait on such a run: that run's kind. */
 	launchedKind: CodexKind | null
 	turnCause: TurnCause
 	/** Waits and polling calls only. */
@@ -76,7 +76,8 @@ export const PHASE_RULES: readonly Rule<PhaseSignals, Phase>[] = [
 	{ id: 'wait.owner', result: 'owner_wait', when: (s) => s.waitOwner === 'owner' },
 	{ id: 'wait.ci', result: 'ci', when: (s) => s.waitOwner === 'ci' },
 	{ id: 'wait.coderabbit', result: 'coderabbit', when: (s) => s.waitOwner === 'coderabbit' },
-	{ id: 'wait.gpt_review', result: 'review_gpt', when: (s) => s.waitOwner === 'gpt_review' },
+	/** A wait on a launched Codex run is GPT review only for a review run; other runs fall to `launch.*` and the defaults. */
+	{ id: 'wait.gpt_review', result: 'review_gpt', when: (s) => s.waitOwner === 'gpt_review' && (s.launchedKind === null || s.launchedKind === 'review') },
 	{ id: 'wait.orchestration', result: 'handoff', when: (s) => s.waitOwner === 'worker' || s.waitOwner === 'coordinator' },
 	{ id: 'skill.retro', result: 'retro_reflect', when: (s) => s.skill !== null && RETRO_SKILL.test(s.skill) },
 	{ id: 'worktree.retro', result: 'retro_reflect', when: (s) => s.worktree !== null && RETRO_WORKTREE.test(s.worktree) },
@@ -117,7 +118,10 @@ export interface Pending {
 	ownerItem: boolean
 	/** Bot chats: a dispatch this coordinator owns was working. */
 	workers: boolean
-	/** A quota rejection at or before the start whose reset was still ahead. */
+	/**
+	 * A quota rejection whose reset was still ahead: at or before the start, or in the wait's first
+	 * minute before it ended (Gemini logs the rejection up to 30 s after its last model slice, once its retries fail).
+	 */
 	quota: boolean
 }
 
@@ -159,7 +163,10 @@ const WORK_PROGRAMS: ReadonlySet<string> = new Set([
 const POLL_MIN_MS = 20_000
 const POLL_SLEEP_MIN_SEC = 10
 
-/** A command that only waits: a sleep or watch loop, a CI status command, or a Monitor. Says nothing about how long it ran. */
+/**
+ * A command that only waits: a sleep or watch loop, a CI status command, or a Monitor. Says nothing about how long it ran.
+ * Limitation: `sleepSec` merges `sleep N` and `timeout N`, so a slow work command under `timeout` reads as polling.
+ */
 export function isPollingCommand(call: CallSignals): boolean {
 	if (POLL_TOOLS.has(call.tool)) return true
 	if (call.program === undefined) return false
@@ -170,7 +177,7 @@ export function isPollingCommand(call: CallSignals): boolean {
 
 /** A foreground polling call: a polling command that held the session for 20 s or more. */
 export function isPollingCall(call: CallSignals): boolean {
-	return (call.durationMs ?? 0) >= POLL_MIN_MS && isPollingCommand(call)
+	return call.background !== true && (call.durationMs ?? 0) >= POLL_MIN_MS && isPollingCommand(call)
 }
 
 function isGhStatus(call: CallSignals | null): boolean {

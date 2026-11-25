@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { argValue, parseSince, writeProcessFile } from './shared.ts'
+import { argValue, isMainModule, parseSince, writeProcessFile } from './shared.ts'
 import type { EpochMs } from './types.ts'
 
 const PROVIDERS = ['claude', 'codex', 'antigravity'] as const
@@ -179,12 +179,14 @@ export function steepestClimbs(samples: readonly WindowSample[], count: number =
 	for (let index = 0; index < usable.length; index++) {
 		const start = usable[index]
 		let best: WindowSample | null = null
-		for (const other of usable.slice(index + 1)) {
+		for (let next = index + 1; next < usable.length; next++) {
+			const other = usable[next]
 			if (other.at - start.at > CLIMB_SPAN_MS) break
 			if (!sameReset(other.resetsAt, start.resetsAt)) continue
 			if (best === null || other.usedPercent > best.usedPercent) best = other
 		}
-		if (best !== null) candidates.push({ start, end: best, rise: best.usedPercent - start.usedPercent })
+		// A flat or falling reading is not a climb.
+		if (best !== null && best.usedPercent > start.usedPercent) candidates.push({ start, end: best, rise: best.usedPercent - start.usedPercent })
 	}
 	candidates.sort((a, b) => b.rise - a.rise)
 	const chosen: typeof candidates = []
@@ -224,7 +226,7 @@ export function summarizeWeekly(samples: readonly WindowSample[]): WeeklySummary
 	}
 }
 
-/** `all` is the full sorted history, `since`/`until` bound the reported range. */
+/** `all` is the full sorted history, `since`/`until` bound the reported range. Hold time reads past `until` to find the real next poll. */
 export function buildSeries(
 	name: string | undefined,
 	windowMinutes: number,
@@ -240,7 +242,7 @@ export function buildSeries(
 		samples: inRange,
 	}
 	if (windowMinutes === FIVE_HOUR_MIN) {
-		const held = holdMinutesAtOrAbove(history, HIGH_USE_PERCENT, since, until)
+		const held = holdMinutesAtOrAbove(all, HIGH_USE_PERCENT, since, until)
 		series.fiveHourWindows = groupFiveHourWindows(inRange)
 		series.minutesAtOrAbove95 = held.minutes
 		series.minutesSkippedForGaps = held.skippedMinutes
@@ -296,22 +298,43 @@ interface LoadedAccount {
 	windows: { name: string | undefined; windowMinutes: number; samples: WindowSample[] }[]
 }
 
-export function parseHistory(raw: RawHistory): LoadedAccount[] {
-	const preferredKey = typeof raw.preferredAccountKey === 'string' ? raw.preferredAccountKey : null
-	return Object.entries(raw.accounts ?? {}).map(([key, windows], index) => ({
-		account: String.fromCharCode(65 + index),
-		preferred: key === preferredKey,
-		windows: (Array.isArray(windows) ? (windows as RawWindow[]) : []).map((window) => ({
-			name: typeof window.name === 'string' ? window.name : undefined,
-			windowMinutes: typeof window.windowMinutes === 'number' ? window.windowMinutes : 0,
-			samples: toSamples(window.entries),
-		})),
-	}))
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A malformed root, account list, or window is skipped; `warn` gets a count only, never source data. */
+export function parseHistory(raw: unknown, warn: (message: string) => void = () => {}): LoadedAccount[] {
+	if (!isObject(raw)) {
+		warn('history root is not an object')
+		return []
+	}
+	const history: RawHistory = raw
+	const preferredKey = typeof history.preferredAccountKey === 'string' ? history.preferredAccountKey : null
+	const accounts = isObject(history.accounts) ? history.accounts : {}
+	let skipped = 0
+	const loaded = Object.entries(accounts).map(([key, windows], index) => {
+		const valid = (Array.isArray(windows) ? windows : []).filter((window): window is RawWindow => {
+			if (isObject(window)) return true
+			skipped += 1
+			return false
+		})
+		return {
+			account: String.fromCharCode(65 + index),
+			preferred: key === preferredKey,
+			windows: valid.map((window) => ({
+				name: typeof window.name === 'string' ? window.name : undefined,
+				windowMinutes: typeof window.windowMinutes === 'number' ? window.windowMinutes : 0,
+				samples: toSamples(window.entries),
+			})),
+		}
+	})
+	if (skipped > 0) warn(`skipped ${skipped} invalid window entries`)
+	return loaded
 }
 
 async function loadProvider(provider: string): Promise<LoadedAccount[] | null> {
 	try {
-		return parseHistory(JSON.parse(await readFile(join(HISTORY_DIR, `${provider}.json`), 'utf8')) as RawHistory)
+		return parseHistory(JSON.parse(await readFile(join(HISTORY_DIR, `${provider}.json`), 'utf8')), (message) => process.stderr.write(`${provider}: ${message}\n`))
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
 		throw error
@@ -411,6 +434,7 @@ async function main(argv: readonly string[]): Promise<void> {
 			}
 		}
 	}
+	if (untilArg === undefined && argv.includes('--until')) throw new Error('--until: missing date')
 	const until = untilArg === undefined ? newest : parseUtc(untilArg)
 	if (until === null) throw new Error('--until: expected an ISO date')
 
@@ -428,7 +452,7 @@ async function main(argv: readonly string[]): Promise<void> {
 	if (argv.includes('--summary')) process.stdout.write(`${formatSummary(providers)}\n`)
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	main(process.argv.slice(2)).catch((error: unknown) => {
 		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
 		process.exitCode = 1

@@ -1,7 +1,11 @@
+/**
+ * Runs the collectors, then the three reports, over one range. Two runs at the same time share one
+ * output folder, so their files can mix. Give each run its own `AGENT_LEDGER_PROCESS_HOME`.
+ */
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { argValue } from './shared.ts'
+import { argValue, parseSince } from './shared.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -22,14 +26,16 @@ function run(script: string, args: readonly string[], quiet: boolean): void {
 }
 
 function main(argv: readonly string[]): void {
-	const reportArgs = ['--summary']
-	for (const flag of ['--since', '--until']) {
-		const value = argValue(argv, flag)
-		if (value !== undefined) reportArgs.push(flag, value)
-	}
+	const since = argValue(argv, '--since')
+	// One upper bound for all three reports, so they count the same requests.
+	const until = argValue(argv, '--until') ?? new Date().toISOString()
+	const reportArgs = ['--summary', '--until', until]
+	if (since !== undefined) reportArgs.push('--since', since)
 
 	if (!argv.includes('--no-collect')) {
-		const collectSince = argValue(argv, '--collect-since') ?? COLLECT_SINCE
+		let collectSince = argValue(argv, '--collect-since') ?? COLLECT_SINCE
+		// The collectors must reach back at least as far as the reports.
+		if (since !== undefined && parseSince(since) < parseSince(collectSince)) collectSince = since
 		for (const script of COLLECTORS) run(script, ['--since', collectSince], true)
 	}
 	for (const script of REPORTS) run(script, reportArgs, false)
