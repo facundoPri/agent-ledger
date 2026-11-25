@@ -110,6 +110,7 @@ export interface CacheBreakEvent {
 	readonly rewriteTokens: number
 	readonly wasteUsd: number | null
 	readonly wasteBasis: MetricBasis
+	readonly priceSnapshotId: string | null
 	readonly gapMs: number | null
 	readonly prevTier: WriteTier
 	readonly prevTtlMs: number
@@ -163,6 +164,7 @@ export interface TtlCounterfactualRow {
 	readonly grossSavingUsd: number
 	readonly premiumUsd: number
 	readonly netSavingUsd: number
+	readonly incomplete: boolean
 	readonly recommendChange: boolean
 	readonly unpricedEvents: number
 	readonly basis: MetricBasis
@@ -406,9 +408,19 @@ function signalsBetween(
 	currSeq: number,
 ): readonly PrefixMutationSignal[] {
 	if (!threadEvents || threadEvents.length === 0) return []
+	let lo = 0
+	let hi = threadEvents.length
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1
+		if (threadEvents[mid]!.seq <= prevSeq) {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
 	const seen = new Set<PrefixMutationSignal>()
-	for (const event of threadEvents) {
-		if (event.seq <= prevSeq) continue
+	for (let i = lo; i < threadEvents.length; i += 1) {
+		const event = threadEvents[i]!
 		if (event.seq > currSeq) break
 		seen.add(event.signal)
 	}
@@ -424,6 +436,7 @@ function priceBreakWaste(
 ): {
 	readonly wasteUsd: number | null
 	readonly wasteBasis: MetricBasis
+	readonly priceSnapshotId: string | null
 	readonly currTier: BreakWriteTier
 	readonly usedDerived: boolean
 } {
@@ -441,13 +454,25 @@ function priceBreakWaste(
 
 	const resolved = resolveRequestTierPrices(snapshots, request.model, request.at, request.tokens)
 	if (!resolved) {
-		return { wasteUsd: null, wasteBasis: 'estimated', currTier, usedDerived: false }
+		return {
+			wasteUsd: null,
+			wasteBasis: 'estimated',
+			priceSnapshotId: null,
+			currTier,
+			usedDerived: false,
+		}
 	}
 
 	const { prices, derived, snapshotId } = resolved
 	const readPrice = prices.cacheRead
 	if (readPrice === null) {
-		return { wasteUsd: null, wasteBasis: 'estimated', currTier, usedDerived: false }
+		return {
+			wasteUsd: null,
+			wasteBasis: 'estimated',
+			priceSnapshotId: null,
+			currTier,
+			usedDerived: false,
+		}
 	}
 
 	const derivedSet = derived.length > 0 ? new Set<PriceTier>(derived) : null
@@ -473,7 +498,13 @@ function priceBreakWaste(
 	}
 
 	if (writePrice === null) {
-		return { wasteUsd: null, wasteBasis: 'estimated', currTier, usedDerived: false }
+		return {
+			wasteUsd: null,
+			wasteBasis: 'estimated',
+			priceSnapshotId: null,
+			currTier,
+			usedDerived: false,
+		}
 	}
 
 	usedSnapshots.add(snapshotId)
@@ -481,6 +512,7 @@ function priceBreakWaste(
 	return {
 		wasteUsd,
 		wasteBasis: usedDerived ? 'estimated' : 'exact',
+		priceSnapshotId: snapshotId,
 		currTier,
 		usedDerived,
 	}
@@ -556,6 +588,7 @@ function finalizeCounterfactual(
 	const eligibleEvents = use1hTo5m ? bucket.eligible1hTo5m : bucket.eligible5mTo1h
 	const unpricedEvents = use1hTo5m ? bucket.unpriced1hTo5m : bucket.unpriced5mTo1h
 	const netSavingUsd = grossSavingUsd - premiumUsd
+	const incomplete = unpricedEvents > 0
 
 	return {
 		threadClass,
@@ -565,7 +598,8 @@ function finalizeCounterfactual(
 		grossSavingUsd,
 		premiumUsd,
 		netSavingUsd,
-		recommendChange: netSavingUsd > 0,
+		incomplete,
+		recommendChange: !incomplete && netSavingUsd > 0,
 		unpricedEvents,
 		basis: 'estimated',
 	}
@@ -581,7 +615,7 @@ function buildRecommendation(
 
 	let bestTtl: TtlCounterfactualRow | null = null
 	for (const row of ttlCounterfactual) {
-		if (!row.recommendChange) continue
+		if (row.incomplete || !row.recommendChange) continue
 		if (bestTtl === null || row.netSavingUsd > bestTtl.netSavingUsd) {
 			bestTtl = row
 		}
@@ -742,30 +776,40 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 				usedSnapshots.add(resolvedPrices.snapshotId)
 			}
 
-			if (i === 0) {
-				coldStartWriteTokens += wTotal
-				if (cfBucket !== null) {
-					cfBucket.write5mTokens += w5
-					cfBucket.write1hTokens += w1
-					if (w5 > 0) {
+			const accountCounterfactualWrites = (rewriteWrite: number): void => {
+				if (cfBucket === null) return
+				cfBucket.write5mTokens += w5
+				cfBucket.write1hTokens += w1
+				if (w5 > 0) {
+					const rewrite5m =
+						wTotal === w5
+							? rewriteWrite
+							: Math.min(w5, Math.round((rewriteWrite * w5) / wTotal))
+					const nonRewrite5m = Math.max(0, w5 - rewrite5m)
+					if (nonRewrite5m > 0) {
 						const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
 						const p1 = resolvedPrices?.prices.cacheWrite1h ?? null
 						if (p5 !== null && p1 !== null) {
-							cfBucket.premium5mTo1h += (w5 * (p1 - p5)) / TOKENS_PER_MILLION
+							cfBucket.premium5mTo1h += (nonRewrite5m * (p1 - p5)) / TOKENS_PER_MILLION
 						} else {
 							cfBucket.unpriced5mTo1h += 1
 						}
 					}
-					if (w1 > 0) {
-						const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
-						const p1 = resolvedPrices?.prices.cacheWrite1h ?? null
-						if (p5 !== null && p1 !== null) {
-							cfBucket.gross1hTo5m += (w1 * (p1 - p5)) / TOKENS_PER_MILLION
-						} else {
-							cfBucket.unpriced1hTo5m += 1
-						}
+				}
+				if (w1 > 0) {
+					const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
+					const p1 = resolvedPrices?.prices.cacheWrite1h ?? null
+					if (p5 !== null && p1 !== null) {
+						cfBucket.gross1hTo5m += (w1 * (p1 - p5)) / TOKENS_PER_MILLION
+					} else {
+						cfBucket.unpriced1hTo5m += 1
 					}
 				}
+			}
+
+			if (i === 0) {
+				coldStartWriteTokens += wTotal
+				accountCounterfactualWrites(0)
 				if (currObservedTier !== null) lastObservedTier = currObservedTier
 				continue
 			}
@@ -773,6 +817,7 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 			const prev = threadRequests[i - 1]!
 			if (prev.usageTrust !== 'exact') {
 				growthWriteTokens += wTotal
+				accountCounterfactualWrites(0)
 				if (currObservedTier !== null) lastObservedTier = currObservedTier
 				continue
 			}
@@ -832,6 +877,7 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 					rewriteTokens,
 					wasteUsd: waste.wasteUsd,
 					wasteBasis: waste.wasteBasis,
+					priceSnapshotId: waste.priceSnapshotId,
 					gapMs,
 					prevTier,
 					prevTtlMs,
@@ -950,57 +996,28 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 				}
 			} else {
 				growthWriteTokens += wTotal
+			}
 
-				// 1h -> 5m counterfactual penalty: non-break pairs on 1h tier with gap in (5m, 1h] would expire under 5m.
-				if (
-					cfBucket !== null &&
-					prevTier === '1h' &&
-					gapMs !== null &&
-					gapMs > TTL_5M_MS &&
-					gapMs <= TTL_1H_MS &&
-					curr.tokens.cacheRead > 0
-				) {
-					cfBucket.eligible1hTo5m += 1
-					const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
-					const pRead = resolvedPrices?.prices.cacheRead ?? null
-					if (p5 !== null && pRead !== null) {
-						cfBucket.premium1hTo5m += (curr.tokens.cacheRead * (p5 - pRead)) / TOKENS_PER_MILLION
-					} else {
-						cfBucket.unpriced1hTo5m += 1
-					}
+			// 1h -> 5m counterfactual penalty: reads in (5m, 1h] on the 1h tier would expire under 5m, including surviving reads on partial breaks.
+			if (
+				cfBucket !== null &&
+				prevTier === '1h' &&
+				gapMs !== null &&
+				gapMs > TTL_5M_MS &&
+				gapMs <= TTL_1H_MS &&
+				curr.tokens.cacheRead > 0
+			) {
+				cfBucket.eligible1hTo5m += 1
+				const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
+				const pRead = resolvedPrices?.prices.cacheRead ?? null
+				if (p5 !== null && pRead !== null) {
+					cfBucket.premium1hTo5m += (curr.tokens.cacheRead * (p5 - pRead)) / TOKENS_PER_MILLION
+				} else {
+					cfBucket.unpriced1hTo5m += 1
 				}
 			}
 
-			// Counterfactual write-tier premiums / gross savings from non-rewrite 5m writes and 1h writes.
-			if (cfBucket !== null) {
-				cfBucket.write5mTokens += w5
-				cfBucket.write1hTokens += w1
-				if (w5 > 0) {
-					const rewrite5m =
-						wTotal === w5
-							? rewriteWriteForCurr
-							: Math.min(w5, Math.round((rewriteWriteForCurr * w5) / wTotal))
-					const nonRewrite5m = Math.max(0, w5 - rewrite5m)
-					if (nonRewrite5m > 0) {
-						const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
-						const p1 = resolvedPrices?.prices.cacheWrite1h ?? null
-						if (p5 !== null && p1 !== null) {
-							cfBucket.premium5mTo1h += (nonRewrite5m * (p1 - p5)) / TOKENS_PER_MILLION
-						} else {
-							cfBucket.unpriced5mTo1h += 1
-						}
-					}
-				}
-				if (w1 > 0) {
-					const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
-					const p1 = resolvedPrices?.prices.cacheWrite1h ?? null
-					if (p5 !== null && p1 !== null) {
-						cfBucket.gross1hTo5m += (w1 * (p1 - p5)) / TOKENS_PER_MILLION
-					} else {
-						cfBucket.unpriced1hTo5m += 1
-					}
-				}
-			}
+			accountCounterfactualWrites(rewriteWriteForCurr)
 
 			if (currObservedTier !== null) lastObservedTier = currObservedTier
 		}

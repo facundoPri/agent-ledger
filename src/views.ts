@@ -685,6 +685,7 @@ export interface ExplainBreakView {
 	readonly view: 'explain_break'
 	readonly generatedAt: number
 	readonly priceSnapshotId: string | null
+	readonly latestAvailableSnapshotId: string | null
 	readonly result: ExplainBreakResult
 }
 
@@ -746,10 +747,13 @@ export function buildExplainBreakView(params: {
 		params.requestId,
 	)
 
+	const priceSnapshotId = result.status === 'break' ? result.event.priceSnapshotId : null
+
 	return {
 		view: 'explain_break',
 		generatedAt,
-		priceSnapshotId: latestAvailableSnapshotId,
+		priceSnapshotId,
+		latestAvailableSnapshotId,
 		result,
 	}
 }

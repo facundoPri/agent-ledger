@@ -229,12 +229,34 @@ const TOKEN_TIER_BINDINGS: readonly {
 	{ tier: 'cacheWrite1h', getTokens: (t) => t.cacheWrite1h },
 ]
 
+interface SelectedModelCard {
+	readonly card: ModelPriceCard
+	readonly prices: TierPrices
+	readonly usedLargePrompt: boolean
+}
+
+function selectActiveModelCard(
+	snapshot: PriceSnapshot,
+	model: ModelId,
+	tokens: TokenCounts,
+): SelectedModelCard | null {
+	if (!Object.hasOwn(snapshot.models, model)) {
+		return null
+	}
+	const card = snapshot.models[model]!
+	const prompt = promptTokens(tokens)
+	const usedLargePrompt = card.largePrompt !== null && prompt > card.largePrompt.above
+	const prices: TierPrices = usedLargePrompt ? card.largePrompt! : card
+	return { card, prices, usedLargePrompt }
+}
+
 export function priceTokens(
 	snapshot: PriceSnapshot,
 	model: ModelId,
 	tokens: TokenCounts,
 ): RequestPriceResult {
-	if (!Object.hasOwn(snapshot.models, model)) {
+	const selected = selectActiveModelCard(snapshot, model, tokens)
+	if (!selected) {
 		return {
 			kind: 'unpriced',
 			costUsd: null,
@@ -245,10 +267,7 @@ export function priceTokens(
 		}
 	}
 
-	const card = snapshot.models[model]!
-	const prompt = promptTokens(tokens)
-	const usedLargePrompt = card.largePrompt !== null && prompt > card.largePrompt.above
-	const activeCard: TierPrices = usedLargePrompt ? card.largePrompt! : card
+	const { card, prices: activeCard, usedLargePrompt } = selected
 	const derivedSet = card.derived.length > 0 ? new Set<PriceTier>(card.derived) : null
 
 	let totalUsd = 0
@@ -299,18 +318,18 @@ export function resolveRequestTierPrices(
 	tokens: TokenCounts,
 ): ResolvedTierPrices | null {
 	const snapshot = selectPriceSnapshot(snapshots, atMs)
-	if (!snapshot || !Object.hasOwn(snapshot.models, model)) {
+	if (!snapshot) {
 		return null
 	}
-	const card = snapshot.models[model]!
-	const prompt = promptTokens(tokens)
-	const usedLargePrompt = card.largePrompt !== null && prompt > card.largePrompt.above
-	const prices: TierPrices = usedLargePrompt ? card.largePrompt! : card
+	const selected = selectActiveModelCard(snapshot, model, tokens)
+	if (!selected) {
+		return null
+	}
 	return {
 		snapshotId: snapshot.asOf,
-		prices,
-		derived: card.derived,
-		usedLargePrompt,
+		prices: selected.prices,
+		derived: selected.card.derived,
+		usedLargePrompt: selected.usedLargePrompt,
 	}
 }
 

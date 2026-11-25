@@ -326,7 +326,11 @@ function toCounterfactualTableRows(rows: readonly TtlCounterfactualRow[]): Table
 			gross: formatUsd(row.grossSavingUsd),
 			premium: formatUsd(row.premiumUsd),
 			net: formatSignedUsd(row.netSavingUsd),
-			advice: row.recommendChange ? `switch to ${row.candidateTier}` : `keep ${row.currentTier}`,
+			advice: row.incomplete
+				? 'incomplete pricing'
+				: row.recommendChange
+					? `switch to ${row.candidateTier}`
+					: `keep ${row.currentTier}`,
 			basis: row.basis,
 		},
 	}))
@@ -615,16 +619,6 @@ function renderCacheTab(
 	const { data: cache, staleErrorCode } = state
 	const { totals, recommendation } = cache
 
-	if (totals.pairs === 0 && cache.writeSplit.totalWriteTokens === 0) {
-		return (
-			<EmptyState
-				title="No cache activity found"
-				description="Run a multi-turn Claude session to measure prompt cache breaks."
-				icon="zap"
-			/>
-		)
-	}
-
 	return (
 		<Stack gap="md">
 			<Row gap="xs" align="center" wrap={true}>
@@ -645,60 +639,70 @@ function renderCacheTab(
 				</Callout>
 			)}
 
-			<Callout
-				tone={recommendation.kind === 'keep_defaults' ? 'success' : 'warning'}
-				title={recommendation.title}
-				icon="lightbulb"
-			>
-				<Stack gap="xs">
-					<Text>{recommendation.action}</Text>
-					<Row gap="xs" align="center" wrap={true}>
-						<Text size="sm" muted={true}>
-							Gross {formatUsd(recommendation.grossUsd)} · Premium{' '}
-							{formatUsd(recommendation.premiumUsd)} · Net {formatSignedUsd(recommendation.netUsd)}
-						</Text>
-						<Badge tone={BASIS_TONE[recommendation.basis]}>{recommendation.basis}</Badge>
+			{totals.pairs === 0 && cache.writeSplit.totalWriteTokens === 0 ? (
+				<EmptyState
+					title="No cache activity found"
+					description="Run a multi-turn Claude session to measure prompt cache breaks."
+					icon="zap"
+				/>
+			) : (
+				<Stack gap="md">
+					<Callout
+						tone={recommendation.kind === 'keep_defaults' ? 'success' : 'warning'}
+						title={recommendation.title}
+						icon="lightbulb"
+					>
+						<Stack gap="xs">
+							<Text>{recommendation.action}</Text>
+							<Row gap="xs" align="center" wrap={true}>
+								<Text size="sm" muted={true}>
+									Gross {formatUsd(recommendation.grossUsd)} · Premium{' '}
+									{formatUsd(recommendation.premiumUsd)} · Net {formatSignedUsd(recommendation.netUsd)}
+								</Text>
+								<Badge tone={BASIS_TONE[recommendation.basis]}>{recommendation.basis}</Badge>
+							</Row>
+						</Stack>
+					</Callout>
+
+					<KeyValue label="Cache summary" items={buildCacheHeadlineItems(cache)} />
+
+					<Row gap="sm" wrap={true} align="center">
+						{cache.byThreadClass.map((cls) => (
+							<Row key={cls.threadClass} gap="xs" align="center">
+								<Text size="sm" weight="medium">
+									{cls.threadClass}: {cls.breaks} breaks ({formatUsd(cls.wasteUsd)})
+								</Text>
+								<Badge tone={BASIS_TONE[cls.wasteBasis]}>{cls.wasteBasis}</Badge>
+							</Row>
+						))}
 					</Row>
+
+					<Table
+						label="Cache breaks by cause"
+						columns={CAUSE_COLUMNS}
+						rows={toCauseTableRows(cache.byCause, causeTableSort)}
+						sort={causeTableSort}
+						onSortChange={(next) => set(causeSort, next)}
+						emptyText="No cache breaks recorded."
+					/>
+
+					<Table
+						label="TTL counterfactual"
+						columns={COUNTERFACTUAL_COLUMNS}
+						rows={toCounterfactualTableRows(cache.ttlCounterfactual)}
+						emptyText="No TTL counterfactual data."
+					/>
+
+					<Table
+						label="Worst cache breaks"
+						columns={WORST_BREAK_COLUMNS}
+						rows={toWorstBreakRows(cache.worstBreaks, worstTableSort)}
+						sort={worstTableSort}
+						onSortChange={(next) => set(worstBreakSort, next)}
+						emptyText="No cache breaks recorded."
+					/>
 				</Stack>
-			</Callout>
-
-			<KeyValue label="Cache summary" items={buildCacheHeadlineItems(cache)} />
-
-			<Row gap="sm" wrap={true} align="center">
-				{cache.byThreadClass.map((cls) => (
-					<Row key={cls.threadClass} gap="xs" align="center">
-						<Text size="sm" weight="medium">
-							{cls.threadClass}: {cls.breaks} breaks ({formatUsd(cls.wasteUsd)})
-						</Text>
-						<Badge tone={BASIS_TONE[cls.wasteBasis]}>{cls.wasteBasis}</Badge>
-					</Row>
-				))}
-			</Row>
-
-			<Table
-				label="Cache breaks by cause"
-				columns={CAUSE_COLUMNS}
-				rows={toCauseTableRows(cache.byCause, causeTableSort)}
-				sort={causeTableSort}
-				onSortChange={(next) => set(causeSort, next)}
-				emptyText="No cache breaks recorded."
-			/>
-
-			<Table
-				label="TTL counterfactual"
-				columns={COUNTERFACTUAL_COLUMNS}
-				rows={toCounterfactualTableRows(cache.ttlCounterfactual)}
-				emptyText="No TTL counterfactual data."
-			/>
-
-			<Table
-				label="Worst cache breaks"
-				columns={WORST_BREAK_COLUMNS}
-				rows={toWorstBreakRows(cache.worstBreaks, worstTableSort)}
-				sort={worstTableSort}
-				onSortChange={(next) => set(worstBreakSort, next)}
-				emptyText="No cache breaks recorded."
-			/>
+			)}
 		</Stack>
 	)
 }

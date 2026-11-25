@@ -431,8 +431,9 @@ export function formatCacheView(view: CacheView, format: CliOutputFormat): strin
 
 	lines.push('ttl_counterfactual:')
 	for (const row of view.ttlCounterfactual) {
+		const incompleteSuffix = row.incomplete ? ` incomplete=yes` : ''
 		lines.push(
-			`  ${row.threadClass} (${row.currentTier}->${row.candidateTier}): eligible=${row.eligibleEvents} gross=${formatUsd(row.grossSavingUsd)} premium=${formatUsd(row.premiumUsd)} net=${formatUsd(row.netSavingUsd)} recommend=${row.recommendChange ? 'yes' : 'no'} (${row.basis})`,
+			`  ${row.threadClass} (${row.currentTier}->${row.candidateTier}): eligible=${row.eligibleEvents} gross=${formatUsd(row.grossSavingUsd)} premium=${formatUsd(row.premiumUsd)} net=${formatUsd(row.netSavingUsd)} recommend=${row.recommendChange ? 'yes' : 'no'}${incompleteSuffix} (${row.basis})`,
 		)
 	}
 
@@ -515,6 +516,7 @@ export function formatExplainBreakView(view: ExplainBreakView, format: CliOutput
 		`loss_tokens: ${ev.lossTokens} (${formatPct(ev.lossRatio)})`,
 		`rewrite_tokens: ${ev.rewriteTokens}`,
 		`waste_usd: ${formatUsd(ev.wasteUsd)} (${ev.wasteBasis})`,
+		`price_snapshot_used: ${ev.priceSnapshotId ?? 'none'}`,
 		`gap: ${formatDurationMs(ev.gapMs)}`,
 		`prev_tier: ${ev.prevTier} (ttl=${formatDurationMs(ev.prevTtlMs)})`,
 		`curr_tier: ${ev.currTier}`,

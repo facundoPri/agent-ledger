@@ -380,6 +380,7 @@ function makeCacheView(wasteUsd: number): CacheView {
 				grossSavingUsd: 1.0,
 				premiumUsd: 4.0,
 				netSavingUsd: -3.0,
+				incomplete: false,
 				recommendChange: false,
 				unpricedEvents: 0,
 				basis: 'estimated',
@@ -392,6 +393,7 @@ function makeCacheView(wasteUsd: number): CacheView {
 				grossSavingUsd: 0.5,
 				premiumUsd: 1.5,
 				netSavingUsd: -1.0,
+				incomplete: false,
 				recommendChange: false,
 				unpricedEvents: 0,
 				basis: 'estimated',
@@ -438,6 +440,7 @@ function makeCacheView(wasteUsd: number): CacheView {
 				rewriteTokens: 100_000,
 				wasteUsd: 3.5,
 				wasteBasis: 'exact',
+				priceSnapshotId: '2026-11-25',
 				gapMs: 7_200_000,
 				prevTier: '1h',
 				prevTtlMs: 3_600_000,
@@ -471,6 +474,7 @@ function makeCacheView(wasteUsd: number): CacheView {
 				rewriteTokens: 40_000,
 				wasteUsd: 1.1,
 				wasteBasis: 'exact',
+				priceSnapshotId: '2026-11-25',
 				gapMs: 60_000,
 				prevTier: '1h',
 				prevTtlMs: 3_600_000,
@@ -526,4 +530,53 @@ test('switches to Cache Break Autopsy tab and renders Callout, KeyValue, Tables,
 
 	await panel.sort(worstTable, 'requestId')
 	assert.deepEqual(panel.rowsOf(worstTable), ['msg_worst_a', 'msg_worst_b'])
+})
+
+test('shows stale-data warning above empty state when cache refresh fails after an empty sync', async () => {
+	const summary = makeSummary(1.0)
+	const emptyCache: CacheView = {
+		...makeCacheView(0),
+		totals: {
+			...makeCacheView(0).totals,
+			pairs: 0,
+			breaks: 0,
+			partialBreaks: 0,
+			fullBreaks: 0,
+			wasteUsd: 0,
+		},
+		writeSplit: {
+			coldStartTokens: 0,
+			growthTokens: 0,
+			rewriteTokens: 0,
+			totalWriteTokens: 0,
+			coldStartShare: 0,
+			growthShare: 0,
+			rewriteShare: 0,
+			basis: 'exact',
+		},
+		byCause: [],
+		byThreadClass: [],
+		ttlCounterfactual: [],
+		worstBreaks: [],
+	}
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse =>
+				input.name === 'cache'
+					? { status: 'error', errorName: 'EACCES', view: emptyCache }
+					: { status: 'ready', view: summary },
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'cache')
+
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+	assert.ok(panel.find({ type: 'Callout', text: /EACCES/ }))
+	assert.ok(panel.find({ type: 'EmptyState' }))
 })

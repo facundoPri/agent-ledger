@@ -5,7 +5,15 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { readClaudeCorpus } from '../src/adapters/claude.ts'
 import { runCli } from '../src/cli.ts'
-import type { ModelId, PrefixMutationEvent, Request, RequestId, Thread, ThreadId } from '../src/domain.ts'
+import {
+	PREFIX_MUTATION_SIGNALS,
+	type ModelId,
+	type PrefixMutationEvent,
+	type Request,
+	type RequestId,
+	type Thread,
+	type ThreadId,
+} from '../src/domain.ts'
 import {
 	analyzeCacheBreaks,
 	explainCacheBreak,
@@ -13,6 +21,7 @@ import {
 	TTL_1H_MS,
 	TTL_5M_MS,
 } from '../src/engine/breaks.ts'
+import { parsePriceSnapshot } from '../src/engine/cost.ts'
 import { loadPriceSnapshots } from '../src/prices/load.ts'
 import { syncClaude } from '../src/sync.ts'
 import {
@@ -349,7 +358,7 @@ test('TTL counterfactual recommends switching to 1h when net > 0 and does not re
 	assert.equal(negAnalysis.recommendation.kind, 'keep_defaults')
 })
 
-test('all four prefix mutation signals trigger prefix_mutation and Haiku largePrompt applies to break waste', () => {
+test('each of the four prefix mutation signals independently triggers prefix_mutation, combined signals preserve order, and Haiku largePrompt applies', () => {
 	const snapshots = loadPriceSnapshots()
 	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
 	const thread = makeThread('t-signals', 'main')
@@ -373,6 +382,19 @@ test('all four prefix mutation signals trigger prefix_mutation and Haiku largePr
 			cacheWrite5m: 100_000,
 		}),
 	]
+
+	for (const signal of PREFIX_MUTATION_SIGNALS) {
+		const single = analyzeCacheBreaks({
+			threads: [thread],
+			requests,
+			prefixMutations: [{ thread: 't-signals' as ThreadId, seq: 1, signal }],
+			snapshots,
+		})
+		assert.equal(single.totals.breaks, 1)
+		assert.equal(single.breaks[0]!.cause, 'prefix_mutation')
+		assert.deepEqual(single.breaks[0]!.signals, [signal])
+	}
+
 	const prefixMutations: PrefixMutationEvent[] = [
 		{ thread: 't-signals' as ThreadId, seq: 1, signal: 'skill_listing' },
 		{ thread: 't-signals' as ThreadId, seq: 1, signal: 'mcp_instructions_delta' },
@@ -398,8 +420,166 @@ test('all four prefix mutation signals trigger prefix_mutation and Haiku largePr
 		assert.equal(explained.event.cacheReadTokens, 20_000)
 		assert.equal(explained.event.lossTokens, 100_000)
 		assert.equal(explained.event.rewriteTokens, 100_000)
+		assert.equal(explained.event.priceSnapshotId, '2026-11-25')
 		assert.deepEqual(explained.event.signals, ['mcp_instructions_delta', 'skill_listing'])
 	}
+})
+
+test('counterfactual withholds TTL advice when incomplete, accounts writes after partial usage, charges partial-break 1h reads, and explainBreak reports exact snapshot used', () => {
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+
+	// 1) Missing cacheWrite1h rate leaves 5m->1h premium unpriced -> incomplete: true, recommendChange: false
+	const partialCardSnap = parsePriceSnapshot({
+		asOf: '2026-11-25',
+		source: 'synthetic',
+		models: {
+			'claude-opus-5-5': {
+				input: 4,
+				output: 20,
+				cacheRead: 0.2,
+				cacheWrite5m: 5,
+				cacheWrite1h: null,
+			},
+		},
+	})
+	const subThread = makeThread('t-inc-sub', 'subagent')
+	const incAnalysis = analyzeCacheBreaks({
+		threads: [subThread],
+		requests: [
+			makeRequest({ id: 'i0', thread: 't-inc-sub', seq: 0, at: baseAt, cacheWrite5m: 50_000 }),
+			makeRequest({
+				id: 'i1',
+				thread: 't-inc-sub',
+				seq: 1,
+				at: baseAt + 20 * 60_000,
+				cacheRead: 0,
+				cacheWrite5m: 50_000,
+			}),
+		],
+		snapshots: [partialCardSnap],
+	})
+	const incCf = incAnalysis.ttlCounterfactual.find((r) => r.threadClass === 'subagent')
+	assert.ok(incCf)
+	assert.equal(incCf.incomplete, true)
+	assert.ok(incCf.unpricedEvents > 0)
+	assert.equal(incCf.recommendChange, false)
+	assert.equal(incAnalysis.recommendation.kind, 'keep_defaults')
+
+	// 2) Exact request following a partial-usage predecessor still charges 5m->1h write premium
+	const snapshots = loadPriceSnapshots()
+	const afterPartialThread = makeThread('t-after-partial', 'subagent')
+	const afterPartial = analyzeCacheBreaks({
+		threads: [afterPartialThread],
+		requests: [
+			makeRequest({
+				id: 'ap0',
+				thread: 't-after-partial',
+				seq: 0,
+				at: baseAt,
+				model: 'gpt-5.6-sol',
+				uncached: 1_000,
+				usageTrust: 'partial',
+			}),
+			makeRequest({
+				id: 'ap1',
+				thread: 't-after-partial',
+				seq: 1,
+				at: baseAt + 60_000,
+				model: 'claude-opus-5-5',
+				cacheWrite5m: 100_000,
+				usageTrust: 'exact',
+			}),
+		],
+		snapshots,
+	})
+	const apCf = afterPartial.ttlCounterfactual.find((r) => r.threadClass === 'subagent')
+	assert.ok(apCf)
+	// 100,000 * (8 - 5) / 1e6 = $0.30
+	assert.ok(Math.abs(apCf.premiumUsd - 0.3) < 1e-9)
+
+	// 3) Partial break on 1h tier inside (5m, 1h] charges surviving cacheRead in 1h->5m premium
+	const mainThread = makeThread('t-1h-partial', 'main')
+	const partial1h = analyzeCacheBreaks({
+		threads: [mainThread],
+		requests: [
+			makeRequest({ id: 'h0', thread: 't-1h-partial', seq: 0, at: baseAt, cacheWrite1h: 100_000 }),
+			makeRequest({
+				id: 'h1',
+				thread: 't-1h-partial',
+				seq: 1,
+				at: baseAt + 20 * 60_000,
+				cacheRead: 40_000,
+				cacheWrite1h: 60_000,
+			}),
+		],
+		snapshots,
+	})
+	const mainCf = partial1h.ttlCounterfactual.find((r) => r.threadClass === 'main')
+	assert.ok(mainCf)
+	assert.equal(mainCf.currentTier, '1h')
+	assert.equal(mainCf.eligibleEvents, 1)
+	// Surviving 40,000 cacheRead * (5 - 0.2) / 1e6 = $0.192
+	assert.ok(Math.abs(mainCf.premiumUsd - 0.192) < 1e-9)
+
+	// 4) buildExplainBreakView reports the exact historical snapshot used and null when unpriced
+	const olderSnap = snapshots[0]!
+	const newerSnap = parsePriceSnapshot({
+		asOf: '2026-12-01',
+		source: 'synthetic-newer',
+		models: olderSnap.models,
+	})
+	const historicalView = buildExplainBreakView({
+		threads: [mainThread],
+		requests: [
+			makeRequest({
+				id: 'hist0',
+				thread: 't-1h-partial',
+				seq: 0,
+				at: Date.UTC(2026, 10, 26, 10, 0, 0),
+				cacheWrite1h: 100_000,
+			}),
+			makeRequest({
+				id: 'hist1',
+				thread: 't-1h-partial',
+				seq: 1,
+				at: Date.UTC(2026, 10, 26, 12, 0, 0),
+				cacheRead: 0,
+				cacheWrite1h: 100_000,
+			}),
+		],
+		snapshots: [olderSnap, newerSnap],
+		requestId: 'hist1' as RequestId,
+	})
+	assert.equal(historicalView.priceSnapshotId, '2026-11-25')
+	assert.equal(historicalView.latestAvailableSnapshotId, '2026-12-01')
+
+	const unpricedExplainView = buildExplainBreakView({
+		threads: [mainThread],
+		requests: [
+			makeRequest({
+				id: 'u0',
+				thread: 't-1h-partial',
+				seq: 0,
+				at: Date.UTC(2026, 10, 26, 10, 0, 0),
+				model: 'claude-opus-4-6',
+				cacheWrite5m: 50_000,
+			}),
+			makeRequest({
+				id: 'u1',
+				thread: 't-1h-partial',
+				seq: 1,
+				at: Date.UTC(2026, 10, 26, 10, 20, 0),
+				model: 'claude-opus-4-6',
+				cacheRead: 0,
+				cacheWrite5m: 50_000,
+			}),
+		],
+		snapshots: [olderSnap, newerSnap],
+		requestId: 'u1' as RequestId,
+	})
+	assert.equal(unpricedExplainView.result.status, 'break')
+	assert.equal(unpricedExplainView.priceSnapshotId, null)
+	assert.equal(unpricedExplainView.latestAvailableSnapshotId, '2026-12-01')
 })
 
 test('CLI cache and explain break work across text, json, and summary without leaking private data or SENTINEL-PRIVATE', async () => {
