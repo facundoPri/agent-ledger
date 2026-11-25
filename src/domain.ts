@@ -7,6 +7,23 @@ export type Provider = 'claude' | 'codex' | 'gemini'
 export type MetricBasis = 'exact' | 'allocated' | 'estimated'
 export type UsageTrust = 'exact' | 'partial'
 export type ClaudeThreadClass = 'main' | 'subagent' | 'workflow'
+export type WriteTier = '5m' | '1h'
+
+export const PREFIX_MUTATION_SIGNALS = [
+	'deferred_tools_delta',
+	'mcp_instructions_delta',
+	'agent_listing_delta',
+	'skill_listing',
+] as const
+
+export type PrefixMutationSignal = (typeof PREFIX_MUTATION_SIGNALS)[number]
+
+/** FACT. Non-content marker that a prefix-mutating attachment arrived before request `seq`. */
+export interface PrefixMutationEvent {
+	readonly thread: ThreadId
+	readonly seq: number
+	readonly signal: PrefixMutationSignal
+}
 
 export interface TokenCounts {
 	readonly uncached: number

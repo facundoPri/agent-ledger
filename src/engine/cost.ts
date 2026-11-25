@@ -285,6 +285,35 @@ export function priceTokens(
 	}
 }
 
+export interface ResolvedTierPrices {
+	readonly snapshotId: string
+	readonly prices: TierPrices
+	readonly derived: readonly PriceTier[]
+	readonly usedLargePrompt: boolean
+}
+
+export function resolveRequestTierPrices(
+	snapshots: readonly PriceSnapshot[],
+	model: ModelId,
+	atMs: number,
+	tokens: TokenCounts,
+): ResolvedTierPrices | null {
+	const snapshot = selectPriceSnapshot(snapshots, atMs)
+	if (!snapshot || !Object.hasOwn(snapshot.models, model)) {
+		return null
+	}
+	const card = snapshot.models[model]!
+	const prompt = promptTokens(tokens)
+	const usedLargePrompt = card.largePrompt !== null && prompt > card.largePrompt.above
+	const prices: TierPrices = usedLargePrompt ? card.largePrompt! : card
+	return {
+		snapshotId: snapshot.asOf,
+		prices,
+		derived: card.derived,
+		usedLargePrompt,
+	}
+}
+
 export function priceRequest(
 	snapshots: readonly PriceSnapshot[],
 	request: Request,
