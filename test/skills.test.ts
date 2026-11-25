@@ -1,0 +1,862 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { parseSkillListingContent, readClaudeCorpus } from '../src/adapters/claude.ts'
+import { runCli } from '../src/cli.ts'
+import type {
+	Addition,
+	Catalog,
+	ModelId,
+	Request,
+	RequestId,
+	SkillInvocation,
+	Thread,
+	ThreadId,
+} from '../src/domain.ts'
+import { analyzeLedger } from '../src/engine/ledger.ts'
+import { analyzeSkills, DEAD_WEIGHT_MIN_THREADS } from '../src/engine/skills.ts'
+import { loadPriceSnapshots } from '../src/prices/load.ts'
+import { syncClaude } from '../src/sync.ts'
+import { buildDoctorView, buildSkillsView, type DoctorView, type SkillsView } from '../src/views.ts'
+import { SENTINEL_PRIVATE } from './fixtures/make.ts'
+
+function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+	const dir = mkdtempSync(join(tmpdir(), 'agent-ledger-pr6-skills-'))
+	return fn(dir).finally(() => {
+		rmSync(dir, { recursive: true, force: true })
+	})
+}
+
+function makeThread(id: string, source: 'main' | 'subagent' | 'workflow' = 'main'): Thread {
+	return {
+		id: id as ThreadId,
+		provider: 'claude',
+		sessionId: id,
+		parent: null,
+		agentType: null,
+		source,
+		startedAt: Date.UTC(2026, 10, 24, 10, 0, 0),
+		file: `proj/${id}.jsonl`,
+	}
+}
+
+function makeRequest(params: {
+	readonly id: string
+	readonly thread: string
+	readonly seq: number
+	readonly segment?: number
+	readonly at: number
+	readonly model?: string
+	readonly uncached?: number
+	readonly cacheRead?: number
+	readonly cacheWrite5m?: number
+	readonly cacheWrite1h?: number
+	readonly output?: number
+	readonly skill?: string | null
+	readonly replayOf?: string | null
+}): Request {
+	return {
+		id: params.id as RequestId,
+		thread: params.thread as ThreadId,
+		seq: params.seq,
+		segment: params.segment ?? 0,
+		at: params.at,
+		model: (params.model ?? 'claude-opus-5-5') as ModelId,
+		tokens: {
+			uncached: params.uncached ?? 0,
+			cacheRead: params.cacheRead ?? 0,
+			cacheWrite5m: params.cacheWrite5m ?? 0,
+			cacheWrite1h: params.cacheWrite1h ?? 0,
+			output: params.output ?? 0,
+			reasoning: 0,
+		},
+		usageTrust: 'exact',
+		skill: params.skill ?? null,
+		branch: 'main',
+		cwd: '/tmp/synthetic-skills',
+		replayOf: (params.replayOf ?? null) as RequestId | null,
+		window: null,
+	}
+}
+
+function makeAddition(params: {
+	readonly thread: string
+	readonly seq: number
+	readonly kind: Addition['kind']
+	readonly name?: string | null
+	readonly key?: string | null
+	readonly toolUseId?: string | null
+	readonly chars: number
+}): Addition {
+	return {
+		thread: params.thread as ThreadId,
+		seq: params.seq,
+		kind: params.kind,
+		name: params.name ?? null,
+		key: params.key ?? null,
+		toolUseId: params.toolUseId ?? null,
+		chars: params.chars,
+		callChars: 0,
+		image: false,
+		persisted: false,
+	}
+}
+
+test('charges Unused Skill Context Tax strictly proportional to entry.chars and zero to invoked skill, split main vs subagent', () => {
+	const snapshots = loadPriceSnapshots()
+	const mainThread = makeThread('t-main', 'main')
+	const subThread = makeThread('t-sub', 'subagent')
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+
+	// Catalog with 3 skills of uneven entry sizes: 100, 200, 700 chars (total 1000).
+	const catalog: Catalog = {
+		hash: 'cat_hash_uneven',
+		entries: [
+			{ name: 'skill-used', chars: 100 },
+			{ name: 'skill-small', chars: 200 },
+			{ name: 'skill-large', chars: 700 },
+		],
+	}
+
+	const requests: Request[] = [
+		// Main thread: cold start P=20,000 (W5m=20,000), then 2 hits reading cache (R=20,000)
+		makeRequest({ id: 'm0', thread: 't-main', seq: 0, at: baseAt, cacheWrite5m: 20_000, output: 100 }),
+		makeRequest({
+			id: 'm1',
+			thread: 't-main',
+			seq: 1,
+			at: baseAt + 10_000,
+			cacheRead: 20_000,
+			cacheWrite5m: 500,
+			output: 100,
+		}),
+		// Subagent thread: cold start P=20,000 (W5m=20,000), invokes nothing
+		makeRequest({ id: 's0', thread: 't-sub', seq: 0, at: baseAt + 20_000, cacheWrite5m: 20_000, output: 100 }),
+	]
+
+	const additions: Addition[] = [
+		makeAddition({ thread: 't-main', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+		makeAddition({ thread: 't-sub', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+	]
+
+	const invocations: SkillInvocation[] = [
+		{ thread: 't-main' as ThreadId, seq: 0, name: 'skill-used', toolUseId: 'tu_skill_1' },
+	]
+
+	const ledger = analyzeLedger({ threads: [mainThread, subThread], requests, additions, snapshots })
+	const mainCatalogEntry = ledger.entries.find(
+		(e) => e.addition.kind === 'skill_catalog' && e.addition.thread === ('t-main' as ThreadId),
+	)!
+	const subCatalogEntry = ledger.entries.find(
+		(e) => e.addition.kind === 'skill_catalog' && e.addition.thread === ('t-sub' as ThreadId),
+	)!
+	assert.ok(mainCatalogEntry.carryCostUsd !== null && mainCatalogEntry.carryCostUsd > 0)
+	assert.ok(subCatalogEntry.carryCostUsd !== null && subCatalogEntry.carryCostUsd > 0)
+
+	const analysis = analyzeSkills({
+		threads: [mainThread, subThread],
+		requests,
+		additions,
+		catalogs: [catalog],
+		invocations,
+		snapshots,
+		ledger,
+	})
+
+	const usedRow = analysis.rows.find((r) => r.name === 'skill-used')!
+	const smallRow = analysis.rows.find((r) => r.name === 'skill-small')!
+	const largeRow = analysis.rows.find((r) => r.name === 'skill-large')!
+
+	// Main thread invoked skill-used -> 0 main tax for skill-used; subagent did NOT invoke it -> 10% of subagent catalog cost.
+	assert.equal(usedRow.mainTaxCostUsd, 0)
+	assert.ok(Math.abs((usedRow.subagentTaxCostUsd ?? -1) - subCatalogEntry.carryCostUsd * 0.1) < 1e-12)
+	assert.ok(Math.abs((usedRow.taxCostUsd ?? -1) - subCatalogEntry.carryCostUsd * 0.1) < 1e-12)
+	assert.equal(usedRow.invocations, 1)
+	assert.equal(usedRow.listedThreads, 2)
+	assert.equal(usedRow.mainThreads, 1)
+	assert.equal(usedRow.subagentThreads, 1)
+
+	// skill-small (200/1000 = 20%) and skill-large (700/1000 = 70%) pay proportional to entry.chars, NOT equal halves!
+	const expectedSmallMain = mainCatalogEntry.carryCostUsd * 0.2
+	const expectedSmallSub = subCatalogEntry.carryCostUsd * 0.2
+	const expectedLargeMain = mainCatalogEntry.carryCostUsd * 0.7
+	const expectedLargeSub = subCatalogEntry.carryCostUsd * 0.7
+
+	assert.ok(Math.abs((smallRow.mainTaxCostUsd ?? -1) - expectedSmallMain) < 1e-12)
+	assert.ok(Math.abs((smallRow.subagentTaxCostUsd ?? -1) - expectedSmallSub) < 1e-12)
+	assert.ok(Math.abs((smallRow.taxCostUsd ?? -1) - (expectedSmallMain + expectedSmallSub)) < 1e-12)
+
+	assert.ok(Math.abs((largeRow.mainTaxCostUsd ?? -1) - expectedLargeMain) < 1e-12)
+	assert.ok(Math.abs((largeRow.subagentTaxCostUsd ?? -1) - expectedLargeSub) < 1e-12)
+	assert.ok(Math.abs((largeRow.taxCostUsd ?? -1) - (expectedLargeMain + expectedLargeSub)) < 1e-12)
+
+	// Strictly proportional ratio 700 / 200 = 3.5 (would be 1.0 under equal split)
+	assert.ok(Math.abs((largeRow.taxCostUsd! / smallRow.taxCostUsd!) - 3.5) < 1e-9)
+	assert.ok(Math.abs((largeRow.taxTokens / smallRow.taxTokens) - 3.5) < 1e-9)
+})
+
+test('marks deadWeight only for skills listed in >= 20 threads with 0 invocations and produces actionable recommendation', () => {
+	const snapshots = loadPriceSnapshots()
+	const baseAt = Date.UTC(2026, 10, 1, 10, 0, 0)
+
+	const cat20: Catalog = {
+		hash: 'cat_20',
+		entries: [
+			{ name: 'dead-skill', chars: 500 },
+			{ name: 'active-skill', chars: 300 },
+			{ name: 'almost-dead', chars: 200 },
+		],
+	}
+	const cat20OnlyTwo: Catalog = {
+		hash: 'cat_20_two',
+		entries: [
+			{ name: 'dead-skill', chars: 500 },
+			{ name: 'active-skill', chars: 300 },
+		],
+	}
+
+	const threads: Thread[] = []
+	const requests: Request[] = []
+	const additions: Addition[] = []
+	const invocations: SkillInvocation[] = []
+
+	for (let i = 0; i < DEAD_WEIGHT_MIN_THREADS; i += 1) {
+		const id = `t-dw-${i}`
+		const source = i < 5 ? 'main' : 'subagent'
+		threads.push(makeThread(id, source))
+		requests.push(
+			makeRequest({
+				id: `req-${i}`,
+				thread: id,
+				seq: 0,
+				at: baseAt + i * 86_400_000,
+				cacheWrite5m: 10_000,
+				output: 100,
+			}),
+		)
+		// First 19 threads include almost-dead; 20th thread excludes almost-dead so it sits at 19 threads.
+		const cat = i < DEAD_WEIGHT_MIN_THREADS - 1 ? cat20 : cat20OnlyTwo
+		additions.push(
+			makeAddition({
+				thread: id,
+				seq: 0,
+				kind: 'skill_catalog',
+				name: 'skill_listing',
+				key: cat.hash,
+				chars: 2_610,
+			}),
+		)
+	}
+	invocations.push({ thread: 't-dw-0' as ThreadId, seq: 0, name: 'active-skill', toolUseId: 'tu_act_0' })
+
+	const analysis = analyzeSkills({
+		threads,
+		requests,
+		additions,
+		catalogs: [cat20, cat20OnlyTwo],
+		invocations,
+		snapshots,
+	})
+
+	const deadRow = analysis.rows.find((r) => r.name === 'dead-skill')!
+	const almostRow = analysis.rows.find((r) => r.name === 'almost-dead')!
+	const activeRow = analysis.rows.find((r) => r.name === 'active-skill')!
+
+	assert.equal(deadRow.listedThreads, 20)
+	assert.equal(deadRow.invocations, 0)
+	assert.equal(deadRow.deadWeight, true)
+
+	assert.equal(almostRow.listedThreads, 19)
+	assert.equal(almostRow.invocations, 0)
+	assert.equal(almostRow.deadWeight, false)
+
+	assert.equal(activeRow.listedThreads, 20)
+	assert.equal(activeRow.invocations, 1)
+	assert.equal(activeRow.deadWeight, false)
+
+	assert.equal(analysis.totals.deadWeightSkills, 1)
+	assert.equal(analysis.totals.unusedSkills, 2)
+	assert.equal(analysis.recommendation.kind, 'prune_dead_weight_skills')
+	assert.equal(analysis.recommendation.deadWeightSkills, 1)
+	assert.ok(analysis.recommendation.netUsd > 0)
+	assert.ok(analysis.recommendation.netPerWeekUsd !== null && analysis.recommendation.netPerWeekUsd > 0)
+	assert.equal(analysis.recommendation.basis, 'estimated')
+	// Recommendation prose must stay privacy-safe (no skill names embedded).
+	assert.ok(!analysis.recommendation.action.includes('dead-skill'))
+})
+
+test('workCost sums Request.skill with exact basis, never adds to taxCost, and unpriced models yield null', () => {
+	const snapshots = loadPriceSnapshots()
+	const t1 = makeThread('t-work-1', 'main')
+	const t2 = makeThread('t-work-2', 'main')
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+	const catalog: Catalog = {
+		hash: 'cat_work',
+		entries: [
+			{ name: 'work-skill', chars: 500 },
+			{ name: 'other-skill', chars: 500 },
+		],
+	}
+
+	// Opus 5.5 request under work-skill:
+	// cacheRead=100,000 (0.2/M = 0.02) + cacheWrite5m=10,000 (5/M = 0.05) + output=1,000 (20/M = 0.02) = $0.09
+	const requests: Request[] = [
+		makeRequest({
+			id: 'w1',
+			thread: 't-work-1',
+			seq: 0,
+			at: baseAt,
+			cacheRead: 100_000,
+			cacheWrite5m: 10_000,
+			output: 1_000,
+			skill: 'work-skill',
+		}),
+		// Unpriced model under unpriced-skill -> workCostUsd must be null, never 0
+		makeRequest({
+			id: 'w2',
+			thread: 't-work-2',
+			seq: 0,
+			at: baseAt + 60_000,
+			model: 'claude-opus-4-6',
+			uncached: 1_000,
+			output: 500,
+			skill: 'unpriced-skill',
+		}),
+	]
+	const additions: Addition[] = [
+		makeAddition({ thread: 't-work-1', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+	]
+
+	const analysis = analyzeSkills({
+		threads: [t1, t2],
+		requests,
+		additions,
+		catalogs: [catalog],
+		snapshots,
+	})
+
+	const workRow = analysis.rows.find((r) => r.name === 'work-skill')!
+	assert.equal(workRow.workRequests, 1)
+	assert.ok(Math.abs((workRow.workCostUsd ?? -1) - 0.09) < 1e-12)
+	assert.equal(workRow.workBasis, 'exact')
+	assert.equal(workRow.taxCostUsd, 0)
+	assert.equal(workRow.invocations, 1)
+
+	const unpricedRow = analysis.rows.find((r) => r.name === 'unpriced-skill')!
+	assert.equal(unpricedRow.workRequests, 1)
+	assert.equal(unpricedRow.workCostUsd, null)
+	assert.equal(unpricedRow.workBasis, 'estimated')
+})
+
+test('bodyCarryCost includes both initial user.isMeta skill_body and post-compaction invoked_skills re-injection', async () => {
+	await withTempDir(async (claudeDir) => {
+		const projectDir = join(claudeDir, 'projects', 'proj-compact')
+		mkdirSync(projectDir, { recursive: true })
+		const listingContent = '- compact-skill: Handles compaction testing\n- idle-skill: Never used'
+		const lines = [
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:00:00.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: listingContent,
+					skillCount: 2,
+					isInitial: true,
+					names: ['compact-skill', 'idle-skill'],
+				},
+			}),
+			// Segment 0, seq 0: assistant calls Skill(compact-skill)
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:00:05.000Z',
+				message: {
+					id: 'msg_c0',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [
+						{ type: 'tool_use', id: 'tu_compact_skill', name: 'Skill', input: { skill: 'compact-skill' } },
+					],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 10_000,
+						cache_creation: { ephemeral_5m_input_tokens: 10_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 100,
+					},
+				},
+			}),
+			// Segment 0: user.isMeta skill_body for compact-skill
+			JSON.stringify({
+				type: 'user',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:00:06.000Z',
+				isMeta: true,
+				sourceToolUseID: 'tu_compact_skill',
+				message: { role: 'user', content: 'S'.repeat(6_300) },
+			}),
+			// Segment 0, seq 1: carries initial skill_body (appended = 12,100 - 10,000 - 100 = 2,000 exact tokens)
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:00:10.000Z',
+				attributionSkill: 'compact-skill',
+				message: {
+					id: 'msg_c1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: 'working' }],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 10_000,
+						cache_creation_input_tokens: 2_100,
+						cache_creation: { ephemeral_5m_input_tokens: 2_100, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 100,
+					},
+				},
+			}),
+			// Compaction boundary -> segment 1
+			JSON.stringify({
+				type: 'system',
+				subtype: 'compact_boundary',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:01:00.000Z',
+				compactMetadata: { trigger: 'auto', preTokens: 12_100, postTokens: 6_000 },
+			}),
+			// Post-compaction invoked_skills re-injection
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:01:01.000Z',
+				attachment: {
+					type: 'invoked_skills',
+					skills: [{ name: 'compact-skill', content: 'R'.repeat(6_300) }],
+				},
+			}),
+			// Segment 1, seq 2: carries re-injected skill_body
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:01:05.000Z',
+				attributionSkill: 'compact-skill',
+				message: {
+					id: 'msg_c2',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: 'after compaction' }],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 6_000,
+						cache_creation: { ephemeral_5m_input_tokens: 6_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 100,
+					},
+				},
+			}),
+			// Segment 1, seq 3: re-reads re-injected skill_body from cache
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-compact',
+				timestamp: '2026-11-24T10:01:10.000Z',
+				attributionSkill: 'compact-skill',
+				message: {
+					id: 'msg_c3',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: 'done' }],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 6_000,
+						cache_creation_input_tokens: 200,
+						cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 50,
+					},
+				},
+			}),
+		]
+		writeFileSync(join(projectDir, 'sess-compact.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+		const synced = await syncClaude({ claudeDir })
+		const bodyAdditions = synced.additions.filter((a) => a.kind === 'skill_body')
+		assert.equal(bodyAdditions.length, 2, 'expected both initial skill_body and post-compaction invoked_skills')
+
+		const ledger = analyzeLedger({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			snapshots: synced.snapshots,
+		})
+		const bodyEntries = ledger.entries.filter((e) => e.addition.kind === 'skill_body')
+		assert.equal(bodyEntries.length, 2)
+		const expectedBodyCarryUsd =
+			(bodyEntries[0]!.carryCostUsd ?? 0) + (bodyEntries[1]!.carryCostUsd ?? 0)
+		assert.ok((bodyEntries[0]!.carryCostUsd ?? 0) > 0)
+		assert.ok((bodyEntries[1]!.carryCostUsd ?? 0) > 0)
+
+		const analysis = analyzeSkills({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			invocations: synced.skillInvocations,
+			snapshots: synced.snapshots,
+			ledger,
+		})
+
+		const row = analysis.rows.find((r) => r.name === 'compact-skill')!
+		assert.equal(row.invocations, 1, 're-injection after compaction must not double-count invocation')
+		assert.ok(Math.abs((row.bodyCarryCostUsd ?? -1) - expectedBodyCarryUsd) < 1e-12)
+		assert.ok(row.bodyCarryCostUsd! > (bodyEntries[0]!.carryCostUsd ?? 0))
+		assert.equal(row.taxCostUsd, 0)
+	})
+})
+
+test('deduplicates shared skill_listing by hash, parses qualifiers/multiline entries with 100% match, counts mismatches, and blocks SENTINEL-PRIVATE everywhere', async () => {
+	await withTempDir(async (claudeDir) => {
+		const projectDir = join(claudeDir, 'projects', 'proj-dedupe')
+		const subDir = join(projectDir, 'sess-one', 'subagents')
+		mkdirSync(subDir, { recursive: true })
+
+		// Shared listing across main + subagent, carrying SENTINEL_PRIVATE in every description + multi-line + bare + qualified + namespaced.
+		const sharedListing = [
+			`- alpha-skill: ${SENTINEL_PRIVATE} first line`,
+			`continuation line carrying ${SENTINEL_PRIVATE}`,
+			`- bare-skill`,
+			`- bun (Bundled): ${SENTINEL_PRIVATE} bundled description`,
+			`- plugin:sub-skill: ${SENTINEL_PRIVATE} ${'x'.repeat(300)}`,
+		].join('\n')
+		const sharedNames = ['alpha-skill', 'bare-skill', 'bun', 'plugin:sub-skill']
+
+		// Verify pure parser directly on edge-case formatting
+		const parsedEntries = parseSkillListingContent(sharedListing)
+		assert.deepEqual(
+			parsedEntries.map((e) => e.name),
+			sharedNames,
+		)
+		// Multi-line continuation must be added to alpha-skill chars
+		assert.ok(parsedEntries[0]!.chars > `- alpha-skill: ${SENTINEL_PRIVATE} first line`.length)
+
+		const mainLines = [
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:00.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: sharedListing,
+					skillCount: sharedNames.length,
+					isInitial: true,
+					names: sharedNames,
+				},
+			}),
+			// Split assistant blocks repeating the same Skill tool_use id -> must count 1 invocation
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:05.000Z',
+				attributionSkill: 'alpha-skill',
+				message: {
+					id: 'msg_d1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [
+						{ type: 'tool_use', id: 'tu_sk_1', name: 'Skill', input: { skill: 'alpha-skill', args: SENTINEL_PRIVATE } },
+					],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 8_000,
+						cache_creation: { ephemeral_5m_input_tokens: 8_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 50,
+					},
+				},
+			}),
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:06.000Z',
+				attributionSkill: 'alpha-skill',
+				message: {
+					id: 'msg_d1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [
+						{ type: 'tool_use', id: 'tu_sk_1', name: 'Skill', input: { skill: 'alpha-skill', args: SENTINEL_PRIVATE } },
+						{ type: 'text', text: SENTINEL_PRIVATE },
+					],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 8_000,
+						cache_creation: { ephemeral_5m_input_tokens: 8_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 150,
+					},
+				},
+			}),
+			JSON.stringify({
+				type: 'user',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:07.000Z',
+				isMeta: true,
+				sourceToolUseID: 'tu_sk_1',
+				message: { role: 'user', content: `Skill instructions containing ${SENTINEL_PRIVATE}` },
+			}),
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:10.000Z',
+				attributionSkill: 'ghost-skill',
+				message: {
+					id: 'msg_d2',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 8_000,
+						cache_creation_input_tokens: 1_000,
+						cache_creation: { ephemeral_5m_input_tokens: 1_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 100,
+					},
+				},
+			}),
+			`{"type":"assistant","broken":"${SENTINEL_PRIVATE}`,
+		]
+		writeFileSync(join(projectDir, 'sess-one.jsonl'), `${mainLines.join('\n')}\n`, 'utf8')
+
+		// Subagent shares the EXACT SAME skill_listing content!
+		const subLines = [
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:15.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: sharedListing,
+					skillCount: sharedNames.length,
+					isInitial: true,
+					names: sharedNames,
+				},
+			}),
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-one',
+				timestamp: '2026-11-24T10:00:20.000Z',
+				message: {
+					id: 'msg_sub_d1',
+					role: 'assistant',
+					model: 'claude-sonnet-5-5',
+					content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+					usage: {
+						input_tokens: 0,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 6_000,
+						cache_creation: { ephemeral_5m_input_tokens: 6_000, ephemeral_1h_input_tokens: 0 },
+						output_tokens: 100,
+					},
+				},
+			}),
+		]
+		writeFileSync(join(subDir, 'agent-sub1.jsonl'), `${subLines.join('\n')}\n`, 'utf8')
+		writeFileSync(
+			join(subDir, 'agent-sub1.meta.json'),
+			JSON.stringify({ agentType: 'Explore', toolUseId: 'tu_parent_sub', description: SENTINEL_PRIVATE }),
+			'utf8',
+		)
+
+		const corpus = await readClaudeCorpus({ claudeDir })
+		// Shared listing across 2 threads is stored ONCE in Catalog!
+		assert.equal(corpus.catalogs.length, 1)
+		assert.equal(corpus.skillCatalogStats.distinctCatalogs, 1)
+		assert.equal(corpus.skillCatalogStats.listingsSeen, 2)
+		assert.equal(corpus.skillCatalogStats.mismatchedListings, 0)
+		assert.equal(corpus.skillCatalogStats.mismatchedEntries, 0)
+
+		const catalogAdditions = corpus.additions.filter((a) => a.kind === 'skill_catalog')
+		assert.equal(catalogAdditions.length, 2)
+		assert.equal(catalogAdditions[0]!.key, corpus.catalogs[0]!.hash)
+		assert.equal(catalogAdditions[1]!.key, corpus.catalogs[0]!.hash)
+		assert.equal(catalogAdditions[0]!.chars, sharedListing.length)
+
+		// Split Skill tool_use block counted once
+		assert.equal(corpus.skillInvocations.length, 1)
+		assert.equal(corpus.skillInvocations[0]!.name, 'alpha-skill')
+
+		// SENTINEL-PRIVATE must not leak into any adapter fact or parse error
+		assert.ok(!JSON.stringify(corpus).includes(SENTINEL_PRIVATE))
+
+		const synced = await syncClaude({ claudeDir })
+		const skillsView: SkillsView = buildSkillsView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			invocations: synced.skillInvocations,
+			snapshots: synced.snapshots,
+		})
+		const doctorView: DoctorView = buildDoctorView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			skillInvocations: synced.skillInvocations,
+			skillCatalogStats: synced.skillCatalogStats,
+			costStates: synced.costStates,
+			parseErrors: synced.parseErrors,
+			snapshots: synced.snapshots,
+		})
+
+		assert.equal(doctorView.skills.distinctCatalogs, 1)
+		assert.equal(doctorView.skills.mismatchedListings, 0)
+		assert.equal(doctorView.skills.entryMatchRatio, 1)
+		// Name match: alpha-skill matched listing; ghost-skill was not in listing -> 1/2
+		assert.equal(doctorView.skills.nameMatch.invokedPairs, 2)
+		assert.equal(doctorView.skills.nameMatch.matchedPairs, 1)
+		assert.equal(doctorView.skills.nameMatch.unmatchedPairs, 1)
+		assert.equal(doctorView.skills.nameMatch.unlistedThreadPairs, 0)
+
+		assert.ok(!JSON.stringify(skillsView).includes(SENTINEL_PRIVATE))
+		assert.ok(!JSON.stringify(doctorView).includes(SENTINEL_PRIVATE))
+
+		// CLI checks: skills --summary must contain ZERO skill names, paths, or private sentinel
+		const run = async (args: string[]) => {
+			const out: string[] = []
+			const err: string[] = []
+			const code = await runCli(
+				args,
+				{ stdout: (l) => out.push(l), stderr: (l) => err.push(l) },
+				{ claudeDir },
+			)
+			return { code, stdout: out.join('\n'), stderr: err.join('\n') }
+		}
+
+		const summaryOut = await run(['skills', '--summary'])
+		assert.equal(summaryOut.code, 0)
+		assert.ok(!summaryOut.stdout.includes(SENTINEL_PRIVATE))
+		assert.ok(!summaryOut.stdout.includes('alpha-skill'))
+		assert.ok(!summaryOut.stdout.includes('plugin:sub-skill'))
+		assert.ok(!summaryOut.stdout.includes('ghost-skill'))
+		assert.ok(!summaryOut.stdout.includes('sess-one'))
+		assert.ok(summaryOut.stdout.includes('distinct_catalogs: 1'))
+		assert.ok(summaryOut.stdout.includes('unused_skill_context_tax:'))
+
+		const unusedJson = await run(['skills', '--unused', '--json'])
+		assert.equal(unusedJson.code, 0)
+		assert.ok(!unusedJson.stdout.includes(SENTINEL_PRIVATE))
+		const parsedUnused = JSON.parse(unusedJson.stdout) as SkillsView
+		assert.equal(parsedUnused.unusedOnly, true)
+		assert.ok(parsedUnused.rows.every((r) => r.invocations === 0))
+		assert.ok(!parsedUnused.rows.some((r) => r.name === 'alpha-skill'))
+		assert.ok(parsedUnused.rows.some((r) => r.name === 'plugin:sub-skill'))
+
+		const doctorSummary = await run(['doctor', '--summary'])
+		assert.equal(doctorSummary.code, 0)
+		assert.ok(!doctorSummary.stdout.includes(SENTINEL_PRIVATE))
+		assert.ok(doctorSummary.stdout.includes('skill_catalogs: distinct=1 listings=2'))
+		assert.ok(doctorSummary.stdout.includes('mismatches=0'))
+		assert.ok(doctorSummary.stdout.includes('skill_name_match: matched=1/2'))
+	})
+})
+
+test('doctor reports mismatches when skill_listing content diverges from names[]', async () => {
+	await withTempDir(async (claudeDir) => {
+		const projectDir = join(claudeDir, 'projects', 'proj-mismatch')
+		mkdirSync(projectDir, { recursive: true })
+		const lines = [
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-mm',
+				timestamp: '2026-11-24T10:00:00.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: '- alpha: desc\n- unexpected-entry: desc',
+					skillCount: 2,
+					isInitial: true,
+					names: ['alpha', 'beta'],
+				},
+			}),
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-mm',
+				timestamp: '2026-11-24T10:00:05.000Z',
+				message: {
+					id: 'msg_mm1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: 'ok' }],
+					usage: {
+						input_tokens: 100,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 1_000,
+						output_tokens: 50,
+					},
+				},
+			}),
+		]
+		writeFileSync(join(projectDir, 'sess-mm.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+		const synced = await syncClaude({ claudeDir })
+		const doctor = buildDoctorView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			skillInvocations: synced.skillInvocations,
+			skillCatalogStats: synced.skillCatalogStats,
+			costStates: synced.costStates,
+			parseErrors: synced.parseErrors,
+			snapshots: synced.snapshots,
+		})
+		assert.equal(doctor.skills.listingsSeen, 1)
+		assert.equal(doctor.skills.mismatchedListings, 1)
+		assert.equal(doctor.skills.mismatchedEntries, 1)
+		assert.equal(doctor.skills.entryMatchRatio, 0.5)
+	})
+})
+
+test('preserves skill_catalog spans across a zero-prompt initial request so subsequent turns carry and match the listing', () => {
+	const snapshots = loadPriceSnapshots()
+	const thread = makeThread('t-zero-first', 'main')
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+	const catalog: Catalog = {
+		hash: 'cat_zero_first',
+		entries: [
+			{ name: 'used-skill', chars: 200 },
+			{ name: 'idle-skill', chars: 800 },
+		],
+	}
+	const requests: Request[] = [
+		// seq 0 has 0 prompt tokens (empty stub), seq 1 has a real populated prompt
+		makeRequest({ id: 'z0', thread: 't-zero-first', seq: 0, at: baseAt, uncached: 0, cacheRead: 0, cacheWrite5m: 0, output: 0 }),
+		makeRequest({
+			id: 'z1',
+			thread: 't-zero-first',
+			seq: 1,
+			at: baseAt + 5_000,
+			cacheWrite5m: 10_000,
+			output: 100,
+			skill: 'used-skill',
+		}),
+	]
+	const additions: Addition[] = [
+		makeAddition({ thread: 't-zero-first', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+	]
+
+	const analysis = analyzeSkills({
+		threads: [thread],
+		requests,
+		additions,
+		catalogs: [catalog],
+		snapshots,
+	})
+
+	assert.equal(analysis.nameMatch.invokedPairs, 1)
+	assert.equal(analysis.nameMatch.matchedPairs, 1)
+	assert.equal(analysis.nameMatch.unlistedThreadPairs, 0)
+	const idleRow = analysis.rows.find((r) => r.name === 'idle-skill')!
+	assert.ok((idleRow.taxCostUsd ?? 0) > 0)
+	assert.ok(idleRow.taxTokens > 0)
+})
