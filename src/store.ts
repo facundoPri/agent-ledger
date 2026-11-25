@@ -24,6 +24,7 @@ import {
 	type AdditionKind,
 	type Catalog,
 	type CatalogEntry,
+	type CodexThreadFacts,
 	type CompactionEvent,
 	type CostStateObservation,
 	type AntigravityCorpus,
@@ -96,7 +97,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 4
+export const CACHE_SCHEMA_VERSION = 5
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1134,6 +1135,8 @@ export interface CacheClaudeFileInput {
 	readonly antigravity?: AntigravityFileFacts
 	readonly evidence?: readonly Evidence[]
 	readonly windowSamples?: readonly WindowSample[]
+	/** P7. Present for a Codex thread. */
+	readonly codex?: CodexThreadFacts
 }
 
 export interface CacheJournalInput {
@@ -1168,6 +1171,8 @@ export interface LoadClaudeDataOptions {
 	readonly includeParseErrors?: boolean
 	/** P3. Off by default: the facts run to tens of thousands of rows. */
 	readonly includeTimeline?: boolean
+	/** P7. Which provider's rows to load. Defaults to `claude`. */
+	readonly provider?: 'claude' | 'codex'
 	readonly includeEvidence?: boolean
 	readonly includeDispatches?: boolean
 }
@@ -1351,6 +1356,7 @@ CREATE TABLE tool_span (
 	is_error INTEGER NOT NULL,
 	subagent_type TEXT,
 	subagent_model TEXT,
+	browser INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (thread, ord)
 );
 
@@ -1380,6 +1386,24 @@ CREATE TABLE error_event (
 	kind TEXT NOT NULL,
 	resets_at_ms INTEGER,
 	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE codex_thread (
+	thread TEXT PRIMARY KEY REFERENCES thread(id) ON DELETE CASCADE,
+	originator TEXT,
+	source TEXT,
+	thread_source TEXT,
+	parent_session_id TEXT,
+	one_shot INTEGER NOT NULL,
+	plan_type TEXT,
+	cwd TEXT,
+	branch TEXT,
+	ended_at INTEGER NOT NULL,
+	first_user_chars INTEGER NOT NULL,
+	first_user_class TEXT,
+	orca_session_id TEXT,
+	task_ids TEXT NOT NULL,
+	dispatch_ids TEXT NOT NULL
 );
 
 CREATE TABLE timeline_file (
@@ -1628,6 +1652,7 @@ interface PreparedWriteStatements {
 	readonly insertWake: StatementSync
 	readonly insertCompaction: StatementSync
 	readonly insertErrorEvent: StatementSync
+	readonly insertCodexThread: StatementSync
 	readonly insertTimelineFile: StatementSync
 	readonly insertParseError: StatementSync
 	readonly insertEvidence: StatementSync
@@ -1696,8 +1721,8 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 		insertToolSpan: db.prepare(`
 			INSERT INTO tool_span (
 				thread, ord, tool_use_id, tool, program, sub, start_at, end_at,
-				background, result_chars, is_error, subagent_type, subagent_model
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				background, result_chars, is_error, subagent_type, subagent_model, browser
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		insertWake: db.prepare('INSERT INTO wake (thread, ord, at, source, detail) VALUES (?, ?, ?, ?, ?)'),
 		insertCompaction: db.prepare(
@@ -1706,6 +1731,12 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 		insertErrorEvent: db.prepare(
 			'INSERT INTO error_event (thread, ord, at, kind, resets_at_ms) VALUES (?, ?, ?, ?, ?)',
 		),
+		insertCodexThread: db.prepare(`
+			INSERT INTO codex_thread (
+				thread, originator, source, thread_source, parent_session_id, one_shot, plan_type, cwd, branch,
+				ended_at, first_user_chars, first_user_class, orca_session_id, task_ids, dispatch_ids
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
 		insertTimelineFile: db.prepare('INSERT INTO timeline_file (source_path, out_of_order) VALUES (?, ?)'),
 		insertParseError: db.prepare(
 			'INSERT INTO parse_error (source_path, ord, file, line, error_name) VALUES (?, ?, ?, ?, ?)',
@@ -1782,6 +1813,7 @@ function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): Tim
 			.all() as Record<string, unknown>[]
 	).map(
 		(row): ToolSpan => ({
+			...((row.browser as number) === 1 ? { browser: true } : {}),
 			thread: row.thread as ThreadId,
 			toolUseId: row.tool_use_id as string,
 			tool: row.tool as string,
@@ -2086,6 +2118,7 @@ function createBatchWriter(
 						span.isError ? 1 : 0,
 						span.subagentType,
 						span.subagentModel,
+						span.browser === true ? 1 : 0,
 					)
 				}
 				for (let ord = 0; ord < timeline.wakes.length; ord += 1) {
@@ -2119,6 +2152,27 @@ function createBatchWriter(
 							input.sourcePath,
 						)
 					}
+				}
+
+				if (input.codex) {
+					const c = input.codex
+					stmts.insertCodexThread.run(
+						c.thread,
+						c.originator,
+						c.source,
+						c.threadSource,
+						c.parentSessionId,
+						c.oneShot ? 1 : 0,
+						c.planType,
+						c.cwd,
+						c.branch,
+						c.endedAt,
+						c.firstUserChars,
+						c.firstUserClass,
+						c.orcaSessionId,
+						JSON.stringify(c.taskIds),
+						JSON.stringify(c.dispatchIds),
+					)
 				}
 
 				if (input.windowSamples) {
@@ -2622,12 +2676,13 @@ export class CacheStore {
 		const includeCostStates = options?.includeCostStates ?? true
 		const includeParseErrors = options?.includeParseErrors ?? true
 		const includeTimeline = options?.includeTimeline ?? false
+		const provider = options?.provider ?? 'claude'
 		const includeEvidence = options?.includeEvidence ?? true
 		const includeDispatches = options?.includeDispatches ?? true
 
 		return this.withReadSnapshot((db) => {
 			const threadRows = db
-				.prepare("SELECT * FROM thread WHERE provider = 'claude'")
+				.prepare(`SELECT * FROM thread WHERE provider = '${provider}'`)
 				.all() as Record<string, unknown>[]
 
 			const threads: Thread[] = threadRows
@@ -2664,7 +2719,7 @@ export class CacheStore {
 					SELECT r.*
 					FROM request r
 					JOIN thread t ON t.id = r.thread
-					WHERE t.provider = 'claude'
+					WHERE t.provider = '${provider}'
 					ORDER BY r.thread ASC, r.seq ASC
 				`)
 				.all() as Record<string, unknown>[]
@@ -2724,7 +2779,7 @@ export class CacheStore {
 						SELECT a.*
 						FROM addition a
 						JOIN thread t ON t.id = a.thread
-						WHERE t.provider = 'claude'
+						WHERE t.provider = '${provider}'
 						ORDER BY a.thread ASC, a.ord ASC
 					`)
 					.all() as Record<string, unknown>[]
@@ -2771,7 +2826,7 @@ export class CacheStore {
 						SELECT DISTINCT sc.catalog_hash AS hash
 						FROM source_catalog sc
 						JOIN source_file sf ON sf.path = sc.source_path
-						WHERE sf.provider = 'claude'
+						WHERE sf.provider = '${provider}'
 					`)
 					.all() as { hash: string }[]
 
@@ -2788,7 +2843,7 @@ export class CacheStore {
 							SELECT 1
 							FROM source_catalog sc
 							JOIN source_file sf ON sf.path = sc.source_path
-							WHERE sc.catalog_hash = e.catalog_hash AND sf.provider = 'claude'
+							WHERE sc.catalog_hash = e.catalog_hash AND sf.provider = '${provider}'
 						)
 						ORDER BY e.catalog_hash ASC, e.entry_idx ASC
 					`)
@@ -2816,7 +2871,7 @@ export class CacheStore {
 							COALESCE(SUM(mismatched_listings), 0) AS mismatched_listings,
 							COALESCE(SUM(mismatched_entries), 0) AS mismatched_entries
 						FROM source_file
-						WHERE provider = 'claude'
+						WHERE provider = '${provider}'
 					`)
 					.get() as Record<string, number>
 
@@ -2840,7 +2895,7 @@ export class CacheStore {
 						SELECT p.thread, p.seq, p.signal
 						FROM prefix_mutation p
 						JOIN thread t ON t.id = p.thread
-						WHERE t.provider = 'claude'
+						WHERE t.provider = '${provider}'
 						ORDER BY p.thread ASC, p.ord ASC
 					`)
 					.all() as { thread: ThreadId; seq: number; signal: PrefixMutationSignal }[]
@@ -2866,7 +2921,7 @@ export class CacheStore {
 						SELECT s.thread, s.seq, s.name, s.tool_use_id
 						FROM skill_invocation s
 						JOIN thread t ON t.id = s.thread
-						WHERE t.provider = 'claude'
+						WHERE t.provider = '${provider}'
 						ORDER BY s.thread ASC, s.ord ASC
 					`)
 					.all() as { thread: ThreadId; seq: number; name: string; tool_use_id: string | null }[]
@@ -2893,7 +2948,7 @@ export class CacheStore {
 						SELECT cs.*
 						FROM cost_state cs
 						JOIN source_file sf ON sf.path = cs.source_path
-						WHERE sf.provider = 'claude'
+						WHERE sf.provider = '${provider}'
 						ORDER BY cs.source_path ASC, cs.ord ASC
 					`)
 					.all() as Record<string, unknown>[]
@@ -2930,7 +2985,7 @@ export class CacheStore {
 						SELECT sf.provider, pe.source_path, pe.file, pe.line, pe.error_name
 						FROM parse_error pe
 						JOIN source_file sf ON sf.path = pe.source_path
-						WHERE sf.provider IN ('claude', 'orca_worktree')
+						WHERE sf.provider IN (${provider === 'claude' ? "'claude', 'orca_worktree'" : `'${provider}'`})
 						ORDER BY pe.source_path ASC, pe.ord ASC
 					`)
 					.all() as {
@@ -2998,9 +3053,35 @@ export class CacheStore {
 				evidence,
 				dispatches,
 				costStates,
-				timeline: includeTimeline ? readTimelineFacts(db) : EMPTY_TIMELINE,
+				timeline: includeTimeline ? readTimelineFacts(db, provider) : EMPTY_TIMELINE,
 				parseErrors,
 			}
+		})
+	}
+
+	/** P7. One row per Codex thread. */
+	loadCodexThreads(): readonly CodexThreadFacts[] {
+		return this.withReadSnapshot((db) => {
+			const rows = db.prepare('SELECT * FROM codex_thread ORDER BY thread ASC').all() as Record<string, unknown>[]
+			return rows.map(
+				(row): CodexThreadFacts => ({
+					thread: row.thread as ThreadId,
+					originator: (row.originator as string | null) ?? null,
+					source: (row.source as string | null) ?? null,
+					threadSource: (row.thread_source as string | null) ?? null,
+					parentSessionId: (row.parent_session_id as string | null) ?? null,
+					oneShot: (row.one_shot as number) === 1,
+					planType: (row.plan_type as string | null) ?? null,
+					cwd: (row.cwd as string | null) ?? null,
+					branch: (row.branch as string | null) ?? null,
+					endedAt: row.ended_at as number,
+					firstUserChars: row.first_user_chars as number,
+					firstUserClass: (row.first_user_class as CodexThreadFacts['firstUserClass']) ?? null,
+					orcaSessionId: (row.orca_session_id as string | null) ?? null,
+					taskIds: JSON.parse(row.task_ids as string) as string[],
+					dispatchIds: JSON.parse(row.dispatch_ids as string) as string[],
+				}),
+			)
 		})
 	}
 

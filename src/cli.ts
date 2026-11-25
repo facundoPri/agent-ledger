@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
+import { buildCodexView, formatCodexView } from './engine/codex-runs.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveOrcaDir } from './adapters/orca.ts'
@@ -14,6 +15,7 @@ import { loadAntigravityDoctor } from './antigravity-doctor.ts'
 import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
+import { CacheStore } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
@@ -122,6 +124,7 @@ export type CliCommand =
 			readonly format: CliOutputFormat
 	  }
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
+	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
 	| {
 			readonly kind: 'sessions'
 			readonly project: string | null
@@ -329,6 +332,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			return { kind: 'error', message: parsed.message }
 		}
 		return { kind: 'summary', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
+	}
+
+	if (command === 'codex') {
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'codex', nowMs })
+		if (!parsed.ok) return { kind: 'error', message: parsed.message }
+		return { kind: 'codex', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
 	}
 
 	if (command === 'cache') {
@@ -1397,6 +1406,7 @@ const USAGE = [
 	'  agent-ledger waste [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger --version',
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
+	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1501,6 +1511,7 @@ export async function runCli(
 			const synced = await loadClaudeFromCache({
 				...syncOptions,
 				noCache: command.noCache,
+				includeCodex: true,
 				includeAdditions: false,
 				includeCatalogs: false,
 				includePrefixMutations: false,
@@ -1699,6 +1710,40 @@ export async function runCli(
 		}
 		case 'spec-clauses': {
 			io.stdout(formatSpecClauses(loadClauseTable(), command.workerClass, command.format))
+			return 0
+		}
+		case 'codex': {
+			if (command.noCache) {
+				io.stderr('codex reads the cache only; drop --no-cache')
+				return 2
+			}
+			const synced = await loadClaudeFromCache({
+				...syncOptions,
+				includeCodex: true,
+				includeAdditions: false,
+				includeCatalogs: false,
+				includePrefixMutations: false,
+				includeSkillInvocations: false,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeTimeline: true,
+			})
+			const store = new CacheStore(syncOptions)
+			try {
+				const view = buildCodexView({
+					threads: synced.threads,
+					requests: synced.requests,
+					codex: synced.codex?.threads ?? [],
+					toolSpans: synced.timeline.toolSpans,
+					wakes: synced.timeline.wakes,
+					errors: synced.timeline.errors,
+					windowSamples: store.loadWindowSamples(),
+					range: command.range,
+				})
+				io.stdout(formatCodexView(view, command.format))
+			} finally {
+				store.close()
+			}
 			return 0
 		}
 		case 'sessions': {

@@ -6,6 +6,7 @@ import {
 	type ClaudeAdapterOptions,
 	type DiscoveredClaudeFile,
 } from './adapters/claude.ts'
+import { syncCodexCache, type CodexSyncResult, type SyncCodexOptions } from './codex-sync.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import {
@@ -28,6 +29,7 @@ import {
 import type {
 	Addition,
 	Catalog,
+	CodexThreadFacts,
 	CostStateObservation,
 	Dispatch,
 	Evidence,
@@ -80,7 +82,9 @@ export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, 
 	readonly store?: CacheStore
 }
 
-export interface LoadClaudeFromCacheOptions extends SyncCacheOptions, LoadClaudeDataOptions {
+export interface LoadClaudeFromCacheOptions extends SyncCacheOptions, LoadClaudeDataOptions, SyncCodexOptions {
+	/** P7. Also sync and load Codex rollouts. Off by default so Claude-only callers keep their numbers. */
+	readonly includeCodex?: boolean
 	readonly noCache?: boolean
 	readonly skipSync?: boolean
 }
@@ -115,6 +119,8 @@ export interface ClaudeSyncResult {
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly filesScanned: number
 	readonly durationMs: number
+	/** P7. Set only when `includeCodex` was on. Codex rows are also in `threads`, `requests`, and the other lists. */
+	readonly codex?: { readonly threads: readonly CodexThreadFacts[]; readonly sync: CodexSyncResult }
 }
 
 export type CacheSyncMode = 'incremental' | 'rebuild' | 'schema_rebuild'
@@ -1048,6 +1054,8 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 	}
 }
 
+const SKIPPED_CODEX_SYNC: CodexSyncResult = { skipped: false, filesScanned: 0, filesChanged: 0, filesUnchanged: 0, filesRemoved: 0, filesFailed: 0 }
+
 export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncResult> {
 	const ownStore = options?.store === undefined
 	const store = options?.store ?? new CacheStore(options)
@@ -1097,7 +1105,7 @@ export async function loadClaudeFromCache(
 			filesScanned = synced.filesScanned
 		}
 
-		const cached = store.loadClaudeData({
+		const loadOptions = {
 			includeAdditions: options?.includeAdditions,
 			includeCatalogs: options?.includeCatalogs,
 			includePrefixMutations: options?.includePrefixMutations,
@@ -1107,27 +1115,53 @@ export async function loadClaudeFromCache(
 			includeTimeline: options?.includeTimeline,
 			includeEvidence: options?.includeEvidence,
 			includeDispatches: options?.includeDispatches,
-		})
-		const deduped = dedupeRequests(cached.threads, cached.requests)
+		}
+		const cached = store.loadClaudeData(loadOptions)
+		let codex: ClaudeSyncResult['codex']
+		let merged = cached
+		if (options?.includeCodex === true) {
+			const sync = options.skipSync === true ? SKIPPED_CODEX_SYNC : await syncCodexCache(store, options)
+			if (!sync.skipped || options.skipSync === true) {
+				const extra = store.loadClaudeData({ ...loadOptions, provider: 'codex', includeEvidence: false, includeDispatches: false })
+				merged = {
+					...cached,
+					threads: [...cached.threads, ...extra.threads],
+					requests: [...cached.requests, ...extra.requests],
+					additions: [...cached.additions, ...extra.additions],
+					skillInvocations: [...cached.skillInvocations, ...extra.skillInvocations],
+					timeline: {
+						toolSpans: [...cached.timeline.toolSpans, ...extra.timeline.toolSpans],
+						wakes: [...cached.timeline.wakes, ...extra.timeline.wakes],
+						compactions: [...cached.timeline.compactions, ...extra.timeline.compactions],
+						errors: [...cached.timeline.errors, ...extra.timeline.errors],
+						outOfOrder: cached.timeline.outOfOrder + extra.timeline.outOfOrder,
+					},
+					parseErrors: [...cached.parseErrors, ...extra.parseErrors],
+				}
+				codex = { threads: store.loadCodexThreads(), sync }
+			}
+		}
+		const deduped = dedupeRequests(merged.threads, merged.requests)
 		const snapshots = loadPriceSnapshots(options?.pricesDir)
 
 		return {
-			threads: cached.threads,
+			threads: merged.threads,
 			requests: deduped.requests,
-			additions: cached.additions,
-			catalogs: cached.catalogs,
-			skillInvocations: cached.skillInvocations,
-			skillCatalogStats: cached.skillCatalogStats,
-			prefixMutations: cached.prefixMutations,
+			additions: merged.additions,
+			catalogs: merged.catalogs,
+			skillInvocations: merged.skillInvocations,
+			skillCatalogStats: merged.skillCatalogStats,
+			prefixMutations: merged.prefixMutations,
 			evidence: cached.evidence,
 			dispatches: cached.dispatches,
 			replayCount: deduped.replayCount,
-			costStates: cached.costStates,
-			timeline: cached.timeline,
-			parseErrors: cached.parseErrors,
+			costStates: merged.costStates,
+			timeline: merged.timeline,
+			parseErrors: merged.parseErrors,
 			snapshots,
-			filesScanned: filesScanned || cached.threads.length,
+			filesScanned: filesScanned || merged.threads.length,
 			durationMs: Math.round(performance.now() - started),
+			...(codex === undefined ? {} : { codex }),
 		}
 	} finally {
 		if (ownStore) {
