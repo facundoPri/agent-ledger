@@ -18,7 +18,7 @@
     {
       "id": "no_merge",
       "patterns": [
-        { "source": "(no (mergees|merge|mergear|mergeés)|sin merge(ar|ás|es)?|do not merge|don'?t merge|must not merge|never merge|nunca merge)", "flags": "i" }
+        { "source": "((no (mergees|merge|mergear|mergeés)|sin merge(ar|ás|es)?)(?![- ]+conflict)|do not merge|don'?t merge|must not merge|never merge|nunca merge)", "flags": "i" }
       ],
       "classes": ["implementation"],
       "why": "Only the owner merges, so a worker must stop at merge-ready."

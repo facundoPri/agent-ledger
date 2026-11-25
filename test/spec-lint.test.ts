@@ -98,6 +98,28 @@ test('markdown emphasis does not break a phrase', () => {
 	assert.ok(!lintSpec('**Un PR** por ticket.', table, 'implementation').missing.includes('one_pr_per_ticket'))
 })
 
+test('"no merge conflicts" is not a merge prohibition, but a real prohibition still matches', () => {
+	const withoutProhibition = spec({ ...EN, no_merge: 'Ensure there are no merge conflicts.' })
+	assert.deepEqual(lintSpec(withoutProhibition, table, 'implementation').missing, ['no_merge'])
+	assert.deepEqual(lintSpec(spec({ ...ES, no_merge: 'Sin merge conflicts.' }), table, 'implementation').missing, ['no_merge'])
+	for (const prohibition of ['Do not merge it.', 'Never merge this PR.', 'No mergear.', 'Sin mergear.']) {
+		assert.deepEqual(lintSpec(spec({ ...EN, no_merge: prohibition }), table, 'implementation').missing, [])
+	}
+})
+
+test('a soft line wrap does not break a clause, but a list item boundary does', () => {
+	const wrapped = spec({
+		...EN,
+		coderabbit_cap: 'CodeRabbit\nwait cap: 12 minutes per round.',
+		claude_review_if_risky: 'Ask for a Claude review\nonly when the PR is risky.',
+		worker_done_draft: 'Keep a worker_done\ndraft in the scratchpad.',
+	})
+	assert.deepEqual(lintSpec(wrapped, table, 'implementation').missing, [])
+	const separate = lintSpec('- CodeRabbit\n- cap 12 minutes', table, 'implementation')
+	assert.ok(separate.missing.includes('coderabbit_cap'))
+	assert.ok(lintSpec('CodeRabbit\n\ncap 12 minutes', table, 'implementation').missing.includes('coderabbit_cap'))
+})
+
 test('extra reports non-required clauses found, and lint is stateless across calls', () => {
 	const text = `${spec(EN)}\nSmall tier: nivel chico.\nReview with codex exec.`
 	for (let i = 0; i < 2; i += 1) {

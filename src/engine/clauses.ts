@@ -1,6 +1,7 @@
 import { WORKER_CLASSES, type SpecClause, type SpecLintResult, type WorkerClass } from '../domain.ts'
 
 const ALLOWED_FLAGS = /^[imsu]*$/
+const SOFT_WRAP = /([^\n])\r?\n(?!\s*(?:[-*+>]\s|\d+[.)]\s|#|\r?\n|$))/g
 
 export function isWorkerClass(value: string): value is WorkerClass {
 	return (WORKER_CLASSES as readonly string[]).includes(value)
@@ -58,8 +59,9 @@ function carries(text: string, clause: SpecClause): boolean {
 
 /** Reports which clauses a spec carries. The result holds clause ids only, never spec text. */
 export function lintSpec(text: string, table: readonly SpecClause[], workerClass: WorkerClass): SpecLintResult {
-	// Markdown emphasis ("Un **PR** por ticket") must not break a phrase.
-	const plain = text.replaceAll('*', '')
+	// A soft line wrap must not break a phrase, but a blank line, list item, quote, or heading still does.
+	// Markdown emphasis ("Un **PR** por ticket") is dropped after that, so list markers are still visible.
+	const plain = text.replace(SOFT_WRAP, '$1 ').replaceAll('*', '')
 	const required: string[] = []
 	const present: string[] = []
 	const missing: string[] = []
