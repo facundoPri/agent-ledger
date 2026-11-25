@@ -39,9 +39,10 @@ const DEFAULT_LOCK_TIMEOUT_MS = 5_000
 const DEFAULT_STALE_LOCK_MS = 30_000
 const DEAD_OWNER_GRACE_MS = 500
 const RECLAIM_LOCK_STALE_MS = 5_000
+const MAX_RECLAIM_GENERATIONS = 8
 const JOURNAL_FILE_PATTERN = /^orca-\d{4}-\d{2}\.ndjson$/
 const LOCK_FILENAME = '.orca.lock'
-const RECLAIM_LOCK_FILENAME = '.orca.lock.reclaim'
+const RECLAIM_LOCK_PREFIX = '.orca.lock.reclaim.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
@@ -461,67 +462,39 @@ function isPidAlive(pid: number): boolean {
 	}
 }
 
+interface StaleLockInspection {
+	readonly stale: boolean
+	readonly ino: number | null
+	readonly instanceId: string | null
+}
+
 async function isLockStaleAndAbandoned(
 	lockPath: string,
 	staleLockMs: number,
-): Promise<{ stale: boolean; ino: number | null }> {
+): Promise<StaleLockInspection> {
 	try {
 		const info = await stat(lockPath)
 		const ageMs = Date.now() - info.mtimeMs
 		const raw = await readFile(lockPath, 'utf8')
+		const contentHash = createHash('sha256').update(raw).digest('hex').slice(0, 12)
+		const instanceId = `${info.ino}-${contentHash}`
 		const pid = parseLockPid(raw)
 
 		if (pid !== null) {
 			if (isPidAlive(pid)) {
-				return { stale: false, ino: info.ino }
+				return { stale: false, ino: info.ino, instanceId }
 			}
-			return { stale: ageMs >= Math.min(DEAD_OWNER_GRACE_MS, staleLockMs), ino: info.ino }
+			return {
+				stale: ageMs >= Math.min(DEAD_OWNER_GRACE_MS, staleLockMs),
+				ino: info.ino,
+				instanceId,
+			}
 		}
 
 		// Empty or malformed lock file with no PID is only reclaimed after staleLockMs.
-		return { stale: ageMs >= staleLockMs, ino: info.ino }
+		return { stale: ageMs >= staleLockMs, ino: info.ino, instanceId }
 	} catch {
-		return { stale: false, ino: null }
-	}
-}
-
-async function tryRemoveStaleLock(lockPath: string, staleLockMs: number): Promise<boolean> {
-	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs)
-	if (!initial.stale || initial.ino === null) return false
-
-	const reclaimPath = join(resolve(lockPath, '..'), RECLAIM_LOCK_FILENAME)
-	let reclaimAcquired = false
-	try {
-		const reclaimHandle = await open(reclaimPath, 'wx', JOURNAL_FILE_MODE)
-		reclaimAcquired = true
-		try {
-			await reclaimHandle.writeFile(`${process.pid}:${Date.now()}`, 'utf8')
-		} finally {
-			await reclaimHandle.close()
-		}
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-			const reclaimCheck = await isLockStaleAndAbandoned(reclaimPath, RECLAIM_LOCK_STALE_MS)
-			if (reclaimCheck.stale) {
-				await unlink(reclaimPath).catch(() => {})
-			}
-		}
-		return false
-	}
-
-	try {
-		const verified = await isLockStaleAndAbandoned(lockPath, staleLockMs)
-		if (!verified.stale || verified.ino !== initial.ino) {
-			return false
-		}
-		await unlink(lockPath)
-		return true
-	} catch {
-		return false
-	} finally {
-		if (reclaimAcquired) {
-			await unlink(reclaimPath).catch(() => {})
-		}
+		return { stale: false, ino: null, instanceId: null }
 	}
 }
 
@@ -531,50 +504,108 @@ interface AcquiredLock {
 	readonly ino: number
 }
 
+async function tryCreateExclusiveLock(lockPath: string): Promise<AcquiredLock | null> {
+	const token = `${process.pid}:${Date.now()}:${randomBytes(8).toString('hex')}`
+	try {
+		const handle = await open(lockPath, 'wx', JOURNAL_FILE_MODE)
+		let createdIno: number | undefined
+		try {
+			createdIno = (await handle.stat()).ino
+			await handle.writeFile(token, 'utf8')
+		} catch (writeError) {
+			await handle.close().catch(() => {})
+			if (createdIno !== undefined) {
+				const current = await stat(lockPath).catch(() => null)
+				if (current && current.ino === createdIno) {
+					await unlink(lockPath).catch(() => {})
+				}
+			}
+			throw writeError
+		}
+		await handle.close()
+		return { lockPath, token, ino: createdIno }
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+			return null
+		}
+		throw error
+	}
+}
+
+async function tryRemoveStaleLock(lockPath: string, staleLockMs: number): Promise<boolean> {
+	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs)
+	if (!initial.stale || initial.ino === null || initial.instanceId === null) return false
+
+	const journalDir = resolve(lockPath, '..')
+	const reclaimPathFor = (generation: number) =>
+		join(journalDir, `${RECLAIM_LOCK_PREFIX}${initial.instanceId}.${generation}`)
+
+	let reclaimLock: AcquiredLock | null = null
+	let acquiredGeneration = -1
+
+	// Bind each reclaim lock to this exact dead lock instance and advance generation
+	// only when a previous reclaimer crashed, so a live reclaim file is never unlinked.
+	for (let generation = 0; generation < MAX_RECLAIM_GENERATIONS; generation += 1) {
+		const candidatePath = reclaimPathFor(generation)
+		const created = await tryCreateExclusiveLock(candidatePath)
+		if (created) {
+			reclaimLock = created
+			acquiredGeneration = generation
+			break
+		}
+
+		const existingReclaim = await isLockStaleAndAbandoned(candidatePath, RECLAIM_LOCK_STALE_MS)
+		if (!existingReclaim.stale) {
+			return false
+		}
+	}
+
+	if (!reclaimLock) return false
+
+	try {
+		const verified = await isLockStaleAndAbandoned(lockPath, staleLockMs)
+		if (!verified.stale || verified.ino !== initial.ino || verified.instanceId !== initial.instanceId) {
+			return false
+		}
+		await verifyLockOwnership(reclaimLock)
+		await unlink(lockPath)
+
+		for (let gen = 0; gen < acquiredGeneration; gen += 1) {
+			const priorPath = reclaimPathFor(gen)
+			const priorCheck = await isLockStaleAndAbandoned(priorPath, RECLAIM_LOCK_STALE_MS)
+			if (priorCheck.stale) {
+				await unlink(priorPath).catch(() => {})
+			}
+		}
+		return true
+	} catch {
+		return false
+	} finally {
+		await releaseLock(reclaimLock)
+	}
+}
+
 async function acquireLock(
 	lockPath: string,
 	timeoutMs: number,
 	staleLockMs: number,
 ): Promise<AcquiredLock> {
-	const token = `${process.pid}:${Date.now()}:${randomBytes(8).toString('hex')}`
 	const deadline = Date.now() + timeoutMs
 
 	while (true) {
-		try {
-			const handle = await open(lockPath, 'wx', JOURNAL_FILE_MODE)
-			let createdIno: number | undefined
-			try {
-				createdIno = (await handle.stat()).ino
-				await handle.writeFile(token, 'utf8')
-			} catch (writeError) {
-				await handle.close().catch(() => {})
-				if (createdIno !== undefined) {
-					const current = await stat(lockPath).catch(() => null)
-					if (current && current.ino === createdIno) {
-						await unlink(lockPath).catch(() => {})
-					}
-				}
-				throw writeError
-			}
-			await handle.close()
-			return { lockPath, token, ino: createdIno }
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code
-			if (code !== 'EEXIST') {
-				throw error
-			}
+		const created = await tryCreateExclusiveLock(lockPath)
+		if (created) return created
 
-			const cleared = await tryRemoveStaleLock(lockPath, staleLockMs)
-			if (cleared) continue
+		const cleared = await tryRemoveStaleLock(lockPath, staleLockMs)
+		if (cleared) continue
 
-			if (Date.now() >= deadline) {
-				const timeoutError = new Error('JournalLockTimeoutError')
-				timeoutError.name = 'JournalLockTimeoutError'
-				throw timeoutError
-			}
-
-			await sleep(10 + Math.floor(Math.random() * 15))
+		if (Date.now() >= deadline) {
+			const timeoutError = new Error('JournalLockTimeoutError')
+			timeoutError.name = 'JournalLockTimeoutError'
+			throw timeoutError
 		}
+
+		await sleep(10 + Math.floor(Math.random() * 15))
 	}
 }
 

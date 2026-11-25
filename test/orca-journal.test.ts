@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
 	appendFileSync,
 	chmodSync,
@@ -385,8 +386,30 @@ test('reclaims dead-PID stale lock, keeps live-PID lock exclusive, and deduplica
 			'live-PID lock must not be reclaimed based on age alone',
 		)
 
-		writeFileSync(lockPath, '999999:0:dead', 'utf8')
+		const deadToken = '999999:0:dead'
+		writeFileSync(lockPath, deadToken, 'utf8')
 		utimesSync(lockPath, staleDate, staleDate)
+		const deadIno = statSync(lockPath).ino
+		const deadHash = createHash('sha256').update(deadToken).digest('hex').slice(0, 12)
+		const liveReclaimPath = join(journalDir, `.orca.lock.reclaim.${deadIno}-${deadHash}.0`)
+		writeFileSync(liveReclaimPath, `${process.pid}:0:reclaimer`, 'utf8')
+		utimesSync(liveReclaimPath, staleDate, staleDate)
+
+		await assert.rejects(
+			() =>
+				syncOrca({
+					orcaDir,
+					ledgerHome,
+					nowMs: nowMs + 750,
+					lockTimeoutMs: 120,
+					staleLockMs: 50,
+				}),
+			(error: unknown) => error instanceof Error && error.name === 'JournalLockTimeoutError',
+			'live-PID reclaim lock blocks concurrent stale reclamation',
+		)
+
+		writeFileSync(liveReclaimPath, '999998:0:dead-reclaimer', 'utf8')
+		utimesSync(liveReclaimPath, staleDate, staleDate)
 		updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'failed' })
 		const second = await syncOrca({
 			orcaDir,
@@ -394,7 +417,12 @@ test('reclaims dead-PID stale lock, keeps live-PID lock exclusive, and deduplica
 			nowMs: nowMs + 1_000,
 			staleLockMs: 5_000,
 		})
-		assert.equal(second.appended, 1, 'dead-PID lock is reclaimed')
+		assert.equal(second.appended, 1, 'dead-PID lock and dead-PID reclaim lock are safely superseded')
+		assert.equal(
+			readdirSync(journalDir).filter((name) => name.startsWith('.orca.lock')).length,
+			0,
+			'all lock and reclaim files are cleaned up after sync',
+		)
 
 		const journalPath = join(journalDir, first.journalFile)
 		const lastLine = readRawJournalLines(ledgerHome).at(-1)!
