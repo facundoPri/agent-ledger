@@ -1,0 +1,43 @@
+{
+	"manifestVersion": 2,
+	"id": "agent-ledger",
+	"name": "Agent Ledger",
+	"version": "0.1.0",
+	"description": "Measures local coding-agent token, cost, and plan-window usage.",
+	"pluginApi": 1,
+	"engines": {
+		"orca": ">=1.4.248"
+	},
+	"execution": "trusted-worker",
+	"main": "plugin/worker.ts",
+	"capabilities": [
+		{ "kind": "storage:own" },
+		{ "kind": "agent:read" },
+		{ "kind": "workspace:read" }
+	],
+	"contributes": {
+		"panels": [
+			{
+				"id": "ledger",
+				"title": "Ledger",
+				"icon": "gauge",
+				"entry": "plugin/panel.tsx",
+				"ui": "components"
+			}
+		],
+		"statusBarItems": [
+			{
+				"id": "burn",
+				"text": "ledger",
+				"icon": "gauge",
+				"command": "ledger.summary"
+			}
+		],
+		"commands": [
+			{
+				"id": "ledger.summary",
+				"title": "Agent Ledger: Summary"
+			}
+		]
+	}
+}
