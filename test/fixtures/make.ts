@@ -128,6 +128,16 @@ export function createClaudeFixture(
 			},
 			type: 'assistant',
 		}),
+		// User follow-up before Haiku small
+		JSON.stringify({
+			parentUuid: 'u1',
+			type: 'user',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:00:50.000Z',
+			message: { role: 'user', content: SENTINEL_PRIVATE },
+		}),
 		// Haiku 5.5 at exact 100,000 prompt boundary (base card)
 		JSON.stringify({
 			parentUuid: 'u2',
@@ -149,6 +159,16 @@ export function createClaudeFixture(
 				},
 			},
 			type: 'assistant',
+		}),
+		// User follow-up before Haiku large
+		JSON.stringify({
+			parentUuid: 'u2',
+			type: 'user',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:01:50.000Z',
+			message: { role: 'user', content: SENTINEL_PRIVATE },
 		}),
 		// Haiku 5.5 above 100,000 prompt boundary (largePrompt card)
 		JSON.stringify({
