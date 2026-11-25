@@ -4,6 +4,15 @@ import { fileURLToPath } from 'node:url'
 import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { resolveTimeRange } from './engine/range.ts'
+import {
+	parsePrsArgs,
+	readGithubDoctorStats,
+	parseSyncGithubArgs,
+	runPrs,
+	runSyncGithub,
+	withGithubDoctor,
+	type GithubCliCommand,
+} from './github-cli.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -91,6 +100,7 @@ export type CliCommand =
 			readonly format: CliOutputFormat
 	  }
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
+	| Exclude<GithubCliCommand, { readonly kind: 'error' }>
 	| { readonly kind: 'error'; readonly message: string }
 
 function readPluginVersion(): string {
@@ -389,6 +399,14 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			return { kind: 'error', message: `Unexpected extra argument for explain break: ${extra[0]}` }
 		}
 		return { kind: 'explain-break', requestId: id as RequestId, noCache, format: format ?? 'text' }
+	}
+
+	if (command === 'sync' && rest.includes('--github')) {
+		return parseSyncGithubArgs(rest, nowMs)
+	}
+
+	if (command === 'prs') {
+		return parsePrsArgs(rest, nowMs)
 	}
 
 	if (command === 'sync') {
@@ -1044,6 +1062,8 @@ const USAGE = [
 	'  agent-ledger waste [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger --version',
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
+	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
+	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1127,7 +1147,7 @@ export async function runCli(
 				range: command.range,
 				nowMs,
 			})
-			io.stdout(formatDoctorView(view, command.format))
+			io.stdout(withGithubDoctor(formatDoctorView(view, command.format), command.format, readGithubDoctorStats(syncOptions)))
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
@@ -1268,6 +1288,10 @@ export async function runCli(
 			io.stdout(formatSpecClauses(loadClauseTable(), command.workerClass, command.format))
 			return 0
 		}
+		case 'sync-github':
+			return await runSyncGithub(command, syncOptions, io)
+		case 'prs':
+			return await runPrs(command, syncOptions, io)
 		case 'error': {
 			io.stderr(command.message)
 			io.stderr(USAGE)
