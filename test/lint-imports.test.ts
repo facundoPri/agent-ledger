@@ -232,3 +232,22 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 	assert.ok(visited.has(PANEL_ENTRY), 'expected panel entry to be traversed')
 	assert.deepEqual(violations, [])
 })
+
+test('src/engine/* stays 100% pure (no node:* or orca imports)', () => {
+	const engineDir = resolve(SRC_ROOT, 'engine')
+	const files = listSourceFiles(engineDir)
+	assert.ok(files.length > 0, 'expected source files under src/engine/')
+
+	const violations: string[] = []
+	for (const file of files) {
+		const relFile = relative(REPO_ROOT, file)
+		const source = readFileSync(file, 'utf8')
+		for (const imp of extractImports(source)) {
+			if (isNodeSpecifier(imp.specifier) || isOrcaSpecifier(imp.specifier)) {
+				violations.push(`${relFile} imports impure module: ${imp.specifier}`)
+			}
+		}
+	}
+
+	assert.deepEqual(violations, [])
+})

@@ -1,8 +1,399 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 export const SENTINEL_PRIVATE = 'SENTINEL-PRIVATE'
+
+export interface ClaudeFixtureOptions {
+	readonly driftCostState?: boolean
+}
+
+export interface ClaudeFixtureInfo {
+	readonly claudeDir: string
+	readonly expected: {
+		readonly threads: number
+		readonly requests: number
+		readonly claudeFamilyRequests: number
+		readonly replays: number
+		readonly unpricedRequests: number
+		readonly derivedPriceRequests: number
+		readonly partialUsageRequests: number
+		readonly parseErrors: number
+		readonly claudeFamilyCostUsd: number
+	}
+}
+
+export function createClaudeFixture(
+	claudeDir: string,
+	options?: ClaudeFixtureOptions,
+): ClaudeFixtureInfo {
+	const projectDir = join(claudeDir, 'projects', 'proj-alpha')
+	const subagentsDir = join(projectDir, 'sess-main-001', 'subagents')
+	const workflowDir = join(subagentsDir, 'workflows', 'wf_001')
+
+	mkdirSync(workflowDir, { recursive: true })
+
+	// Exact list-price expectations from src/prices/2026-11-25.json:
+	// 1) msg_split_001 (claude-opus-5-5, last block wins):
+	//    uncached=200 (4/M), cacheRead=50000 (0.2/M), cacheWrite5m=10000 (5/M), cacheWrite1h=5000 (8/M), output=450 (20/M)
+	//    = (800 + 10000 + 50000 + 40000 + 9000) / 1e6 = 0.1098
+	// 2) msg_haiku_small (claude-haiku-5-5, P=100000 -> base card, uses derived cacheRead):
+	//    uncached=10000 (0.1/M), cacheRead=90000 (0.01/M), output=1000 (0.5/M)
+	//    = (1000 + 900 + 500) / 1e6 = 0.0024
+	// 3) msg_haiku_large (claude-haiku-5-5, P=100001 -> largePrompt card, uses derived cacheRead):
+	//    uncached=10001 (0.5/M), cacheRead=90000 (0.05/M), output=1000 (2.5/M)
+	//    = (5000.5 + 4500 + 2500) / 1e6 = 0.0120005
+	// 4) msg_sub_001 (claude-sonnet-5-5):
+	//    uncached=1000 (2/M), cacheRead=40000 (0.1/M), cacheWrite5m=10000 (2.5/M), output=2000 (10/M)
+	//    = (2000 + 4000 + 25000 + 20000) / 1e6 = 0.051
+	// 5) msg_wf_001 (claude-fable-5-2):
+	//    uncached=500 (8/M), cacheRead=10000 (0.2/M), cacheWrite5m=2000 (10/M), output=500 (40/M)
+	//    = (4000 + 2000 + 20000 + 20000) / 1e6 = 0.046
+	// 6) msg_gpt_001 (gpt-5.6-sol): partial usageTrust, unpriced (null)
+	// 7) msg_fork_unknown (claude-opus-4-6): exact usageTrust, unpriced (null)
+	// 8) msg_split_001 in sess-fork-002: replayOf msg_split_001 -> excluded from $
+	// 9) msg_synth_001 (<synthetic>): skipped by adapter
+	const opusCostUsd = 0.1098
+	const sonnetCostUsd = 0.051
+	const driftFactor = options?.driftCostState ? 1.25 : 1.0
+
+	const mainLines = [
+		// Prefix-skipped records carrying private sentinel text (and malformed payload after prefix)
+		`{"type":"api-request-blob","body":"${SENTINEL_PRIVATE}","broken":`,
+		JSON.stringify({ type: 'api-request', shapeHash: 'abc', body: SENTINEL_PRIVATE }),
+		JSON.stringify({ type: 'last-prompt', prompt: SENTINEL_PRIVATE }),
+		JSON.stringify({
+			parentUuid: null,
+			type: 'user',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:00:00.000Z',
+			message: { role: 'user', content: SENTINEL_PRIVATE },
+		}),
+		// Split content block 1 (intermediate usage - must be superseded by block 2)
+		JSON.stringify({
+			parentUuid: 'u1',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			attributionSkill: 'synth-skill',
+			timestamp: '2026-11-24T10:00:05.000Z',
+			message: {
+				id: 'msg_split_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5[1m]',
+				content: [{ type: 'thinking', thinking: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 200,
+					cache_read_input_tokens: 50000,
+					cache_creation_input_tokens: 15000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 10000,
+						ephemeral_1h_input_tokens: 5000,
+					},
+					output_tokens: 100,
+				},
+			},
+			type: 'assistant',
+		}),
+		// Split content block 2 (final cumulative usage - must win)
+		JSON.stringify({
+			parentUuid: 'u1',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:00:07.000Z',
+			message: {
+				id: 'msg_split_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5[1m]',
+				content: [
+					{ type: 'text', text: SENTINEL_PRIVATE },
+					{ type: 'tool_use', id: 'toolu_sub_001', name: 'Agent', input: { prompt: SENTINEL_PRIVATE } },
+				],
+				usage: {
+					input_tokens: 200,
+					cache_read_input_tokens: 50000,
+					cache_creation_input_tokens: 15000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 10000,
+						ephemeral_1h_input_tokens: 5000,
+					},
+					output_tokens: 450,
+					output_tokens_details: { thinking_tokens: 80 },
+				},
+			},
+			type: 'assistant',
+		}),
+		// Haiku 5.5 at exact 100,000 prompt boundary (base card)
+		JSON.stringify({
+			parentUuid: 'u2',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:01:00.000Z',
+			message: {
+				id: 'msg_haiku_small',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-haiku-5-5-20260901',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 10000,
+					cache_read_input_tokens: 90000,
+					cache_creation_input_tokens: 0,
+					output_tokens: 1000,
+				},
+			},
+			type: 'assistant',
+		}),
+		// Haiku 5.5 above 100,000 prompt boundary (largePrompt card)
+		JSON.stringify({
+			parentUuid: 'u3',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:02:00.000Z',
+			message: {
+				id: 'msg_haiku_large',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-haiku-5-5-20260901',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 10001,
+					cache_read_input_tokens: 90000,
+					cache_creation_input_tokens: 0,
+					output_tokens: 1000,
+				},
+			},
+			type: 'assistant',
+		}),
+		// Non-Claude gpt-family request inside Claude Code
+		JSON.stringify({
+			parentUuid: 'u4',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:03:00.000Z',
+			message: {
+				id: 'msg_gpt_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'gpt-5.6-sol',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 500,
+					cache_read_input_tokens: 2000,
+					cache_creation_input_tokens: 0,
+					output_tokens: 300,
+				},
+			},
+			type: 'assistant',
+		}),
+		// Synthetic local stub - must be skipped
+		JSON.stringify({
+			parentUuid: 'u5',
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:04:00.000Z',
+			message: {
+				id: 'msg_synth_001',
+				type: 'message',
+				role: 'assistant',
+				model: '<synthetic>',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 999999,
+					output_tokens: 999999,
+				},
+			},
+			type: 'assistant',
+		}),
+		// Cost-state oracle record matching list prices
+		JSON.stringify({
+			type: 'cost-state',
+			sessionId: 'sess-main-001',
+			totalCostUSD: opusCostUsd * driftFactor + sonnetCostUsd,
+			startTime: Date.UTC(2026, 10, 24, 10, 0, 0),
+			modelUsage: {
+				'claude-opus-5-5[1m]': {
+					inputTokens: 200,
+					outputTokens: 450,
+					cacheReadInputTokens: 50000,
+					cacheCreationInputTokens: 15000,
+					cacheCreationEphemeral5mInputTokens: 10000,
+					cacheCreationEphemeral1hInputTokens: 5000,
+					costUSD: opusCostUsd * driftFactor,
+				},
+				'claude-sonnet-5-5': {
+					inputTokens: 1000,
+					outputTokens: 2000,
+					cacheReadInputTokens: 40000,
+					cacheCreationInputTokens: 10000,
+					cacheCreationEphemeral5mInputTokens: 10000,
+					cacheCreationEphemeral1hInputTokens: 0,
+					costUSD: sonnetCostUsd,
+				},
+			},
+		}),
+		// Torn last line containing private sentinel text (must record SyntaxError without quoting text)
+		`{"parentUuid":"u99","type":"assistant","message":{"id":"msg_torn","content":[{"type":"text","text":"${SENTINEL_PRIVATE}`,
+	]
+	writeFileSync(join(projectDir, 'sess-main-001.jsonl'), mainLines.join('\n'), 'utf8')
+
+	// Subagent transcript + meta.json
+	const subLines = [
+		JSON.stringify({
+			parentUuid: null,
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:00:30.000Z',
+			message: {
+				id: 'msg_sub_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-sonnet-5-5',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 1000,
+					cache_read_input_tokens: 40000,
+					cache_creation_input_tokens: 10000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 10000,
+						ephemeral_1h_input_tokens: 0,
+					},
+					output_tokens: 2000,
+				},
+			},
+			type: 'assistant',
+		}),
+	]
+	writeFileSync(join(subagentsDir, 'agent-sub01.jsonl'), `${subLines.join('\n')}\n`, 'utf8')
+	writeFileSync(
+		join(subagentsDir, 'agent-sub01.meta.json'),
+		JSON.stringify({
+			agentType: 'Explore',
+			toolUseId: 'toolu_sub_001',
+			description: SENTINEL_PRIVATE,
+		}),
+		'utf8',
+	)
+
+	// Workflow transcript + meta.json + non-agent journal.jsonl (ignored)
+	const wfLines = [
+		JSON.stringify({
+			parentUuid: null,
+			sessionId: 'sess-main-001',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'main',
+			timestamp: '2026-11-24T10:01:30.000Z',
+			message: {
+				id: 'msg_wf_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-fable-5-2',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 500,
+					cache_read_input_tokens: 10000,
+					cache_creation_input_tokens: 2000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 2000,
+						ephemeral_1h_input_tokens: 0,
+					},
+					output_tokens: 500,
+				},
+			},
+			type: 'assistant',
+		}),
+	]
+	writeFileSync(join(workflowDir, 'agent-wf01.jsonl'), `${wfLines.join('\n')}\n`, 'utf8')
+	writeFileSync(
+		join(workflowDir, 'agent-wf01.meta.json'),
+		JSON.stringify({
+			agentType: 'workflow-worker',
+			description: SENTINEL_PRIVATE,
+		}),
+		'utf8',
+	)
+	writeFileSync(
+		join(workflowDir, 'journal.jsonl'),
+		`${JSON.stringify({ type: 'assistant', note: SENTINEL_PRIVATE })}\n`,
+		'utf8',
+	)
+
+	// Forked main thread repeating msg_split_001 (started later -> replayOf) + unpriced Claude model
+	const forkLines = [
+		JSON.stringify({
+			parentUuid: 'u1',
+			sessionId: 'sess-fork-002',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'feat-fork',
+			timestamp: '2026-11-24T11:00:00.000Z',
+			message: {
+				id: 'msg_split_001',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5[1m]',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 200,
+					cache_read_input_tokens: 50000,
+					cache_creation_input_tokens: 15000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 10000,
+						ephemeral_1h_input_tokens: 5000,
+					},
+					output_tokens: 450,
+				},
+			},
+			type: 'assistant',
+		}),
+		JSON.stringify({
+			parentUuid: 'u2',
+			sessionId: 'sess-fork-002',
+			cwd: '/tmp/synthetic-workspace',
+			gitBranch: 'feat-fork',
+			timestamp: '2026-11-24T11:01:00.000Z',
+			message: {
+				id: 'msg_fork_unknown',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-4-6',
+				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
+				usage: {
+					input_tokens: 400,
+					cache_read_input_tokens: 0,
+					cache_creation_input_tokens: 0,
+					output_tokens: 100,
+				},
+			},
+			type: 'assistant',
+		}),
+	]
+	writeFileSync(join(projectDir, 'sess-fork-002.jsonl'), `${forkLines.join('\n')}\n`, 'utf8')
+
+	return {
+		claudeDir,
+		expected: {
+			threads: 4,
+			requests: 7,
+			claudeFamilyRequests: 6,
+			replays: 1,
+			unpricedRequests: 2,
+			derivedPriceRequests: 2,
+			partialUsageRequests: 1,
+			parseErrors: 1,
+			claudeFamilyCostUsd: 0.1098 + 0.0024 + 0.0120005 + 0.051 + 0.046,
+		},
+	}
+}
 
 export interface OrcaFixtureOptions {
 	readonly includeCorruptSessionJson?: boolean
