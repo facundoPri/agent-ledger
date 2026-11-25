@@ -448,6 +448,7 @@ test('a patch that edits a browser test, or a grep for the word playwright, is n
 	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
 	b.raw('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'p1', input: "*** Update File: a.test.ts\n+await page.goto('x')" }, 2)
 	b.call(3, 'g1', 'exec_command', { cmd: 'grep -r playwright .' })
+	b.call(4, 'h1', 'exec_command', { cmd: "apply_patch <<'EOF'\n*** Update File: a.test.ts\n+await page.goto('x')\nEOF" })
 	const spans = fold(b).timeline.toolSpans
-	assert.deepEqual(spans.map((span) => span.browser === true), [false, false])
+	assert.deepEqual(spans.map((span) => span.browser === true), [false, false, false])
 })

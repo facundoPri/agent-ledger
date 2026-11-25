@@ -304,7 +304,7 @@ export function parseCall(payload: Rec): { callId: string; call: CallFacts } | n
 	}
 	const mcpBrowser = server !== null && BROWSER_MCP_SERVERS.has(server) ? `mcp:${server}` : null
 	// A patch edits files; it does not drive a browser, even when the file is a browser test.
-	const codeBrowser = name === 'apply_patch' ? null : BROWSER_CODE_SIGNALS.find((signal) => signal.pattern.test(code))?.via ?? null
+	const codeBrowser = name === 'apply_patch' || /^\s*apply_patch\b/.test(code) ? null : BROWSER_CODE_SIGNALS.find((signal) => signal.pattern.test(code))?.via ?? null
 	return {
 		callId,
 		call: {
