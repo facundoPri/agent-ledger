@@ -137,11 +137,13 @@ export interface DoctorSkillsSummary {
 	readonly basis: MetricBasis
 	readonly distinctCatalogs: number
 	readonly listingsSeen: number
+	readonly comparedListings: number
 	readonly parsedEntries: number
 	readonly expectedNames: number
+	readonly comparedEntries: number
 	readonly mismatchedListings: number
 	readonly mismatchedEntries: number
-	readonly entryMatchRatio: number
+	readonly entryMatchRatio: number | null
 	readonly nameMatch: SkillNameMatchSummary
 }
 
@@ -606,17 +608,19 @@ export function buildDoctorView(params: {
 	})
 	const catalogStats: SkillCatalogStats = params.skillCatalogStats ?? {
 		listingsSeen: 0,
+		comparedListings: 0,
 		distinctCatalogs: catalogs.length,
 		parsedEntries: catalogs.reduce((sum, c) => sum + c.entries.length, 0),
 		expectedNames: 0,
+		comparedEntries: 0,
 		mismatchedListings: 0,
 		mismatchedEntries: 0,
 	}
-	const entryMatchDenom = Math.max(catalogStats.expectedNames, catalogStats.parsedEntries)
 	const entryMatchRatio =
-		entryMatchDenom > 0
-			? Math.max(0, entryMatchDenom - catalogStats.mismatchedEntries) / entryMatchDenom
-			: 1
+		catalogStats.comparedEntries > 0
+			? Math.max(0, catalogStats.comparedEntries - catalogStats.mismatchedEntries) /
+				catalogStats.comparedEntries
+			: null
 
 	let mainThreads = 0
 	let subagentThreads = 0
@@ -723,8 +727,10 @@ export function buildDoctorView(params: {
 			basis: 'exact',
 			distinctCatalogs: Math.max(catalogStats.distinctCatalogs, catalogs.length),
 			listingsSeen: catalogStats.listingsSeen,
+			comparedListings: catalogStats.comparedListings,
 			parsedEntries: catalogStats.parsedEntries,
 			expectedNames: catalogStats.expectedNames,
+			comparedEntries: catalogStats.comparedEntries,
 			mismatchedListings: catalogStats.mismatchedListings,
 			mismatchedEntries: catalogStats.mismatchedEntries,
 			entryMatchRatio,

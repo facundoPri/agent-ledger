@@ -440,8 +440,10 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 
 	const sk = view.skills
 	const nm = sk.nameMatch
+	const matchLabel =
+		sk.entryMatchRatio !== null ? `${(sk.entryMatchRatio * 100).toFixed(2)}%` : 'n/a'
 	lines.push(
-		`skill_catalogs: distinct=${sk.distinctCatalogs} listings=${sk.listingsSeen} parsed=${sk.parsedEntries} expected=${sk.expectedNames} mismatches=${sk.mismatchedListings} entries_mismatched=${sk.mismatchedEntries} match=${(sk.entryMatchRatio * 100).toFixed(2)}% (${sk.basis})`,
+		`skill_catalogs: distinct=${sk.distinctCatalogs} listings=${sk.listingsSeen} compared=${sk.comparedListings} parsed=${sk.parsedEntries} expected=${sk.expectedNames} compared_entries=${sk.comparedEntries} mismatches=${sk.mismatchedListings} entries_mismatched=${sk.mismatchedEntries} match=${matchLabel} (${sk.basis})`,
 	)
 	lines.push(
 		`skill_name_match: matched=${nm.matchedPairs}/${nm.invokedPairs} (${formatPct(nm.matchRatio)} unlisted_threads=${nm.unlistedThreadPairs} unmatched=${nm.unmatchedPairs} ${nm.basis})`,
@@ -719,6 +721,11 @@ export function formatSkillsView(view: SkillsView, format: CliOutputFormat): str
 		return lines.join('\n')
 	}
 
+	if (view.totalRows > view.rows.length) {
+		lines.push(
+			`showing: ${view.rows.length} of ${view.totalRows} skills (top ${view.rows.length} by tax/body/work; sorting applies to displayed rows)`,
+		)
+	}
 	lines.push(view.unusedOnly ? 'unused_skills:' : 'skills_rows:')
 	for (const row of view.rows) {
 		const status = row.deadWeight ? 'dead_weight' : row.invocations === 0 ? 'unused' : 'active'

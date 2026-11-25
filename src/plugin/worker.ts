@@ -265,11 +265,16 @@ function handleViewRequest(
 	if (typeof input !== 'object' || input === null || !isSupportedViewName(input.name)) {
 		throw makeHostError('invalid_params', 'Unsupported view name')
 	}
-	if (input.by !== undefined && !isSupportedToolsGroupBy(input.by)) {
-		throw makeHostError('invalid_params', 'Unsupported tools grouping')
+	const raw = input as Record<string, unknown>
+	if (raw.by !== undefined) {
+		if (input.name !== 'tools' || !isSupportedToolsGroupBy(raw.by)) {
+			throw makeHostError('invalid_params', 'Unsupported tools grouping')
+		}
 	}
-	if (input.unusedOnly !== undefined && typeof input.unusedOnly !== 'boolean') {
-		throw makeHostError('invalid_params', 'Unsupported unusedOnly filter')
+	if (raw.unusedOnly !== undefined) {
+		if (input.name !== 'skills' || typeof raw.unusedOnly !== 'boolean') {
+			throw makeHostError('invalid_params', 'Unsupported unusedOnly filter')
+		}
 	}
 
 	const cached = getCachedView(runtime, input)

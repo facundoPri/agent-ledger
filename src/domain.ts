@@ -76,9 +76,11 @@ export interface SkillInvocation {
 /** FACT. Aggregate parser verification counts for skill_listing attachments vs attachment.names[]. */
 export interface SkillCatalogStats {
 	readonly listingsSeen: number
+	readonly comparedListings: number
 	readonly distinctCatalogs: number
 	readonly parsedEntries: number
 	readonly expectedNames: number
+	readonly comparedEntries: number
 	readonly mismatchedListings: number
 	readonly mismatchedEntries: number
 }

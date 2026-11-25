@@ -388,7 +388,22 @@ test('rejects unsupported view names and tools groupings with invalid_params', a
 			(error as { code?: unknown }).code === 'invalid_params',
 	)
 	await assert.rejects(
-		() => worker!.request('view', { name: 'skills', unusedOnly: 'yes' as unknown as boolean }),
+		() =>
+			worker!.request('view', {
+				name: 'skills',
+				unusedOnly: 'yes' as unknown as boolean,
+			}),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+	await assert.rejects(
+		() =>
+			worker!.request('view', {
+				name: 'summary',
+				unusedOnly: true,
+			} as unknown as { name: 'summary' }),
 		(error: unknown) =>
 			typeof error === 'object' &&
 			error !== null &&

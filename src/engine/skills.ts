@@ -420,7 +420,10 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const usedSnapshots = new Set<string>(ledger.priceSnapshotIdsUsed)
 	const replaySeqsByThread = new Map<ThreadId, Set<number>>()
 	const activeThreadIds = new Set<ThreadId>()
+	// All skills invoked in a thread (including replayed prefix) suppress Unused Skill Context Tax on forked continuations.
 	const invokedSkillsByThread = new Map<ThreadId, Set<string>>()
+	// Only non-replay invocation evidence increments invokedThreads and fallback invocation counts.
+	const nonReplayInvokedSkillsByThread = new Map<ThreadId, Set<string>>()
 	const listedSkillsByThread = new Map<ThreadId, Set<string>>()
 
 	const buckets = new Map<string, MutableSkillBucket>()
@@ -458,6 +461,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		activeThreadIds.add(request.thread)
 
 		if (request.skill !== null) {
+			addToThreadSetMap(nonReplayInvokedSkillsByThread, request.thread, request.skill)
 			const bucket = getBucket(request.skill)
 			bucket.workRequests += 1
 			totalWorkRequests += 1
@@ -492,6 +496,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		addToThreadSetMap(invokedSkillsByThread, inv.thread, inv.name)
 		const isReplay = replaySeqsByThread.get(inv.thread)?.has(inv.seq) === true
 		if (isReplay) continue
+		addToThreadSetMap(nonReplayInvokedSkillsByThread, inv.thread, inv.name)
 		if (inv.toolUseId !== null) {
 			if (countedToolUseIds.has(inv.toolUseId)) continue
 			countedToolUseIds.add(inv.toolUseId)
@@ -524,6 +529,9 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 		if (skillName !== null) {
 			addToThreadSetMap(invokedSkillsByThread, entry.addition.thread, skillName)
+			if (!entry.introducedOnReplay) {
+				addToThreadSetMap(nonReplayInvokedSkillsByThread, entry.addition.thread, skillName)
+			}
 			if (
 				!entry.introducedOnReplay &&
 				entry.addition.toolUseId !== null &&
@@ -574,10 +582,9 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		}
 	}
 
-	// Ensure every skill invoked in an active thread (e.g. attributionSkill without Skill tool_use)
-	// has invokedThreads populated and invocations >= invokedThreads.
+	// Count invokedThreads and infer one fallback invocation only from non-replay evidence so forked replays never double-count.
 	const hasRequests = params.requests.length > 0
-	for (const [threadId, skills] of invokedSkillsByThread.entries()) {
+	for (const [threadId, skills] of nonReplayInvokedSkillsByThread.entries()) {
 		if (hasRequests && !activeThreadIds.has(threadId)) continue
 		for (const skillName of skills) {
 			const bucket = getBucket(skillName)
@@ -589,17 +596,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		}
 	}
 
-	// Index every skill_listing catalog loaded by each thread so nameMatch reflects all listings even on zero-carry segments.
-	for (const addition of params.additions) {
-		if (addition.kind !== 'skill_catalog' || addition.key === null) continue
-		const catalog = catalogByHash.get(addition.key)
-		if (!catalog || catalog.entries.length === 0) continue
-		for (const ce of catalog.entries) {
-			addToThreadSetMap(listedSkillsByThread, addition.thread, ce.name)
-		}
-	}
-
-	// Pass 4: Skill catalog carry and Unused Skill Context Tax, split by thread class.
+	// Pass 4: Skill catalog membership (from all emitted catalog additions in active threads) and Unused Skill Context Tax (from carried entries).
 	const classBuckets = new Map<SkillThreadClass, MutableThreadClassCatalogBucket>([
 		['main', makeThreadClassCatalogBucket('main')],
 		['subagent', makeThreadClassCatalogBucket('subagent')],
@@ -617,6 +614,43 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	const threadsWithCatalog = new Set<ThreadId>()
 	const seenCatalogHashes = new Set<string>()
 	const allEntryCharsSamples: number[] = []
+
+	for (const addition of params.additions) {
+		if (addition.kind !== 'skill_catalog') continue
+		const threadId = addition.thread
+		const isActiveThread = !hasRequests || activeThreadIds.has(threadId)
+		const catalog = addition.key !== null ? catalogByHash.get(addition.key) : undefined
+
+		if (catalog && catalog.entries.length > 0) {
+			for (const ce of catalog.entries) {
+				addToThreadSetMap(listedSkillsByThread, threadId, ce.name)
+			}
+		}
+
+		if (!isActiveThread) continue
+
+		const threadClass = classifyThreadSource(threadById.get(threadId)?.source)
+		const clsBucket = getClassBucket(threadClass)
+		threadsWithCatalog.add(threadId)
+		clsBucket.threads.add(threadId)
+
+		if (!catalog || catalog.entries.length === 0) continue
+		seenCatalogHashes.add(catalog.hash)
+		const invokedInThread = invokedSkillsByThread.get(threadId)
+		for (const ce of catalog.entries) {
+			allEntryCharsSamples.push(ce.chars)
+			const bucket = getBucket(ce.name)
+			bucket.listedThreads.add(threadId)
+			if (threadClass === 'main') bucket.mainThreads.add(threadId)
+			else if (threadClass === 'subagent') bucket.subagentThreads.add(threadId)
+			else if (threadClass === 'workflow') bucket.workflowThreads.add(threadId)
+			bucket.entryCharsSamples.push(ce.chars)
+			if (!invokedInThread?.has(ce.name)) {
+				bucket.unusedThreads.add(threadId)
+			}
+		}
+	}
+
 	let totalCatalogCarriedTokens = 0
 	let totalCatalogCostUsdSum = 0
 	let totalCatalogPriced = 0
@@ -633,7 +667,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 
 	for (const entry of ledger.entries) {
 		if (entry.addition.kind !== 'skill_catalog') continue
-		// Skip catalog additions that only existed on replay requests with zero non-replay carry.
+		// Keep the carryRequests guard strictly for token and cost allocation so zero-prompt stubs add no tax.
 		if (entry.carryRequests === 0) continue
 
 		const threadId = entry.addition.thread
@@ -683,16 +717,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 		const taxEntryIsEstimated = entry.carryCostBasis === 'estimated' || entryHasUnpriced
 
 		for (const ce of catalog.entries) {
-			addToThreadSetMap(listedSkillsByThread, threadId, ce.name)
-			allEntryCharsSamples.push(ce.chars)
-
 			const bucket = getBucket(ce.name)
-			bucket.listedThreads.add(threadId)
-			if (threadClass === 'main') bucket.mainThreads.add(threadId)
-			else if (threadClass === 'subagent') bucket.subagentThreads.add(threadId)
-			else if (threadClass === 'workflow') bucket.workflowThreads.add(threadId)
-			bucket.entryCharsSamples.push(ce.chars)
-
 			if (invokedInThread?.has(ce.name)) {
 				continue
 			}
@@ -701,7 +726,6 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 			const shareTokens = entry.carriedTokens * weight
 			const shareCost = entry.carryCostUsd !== null ? entry.carryCostUsd * weight : null
 
-			bucket.unusedThreads.add(threadId)
 			bucket.taxTokens += shareTokens
 			totalTaxTokens += shareTokens
 			clsBucket.taxTokens += shareTokens
@@ -757,7 +781,7 @@ export function analyzeSkills(params: AnalyzeSkillsParams): SkillsAnalysis {
 	let unlistedThreadPairs = 0
 	let unmatchedPairs = 0
 
-	for (const [threadId, invokedSet] of invokedSkillsByThread.entries()) {
+	for (const [threadId, invokedSet] of nonReplayInvokedSkillsByThread.entries()) {
 		if (hasRequests && !activeThreadIds.has(threadId)) continue
 		const listedSet = listedSkillsByThread.get(threadId)
 		for (const skillName of invokedSet) {

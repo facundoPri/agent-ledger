@@ -263,14 +263,31 @@ export function fitCharsPerTokenRatios(
 		const bySeq = additionsByThread.get(threadId)
 		if (!bySeq) continue
 
-		for (let i = 1; i < threadReqs.length; i += 1) {
-			const prev = threadReqs[i - 1]!
-			const curr = threadReqs[i]!
-			if (curr.segment !== prev.segment) continue
-			if (curr.replayOf !== null) continue
+		let lastPopulated: Request | null = null
+		let currentSegment = -1
+		let hasPendingStubAdditions = false
 
-			const stepAdditions = bySeq.get(curr.seq)
-			if (!stepAdditions || stepAdditions.length !== 1) continue
+		for (const curr of threadReqs) {
+			if (curr.segment !== currentSegment) {
+				currentSegment = curr.segment
+				lastPopulated = null
+				hasPendingStubAdditions = false
+			}
+
+			const stepAdditions = bySeq.get(curr.seq) ?? []
+			const currPrompt = promptTokens(curr.tokens)
+			if (currPrompt <= 0) {
+				if (stepAdditions.length > 0) hasPendingStubAdditions = true
+				continue
+			}
+
+			const prev = lastPopulated
+			const hadStubAdditions = hasPendingStubAdditions
+			lastPopulated = curr
+			hasPendingStubAdditions = false
+
+			if (prev === null || hadStubAdditions || curr.replayOf !== null) continue
+			if (stepAdditions.length !== 1) continue
 
 			const single = stepAdditions[0]!
 			if (single.image || single.chars < RATIO_FIT_MIN_CHARS) continue
@@ -495,8 +512,7 @@ function reconcileLiveSpansToPrompt(
 	currPrompt: number,
 	confirmedCacheRead: number,
 ): LiveSpan[] {
-	// Zero-prompt requests (for example empty usage stubs) carry no prompt and must not erase spans before the next populated turn.
-	if (currPrompt <= 0) return liveSpans
+	if (currPrompt <= 0) return []
 	const liveSum = liveSpans.reduce((s, span) => s + span.tokens, 0)
 	if (liveSum > currPrompt) {
 		// Preserve spans inside the confirmed cache-read prefix unchanged; reconcile only the unconfirmed suffix.
@@ -562,12 +578,19 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 		let liveSpans: LiveSpan[] = []
 		let currentSegment = -1
 		let prevReq: Request | null = null
+		let pendingStubAdditions: Addition[] = []
 
 		for (const curr of threadReqs) {
-			const isNewSegment = prevReq === null || curr.segment !== currentSegment
+			if (curr.segment !== currentSegment) {
+				liveSpans = []
+				currentSegment = curr.segment
+				prevReq = null
+				pendingStubAdditions = []
+			}
+
 			const currPrompt = promptTokens(curr.tokens)
 			const family = modelFamily(curr.model)
-			const stepAdditions = bySeq?.get(curr.seq) ?? []
+			const rawStepAdditions = bySeq?.get(curr.seq) ?? []
 			const introducedOnReplay = curr.replayOf !== null
 
 			if (curr.replayOf === null && curr.at > 0) {
@@ -575,9 +598,23 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				if (curr.at > latestAt) latestAt = curr.at
 			}
 
+			// Keep additions from zero-prompt stubs pending until the next populated request in the segment.
+			if (currPrompt <= 0) {
+				if (rawStepAdditions.length > 0) {
+					pendingStubAdditions.push(...rawStepAdditions)
+				}
+				continue
+			}
+
+			const stepAdditions =
+				pendingStubAdditions.length > 0
+					? [...pendingStubAdditions, ...rawStepAdditions]
+					: rawStepAdditions
+			pendingStubAdditions = []
+			const isNewSegment = prevReq === null
+
 			if (isNewSegment) {
 				liveSpans = []
-				currentSegment = curr.segment
 
 				const nonBaseAdditions: Addition[] = []
 				const explicitBaseAdditions: Addition[] = []

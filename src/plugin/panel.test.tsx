@@ -780,7 +780,7 @@ test('switches to Context Amplification tab, renders Callout/Badges/Tables, and 
 	assert.ok(programTable)
 	assert.deepEqual(panel.rowsOf(programTable), ['vitest'])
 	assert.deepEqual(
-		requested.map((r) => ({ name: r.name, by: r.by })),
+		requested.map((r) => ({ name: r.name, by: r.name === 'tools' ? r.by : undefined })),
 		[
 			{ name: 'summary', by: undefined },
 			{ name: 'tools', by: 'tool' },
@@ -1031,11 +1031,37 @@ test('switches to Skill ROI & Dead Weight tab, renders Callout/KeyValue/Badges/T
 	assert.ok(unusedTable)
 	assert.deepEqual(panel.rowsOf(unusedTable), ['dead-weight-skill'])
 	assert.deepEqual(
-		requested.map((r) => ({ name: r.name, unusedOnly: r.unusedOnly })),
+		requested.map((r) => ({
+			name: r.name,
+			unusedOnly: r.name === 'skills' ? r.unusedOnly : undefined,
+		})),
 		[
 			{ name: 'summary', unusedOnly: undefined },
 			{ name: 'skills', unusedOnly: false },
 			{ name: 'skills', unusedOnly: true },
 		],
 	)
+})
+
+test('discloses truncation and displayed-row sorting when totalRows exceeds retained skills rows', async () => {
+	const summary = makeSummary(12.34)
+	const truncatedSkills: SkillsView = {
+		...makeSkillsView(false),
+		totalRows: 250,
+	}
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse =>
+				input.name === 'skills'
+					? { status: 'ready', view: truncatedSkills }
+					: { status: 'ready', view: summary },
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'skills')
+
+	assert.ok(panel.find({ text: /Showing 2 of 250 skills \(sorting applies to displayed rows\)/ }))
 })

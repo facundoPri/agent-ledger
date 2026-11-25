@@ -96,7 +96,8 @@ const SYNTHETIC_MODEL = '<synthetic>'
 const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
-const TRAILING_SKILL_QUALIFIER_PATTERN = /^([^\s(]+)\s+\([^)]+\)$/
+const VALID_SKILL_NAME_PATTERN = /^[A-Za-z0-9._:@/-]{1,128}$/
+const TRAILING_SKILL_QUALIFIER_PATTERN = /^([A-Za-z0-9._:@/-]{1,128})\s+\([^)]+\)$/
 const PREFIX_MUTATION_SIGNAL_SET: ReadonlySet<string> = new Set(PREFIX_MUTATION_SIGNALS)
 const SAFE_BASH_KEY_PATTERN = /^[A-Za-z0-9._-]{1,32}$/
 const ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/
@@ -480,14 +481,24 @@ function sanitizeSkillName(raw: string): string | null {
 	return cleaned.length > 0 ? cleaned : null
 }
 
-export function parseSkillListingContent(content: string): readonly CatalogEntry[] {
+function isSupportedSkillName(name: string): boolean {
+	return VALID_SKILL_NAME_PATTERN.test(name)
+}
+
+export function parseSkillListingContent(
+	content: string,
+	expectedNames?: readonly string[],
+): readonly CatalogEntry[] {
 	const lines = content.split(/\r?\n/)
 	const entries: { name: string; chars: number }[] = []
+	const expectedSet =
+		expectedNames && expectedNames.length > 0 ? new Set<string>(expectedNames) : null
 
 	for (const line of lines) {
 		if (line.startsWith('- ')) {
 			const rest = line.slice(2)
 			const sepIdx = rest.indexOf(': ')
+			const hasDelimiter = sepIdx !== -1 || rest.endsWith(':')
 			let rawName =
 				sepIdx !== -1
 					? rest.slice(0, sepIdx).trim()
@@ -499,8 +510,16 @@ export function parseSkillListingContent(content: string): readonly CatalogEntry
 				rawName = qualified[1]!
 			}
 			const name = sanitizeSkillName(rawName)
-			if (name !== null) {
+			const isValidEntry =
+				name !== null &&
+				isSupportedSkillName(name) &&
+				(hasDelimiter || expectedSet === null || expectedSet.has(name))
+
+			if (isValidEntry) {
 				entries.push({ name, chars: line.length })
+			} else if (entries.length > 0) {
+				// Reject prose bullets as skill names; count their characters as part of the preceding entry's description.
+				entries[entries.length - 1]!.chars += 1 + line.length
 			}
 		} else if (entries.length > 0 && line.length > 0) {
 			entries[entries.length - 1]!.chars += 1 + line.length
@@ -1093,8 +1112,10 @@ function extractCostStateObservations(
 
 interface MutableCatalogStats {
 	listingsSeen: number
+	comparedListings: number
 	parsedEntries: number
 	expectedNames: number
+	comparedEntries: number
 	mismatchedListings: number
 	mismatchedEntries: number
 }
@@ -1128,8 +1149,10 @@ async function parseTranscriptFile(
 	const seenSkillToolUseIds = new Set<string>()
 	const catalogStats: MutableCatalogStats = {
 		listingsSeen: 0,
+		comparedListings: 0,
 		parsedEntries: 0,
 		expectedNames: 0,
+		comparedEntries: 0,
 		mismatchedListings: 0,
 		mismatchedEntries: 0,
 	}
@@ -1251,21 +1274,29 @@ async function parseTranscriptFile(
 							? attachment.content
 							: null
 					if (rawContent !== null) {
-						const hash = createHash('sha256').update(rawContent).digest('hex')
-						let catalog = fileCatalogs.get(hash)
-						if (!catalog) {
-							catalog = { hash, entries: parseSkillListingContent(rawContent) }
-							fileCatalogs.set(hash, catalog)
-						}
-						catalogStats.listingsSeen += 1
-						catalogStats.parsedEntries += catalog.entries.length
+						let expectedNames: string[] | null = null
 						if (Array.isArray(attachment.names)) {
-							const expectedNames: string[] = []
+							expectedNames = []
 							for (const rawExpected of attachment.names) {
 								const cleaned = typeof rawExpected === 'string' ? sanitizeSkillName(rawExpected) : null
 								if (cleaned !== null) expectedNames.push(cleaned)
 							}
+						}
+						const hash = createHash('sha256').update(rawContent).digest('hex')
+						let catalog = fileCatalogs.get(hash)
+						if (!catalog) {
+							catalog = {
+								hash,
+								entries: parseSkillListingContent(rawContent, expectedNames ?? undefined),
+							}
+							fileCatalogs.set(hash, catalog)
+						}
+						catalogStats.listingsSeen += 1
+						catalogStats.parsedEntries += catalog.entries.length
+						if (expectedNames !== null) {
+							catalogStats.comparedListings += 1
 							catalogStats.expectedNames += expectedNames.length
+							catalogStats.comparedEntries += Math.max(expectedNames.length, catalog.entries.length)
 							const mismatch = countCatalogEntryMismatches(catalog.entries, expectedNames)
 							if (mismatch.listingMismatched) {
 								catalogStats.mismatchedListings += 1
@@ -1675,8 +1706,10 @@ export async function readClaudeCorpus(
 	const skillInvocations: SkillInvocation[] = []
 	const catalogStats: MutableCatalogStats = {
 		listingsSeen: 0,
+		comparedListings: 0,
 		parsedEntries: 0,
 		expectedNames: 0,
+		comparedEntries: 0,
 		mismatchedListings: 0,
 		mismatchedEntries: 0,
 	}
@@ -1704,8 +1737,10 @@ export async function readClaudeCorpus(
 			skillInvocations.push(inv)
 		}
 		catalogStats.listingsSeen += parsed.catalogStats.listingsSeen
+		catalogStats.comparedListings += parsed.catalogStats.comparedListings
 		catalogStats.parsedEntries += parsed.catalogStats.parsedEntries
 		catalogStats.expectedNames += parsed.catalogStats.expectedNames
+		catalogStats.comparedEntries += parsed.catalogStats.comparedEntries
 		catalogStats.mismatchedListings += parsed.catalogStats.mismatchedListings
 		catalogStats.mismatchedEntries += parsed.catalogStats.mismatchedEntries
 		for (const mutation of parsed.prefixMutations) {
@@ -1732,9 +1767,11 @@ export async function readClaudeCorpus(
 		skillInvocations,
 		skillCatalogStats: {
 			listingsSeen: catalogStats.listingsSeen,
+			comparedListings: catalogStats.comparedListings,
 			distinctCatalogs: catalogs.length,
 			parsedEntries: catalogStats.parsedEntries,
 			expectedNames: catalogStats.expectedNames,
+			comparedEntries: catalogStats.comparedEntries,
 			mismatchedListings: catalogStats.mismatchedListings,
 			mismatchedEntries: catalogStats.mismatchedEntries,
 		},

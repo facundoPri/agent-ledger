@@ -1312,6 +1312,13 @@ function renderSkillsTab(
 
 					<KeyValue label="Skill ROI summary" items={buildSkillsHeadlineItems(skills)} />
 
+					{skills.totalRows > skills.rows.length && (
+						<Text size="sm" muted={true}>
+							Showing {skills.rows.length} of {skills.totalRows} skills (sorting applies to
+							displayed rows).
+						</Text>
+					)}
+
 					<Table
 						label={tableLabel}
 						columns={SKILL_COLUMNS}

@@ -15,11 +15,19 @@ import type {
 	Thread,
 	ThreadId,
 } from '../src/domain.ts'
-import { analyzeLedger } from '../src/engine/ledger.ts'
+import { analyzeLedger, fitCharsPerTokenRatios } from '../src/engine/ledger.ts'
+import type { PriceSnapshot } from '../src/engine/cost.ts'
 import { analyzeSkills, DEAD_WEIGHT_MIN_THREADS } from '../src/engine/skills.ts'
 import { loadPriceSnapshots } from '../src/prices/load.ts'
 import { syncClaude } from '../src/sync.ts'
-import { buildDoctorView, buildSkillsView, type DoctorView, type SkillsView } from '../src/views.ts'
+import {
+	buildDoctorView,
+	buildSkillsView,
+	SKILLS_VIEW_MAX_ROWS,
+	type DoctorView,
+	type SkillsView,
+} from '../src/views.ts'
+import { formatSkillsView } from '../src/cli.ts'
 import { SENTINEL_PRIVATE } from './fixtures/make.ts'
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
@@ -288,7 +296,25 @@ test('marks deadWeight only for skills listed in >= 20 threads with 0 invocation
 })
 
 test('workCost sums Request.skill with exact basis, never adds to taxCost, and unpriced models yield null', () => {
-	const snapshots = loadPriceSnapshots()
+	// Test-owned snapshot: prices claude-opus-5-5 explicitly and deliberately omits synth-unpriced-model.
+	const fixedSnapshots: readonly PriceSnapshot[] = [
+		{
+			asOf: '2026-11-24',
+			asOfMs: Date.UTC(2026, 10, 24, 0, 0, 0),
+			source: 'test-fixture',
+			models: {
+				'claude-opus-5-5': {
+					input: 4,
+					output: 20,
+					cacheRead: 0.2,
+					cacheWrite5m: 5,
+					cacheWrite1h: 8,
+					derived: [],
+					largePrompt: null,
+				},
+			},
+		},
+	]
 	const t1 = makeThread('t-work-1', 'main')
 	const t2 = makeThread('t-work-2', 'main')
 	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
@@ -313,13 +339,13 @@ test('workCost sums Request.skill with exact basis, never adds to taxCost, and u
 			output: 1_000,
 			skill: 'work-skill',
 		}),
-		// Unpriced model under unpriced-skill -> workCostUsd must be null, never 0
+		// Unpriced model omitted from fixedSnapshots -> workCostUsd must be null, never 0
 		makeRequest({
 			id: 'w2',
 			thread: 't-work-2',
 			seq: 0,
 			at: baseAt + 60_000,
-			model: 'claude-opus-4-6',
+			model: 'synth-unpriced-model',
 			uncached: 1_000,
 			output: 500,
 			skill: 'unpriced-skill',
@@ -334,7 +360,7 @@ test('workCost sums Request.skill with exact basis, never adds to taxCost, and u
 		requests,
 		additions,
 		catalogs: [catalog],
-		snapshots,
+		snapshots: fixedSnapshots,
 	})
 
 	const workRow = analysis.rows.find((r) => r.name === 'work-skill')!
@@ -520,24 +546,35 @@ test('deduplicates shared skill_listing by hash, parses qualifiers/multiline ent
 		const subDir = join(projectDir, 'sess-one', 'subagents')
 		mkdirSync(subDir, { recursive: true })
 
-		// Shared listing across main + subagent, carrying SENTINEL_PRIVATE in every description + multi-line + bare + qualified + namespaced.
+		// Shared listing across main + subagent, carrying SENTINEL_PRIVATE in every description + multi-line + prose bullet + bare + qualified + namespaced.
 		const sharedListing = [
 			`- alpha-skill: ${SENTINEL_PRIVATE} first line`,
 			`continuation line carrying ${SENTINEL_PRIVATE}`,
+			`- Use this when the user asks about ${SENTINEL_PRIVATE}`,
 			`- bare-skill`,
 			`- bun (Bundled): ${SENTINEL_PRIVATE} bundled description`,
 			`- plugin:sub-skill: ${SENTINEL_PRIVATE} ${'x'.repeat(300)}`,
 		].join('\n')
 		const sharedNames = ['alpha-skill', 'bare-skill', 'bun', 'plugin:sub-skill']
 
-		// Verify pure parser directly on edge-case formatting
-		const parsedEntries = parseSkillListingContent(sharedListing)
+		// Verify pure parser rejects delimiter-free prose bullets (even without names[]) while keeping bare-skill
+		const parsedEntries = parseSkillListingContent(sharedListing, sharedNames)
 		assert.deepEqual(
 			parsedEntries.map((e) => e.name),
 			sharedNames,
 		)
-		// Multi-line continuation must be added to alpha-skill chars
-		assert.ok(parsedEntries[0]!.chars > `- alpha-skill: ${SENTINEL_PRIVATE} first line`.length)
+		const parsedWithoutExpected = parseSkillListingContent(sharedListing)
+		assert.deepEqual(
+			parsedWithoutExpected.map((e) => e.name),
+			sharedNames,
+		)
+		assert.ok(!JSON.stringify(parsedWithoutExpected).includes(SENTINEL_PRIVATE))
+		// Multi-line continuation and prose bullet must be folded into alpha-skill chars
+		assert.ok(
+			parsedEntries[0]!.chars >
+				`- alpha-skill: ${SENTINEL_PRIVATE} first line`.length +
+					`- Use this when the user asks about ${SENTINEL_PRIVATE}`.length,
+		)
 
 		const mainLines = [
 			JSON.stringify({
@@ -811,13 +848,99 @@ test('doctor reports mismatches when skill_listing content diverges from names[]
 			snapshots: synced.snapshots,
 		})
 		assert.equal(doctor.skills.listingsSeen, 1)
+		assert.equal(doctor.skills.comparedListings, 1)
+		assert.equal(doctor.skills.comparedEntries, 2)
 		assert.equal(doctor.skills.mismatchedListings, 1)
 		assert.equal(doctor.skills.mismatchedEntries, 1)
 		assert.equal(doctor.skills.entryMatchRatio, 0.5)
 	})
 })
 
-test('preserves skill_catalog spans across a zero-prompt initial request so subsequent turns carry and match the listing', () => {
+test('doctor match rate counts only compared listing slots and reports null/n/a when no listing has names[]', async () => {
+	await withTempDir(async (claudeDir) => {
+		const projectDir = join(claudeDir, 'projects', 'proj-slots')
+		mkdirSync(projectDir, { recursive: true })
+		// Listing 1: compared (1 expected vs 2 parsed -> 2 slots, 1 mismatch)
+		// Listing 2: compared (2 expected vs 1 parsed -> 2 slots, 1 mismatch) -> total comparedEntries = 4, mismatchedEntries = 2 -> 50%
+		// Listing 3: uncompared (no names[], 5 parsed entries) -> MUST NOT dilute match rate!
+		const lines = [
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-slots',
+				timestamp: '2026-11-24T10:00:00.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: '- s1: a\n- s2: b',
+					names: ['s1'],
+				},
+			}),
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-slots',
+				timestamp: '2026-11-24T10:00:01.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: '- s1: a',
+					names: ['s1', 's3'],
+				},
+			}),
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-slots',
+				timestamp: '2026-11-24T10:00:02.000Z',
+				attachment: {
+					type: 'skill_listing',
+					content: '- u1: x\n- u2: x\n- u3: x\n- u4: x\n- u5: x',
+				},
+			}),
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-slots',
+				timestamp: '2026-11-24T10:00:05.000Z',
+				message: {
+					id: 'msg_sl1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: 'ok' }],
+					usage: { input_tokens: 100, cache_creation_input_tokens: 1_000, output_tokens: 50 },
+				},
+			}),
+		]
+		writeFileSync(join(projectDir, 'sess-slots.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+		const synced = await syncClaude({ claudeDir })
+		const doctor = buildDoctorView({
+			threads: synced.threads,
+			requests: synced.requests,
+			additions: synced.additions,
+			catalogs: synced.catalogs,
+			skillInvocations: synced.skillInvocations,
+			skillCatalogStats: synced.skillCatalogStats,
+			costStates: synced.costStates,
+			parseErrors: synced.parseErrors,
+			snapshots: synced.snapshots,
+		})
+		assert.equal(doctor.skills.listingsSeen, 3)
+		assert.equal(doctor.skills.comparedListings, 2)
+		assert.equal(doctor.skills.comparedEntries, 4)
+		assert.equal(doctor.skills.parsedEntries, 8)
+		assert.equal(doctor.skills.mismatchedEntries, 2)
+		assert.equal(doctor.skills.entryMatchRatio, 0.5)
+
+		// No compared listings -> entryMatchRatio must be null (unavailable)
+		const emptyDoctor = buildDoctorView({
+			threads: [],
+			requests: [],
+			costStates: [],
+			parseErrors: [],
+			snapshots: synced.snapshots,
+		})
+		assert.equal(emptyDoctor.skills.comparedListings, 0)
+		assert.equal(emptyDoctor.skills.entryMatchRatio, null)
+	})
+})
+
+test('buffers zero-prompt stub catalog into first populated request weighted split and excludes stub from ratio fitting', () => {
 	const snapshots = loadPriceSnapshots()
 	const thread = makeThread('t-zero-first', 'main')
 	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
@@ -829,8 +952,9 @@ test('preserves skill_catalog spans across a zero-prompt initial request so subs
 		],
 	}
 	const requests: Request[] = [
-		// seq 0 has 0 prompt tokens (empty stub), seq 1 has a real populated prompt
+		// seq 0: zero-prompt stub carrying skill_catalog (2,610 chars -> 1,000 est tokens at 2.61)
 		makeRequest({ id: 'z0', thread: 't-zero-first', seq: 0, at: baseAt, uncached: 0, cacheRead: 0, cacheWrite5m: 0, output: 0 }),
+		// seq 1: first populated request (P=10,000) carrying a user addition (2,300 chars -> 1,000 est tokens at 2.30)
 		makeRequest({
 			id: 'z1',
 			thread: 't-zero-first',
@@ -843,7 +967,19 @@ test('preserves skill_catalog spans across a zero-prompt initial request so subs
 	]
 	const additions: Addition[] = [
 		makeAddition({ thread: 't-zero-first', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+		makeAddition({ thread: 't-zero-first', seq: 1, kind: 'user', chars: 2_300 }),
 	]
+
+	// Ratio fitting MUST ignore the zero-prompt stub predecessor (must not emit a bogus 2300/10000 = 0.23 sample)
+	const fitted = fitCharsPerTokenRatios(requests, additions)
+	assert.equal(fitted.length, 0)
+
+	const ledger = analyzeLedger({ threads: [thread], requests, additions, snapshots })
+	const catEntry = ledger.entries.find((e) => e.addition.kind === 'skill_catalog')!
+	const userEntry = ledger.entries.find((e) => e.addition.kind === 'user')!
+	// Both entered before the first populated request: catalog gets 1,000 tokens (unshrunk), user gets 1,000 tokens (NOT 10,000!)
+	assert.ok(Math.abs(catEntry.ownTokens - 1_000) < 1e-6)
+	assert.ok(Math.abs(userEntry.ownTokens - 1_000) < 1e-6)
 
 	const analysis = analyzeSkills({
 		threads: [thread],
@@ -851,12 +987,159 @@ test('preserves skill_catalog spans across a zero-prompt initial request so subs
 		additions,
 		catalogs: [catalog],
 		snapshots,
+		ledger,
 	})
 
 	assert.equal(analysis.nameMatch.invokedPairs, 1)
 	assert.equal(analysis.nameMatch.matchedPairs, 1)
 	assert.equal(analysis.nameMatch.unlistedThreadPairs, 0)
 	const idleRow = analysis.rows.find((r) => r.name === 'idle-skill')!
-	assert.ok((idleRow.taxCostUsd ?? 0) > 0)
-	assert.ok(idleRow.taxTokens > 0)
+	// 80% of 1,000 catalog tokens = 800 tokens, priced at Opus 5m write ($5/M) = $0.004
+	assert.ok(Math.abs(idleRow.taxTokens - 800) < 1e-6)
+	assert.ok(Math.abs((idleRow.taxCostUsd ?? -1) - 0.004) < 1e-9)
+})
+
+test('does not double-count replayed skill invocations on forked threads while still suppressing tax for already-invoked skills', () => {
+	const snapshots = loadPriceSnapshots()
+	const tOrig = makeThread('t-orig', 'main')
+	const tFork = makeThread('t-fork', 'main')
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+	const catalog: Catalog = {
+		hash: 'cat_fork',
+		entries: [
+			{ name: 'alpha', chars: 500 },
+			{ name: 'beta', chars: 500 },
+		],
+	}
+
+	const requests: Request[] = [
+		makeRequest({ id: 'orig_0', thread: 't-orig', seq: 0, at: baseAt, cacheWrite5m: 10_000, output: 100, skill: 'alpha' }),
+		// Fork replays orig_0 (with skill: 'alpha') and then continues with a new non-replay request without skill attribution
+		makeRequest({
+			id: 'orig_0',
+			thread: 't-fork',
+			seq: 0,
+			at: baseAt + 60_000,
+			cacheWrite5m: 10_000,
+			output: 100,
+			skill: 'alpha',
+			replayOf: 'orig_0',
+		}),
+		makeRequest({
+			id: 'fork_1',
+			thread: 't-fork',
+			seq: 1,
+			at: baseAt + 65_000,
+			cacheRead: 10_000,
+			cacheWrite5m: 500,
+			output: 100,
+		}),
+	]
+	const additions: Addition[] = [
+		makeAddition({ thread: 't-orig', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+		makeAddition({ thread: 't-fork', seq: 0, kind: 'skill_catalog', name: 'skill_listing', key: catalog.hash, chars: 2_610 }),
+	]
+	const invocations: SkillInvocation[] = [
+		{ thread: 't-orig' as ThreadId, seq: 0, name: 'alpha', toolUseId: 'tu_alpha_1' },
+		{ thread: 't-fork' as ThreadId, seq: 0, name: 'alpha', toolUseId: 'tu_alpha_1' },
+	]
+
+	const analysis = analyzeSkills({
+		threads: [tOrig, tFork],
+		requests,
+		additions,
+		catalogs: [catalog],
+		invocations,
+		snapshots,
+	})
+
+	const alpha = analysis.rows.find((r) => r.name === 'alpha')!
+	const beta = analysis.rows.find((r) => r.name === 'beta')!
+	// Original call is counted exactly once (not duplicated by the fork's replayed prefix), and alpha pays $0 tax on both threads.
+	assert.equal(alpha.invocations, 1)
+	assert.equal(alpha.invokedThreads, 1)
+	assert.equal(alpha.taxCostUsd, 0)
+	assert.ok((beta.taxCostUsd ?? 0) > 0)
+})
+
+test('counts zero-prompt stub thread toward listedThreads and deadWeight without adding tax', () => {
+	const snapshots = loadPriceSnapshots()
+	const baseAt = Date.UTC(2026, 10, 1, 10, 0, 0)
+	const catalog: Catalog = {
+		hash: 'cat_stub_20',
+		entries: [{ name: 'stub-dead', chars: 400 }],
+	}
+
+	const threads: Thread[] = []
+	const requests: Request[] = []
+	const additions: Addition[] = []
+	for (let i = 0; i < DEAD_WEIGHT_MIN_THREADS; i += 1) {
+		const id = `t-sd-${i}`
+		threads.push(makeThread(id, 'subagent'))
+		// First 19 threads have populated prompts; 20th thread has only a zero-prompt stub!
+		requests.push(
+			makeRequest({
+				id: `req-sd-${i}`,
+				thread: id,
+				seq: 0,
+				at: baseAt + i * 3_600_000,
+				cacheWrite5m: i < DEAD_WEIGHT_MIN_THREADS - 1 ? 5_000 : 0,
+				output: i < DEAD_WEIGHT_MIN_THREADS - 1 ? 50 : 0,
+			}),
+		)
+		additions.push(
+			makeAddition({
+				thread: id,
+				seq: 0,
+				kind: 'skill_catalog',
+				name: 'skill_listing',
+				key: catalog.hash,
+				chars: 2_610,
+			}),
+		)
+	}
+
+	const analysis = analyzeSkills({ threads, requests, additions, catalogs: [catalog], snapshots })
+	const row = analysis.rows.find((r) => r.name === 'stub-dead')!
+	assert.equal(row.listedThreads, 20)
+	assert.equal(row.deadWeight, true)
+	assert.equal(analysis.totals.deadWeightSkills, 1)
+	// Tax comes strictly from the 19 populated threads (19 * 1,000 tokens * $5/M = $0.095)
+	assert.ok(Math.abs((row.taxCostUsd ?? -1) - 0.095) < 1e-9)
+})
+
+test('discloses row truncation in CLI text output when totalRows exceeds SKILLS_VIEW_MAX_ROWS', () => {
+	const snapshots = loadPriceSnapshots()
+	const thread = makeThread('t-many', 'main')
+	const entries = Array.from({ length: SKILLS_VIEW_MAX_ROWS + 5 }, (_, idx) => ({
+		name: `skill-${String(idx).padStart(3, '0')}`,
+		chars: 100,
+	}))
+	const catalog: Catalog = { hash: 'cat_many', entries }
+	const requests = [
+		makeRequest({
+			id: 'r-many-0',
+			thread: 't-many',
+			seq: 0,
+			at: Date.UTC(2026, 10, 24, 10, 0, 0),
+			cacheWrite5m: 50_000,
+			output: 100,
+		}),
+	]
+	const additions = [
+		makeAddition({
+			thread: 't-many',
+			seq: 0,
+			kind: 'skill_catalog',
+			name: 'skill_listing',
+			key: catalog.hash,
+			chars: entries.length * 100,
+		}),
+	]
+	const view = buildSkillsView({ threads: [thread], requests, additions, catalogs: [catalog], snapshots })
+	assert.equal(view.totalRows, SKILLS_VIEW_MAX_ROWS + 5)
+	assert.equal(view.rows.length, SKILLS_VIEW_MAX_ROWS)
+
+	const textOut = formatSkillsView(view, 'text')
+	assert.ok(textOut.includes(`showing: ${SKILLS_VIEW_MAX_ROWS} of ${SKILLS_VIEW_MAX_ROWS + 5} skills`))
 })
