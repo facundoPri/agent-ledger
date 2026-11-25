@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { RequestId } from './domain.ts'
+import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
 	syncAll,
@@ -16,10 +17,12 @@ import {
 	buildDoctorView,
 	buildExplainBreakView,
 	buildSummaryView,
+	buildToolsView,
 	type CacheView,
 	type DoctorView,
 	type ExplainBreakView,
 	type SummaryView,
+	type ToolsView,
 } from './views.ts'
 
 export type CliOutputFormat = 'text' | 'json' | 'summary'
@@ -31,6 +34,7 @@ export type CliCommand =
 	| { readonly kind: 'doctor'; readonly format: CliOutputFormat }
 	| { readonly kind: 'summary'; readonly format: CliOutputFormat }
 	| { readonly kind: 'cache'; readonly format: CliOutputFormat }
+	| { readonly kind: 'tools'; readonly by: ToolsGroupBy; readonly format: CliOutputFormat }
 	| { readonly kind: 'explain-break'; readonly requestId: RequestId; readonly format: CliOutputFormat }
 	| { readonly kind: 'sync'; readonly format: CliOutputFormat }
 	| { readonly kind: 'sync-orca'; readonly format: CliOutputFormat }
@@ -134,6 +138,36 @@ export function parseArgs(argv: readonly string[]): CliCommand {
 			return { kind: 'error', message: `Unknown option for cache: ${flag}` }
 		}
 		return { kind: 'cache', format: format ?? 'text' }
+	}
+
+	if (command === 'tools') {
+		let format: CliOutputFormat | null = null
+		let by: ToolsGroupBy = 'tool'
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			const parsed = parseFormatFlag(token, format)
+			if (parsed.conflict) {
+				return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			}
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			if (token === '--by' || token.startsWith('--by=')) {
+				const rawBy = token === '--by' ? rest[i + 1] : token.slice('--by='.length)
+				if (token === '--by') i += 1
+				if (!rawBy || !TOOLS_GROUP_BY_VALUES.includes(rawBy as ToolsGroupBy)) {
+					return {
+						kind: 'error',
+						message: `Invalid value for --by: ${rawBy ?? '(missing)'} (expected: ${TOOLS_GROUP_BY_VALUES.join('|')})`,
+					}
+				}
+				by = rawBy as ToolsGroupBy
+				continue
+			}
+			return { kind: 'error', message: `Unknown option for tools: ${token}` }
+		}
+		return { kind: 'tools', by, format: format ?? 'text' }
 	}
 
 	if (command === 'explain') {
@@ -347,6 +381,7 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 
 	const c = view.coverage
 	const p = view.priceCheck
+	const cl = view.ledgerClosure
 	const snapshotsUsed =
 		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
 	const checkSnapshotsUsed =
@@ -373,6 +408,19 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 		lines.push(
 			`  ${sanitizeTerminalLabel(m.model)}: samples=${m.samples} within_1pct=${m.withinTolerance} median=${m.medianRatio.toFixed(4)} min=${m.minRatio.toFixed(4)} max=${m.maxRatio.toFixed(4)} status=${m.ok ? 'ok' : 'fail'}`,
 		)
+	}
+
+	lines.push(
+		`ledger_closure: ${cl.ok ? 'ok' : 'fail'} (cost=${(cl.costClosureRatio * 100).toFixed(2)}% tokens=${(cl.tokenClosureRatio * 100).toFixed(2)}% threshold=${(cl.threshold * 100).toFixed(0)}% max_drift=${formatUsd(cl.maxRequestConservationErrorUsd)} ${cl.basis})`,
+	)
+
+	if (view.ratios.length > 0) {
+		lines.push('ratio_fits:')
+		for (const r of view.ratios) {
+			lines.push(
+				`  ${r.family}/${r.kind}: median=${r.medianRatio.toFixed(3)} p25=${r.p25Ratio.toFixed(3)} p75=${r.p75Ratio.toFixed(3)} samples=${r.samples} (${r.basis})`,
+			)
+		}
 	}
 
 	if (format === 'text' && view.parseErrors.records.length > 0) {
@@ -525,12 +573,82 @@ export function formatExplainBreakView(view: ExplainBreakView, format: CliOutput
 	return lines.join('\n')
 }
 
+function formatBytes(bytes: number): string {
+	if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)}GB`
+	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)}MB`
+	if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`
+	return `${bytes}B`
+}
+
+export function formatToolsView(view: ToolsView, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(view, null, 2)
+	}
+
+	const t = view.totals
+	const rec = view.recommendation
+	const snapshotsUsed =
+		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
+
+	const lines = [
+		`by: ${view.by}`,
+		`price_snapshot_used: ${snapshotsUsed}`,
+		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		`counts_basis: ${t.countsBasis}`,
+		`calls: ${t.calls} (groups=${view.totalGroups} image=${t.imageCalls} persisted=${t.persistedCalls} persisted_full=${formatBytes(t.persistedFullBytes)})`,
+		`tool_context_tokens: ${Math.round(t.toolContextTokens)} / ${Math.round(t.totalContextTokens)} (${formatPct(t.toolContextShare)})`,
+		`own_tokens: ${Math.round(t.ownTokens)} carried_tokens: ${Math.round(t.carriedTokens)} amplification: ${t.amplification.toFixed(1)}x`,
+		`carry_usd: ${formatUsd(t.carryCostUsd)} (${t.carryCostBasis})`,
+		`call_usd: ${formatUsd(t.callCostUsd)} (${t.callCostBasis})`,
+		`unpriced_calls: ${t.unpricedCalls}`,
+		`bash_results: calls=${t.bashCalls} context_share=${formatPct(t.bashContextShare)} own=${Math.round(t.bashOwnTokens)} carried=${Math.round(t.bashCarriedTokens)} amp=${t.bashAmplification.toFixed(1)}x carry=${formatUsd(t.bashCarryCostUsd)} (${t.bashCarryBasis})`,
+		`recommendation: ${rec.kind} affected_calls=${rec.affectedCalls} gross=${formatUsd(rec.grossUsd)} net=${formatUsd(rec.netUsd)} (${rec.basis})`,
+	]
+
+	if (format === 'summary') {
+		// Summary mode uses the pre-truncation fixed-label rollup so no groups are omitted and no custom names leak.
+		if (view.by === 'tool' && view.toolSummary.length > 0) {
+			lines.push('by_tool_summary:')
+			for (const row of view.toolSummary) {
+				lines.push(
+					`  ${row.label}: calls=${row.calls} share=${formatPct(row.contextTokenShare)} own=${Math.round(row.ownTokens)} carried=${Math.round(row.carriedTokens)} amp=${row.amplification.toFixed(1)}x carry=${formatUsd(row.carryCostUsd)}`,
+				)
+			}
+		}
+		return lines.join('\n')
+	}
+
+	lines.push(`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`)
+	lines.push(`by_${view.by}:`)
+	for (const row of view.rows) {
+		lines.push(
+			`  ${sanitizeTerminalLabel(row.key)}: calls=${row.calls} p50=${Math.round(row.ownTokensP50)} p90=${Math.round(row.ownTokensP90)} own=${Math.round(row.ownTokens)} carried=${Math.round(row.carriedTokens)} (${formatPct(row.contextTokenShare)}) amp=${row.amplification.toFixed(1)}x call=${formatUsd(row.callCostUsd)} carry=${formatUsd(row.carryCostUsd)} (${row.basis})`,
+		)
+	}
+
+	if (view.topResults.length > 0) {
+		lines.push('top_results:')
+		for (const item of view.topResults) {
+			const progSuffix = item.program ? ` program=${sanitizeTerminalLabel(item.program)}` : ''
+			const persistedSuffix = item.persisted
+				? ` persisted=${item.persistedBytes !== null ? formatBytes(item.persistedBytes) : 'yes'}`
+				: ''
+			lines.push(
+				`  ${sanitizeTerminalLabel(item.tool)}${progSuffix} seq=${item.seq} own=${Math.round(item.ownTokens)} carried=${Math.round(item.carriedTokens)} amp=${item.amplification.toFixed(1)}x carry=${formatUsd(item.carryCostUsd)} (${item.basis})${persistedSuffix}`,
+			)
+		}
+	}
+
+	return lines.join('\n')
+}
+
 const USAGE = [
 	'Usage:',
 	'  agent-ledger --version',
 	'  agent-ledger sync [--orca] [--json|--summary]',
 	'  agent-ledger summary [--json|--summary]',
 	'  agent-ledger cache [--json|--summary]',
+	'  agent-ledger tools [--by tool|program|mcp] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--json|--summary]',
 	'  agent-ledger doctor [--runtime] [--json|--summary]',
 ].join('\n')
@@ -564,6 +682,7 @@ export async function runCli(
 			const view = buildDoctorView({
 				threads: synced.threads,
 				requests: synced.requests,
+				additions: synced.additions,
 				costStates: synced.costStates,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
@@ -590,6 +709,18 @@ export async function runCli(
 				snapshots: synced.snapshots,
 			})
 			io.stdout(formatCacheView(view, command.format))
+			return 0
+		}
+		case 'tools': {
+			const synced = await syncClaude(syncOptions)
+			const view = buildToolsView({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				snapshots: synced.snapshots,
+				by: command.by,
+			})
+			io.stdout(formatToolsView(view, command.format))
 			return 0
 		}
 		case 'explain-break': {

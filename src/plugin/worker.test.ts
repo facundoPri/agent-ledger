@@ -122,7 +122,15 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 				type: 'message',
 				role: 'assistant',
 				model: 'claude-opus-5-5[1m]',
-				content: [{ type: 'text', text: SENTINEL }],
+				content: [
+					{ type: 'text', text: SENTINEL },
+					{
+						type: 'tool_use',
+						id: 'toolu_worker_bash',
+						name: 'Bash',
+						input: { command: `cd /tmp && /Users/synthetic/bin/vitest run | head -n 5 # ${SENTINEL}` },
+					},
+				],
 				usage: {
 					input_tokens: 1000,
 					cache_read_input_tokens: 50000,
@@ -135,6 +143,24 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 				},
 			},
 			type: 'assistant',
+		}),
+		JSON.stringify({
+			parentUuid: 'u1',
+			sessionId: 'sess-worker-001',
+			cwd: '/tmp/synthetic-worker',
+			gitBranch: 'main',
+			timestamp: '2026-11-25T00:00:05.000Z',
+			message: {
+				role: 'user',
+				content: [
+					{
+						type: 'tool_result',
+						tool_use_id: 'toolu_worker_bash',
+						content: `${SENTINEL} ${'o'.repeat(4_000)}`,
+					},
+				],
+			},
+			type: 'user',
 		}),
 		JSON.stringify({
 			parentUuid: 'u2',
@@ -263,6 +289,17 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	assert.equal(cacheReady.view.worstBreaks[0]?.cause, 'ttl_expiry')
 	assert.ok(!JSON.stringify(cacheReady).includes(SENTINEL))
 
+	const toolsReady = await worker.request('view', { name: 'tools', by: 'program' })
+	assert.equal(toolsReady.status, 'ready')
+	assert.equal(toolsReady.view.view, 'tools')
+	if (toolsReady.view.view !== 'tools') throw new Error('Expected tools view')
+	assert.equal(toolsReady.view.by, 'program')
+	assert.equal(toolsReady.view.totals.calls, 1)
+	assert.equal(toolsReady.view.rows[0]?.key, 'vitest')
+	assert.equal(toolsReady.view.rows[0]?.pipedCalls, 1)
+	assert.ok(JSON.stringify(toolsReady).length < 1_048_576)
+	assert.ok(!JSON.stringify(toolsReady).includes(SENTINEL))
+
 	const syncedSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
 	assert.equal(
 		syncedSummary,
@@ -282,10 +319,17 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	assert.ok(!content.includes(SENTINEL))
 })
 
-test('rejects unsupported view names with invalid_params', async () => {
+test('rejects unsupported view names and tools groupings with invalid_params', async () => {
 	worker = await mountWorker(workerModule)
 	await assert.rejects(
 		() => worker!.request('view', { name: 'unknown' as 'summary' }),
+		(error: unknown) =>
+			typeof error === 'object' &&
+			error !== null &&
+			(error as { code?: unknown }).code === 'invalid_params',
+	)
+	await assert.rejects(
+		() => worker!.request('view', { name: 'tools', by: 'bad' as 'tool' }),
 		(error: unknown) =>
 			typeof error === 'object' &&
 			error !== null &&

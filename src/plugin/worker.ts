@@ -1,4 +1,6 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
+import { analyzeLedger } from '../engine/ledger.ts'
+import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from '../engine/tools.ts'
 import { probe } from '../runtime.ts'
 import {
 	syncClaude,
@@ -7,7 +9,14 @@ import {
 	type SyncClaudeOptions,
 	type SyncOrcaOptions,
 } from '../sync.ts'
-import { buildCacheView, buildSummaryView, type CacheView, type SummaryView } from '../views.ts'
+import {
+	buildCacheView,
+	buildSummaryView,
+	buildToolsView,
+	type CacheView,
+	type SummaryView,
+	type ToolsView,
+} from '../views.ts'
 import {
 	LEDGER_SUMMARY_COMMAND,
 	type LedgerView,
@@ -26,6 +35,7 @@ interface WorkerRuntime {
 	lastOrcaSync: OrcaSyncResult | null
 	lastSummary: SummaryView | null
 	lastCache: CacheView | null
+	lastTools: Readonly<Record<ToolsGroupBy, ToolsView>> | null
 	claudeErrorName: string | null
 	orcaInFlight: Promise<void> | null
 	claudeInFlight: Promise<void> | null
@@ -132,13 +142,49 @@ function runBackgroundClaudeSync(
 				snapshots: synced.snapshots,
 				generatedAt,
 			})
+			const ledger = analyzeLedger({
+				threads: synced.threads,
+				requests: synced.requests,
+				additions: synced.additions,
+				snapshots: synced.snapshots,
+			})
+			const toolsByMode: Record<ToolsGroupBy, ToolsView> = {
+				tool: buildToolsView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					snapshots: synced.snapshots,
+					by: 'tool',
+					ledger,
+					generatedAt,
+				}),
+				program: buildToolsView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					snapshots: synced.snapshots,
+					by: 'program',
+					ledger,
+					generatedAt,
+				}),
+				mcp: buildToolsView({
+					threads: synced.threads,
+					requests: synced.requests,
+					additions: synced.additions,
+					snapshots: synced.snapshots,
+					by: 'mcp',
+					ledger,
+					generatedAt,
+				}),
+			}
 			runtime.lastSummary = summary
 			runtime.lastCache = cache
+			runtime.lastTools = toolsByMode
 			runtime.claudeErrorName = null
 			updatedAt = generatedAt
 			shouldNotify = true
 			orca.log(
-				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks (${synced.durationMs}ms)`,
+				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results (${synced.durationMs}ms)`,
 			)
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
@@ -167,11 +213,18 @@ function runBackgroundClaudeSync(
 }
 
 function isSupportedViewName(value: unknown): value is ViewName {
-	return value === 'summary' || value === 'cache'
+	return value === 'summary' || value === 'cache' || value === 'tools'
 }
 
-function getCachedView(runtime: WorkerRuntime, name: ViewName): LedgerView | null {
-	return name === 'summary' ? runtime.lastSummary : runtime.lastCache
+function isSupportedToolsGroupBy(value: unknown): value is ToolsGroupBy {
+	return typeof value === 'string' && TOOLS_GROUP_BY_VALUES.includes(value as ToolsGroupBy)
+}
+
+function getCachedView(runtime: WorkerRuntime, input: ViewRequestInput): LedgerView | null {
+	if (input.name === 'summary') return runtime.lastSummary
+	if (input.name === 'cache') return runtime.lastCache
+	const by: ToolsGroupBy = input.by ?? 'tool'
+	return runtime.lastTools ? runtime.lastTools[by] : null
 }
 
 function handleViewRequest(
@@ -182,8 +235,11 @@ function handleViewRequest(
 	if (typeof input !== 'object' || input === null || !isSupportedViewName(input.name)) {
 		throw makeHostError('invalid_params', 'Unsupported view name')
 	}
+	if (input.by !== undefined && !isSupportedToolsGroupBy(input.by)) {
+		throw makeHostError('invalid_params', 'Unsupported tools grouping')
+	}
 
-	const cached = getCachedView(runtime, input.name)
+	const cached = getCachedView(runtime, input)
 
 	if (input.refresh === true && !runtime.disposed && runtime.claudeInFlight === null) {
 		runtime.claudeErrorName = null
@@ -214,6 +270,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastOrcaSync: null,
 		lastSummary: null,
 		lastCache: null,
+		lastTools: null,
 		claudeErrorName: null,
 		orcaInFlight: null,
 		claudeInFlight: null,

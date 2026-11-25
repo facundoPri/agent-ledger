@@ -6,6 +6,7 @@ import {
 	Heading,
 	KeyValue,
 	Row,
+	Select,
 	Spinner,
 	Stack,
 	Tab,
@@ -25,8 +26,9 @@ import {
 } from 'orca'
 import type { MetricBasis } from '../domain.ts'
 import type { CacheBreakEvent, CacheCauseRow, TtlCounterfactualRow } from '../engine/breaks.ts'
-import type { CacheView, SummaryModelRow, SummaryView } from '../views.ts'
-import type { ViewName } from './protocol.ts'
+import type { ToolGroupRow, ToolsGroupBy, TopToolResultRow } from '../engine/tools.ts'
+import type { CacheView, SummaryModelRow, SummaryView, ToolsView } from '../views.ts'
+import type { ViewName, ViewRequestInput } from './protocol.ts'
 
 type ViewLoadState<T> =
 	| { readonly kind: 'loading' }
@@ -104,9 +106,39 @@ const WORST_BREAK_COLUMNS: readonly TableColumn[] = [
 	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
 ]
 
+const TOOL_GROUP_OPTIONS: readonly { readonly value: ToolsGroupBy; readonly label: string }[] = [
+	{ value: 'tool', label: 'By tool' },
+	{ value: 'program', label: 'By Bash program' },
+	{ value: 'mcp', label: 'By MCP server' },
+]
+
+const TOOL_GROUP_COLUMNS: readonly TableColumn[] = [
+	{ key: 'key', label: 'Name', width: 'auto', minWidth: 'sm', sortable: true },
+	{ key: 'calls', label: 'Calls', align: 'end', width: 'xs', sortable: true },
+	{ key: 'ownP50', label: 'Own p50', align: 'end', width: 'xs', hideBelow: 'sm', sortable: true },
+	{ key: 'ownP90', label: 'Own p90', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
+	{ key: 'carried', label: 'Carried', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'amplification', label: 'Amp', align: 'end', width: 'xs', sortable: true },
+	{ key: 'callCostUsd', label: 'Call $', align: 'end', width: 'xs', hideBelow: 'md', sortable: true },
+	{ key: 'carryCostUsd', label: 'Carry $', align: 'end', width: 'sm', sortable: true },
+	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
+]
+
+const TOP_RESULT_COLUMNS: readonly TableColumn[] = [
+	{ key: 'tool', label: 'Tool', width: 'auto', minWidth: 'sm', sortable: true },
+	{ key: 'program', label: 'Key', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'ownTokens', label: 'Own', align: 'end', width: 'xs', sortable: true },
+	{ key: 'carriedTokens', label: 'Carried', align: 'end', width: 'sm', hideBelow: 'sm', sortable: true },
+	{ key: 'amplification', label: 'Amp', align: 'end', width: 'xs', sortable: true },
+	{ key: 'carryCostUsd', label: 'Carry $', align: 'end', width: 'sm', sortable: true },
+	{ key: 'basis', label: 'Basis', align: 'center', width: 'xs', sortable: true },
+]
+
 const activeTab = atom<ViewName>('ledger.activeTab', 'summary')
 const summaryState = atom<ViewLoadState<SummaryView>>('ledger.summary.state', { kind: 'loading' })
 const cacheState = atom<ViewLoadState<CacheView>>('ledger.cache.state', { kind: 'loading' })
+const toolsState = atom<ViewLoadState<ToolsView>>('ledger.tools.state', { kind: 'loading' })
+const toolsGroupBy = atom<ToolsGroupBy>('ledger.tools.by', 'tool')
 const modelSort = atom<TableSort>('ledger.summary.sort', {
 	column: 'costUsd',
 	direction: 'desc',
@@ -119,8 +151,16 @@ const worstBreakSort = atom<TableSort>('ledger.cache.worstSort', {
 	column: 'wasteUsd',
 	direction: 'desc',
 })
+const toolsGroupSort = atom<TableSort>('ledger.tools.groupSort', {
+	column: 'carryCostUsd',
+	direction: 'desc',
+})
+const toolsTopSort = atom<TableSort>('ledger.tools.topSort', {
+	column: 'carryCostUsd',
+	direction: 'desc',
+})
 
-const latestViewSeq: Record<ViewName, number> = { summary: 0, cache: 0 }
+const latestViewSeq: Record<ViewName, number> = { summary: 0, cache: 0, tools: 0 }
 let activeSignal: AbortSignal | undefined
 
 function getErrorCode(error: unknown): string {
@@ -134,49 +174,80 @@ function getErrorCode(error: unknown): string {
 }
 
 function isViewName(value: string): value is ViewName {
-	return value === 'summary' || value === 'cache'
+	return value === 'summary' || value === 'cache' || value === 'tools'
 }
 
-async function fetchView(name: ViewName, signal?: AbortSignal, refresh = false): Promise<void> {
+function isToolsGroupBy(value: string): value is ToolsGroupBy {
+	return value === 'tool' || value === 'program' || value === 'mcp'
+}
+
+async function fetchView(
+	name: ViewName,
+	signal?: AbortSignal,
+	refresh = false,
+	by?: ToolsGroupBy,
+): Promise<void> {
 	const seq = (latestViewSeq[name] += 1)
-	const updateState = (next: ViewLoadState<SummaryView> | ViewLoadState<CacheView>) => {
+	const updateState = (
+		next: ViewLoadState<SummaryView> | ViewLoadState<CacheView> | ViewLoadState<ToolsView>,
+	) => {
 		if (name === 'summary') {
 			set(summaryState, next as ViewLoadState<SummaryView>)
-		} else {
+		} else if (name === 'cache') {
 			set(cacheState, next as ViewLoadState<CacheView>)
+		} else {
+			set(toolsState, next as ViewLoadState<ToolsView>)
 		}
 	}
 
+	const requestedBy: ToolsGroupBy | undefined =
+		name === 'tools' ? (by ?? read(toolsGroupBy)) : undefined
+
+	const input: ViewRequestInput =
+		name === 'tools'
+			? refresh
+				? { name, by: requestedBy!, refresh: true }
+				: { name, by: requestedBy! }
+			: refresh
+				? { name, refresh: true }
+				: { name }
+
+	const matchesRequestedView = (view: SummaryView | CacheView | ToolsView): boolean => {
+		if (view.view !== name) return false
+		if (view.view === 'tools' && requestedBy !== undefined && view.by !== requestedBy) {
+			return false
+		}
+		return true
+	}
+
 	try {
-		const response = await plugin.request(
-			'view',
-			refresh ? { name, refresh: true } : { name },
-			signal ? { signal } : undefined,
-		)
+		const response = await plugin.request('view', input, signal ? { signal } : undefined)
 		if (signal?.aborted || seq !== latestViewSeq[name]) return
 
 		if (response.status === 'ready') {
-			if (response.view.view !== name) {
+			if (!matchesRequestedView(response.view)) {
 				updateState({ kind: 'error', code: 'view_mismatch' })
 				return
 			}
 			updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
 				| ViewLoadState<SummaryView>
-				| ViewLoadState<CacheView>)
+				| ViewLoadState<CacheView>
+				| ViewLoadState<ToolsView>)
 		} else if (response.status === 'syncing') {
-			if (response.view !== null && response.view.view === name) {
+			if (response.view !== null && matchesRequestedView(response.view)) {
 				updateState({ kind: 'ready', data: response.view, staleErrorCode: null } as
 					| ViewLoadState<SummaryView>
-					| ViewLoadState<CacheView>)
+					| ViewLoadState<CacheView>
+					| ViewLoadState<ToolsView>)
 			} else {
 				updateState({ kind: 'syncing' })
 			}
-		} else if (response.view !== null && response.view.view === name) {
+		} else if (response.view !== null && matchesRequestedView(response.view)) {
 			updateState({
 				kind: 'ready',
 				data: response.view,
 				staleErrorCode: response.errorName,
-			} as ViewLoadState<SummaryView> | ViewLoadState<CacheView>)
+			} as ViewLoadState<SummaryView> | ViewLoadState<CacheView> | ViewLoadState<ToolsView>)
 		} else {
 			updateState({ kind: 'error', code: response.errorName })
 		}
@@ -214,7 +285,14 @@ function formatCompactTokens(value: number): string {
 	if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
 	if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
 	if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-	return String(value)
+	return String(Math.round(value))
+}
+
+function formatBytes(bytes: number): string {
+	if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)}GB`
+	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)}MB`
+	if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`
+	return `${bytes}B`
 }
 
 function sortModelRows(
@@ -458,13 +536,141 @@ function buildCacheHeadlineItems(cache: CacheView): KeyValueItem[] {
 	]
 }
 
+function sortToolGroupRows(rows: readonly ToolGroupRow[], sort: TableSort): readonly ToolGroupRow[] {
+	const dir = sort.direction === 'asc' ? 1 : -1
+	return rows.slice().sort((a, b) => {
+		switch (sort.column) {
+			case 'key':
+				return a.key.localeCompare(b.key) * dir
+			case 'calls':
+				return (a.calls - b.calls) * dir
+			case 'ownP50':
+				return (a.ownTokensP50 - b.ownTokensP50) * dir
+			case 'ownP90':
+				return (a.ownTokensP90 - b.ownTokensP90) * dir
+			case 'carried':
+				return (a.carriedTokens - b.carriedTokens) * dir
+			case 'amplification':
+				return (a.amplification - b.amplification) * dir
+			case 'callCostUsd':
+				return ((a.callCostUsd ?? -1) - (b.callCostUsd ?? -1)) * dir
+			case 'basis':
+				return a.basis.localeCompare(b.basis) * dir
+			case 'carryCostUsd':
+			default: {
+				const aVal = a.carryCostUsd ?? -1
+				const bVal = b.carryCostUsd ?? -1
+				if (aVal !== bVal) return (aVal - bVal) * dir
+				if (a.carriedTokens !== b.carriedTokens) return (b.carriedTokens - a.carriedTokens) * dir
+				return a.key.localeCompare(b.key)
+			}
+		}
+	})
+}
+
+function toToolGroupTableRows(rows: readonly ToolGroupRow[], sort: TableSort): TableRow[] {
+	return sortToolGroupRows(rows, sort).map((row) => ({
+		key: row.key,
+		cells: {
+			key: row.key,
+			calls: row.calls,
+			ownP50: formatCompactTokens(row.ownTokensP50),
+			ownP90: formatCompactTokens(row.ownTokensP90),
+			carried: formatCompactTokens(row.carriedTokens),
+			amplification: `${row.amplification.toFixed(1)}x`,
+			callCostUsd: formatUsd(row.callCostUsd),
+			carryCostUsd: formatUsd(row.carryCostUsd),
+			basis: row.basis,
+		},
+	}))
+}
+
+function sortTopToolResults(
+	rows: readonly TopToolResultRow[],
+	sort: TableSort,
+): readonly TopToolResultRow[] {
+	const dir = sort.direction === 'asc' ? 1 : -1
+	return rows.slice().sort((a, b) => {
+		switch (sort.column) {
+			case 'tool':
+				return a.tool.localeCompare(b.tool) * dir
+			case 'program':
+				return (a.program ?? '').localeCompare(b.program ?? '') * dir
+			case 'ownTokens':
+				return (a.ownTokens - b.ownTokens) * dir
+			case 'carriedTokens':
+				return (a.carriedTokens - b.carriedTokens) * dir
+			case 'amplification':
+				return (a.amplification - b.amplification) * dir
+			case 'basis':
+				return a.basis.localeCompare(b.basis) * dir
+			case 'carryCostUsd':
+			default: {
+				const aVal = a.carryCostUsd ?? -1
+				const bVal = b.carryCostUsd ?? -1
+				if (aVal !== bVal) return (aVal - bVal) * dir
+				if (a.carriedTokens !== b.carriedTokens) return (b.carriedTokens - a.carriedTokens) * dir
+				return a.id.localeCompare(b.id)
+			}
+		}
+	})
+}
+
+function toTopResultTableRows(rows: readonly TopToolResultRow[], sort: TableSort): TableRow[] {
+	return sortTopToolResults(rows, sort).map((row) => ({
+		key: row.id,
+		cells: {
+			tool: row.persisted ? `${row.tool} (persisted)` : row.tool,
+			program: row.program ?? '-',
+			ownTokens: formatCompactTokens(row.ownTokens),
+			carriedTokens: formatCompactTokens(row.carriedTokens),
+			amplification: `${row.amplification.toFixed(1)}x`,
+			carryCostUsd: formatUsd(row.carryCostUsd),
+			basis: row.basis,
+		},
+	}))
+}
+
+function buildToolsHeadlineItems(tools: ToolsView): KeyValueItem[] {
+	const t = tools.totals
+	return [
+		{
+			label: 'Tool context share',
+			value: `${formatPct(t.toolContextShare)} (${formatCompactTokens(t.carriedTokens)} carried · ${t.amplification.toFixed(1)}x amp)`,
+			tone: BASIS_TONE[t.carryCostBasis],
+			code: true,
+		},
+		{
+			label: 'Bash results',
+			value: `${t.bashCalls} calls · ${formatPct(t.bashContextShare)} context · ${t.bashAmplification.toFixed(1)}x amp · ${formatUsd(t.bashCarryCostUsd)} (${t.bashCarryBasis})`,
+			tone: BASIS_TONE[t.bashCarryBasis],
+			code: true,
+		},
+		{
+			label: 'Tool carry / call $',
+			value: `carry ${formatUsd(t.carryCostUsd)} (${t.carryCostBasis}) · call ${formatUsd(t.callCostUsd)} (${t.callCostBasis})`,
+			tone: BASIS_TONE[t.carryCostBasis],
+			code: true,
+		},
+		{
+			label: 'Persisted outputs',
+			value: `${tools.persisted.count} previews (${formatBytes(tools.persisted.fullBytes)} full on disk · ${formatUsd(tools.persisted.carryCostUsd)})`,
+			tone: BASIS_TONE[tools.persisted.basis],
+			code: true,
+		},
+	]
+}
+
 export function setup(ctx: PanelContext): () => void {
 	activeSignal = ctx.signal
 	set(activeTab, 'summary')
+	set(toolsGroupBy, 'tool')
 	set(summaryState, { kind: 'loading' })
 	set(cacheState, { kind: 'loading' })
+	set(toolsState, { kind: 'loading' })
 	const sub = plugin.on('ledger.changed', () => {
-		void fetchView(read(activeTab), ctx.signal)
+		const tab = read(activeTab)
+		void fetchView(tab, ctx.signal, false, tab === 'tools' ? read(toolsGroupBy) : undefined)
 	})
 	ctx.subscriptions.push(sub)
 	void fetchView('summary', ctx.signal)
@@ -707,16 +913,158 @@ function renderCacheTab(
 	)
 }
 
+function renderToolsTab(
+	state: ViewLoadState<ToolsView>,
+	currentBy: ToolsGroupBy,
+	groupSort: TableSort,
+	topSort: TableSort,
+) {
+	const handleByChange = (next: string) => {
+		if (!isToolsGroupBy(next)) return
+		const prev = read(toolsGroupBy)
+		set(toolsGroupBy, next)
+		if (next !== prev || (state.kind === 'ready' && state.data.by !== next)) {
+			// Clear mismatched rows while the new grouping loads so rows never render under the wrong heading.
+			set(toolsState, { kind: 'loading' })
+		}
+		void fetchView('tools', activeSignal, false, next)
+	}
+
+	if (
+		state.kind === 'loading' ||
+		state.kind === 'syncing' ||
+		(state.kind === 'ready' && state.data.by !== currentBy)
+	) {
+		return (
+			<Spinner
+				label={
+					state.kind === 'syncing'
+						? 'Scanning local transcripts in background'
+						: 'Loading context amplification'
+				}
+			/>
+		)
+	}
+
+	if (state.kind === 'error') {
+		return (
+			<Stack gap="sm">
+				<Callout tone="danger" title="Failed to load context amplification">
+					<Text>Worker request failed with code: {state.code}.</Text>
+				</Callout>
+				<Row>
+					<Button
+						variant="outline"
+						icon="refresh"
+						onPress={() => void fetchView('tools', activeSignal, true, currentBy)}
+					>
+						Retry
+					</Button>
+				</Row>
+			</Stack>
+		)
+	}
+
+	const { data: tools, staleErrorCode } = state
+	const { totals, recommendation } = tools
+	const groupTableLabel =
+		currentBy === 'program'
+			? 'Amplification by Bash program'
+			: currentBy === 'mcp'
+				? 'Amplification by MCP server'
+				: 'Amplification by tool'
+
+	return (
+		<Stack gap="md">
+			<Row justify="between" align="center" wrap={true} gap="sm">
+				<Row gap="xs" align="center" wrap={true}>
+					<Badge tone={BASIS_TONE[totals.carryCostBasis]}>carry: {totals.carryCostBasis}</Badge>
+					<Badge tone={BASIS_TONE[totals.callCostBasis]}>call: {totals.callCostBasis}</Badge>
+					<Badge tone={BASIS_TONE[recommendation.basis]}>
+						recommendation: {recommendation.basis}
+					</Badge>
+				</Row>
+				<Select
+					label="Group by"
+					value={currentBy}
+					options={TOOL_GROUP_OPTIONS}
+					onChange={handleByChange}
+				/>
+			</Row>
+
+			{staleErrorCode !== null && (
+				<Callout tone="warning" title="Showing last synced tool analysis">
+					<Text>
+						Latest background refresh failed ({staleErrorCode}). Press Refresh to retry.
+					</Text>
+				</Callout>
+			)}
+
+			{totals.calls === 0 ? (
+				<EmptyState
+					title="No tool results found"
+					description="Run a Claude session with tool calls to measure context amplification."
+					icon="layers"
+				/>
+			) : (
+				<Stack gap="md">
+					<Callout
+						tone={recommendation.kind === 'none' ? 'success' : 'warning'}
+						title={recommendation.title}
+						icon="lightbulb"
+					>
+						<Stack gap="xs">
+							<Text>{recommendation.action}</Text>
+							<Row gap="xs" align="center" wrap={true}>
+								<Text size="sm" muted={true}>
+									Affected calls: {recommendation.affectedCalls} · Carry{' '}
+									{formatUsd(recommendation.netUsd)}
+								</Text>
+								<Badge tone={BASIS_TONE[recommendation.basis]}>{recommendation.basis}</Badge>
+							</Row>
+						</Stack>
+					</Callout>
+
+					<KeyValue label="Context amplification summary" items={buildToolsHeadlineItems(tools)} />
+
+					<Table
+						label={groupTableLabel}
+						columns={TOOL_GROUP_COLUMNS}
+						rows={toToolGroupTableRows(tools.rows, groupSort)}
+						sort={groupSort}
+						onSortChange={(next) => set(toolsGroupSort, next)}
+						emptyText="No tool results matched this grouping."
+					/>
+
+					<Table
+						label="Top tool results by carry $"
+						columns={TOP_RESULT_COLUMNS}
+						rows={toTopResultTableRows(tools.topResults, topSort)}
+						sort={topSort}
+						onSortChange={(next) => set(toolsTopSort, next)}
+						emptyText="No tool results recorded."
+					/>
+				</Stack>
+			)}
+		</Stack>
+	)
+}
+
 export default function LedgerPanel() {
 	const tab = read(activeTab)
 	const summary = read(summaryState)
 	const cache = read(cacheState)
+	const tools = read(toolsState)
+	const currentBy = read(toolsGroupBy)
 	const currentModelSort = read(modelSort)
 	const currentCauseSort = read(causeSort)
 	const currentWorstSort = read(worstBreakSort)
+	const currentToolsGroupSort = read(toolsGroupSort)
+	const currentToolsTopSort = read(toolsTopSort)
 
-	const activeState = tab === 'summary' ? summary : cache
-	const hasAnyReady = summary.kind === 'ready' || cache.kind === 'ready'
+	const activeState = tab === 'summary' ? summary : tab === 'cache' ? cache : tools
+	const hasAnyReady =
+		summary.kind === 'ready' || cache.kind === 'ready' || tools.kind === 'ready'
 
 	if (!hasAnyReady && (activeState.kind === 'loading' || activeState.kind === 'syncing')) {
 		return (
@@ -728,7 +1076,9 @@ export default function LedgerPanel() {
 							? 'Scanning local transcripts in background'
 							: tab === 'summary'
 								? 'Loading ledger summary'
-								: 'Loading cache break autopsy'
+								: tab === 'cache'
+									? 'Loading cache break autopsy'
+									: 'Loading context amplification'
 					}
 				/>
 			</Stack>
@@ -741,7 +1091,13 @@ export default function LedgerPanel() {
 				<Heading level={2}>Agent Ledger</Heading>
 				<Callout
 					tone="danger"
-					title={tab === 'summary' ? 'Failed to load summary' : 'Failed to load cache breaks'}
+					title={
+						tab === 'summary'
+							? 'Failed to load summary'
+							: tab === 'cache'
+								? 'Failed to load cache breaks'
+								: 'Failed to load context amplification'
+					}
 				>
 					<Text>Worker request failed with code: {activeState.code}.</Text>
 				</Callout>
@@ -749,7 +1105,9 @@ export default function LedgerPanel() {
 					<Button
 						variant="outline"
 						icon="refresh"
-						onPress={() => void fetchView(tab, activeSignal, true)}
+						onPress={() =>
+							void fetchView(tab, activeSignal, true, tab === 'tools' ? currentBy : undefined)
+						}
 					>
 						Retry
 					</Button>
@@ -761,7 +1119,7 @@ export default function LedgerPanel() {
 	const handleTabChange = (next: string) => {
 		if (!isViewName(next)) return
 		set(activeTab, next)
-		void fetchView(next, activeSignal)
+		void fetchView(next, activeSignal, false, next === 'tools' ? currentBy : undefined)
 	}
 
 	return (
@@ -772,7 +1130,9 @@ export default function LedgerPanel() {
 					variant="ghost"
 					size="sm"
 					icon="refresh"
-					onPress={() => void fetchView(tab, activeSignal, true)}
+					onPress={() =>
+						void fetchView(tab, activeSignal, true, tab === 'tools' ? currentBy : undefined)
+					}
 				>
 					Refresh
 				</Button>
@@ -784,6 +1144,9 @@ export default function LedgerPanel() {
 				</Tab>
 				<Tab value="cache" label="Cache Break Autopsy" icon="zap">
 					{renderCacheTab(cache, currentCauseSort, currentWorstSort)}
+				</Tab>
+				<Tab value="tools" label="Context Amplification" icon="layers">
+					{renderToolsTab(tools, currentBy, currentToolsGroupSort, currentToolsTopSort)}
 				</Tab>
 			</Tabs>
 		</Stack>

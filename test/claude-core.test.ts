@@ -291,6 +291,7 @@ test('views and CLI summary/doctor/sync produce exact totals, exclude replays, v
 		const doctor = buildDoctorView({
 			threads: synced.threads,
 			requests: synced.requests,
+			additions: synced.additions,
 			costStates: synced.costStates,
 			parseErrors: synced.parseErrors,
 			snapshots: synced.snapshots,
