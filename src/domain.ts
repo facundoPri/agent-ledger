@@ -4,6 +4,70 @@ export type RequestId = Brand<string, 'RequestId'>
 export type ModelId = Brand<string, 'ModelId'>
 export type Provider = 'claude' | 'codex' | 'gemini'
 
+export type MetricBasis = 'exact' | 'allocated' | 'estimated'
+export type UsageTrust = 'exact' | 'partial'
+export type ClaudeThreadClass = 'main' | 'subagent' | 'workflow'
+
+export interface TokenCounts {
+	readonly uncached: number
+	readonly cacheRead: number
+	readonly cacheWrite5m: number
+	readonly cacheWrite1h: number
+	readonly output: number
+	readonly reasoning: number
+}
+
+export interface WindowSample {
+	readonly provider: Provider
+	readonly account: string
+	readonly windowMinutes: 300 | 10080
+	readonly at: number
+	readonly usedPercent: number
+	readonly resetsAt: number
+	readonly source: 'codex_rollout' | 'codexbar' | 'quota_rejected'
+}
+
+export interface ThreadParent {
+	readonly thread: ThreadId
+	readonly toolUseId: string
+}
+
+export interface Thread {
+	readonly id: ThreadId
+	readonly provider: Provider
+	readonly sessionId: string
+	readonly parent: ThreadParent | null
+	readonly agentType: string | null
+	readonly source: string
+	readonly startedAt: number
+	readonly file: string
+}
+
+export interface Request {
+	readonly id: RequestId
+	readonly thread: ThreadId
+	readonly seq: number
+	readonly segment: number
+	readonly at: number
+	readonly model: ModelId
+	readonly tokens: TokenCounts
+	readonly usageTrust: UsageTrust
+	readonly skill: string | null
+	readonly branch: string | null
+	readonly cwd: string | null
+	readonly replayOf: RequestId | null
+	readonly window: WindowSample | null
+}
+
+export interface CostStateObservation {
+	readonly model: ModelId
+	readonly at: number
+	readonly tokens: TokenCounts
+	readonly costUsd: number
+	readonly hasWriteSplit: boolean
+	readonly webSearchRequests: number
+}
+
 export type DispatchJoin = 'exact' | 'preamble'
 
 export interface Dispatch {
