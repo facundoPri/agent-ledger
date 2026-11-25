@@ -18,6 +18,7 @@ import { parsePriceSnapshot } from '../src/engine/cost.ts'
 import { buildSlices } from '../src/engine/slices.ts'
 import { CacheStore } from '../src/store.ts'
 import { syncCache } from '../src/sync.ts'
+import { syncAntigravity } from '../src/sync-antigravity.ts'
 import { SENTINEL_PRIVATE, createClaudeFixture } from './fixtures/make.ts'
 
 const BASE = Date.parse('2026-11-20T10:00:00.000Z')
@@ -369,5 +370,30 @@ test('doctor prints the Antigravity lines only when the cache holds a transcript
 		assert.match(text, /antigravity_sessions: 1 planner_steps=2 no_model=1 \(50\.0%\) \(estimated\)/)
 		assert.match(text, /antigravity_quota: 1 id_on_line=1/)
 		assert.match(text, /quota_stall .* via=id_on_line stall=no later wake/)
+	})
+})
+
+test('the Antigravity step skips unchanged files, including a transcript of only noise, and reads a new summary row', async () => {
+	await withTempDir(async (root) => {
+		const geminiDir = join(root, 'gemini')
+		const store = new CacheStore({ ledgerHome: join(root, 'ledger') })
+		try {
+			await store.withWriteLock(() => undefined).catch(() => undefined)
+			const claude = createClaudeFixture(join(root, 'claude'))
+			await syncCache({ store, claudeDir: claude.claudeDir })
+			writeTranscript(geminiDir, SESSION, [user(0, 0, 'a'), planner(2, 1)])
+			writeTranscript(geminiDir, OTHER, [{ step_index: 0, type: 'CHECKPOINT', source: 'SYSTEM', created_at: iso(0), content: 'x' }])
+			const first = await syncAntigravity(store, { geminiDir })
+			assert.equal(first.filesChanged, 2, 'a noise-only transcript still gets a row')
+			assert.deepEqual(await syncAntigravity(store, { geminiDir }), { filesScanned: 2, filesChanged: 0, filesRemoved: 0 })
+			assert.equal(store.loadAntigravityData().facts.find((facts) => facts.thread === SESSION)!.workspace, null)
+
+			writeSummaries(geminiDir, [[SESSION, 'file:///tmp/late-workspace']])
+			const after = await syncAntigravity(store, { geminiDir })
+			assert.equal(after.filesChanged, 2)
+			assert.equal(store.loadAntigravityData().facts.find((facts) => facts.thread === SESSION)!.workspace, '/tmp/late-workspace')
+		} finally {
+			store.close()
+		}
 	})
 })

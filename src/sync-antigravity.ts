@@ -48,21 +48,43 @@ export function antigravityEnabled(options: AntigravityAdapterOptions & { readon
 	return options.claudeDir === undefined && env.AGENT_LEDGER_CLAUDE_DIR === undefined
 }
 
-export async function syncAntigravity(store: CacheStore, options: AntigravityAdapterOptions = {}): Promise<AntigravitySyncResult> {
+function throwIfAborted(signal?: AbortSignal): void {
+	if (signal?.aborted) {
+		const error = new Error('Sync aborted')
+		error.name = 'AbortError'
+		throw error
+	}
+}
+
+async function scan(options: AntigravityAdapterOptions): Promise<{ files: DiscoveredAntigravityFile[]; logs: LogSignature }> {
 	const [discovered, logs] = await Promise.all([discoverAntigravityFiles(options), readLogSignature(options)])
-	const files = discovered.filter((file) => file.size > 0)
-	const cached = store.getSourceFiles('gemini')
+	return { files: discovered.filter((file) => file.size > 0), logs }
+}
+
+function isCurrent(files: readonly DiscoveredAntigravityFile[], logs: LogSignature, cached: ReadonlyMap<string, SourceFileRecord>): boolean {
 	const present = new Set(files.map((file) => file.relPath))
-	const removed = [...cached.keys()].filter((path) => !present.has(path))
-	if (removed.length === 0 && files.every((file) => isUnchanged(file, logs, cached.get(file.relPath)))) {
-		return { filesScanned: files.length, filesChanged: 0, filesRemoved: 0 }
+	return [...cached.keys()].every((path) => present.has(path)) && files.every((file) => isUnchanged(file, logs, cached.get(file.relPath)))
+}
+
+export async function syncAntigravity(store: CacheStore, options: AntigravityAdapterOptions = {}): Promise<AntigravitySyncResult> {
+	throwIfAborted(options.signal)
+	const first = await scan(options)
+	if (isCurrent(first.files, first.logs, store.getSourceFiles('gemini'))) {
+		return { filesScanned: first.files.length, filesChanged: 0, filesRemoved: 0 }
 	}
 
-	const parsed = await withQuotaEvents(await parseAntigravityFiles(files, options), options)
-	let filesRemoved = 0
-	await store.withWriteLock((writer) => {
+	let result: AntigravitySyncResult = { filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
+	await store.withWriteLock(async (writer) => {
+		// Discover again under the lock so rows cached by a concurrent sync are not removed.
+		const { files, logs } = await scan(options)
+		if (isCurrent(files, logs, writer.getSourceFiles('gemini'))) {
+			result = { filesScanned: files.length, filesChanged: 0, filesRemoved: 0 }
+			return
+		}
+		const parsed = await withQuotaEvents(await parseAntigravityFiles(files, options), options)
+		throwIfAborted(options.signal)
 		const parsedPaths = new Set(parsed.map((file) => file.sourcePath))
-		filesRemoved = writer.removeSourceFiles([...writer.getSourceFiles('gemini').keys()].filter((path) => !parsedPaths.has(path)))
+		const filesRemoved = writer.removeSourceFiles([...writer.getSourceFiles('gemini').keys()].filter((path) => !parsedPaths.has(path)))
 		for (const file of parsed) {
 			const input: CacheClaudeFileInput = {
 				sourcePath: file.sourcePath,
@@ -84,6 +106,7 @@ export async function syncAntigravity(store: CacheStore, options: AntigravityAda
 			}
 			writer.replaceClaudeFile(input)
 		}
+		result = { filesScanned: files.length, filesChanged: parsed.length, filesRemoved }
 	})
-	return { filesScanned: files.length, filesChanged: parsed.length, filesRemoved }
+	return result
 }

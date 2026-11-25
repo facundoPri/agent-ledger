@@ -583,6 +583,7 @@ export interface SessionFacts {
 	readonly timeline: TimelineFacts
 	readonly skillInvocations: readonly SkillInvocation[]
 	readonly prefixMutations: readonly PrefixMutationEvent[]
+}
 
 // P8: Antigravity facts. The transcript has no cwd or branch, so a session's project and branch come from the Orca join
 // and carry the `estimated` basis. Ids, counts, and times only, never message, thinking, or tool text.

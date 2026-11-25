@@ -294,7 +294,7 @@ export interface BuiltAntigravityThread {
 	readonly requests: readonly Request[]
 	readonly timeline: TimelineFacts
 	readonly facts: AntigravityThreadFacts
-	/** Time of the first and last boundary step, for attaching quota log lines. Null for a transcript of only noise. */
+	/** Time of the first and last boundary step, for attaching quota log lines. Null for a transcript of only noise, which still gets an empty thread so the cache can tell it was read. */
 	readonly range: { readonly start: number; readonly end: number } | null
 }
 
@@ -303,13 +303,12 @@ export function buildAntigravityThread(
 	relPath: string,
 	parsed: ParsedTranscript,
 	workspace: string | null,
-): BuiltAntigravityThread | null {
+	fallbackAt = 0,
+): BuiltAntigravityThread {
 	const { steps } = parsed
-	if (steps.length === 0) return null
 	const threadId = sessionId as ThreadId
 	// Reminders and noise are not boundaries: their time belongs to the step before them.
 	const chain = steps.filter((step) => step.role !== 'noise' && !(step.role === 'system' && step.wake === null))
-	if (chain.length === 0) return null
 
 	const toolSpans: ToolSpan[] = []
 	const wakes: Wake[] = []
@@ -368,9 +367,9 @@ export function buildAntigravityThread(
 	}
 
 	const dispatches = steps.flatMap((step) => step.dispatch ?? [])
-	const first = steps[0]!
+	const startedAt = steps[0]?.at ?? fallbackAt
 	return {
-		thread: { id: threadId, provider: 'gemini', sessionId, parent: null, agentType: null, source: 'main', startedAt: first.at, file: relPath },
+		thread: { id: threadId, provider: 'gemini', sessionId, parent: null, agentType: null, source: 'main', startedAt, file: relPath },
 		requests,
 		timeline: { toolSpans, wakes, compactions: [], errors, outOfOrder: parsed.outOfOrder },
 		facts: {
@@ -382,7 +381,7 @@ export function buildAntigravityThread(
 			plannerSteps: requests.length,
 			plannerStepsWithoutModel,
 		},
-		range: { start: first.at, end: chain.at(-1)!.at },
+		range: chain.length === 0 ? null : { start: startedAt, end: chain.at(-1)!.at },
 	}
 }
 
@@ -466,15 +465,16 @@ export interface LogSignature {
 	readonly mtimeMs: number
 }
 
-/** A quota line can attach to any conversation, so one signature of the log directory stands in for every transcript's sidecar. */
+/** A quota line can attach to any conversation and a summary row names its workspace, so one signature of the logs and summary databases stands in for every transcript's sidecar. */
 export async function readLogSignature(options?: AntigravityAdapterOptions): Promise<LogSignature> {
 	const dir = join(resolveGeminiDir(options), 'antigravity-cli', 'log')
 	let size = 0
 	let mtimeMs = 0
-	for (const name of await readdirOrEmpty(dir)) {
-		if (!name.endsWith('.log')) continue
+	const inputs = (await readdirOrEmpty(dir)).filter((name) => name.endsWith('.log')).map((name) => join(dir, name))
+	for (const store of STORES) inputs.push(join(resolveGeminiDir(options), store, 'conversation_summaries.db'))
+	for (const path of inputs) {
 		try {
-			const info = await stat(join(dir, name))
+			const info = await stat(path)
 			size += info.size
 			mtimeMs = Math.max(mtimeMs, info.mtimeMs)
 		} catch {
@@ -509,8 +509,7 @@ export async function parseAntigravityFiles(
 		}
 		if (!workspaces.has(file.store)) workspaces.set(file.store, readWorkspaces(geminiDir, file.store))
 		const transcript = parseTranscript(text)
-		const built = buildAntigravityThread(file.sessionId, file.relPath, transcript, workspaces.get(file.store)!.get(file.sessionId) ?? null)
-		if (built === null) continue
+		const built = buildAntigravityThread(file.sessionId, file.relPath, transcript, workspaces.get(file.store)!.get(file.sessionId) ?? null, file.mtimeMs)
 		parsed.push({
 			sourcePath: file.relPath,
 			size: file.size,

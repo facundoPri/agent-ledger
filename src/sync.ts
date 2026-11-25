@@ -520,7 +520,17 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 	const store = options?.store ?? new CacheStore(options)
 	try {
 		const result = await syncClaudeAndJournal({ ...options, store })
-		if (antigravityEnabled(options ?? {})) await syncAntigravity(store, options)
+		if (antigravityEnabled(options ?? {})) {
+			try {
+				await syncAntigravity(store, options)
+			} catch (error) {
+				// Another process rebuilt the cache between the two steps: run both again against the new file.
+				if (!(error instanceof CacheSchemaMismatchError)) throw error
+				const retried = await syncClaudeAndJournal({ ...options, store })
+				await syncAntigravity(store, options)
+				return retried
+			}
+		}
 		return result
 	} finally {
 		if (ownStore) store.close()
