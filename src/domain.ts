@@ -18,11 +18,39 @@ export const PREFIX_MUTATION_SIGNALS = [
 
 export type PrefixMutationSignal = (typeof PREFIX_MUTATION_SIGNALS)[number]
 
+export const ADDITION_KINDS = [
+	'base',
+	'user',
+	'tool_result',
+	'skill_body',
+	'skill_catalog',
+	'injected',
+	'compaction_summary',
+] as const
+
+export type AdditionKind = (typeof ADDITION_KINDS)[number]
+
 /** FACT. Non-content marker that a prefix-mutating attachment arrived before request `seq`. */
 export interface PrefixMutationEvent {
 	readonly thread: ThreadId
 	readonly seq: number
 	readonly signal: PrefixMutationSignal
+}
+
+/** FACT. Something that entered the thread's context before request `seq`. Lengths and names only, never content. */
+export interface Addition {
+	readonly thread: ThreadId
+	readonly seq: number
+	readonly kind: AdditionKind
+	readonly name: string | null
+	readonly key: string | null
+	readonly toolUseId: string | null
+	readonly chars: number
+	readonly callChars: number
+	readonly image: boolean
+	readonly persisted: boolean
+	readonly piped?: boolean
+	readonly persistedBytes?: number | null
 }
 
 export interface TokenCounts {
@@ -74,6 +102,7 @@ export interface Request {
 	readonly cwd: string | null
 	readonly replayOf: RequestId | null
 	readonly window: WindowSample | null
+	readonly nonThinkingOutputChars?: number
 }
 
 export interface CostStateObservation {
