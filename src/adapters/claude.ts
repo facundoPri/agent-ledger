@@ -9,7 +9,9 @@ import {
 	type Catalog,
 	type CatalogEntry,
 	type ClaudeThreadClass,
+	type CompactionEvent,
 	type CostStateObservation,
+	type ErrorEvent,
 	type FileSkillCatalogStats,
 	type ModelId,
 	type ParseErrorRecord,
@@ -21,9 +23,13 @@ import {
 	type SkillInvocation,
 	type Thread,
 	type ThreadId,
+	type TimelineFacts,
 	type TokenCounts,
+	type ToolSpan,
 	type UsageTrust,
+	type Wake,
 } from '../domain.ts'
+import { createTimelineRecorder } from './claude-timeline.ts'
 
 export interface ClaudeAdapterOptions {
 	readonly claudeDir?: string
@@ -39,6 +45,7 @@ export interface ClaudeCorpusResult {
 	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly filesScanned: number
 	readonly durationMs: number
@@ -73,6 +80,7 @@ export interface ParsedClaudeFile {
 	readonly catalogStats: FileSkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 }
 
@@ -500,6 +508,30 @@ export function extractBashProgramKey(command: string): {
 	}
 
 	return { key: sanitizeKeyCandidate(firstRaw), piped }
+}
+
+const SUBCOMMAND_WORD_LIMITS: ReadonlyMap<string, number> = new Map([
+	['gh', 3],
+	['orca', 3],
+	['git', 1],
+	['npm', 1],
+])
+const SUBCOMMAND_WORD_PATTERN = /^[a-z][a-z0-9-]{0,23}$/
+
+/** The leading subcommand words of `gh`, `orca`, `git`, and `npm` (`gh pr checks`), or null. Arguments are never kept. */
+export function extractBashSubcommand(command: string): string | null {
+	const tokens = tokenizeFirstCommandSegment(command)
+	let idx = 0
+	while (idx < tokens.length && ENV_ASSIGNMENT_PATTERN.test(tokens[idx]!)) idx += 1
+	if (idx >= tokens.length) return null
+	const limit = SUBCOMMAND_WORD_LIMITS.get(pathBasename(tokens[idx]!))
+	if (limit === undefined) return null
+	const words: string[] = []
+	for (const token of tokens.slice(idx + 1)) {
+		if (words.length === limit || !SUBCOMMAND_WORD_PATTERN.test(token)) break
+		words.push(token)
+	}
+	return words.length > 0 ? words.join(' ') : null
 }
 
 export function extractMcpServerKey(toolName: string): string | null {
@@ -1294,6 +1326,7 @@ export async function parseClaudeFile(
 	let earliestAt = Number.POSITIVE_INFINITY
 	let latestAt = 0
 	let lastCostStateRecord: Record<string, unknown> | null = null
+	const timeline = createTimelineRecorder(item.threadId, item.source === 'main')
 
 	let lineNumber = 0
 	let pos = 0
@@ -1347,6 +1380,8 @@ export async function parseClaudeFile(
 			lastCostStateRecord = parsed
 			continue
 		}
+
+		timeline.accept(parsed)
 
 		if (parsed.type === 'system') {
 			if (parsed.subtype === 'compact_boundary') {
@@ -1807,6 +1842,7 @@ export async function parseClaudeFile(
 		catalogStats,
 		prefixMutations,
 		costStates,
+		timeline: timeline.finish(),
 		parseErrors,
 	}
 }
@@ -1840,6 +1876,13 @@ export async function readClaudeCorpus(
 	const prefixMutations: PrefixMutationEvent[] = []
 	const costStates: CostStateObservation[] = []
 	const parseErrors: ParseErrorRecord[] = []
+	const timeline = { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 } as {
+		toolSpans: ToolSpan[]
+		wakes: Wake[]
+		compactions: CompactionEvent[]
+		errors: ErrorEvent[]
+		outOfOrder: number
+	}
 	let filesScanned = 0
 
 	for (let i = 0; i < discovered.length; i += 1) {
@@ -1880,6 +1923,11 @@ export async function readClaudeCorpus(
 		for (const err of parsed.parseErrors) {
 			parseErrors.push(err)
 		}
+		timeline.toolSpans.push(...parsed.timeline.toolSpans)
+		timeline.wakes.push(...parsed.timeline.wakes)
+		timeline.compactions.push(...parsed.timeline.compactions)
+		timeline.errors.push(...parsed.timeline.errors)
+		timeline.outOfOrder += parsed.timeline.outOfOrder
 
 		if ((i + 1) % 16 === 0) {
 			await yieldToEventLoop()
@@ -1908,6 +1956,7 @@ export async function readClaudeCorpus(
 		},
 		prefixMutations,
 		costStates,
+		timeline,
 		parseErrors,
 		filesScanned,
 		durationMs: Math.round(performance.now() - started),

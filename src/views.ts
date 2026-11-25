@@ -15,6 +15,7 @@ import type {
 	Thread,
 	ThreadId,
 	TimeRange,
+	TimelineFacts,
 	TokenCounts,
 } from './domain.ts'
 import {
@@ -53,6 +54,7 @@ import {
 	type SkillsThreadClassSplit,
 	type SkillsTotals,
 } from './engine/skills.ts'
+import { buildTimelineDoctor, type TimelineDoctor } from './engine/timeline-doctor.ts'
 import {
 	analyzeTools,
 	type PersistedOutputsSummary,
@@ -191,6 +193,7 @@ export interface DoctorView {
 		readonly count: number
 		readonly records: readonly ParseErrorRecord[]
 	}
+	readonly timeline: TimelineDoctor
 }
 
 interface MutableTokenBucket {
@@ -602,6 +605,7 @@ export function buildDoctorView(params: {
 	readonly skillCatalogStats?: SkillCatalogStats
 	readonly ledger?: LedgerAnalysis
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline?: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly snapshots: readonly PriceSnapshot[]
 	readonly range?: TimeRange
@@ -792,6 +796,10 @@ export function buildDoctorView(params: {
 			count: parseErrors.length,
 			records: parseErrors,
 		},
+		timeline: buildTimelineDoctor(
+			params.timeline ?? { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+			range,
+		),
 	}
 }
 

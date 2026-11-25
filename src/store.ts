@@ -24,11 +24,14 @@ import {
 	type AdditionKind,
 	type Catalog,
 	type CatalogEntry,
+	type CompactionEvent,
 	type CostStateObservation,
 	type Dispatch,
 	type ItemEvent,
 	type OrcaMessage,
 	type DispatchJoin,
+	type ErrorEvent,
+	type ErrorKind,
 	type Evidence,
 	type EvidenceSource,
 	type FileSkillCatalogStats,
@@ -49,7 +52,11 @@ import {
 	type SourceProvider,
 	type Thread,
 	type ThreadId,
+	type TimelineFacts,
+	type ToolSpan,
 	type UsageTrust,
+	type Wake,
+	type WakeSource,
 	type WindowSample,
 	type WorkRef,
 } from './domain.ts'
@@ -86,7 +93,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 1
+export const CACHE_SCHEMA_VERSION = 2
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1103,6 +1110,7 @@ export interface CacheClaudeFileInput {
 	readonly catalogStats: FileSkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly evidence?: readonly Evidence[]
 	readonly windowSamples?: readonly WindowSample[]
@@ -1121,6 +1129,8 @@ export interface LoadClaudeDataOptions {
 	readonly includeSkillInvocations?: boolean
 	readonly includeCostStates?: boolean
 	readonly includeParseErrors?: boolean
+	/** P3. Off by default: the facts run to tens of thousands of rows. */
+	readonly includeTimeline?: boolean
 }
 
 export interface CachedClaudeData {
@@ -1132,6 +1142,7 @@ export interface CachedClaudeData {
 	readonly skillCatalogStats: SkillCatalogStats
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
+	readonly timeline: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 }
 
@@ -1274,6 +1285,57 @@ CREATE TABLE skill_invocation (
 	name TEXT NOT NULL,
 	tool_use_id TEXT,
 	PRIMARY KEY (thread, ord)
+);
+
+-- P3: timeline facts. Names, lengths, and times only.
+CREATE TABLE tool_span (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	tool_use_id TEXT NOT NULL,
+	tool TEXT NOT NULL,
+	program TEXT,
+	sub TEXT,
+	start_at INTEGER NOT NULL,
+	end_at INTEGER,
+	background INTEGER NOT NULL,
+	result_chars INTEGER NOT NULL,
+	is_error INTEGER NOT NULL,
+	subagent_type TEXT,
+	subagent_model TEXT,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE wake (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	source TEXT NOT NULL,
+	detail TEXT NOT NULL,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE compaction_event (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	trigger_kind TEXT,
+	pre_tokens INTEGER,
+	post_tokens INTEGER,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE error_event (
+	thread TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+	ord INTEGER NOT NULL,
+	at INTEGER NOT NULL,
+	kind TEXT NOT NULL,
+	resets_at_ms INTEGER,
+	PRIMARY KEY (thread, ord)
+);
+
+CREATE TABLE timeline_file (
+	source_path TEXT PRIMARY KEY REFERENCES source_file(path) ON DELETE CASCADE,
+	out_of_order INTEGER NOT NULL
 );
 
 CREATE TABLE cost_state (
@@ -1510,6 +1572,11 @@ interface PreparedWriteStatements {
 	readonly insertPrefixMutation: StatementSync
 	readonly insertSkillInvocation: StatementSync
 	readonly insertCostState: StatementSync
+	readonly insertToolSpan: StatementSync
+	readonly insertWake: StatementSync
+	readonly insertCompaction: StatementSync
+	readonly insertErrorEvent: StatementSync
+	readonly insertTimelineFile: StatementSync
 	readonly insertParseError: StatementSync
 	readonly insertEvidence: StatementSync
 	readonly insertWindowSample: StatementSync
@@ -1570,6 +1637,20 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 				cost_usd, has_write_split, web_search_requests
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
+		insertToolSpan: db.prepare(`
+			INSERT INTO tool_span (
+				thread, ord, tool_use_id, tool, program, sub, start_at, end_at,
+				background, result_chars, is_error, subagent_type, subagent_model
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertWake: db.prepare('INSERT INTO wake (thread, ord, at, source, detail) VALUES (?, ?, ?, ?, ?)'),
+		insertCompaction: db.prepare(
+			'INSERT INTO compaction_event (thread, ord, at, trigger_kind, pre_tokens, post_tokens) VALUES (?, ?, ?, ?, ?, ?)',
+		),
+		insertErrorEvent: db.prepare(
+			'INSERT INTO error_event (thread, ord, at, kind, resets_at_ms) VALUES (?, ?, ?, ?, ?)',
+		),
+		insertTimelineFile: db.prepare('INSERT INTO timeline_file (source_path, out_of_order) VALUES (?, ?)'),
 		insertParseError: db.prepare(
 			'INSERT INTO parse_error (source_path, ord, file, line, error_name) VALUES (?, ?, ?, ?, ?)',
 		),
@@ -1632,6 +1713,78 @@ function querySourceFilesFromDb(
 		})
 	}
 	return map
+}
+
+const EMPTY_TIMELINE: TimelineFacts = { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 }
+
+function readTimelineFacts(db: DatabaseSync): TimelineFacts {
+	const claudeThreads = "thread IN (SELECT id FROM thread WHERE provider = 'claude')"
+	const toolSpans = (
+		db
+			.prepare(`SELECT * FROM tool_span WHERE ${claudeThreads} ORDER BY thread ASC, ord ASC`)
+			.all() as Record<string, unknown>[]
+	).map(
+		(row): ToolSpan => ({
+			thread: row.thread as ThreadId,
+			toolUseId: row.tool_use_id as string,
+			tool: row.tool as string,
+			program: (row.program as string | null) ?? null,
+			sub: (row.sub as string | null) ?? null,
+			start: row.start_at as number,
+			end: (row.end_at as number | null) ?? null,
+			background: (row.background as number) === 1,
+			resultChars: row.result_chars as number,
+			isError: (row.is_error as number) === 1,
+			subagentType: (row.subagent_type as string | null) ?? null,
+			subagentModel: (row.subagent_model as string | null) ?? null,
+		}),
+	)
+	const wakes = (
+		db
+			.prepare(`SELECT * FROM wake WHERE ${claudeThreads} ORDER BY thread ASC, ord ASC`)
+			.all() as Record<string, unknown>[]
+	).map(
+		(row): Wake => ({
+			thread: row.thread as ThreadId,
+			at: row.at as number,
+			source: row.source as WakeSource,
+			detail: row.detail as string,
+		}),
+	)
+	const compactions = (
+		db
+			.prepare(`SELECT * FROM compaction_event WHERE ${claudeThreads} ORDER BY thread ASC, ord ASC`)
+			.all() as Record<string, unknown>[]
+	).map(
+		(row): CompactionEvent => ({
+			thread: row.thread as ThreadId,
+			at: row.at as number,
+			trigger: (row.trigger_kind as string | null) ?? null,
+			preTokens: (row.pre_tokens as number | null) ?? null,
+			postTokens: (row.post_tokens as number | null) ?? null,
+		}),
+	)
+	const errors = (
+		db
+			.prepare(`SELECT * FROM error_event WHERE ${claudeThreads} ORDER BY thread ASC, ord ASC`)
+			.all() as Record<string, unknown>[]
+	).map(
+		(row): ErrorEvent => ({
+			thread: row.thread as ThreadId,
+			at: row.at as number,
+			kind: row.kind as ErrorKind,
+			resetsAtMs: (row.resets_at_ms as number | null) ?? null,
+		}),
+	)
+	const outOfOrder = (
+		db
+			.prepare(
+				`SELECT COALESCE(SUM(tf.out_of_order), 0) AS total FROM timeline_file tf
+				JOIN source_file sf ON sf.path = tf.source_path WHERE sf.provider = 'claude'`,
+			)
+			.get() as { total: number }
+	).total
+	return { toolSpans, wakes, compactions, errors, outOfOrder }
 }
 
 function createBatchWriter(
@@ -1767,6 +1920,39 @@ function createBatchWriter(
 						cs.webSearchRequests,
 					)
 				}
+
+				const timeline = input.timeline
+				for (let ord = 0; ord < timeline.toolSpans.length; ord += 1) {
+					const span = timeline.toolSpans[ord]!
+					stmts.insertToolSpan.run(
+						span.thread,
+						ord,
+						span.toolUseId,
+						span.tool,
+						span.program,
+						span.sub,
+						span.start,
+						span.end,
+						span.background ? 1 : 0,
+						span.resultChars,
+						span.isError ? 1 : 0,
+						span.subagentType,
+						span.subagentModel,
+					)
+				}
+				for (let ord = 0; ord < timeline.wakes.length; ord += 1) {
+					const wake = timeline.wakes[ord]!
+					stmts.insertWake.run(wake.thread, ord, wake.at, wake.source, wake.detail)
+				}
+				for (let ord = 0; ord < timeline.compactions.length; ord += 1) {
+					const event = timeline.compactions[ord]!
+					stmts.insertCompaction.run(event.thread, ord, event.at, event.trigger, event.preTokens, event.postTokens)
+				}
+				for (let ord = 0; ord < timeline.errors.length; ord += 1) {
+					const event = timeline.errors[ord]!
+					stmts.insertErrorEvent.run(event.thread, ord, event.at, event.kind, event.resetsAtMs)
+				}
+				stmts.insertTimelineFile.run(input.sourcePath, timeline.outOfOrder)
 
 				for (let ord = 0; ord < input.parseErrors.length; ord += 1) {
 					const err = input.parseErrors[ord]!
@@ -2171,6 +2357,7 @@ export class CacheStore {
 		const includeSkillInvocations = options?.includeSkillInvocations ?? true
 		const includeCostStates = options?.includeCostStates ?? true
 		const includeParseErrors = options?.includeParseErrors ?? true
+		const includeTimeline = options?.includeTimeline ?? false
 
 		return this.withReadSnapshot((db) => {
 			const threadRows = db
@@ -2503,6 +2690,7 @@ export class CacheStore {
 				skillCatalogStats,
 				prefixMutations,
 				costStates,
+				timeline: includeTimeline ? readTimelineFacts(db) : EMPTY_TIMELINE,
 				parseErrors,
 			}
 		})
