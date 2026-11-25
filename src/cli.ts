@@ -41,6 +41,8 @@ import {
 	type ToolsView,
 	type WasteView,
 } from './views.ts'
+import { buildWaitingView } from './views.ts'
+import { formatWaitingView, loadWaitingNow } from './waiting.ts'
 
 export type CliOutputFormat = 'text' | 'json' | 'summary'
 
@@ -109,6 +111,7 @@ export type CliCommand =
 			readonly format: CliOutputFormat
 	  }
 	| { readonly kind: 'session'; readonly prefix: string; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| { readonly kind: 'waits-now'; readonly at: number; readonly format: CliOutputFormat }
 	| { readonly kind: 'error'; readonly message: string }
 
 function readPluginVersion(): string {
@@ -481,6 +484,43 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return orca
 			? { kind: 'sync-orca', format: resolvedFormat }
 			: { kind: 'sync', rebuild, format: resolvedFormat }
+	}
+
+	if (command === 'waits') {
+		let now = false
+		let rawAt: string | null = null
+		let format: CliOutputFormat | null = null
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			if (token === '--now') {
+				now = true
+				continue
+			}
+			if (token === '--at' || token.startsWith('--at=')) {
+				if (rawAt !== null) return { kind: 'error', message: 'Duplicate option: --at' }
+				const value = token === '--at' ? rest[i + 1] : token.slice('--at='.length)
+				if (token === '--at') i += 1
+				if (value === undefined || value.length === 0) {
+					return { kind: 'error', message: 'Missing value for --at (expected ISO-8601 timestamp)' }
+				}
+				rawAt = value
+				continue
+			}
+			const parsed = parseFormatFlag(token, format)
+			if (parsed.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			return { kind: 'error', message: `Unknown option for waits: ${token}` }
+		}
+		if (!now && rawAt === null) return { kind: 'error', message: 'waits needs --now (the history mode is not available yet)' }
+		let at = nowMs
+		if (rawAt !== null) {
+			at = Date.parse(rawAt)
+			if (!Number.isFinite(at)) return { kind: 'error', message: `Invalid value for --at: ${rawAt} (expected ISO-8601 timestamp)` }
+		}
+		return { kind: 'waits-now', at, format: format ?? 'text' }
 	}
 
 	if (command === 'spec') {
@@ -1138,6 +1178,7 @@ const USAGE = [
 	'  agent-ledger session <id-prefix> [--no-cache] [--json]',
 	'  agent-ledger spec lint <file> [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger spec clauses [--class implementation|arena|retro] [--json|--summary]',
+	'  agent-ledger waits --now [--at <ISO>] [--json|--summary]',
 	'  agent-ledger doctor --runtime [--json|--summary]',
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
@@ -1389,6 +1430,13 @@ export async function runCli(
 			const facts = sessions.find((session) => session.sessionId === match.sessionId)!
 			const view = buildSessionView({ facts, snapshots: synced.snapshots, roots: readRepoRoots(resolveOrcaDir(syncOptions)) })
 			io.stdout(formatSessionView(view, command.format === 'json' ? 'json' : 'text'))
+			return 0
+		}
+		case 'waits-now': {
+			// Sync first so item events and messages reach the journal, then read the cache.
+			await syncAll(syncOptions)
+			const waiting = await loadWaitingNow(syncOptions, command.at)
+			io.stdout(formatWaitingView(buildWaitingView({ waiting, generatedAt: nowMs }), command.format))
 			return 0
 		}
 		case 'error': {

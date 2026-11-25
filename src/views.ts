@@ -1234,3 +1234,32 @@ export function buildSessionView(params: {
 		session: buildSessionModel(params.facts, params.snapshots, params.roots ?? []),
 	}
 }
+
+// P5: waiting now
+import type { WaitingFor, WaitingNow, WaitingRow } from './domain.ts'
+
+export interface WaitingView {
+	readonly view: 'waiting'
+	readonly at: number
+	readonly generatedAt: number
+	readonly counts: Readonly<Record<WaitingFor, number>> & { readonly stale: number; readonly idleDone: number }
+	readonly rows: readonly WaitingRow[]
+}
+
+export function buildWaitingView(params: { readonly waiting: WaitingNow; readonly generatedAt?: number }): WaitingView {
+	const { waiting } = params
+	const count = (waitingFor: WaitingFor) => waiting.rows.filter((row) => row.waitingFor === waitingFor).length
+	return {
+		view: 'waiting',
+		at: waiting.at,
+		generatedAt: params.generatedAt ?? Date.now(),
+		counts: {
+			owner: count('owner'),
+			coordinator: count('coordinator'),
+			unknown: count('unknown'),
+			stale: waiting.rows.filter((row) => row.stale).length,
+			idleDone: waiting.idleDone,
+		},
+		rows: waiting.rows,
+	}
+}
