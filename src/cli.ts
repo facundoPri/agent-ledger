@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import type { RequestId, TimeRange } from './domain.ts'
+import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
+import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { resolveTimeRange } from './engine/range.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
+import { loadClauseTable } from './process/load.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
 	loadClaudeFromCache,
@@ -82,6 +84,13 @@ export type CliCommand =
 	  }
 	| { readonly kind: 'sync'; readonly rebuild: boolean; readonly format: CliOutputFormat }
 	| { readonly kind: 'sync-orca'; readonly format: CliOutputFormat }
+	| {
+			readonly kind: 'spec-lint'
+			readonly file: string
+			readonly workerClass: WorkerClass
+			readonly format: CliOutputFormat
+	  }
+	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
 	| { readonly kind: 'error'; readonly message: string }
 
 function readPluginVersion(): string {
@@ -415,6 +424,52 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return orca
 			? { kind: 'sync-orca', format: resolvedFormat }
 			: { kind: 'sync', rebuild, format: resolvedFormat }
+	}
+
+	if (command === 'spec') {
+		const [sub, ...specRest] = rest
+		if (sub !== 'lint' && sub !== 'clauses') {
+			return { kind: 'error', message: 'Missing spec subcommand (expected: spec lint <file> | spec clauses)' }
+		}
+		let workerClass: WorkerClass | null = null
+		let format: CliOutputFormat | null = null
+		const positionals: string[] = []
+		for (let i = 0; i < specRest.length; i += 1) {
+			const token = specRest[i]!
+			if (token === '--class' || token.startsWith('--class=')) {
+				if (workerClass !== null) return { kind: 'error', message: 'Duplicate option: --class' }
+				const value = token === '--class' ? specRest[i + 1] : token.slice('--class='.length)
+				if (token === '--class') i += 1
+				if (value === undefined || !isWorkerClass(value)) {
+					return {
+						kind: 'error',
+						message: `Invalid value for --class: ${value || '(missing)'} (expected: ${WORKER_CLASSES.join('|')})`,
+					}
+				}
+				workerClass = value
+				continue
+			}
+			const parsed = parseFormatFlag(token, format)
+			if (parsed.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (parsed.matched) {
+				format = parsed.format
+				continue
+			}
+			if (token.startsWith('-')) return { kind: 'error', message: `Unknown option for spec ${sub}: ${token}` }
+			positionals.push(token)
+		}
+		const resolvedFormat: CliOutputFormat = format ?? 'text'
+		if (sub === 'clauses') {
+			if (positionals.length > 0) {
+				return { kind: 'error', message: `Unexpected argument for spec clauses: ${positionals[0]}` }
+			}
+			return { kind: 'spec-clauses', workerClass, format: resolvedFormat }
+		}
+		if (positionals.length === 0) return { kind: 'error', message: 'Missing spec file for spec lint' }
+		if (positionals.length > 1) {
+			return { kind: 'error', message: `Unexpected extra argument for spec lint: ${positionals[1]}` }
+		}
+		return { kind: 'spec-lint', file: positionals[0]!, workerClass: workerClass ?? 'implementation', format: resolvedFormat }
 	}
 
 	return { kind: 'error', message: `Unknown command: ${command}` }
@@ -961,6 +1016,28 @@ export function formatWasteView(view: WasteView, format: CliOutputFormat): strin
 	return lines.join('\n')
 }
 
+export function formatSpecLint(result: SpecLintResult, format: CliOutputFormat): string {
+	if (format === 'json') {
+		return JSON.stringify(result, null, 2)
+	}
+	const list = (ids: readonly string[]) => (ids.length > 0 ? ids.join(',') : 'none')
+	return [
+		`status: ${result.missing.length === 0 ? 'ok' : 'missing'}`,
+		`class: ${result.workerClass}`,
+		`present: ${result.present.length}/${result.required.length}`,
+		`missing: ${list(result.missing)}`,
+		`extra: ${list(result.extra)}`,
+	].join('\n')
+}
+
+export function formatSpecClauses(table: readonly SpecClause[], workerClass: WorkerClass | null, format: CliOutputFormat): string {
+	const clauses = workerClass === null ? table : requiredClauses(table, workerClass)
+	if (format === 'json') {
+		return JSON.stringify({ workerClass, clauses }, null, 2)
+	}
+	return clauses.map((clause) => `${clause.id}: ${clause.why}`).join('\n')
+}
+
 const USAGE = [
 	'Usage:',
 	'  agent-ledger [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -972,6 +1049,8 @@ const USAGE = [
 	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
+	'  agent-ledger spec lint <file> [--class implementation|arena|retro] [--json|--summary]',
+	'  agent-ledger spec clauses [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger doctor --runtime [--json|--summary]',
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
@@ -1170,6 +1249,23 @@ export async function runCli(
 		case 'sync': {
 			const result = await syncAll({ ...syncOptions, rebuild: command.rebuild })
 			io.stdout(formatFullSync(result, command.format))
+			return 0
+		}
+		case 'spec-lint': {
+			let text: string
+			try {
+				text = readFileSync(command.file, 'utf8')
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+				io.stderr(`Cannot read spec file (${code})`)
+				return 2
+			}
+			const result = lintSpec(text, loadClauseTable(), command.workerClass)
+			io.stdout(formatSpecLint(result, command.format))
+			return result.missing.length === 0 ? 0 : 1
+		}
+		case 'spec-clauses': {
+			io.stdout(formatSpecClauses(loadClauseTable(), command.workerClass, command.format))
 			return 0
 		}
 		case 'error': {
