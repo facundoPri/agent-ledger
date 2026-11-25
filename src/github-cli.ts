@@ -187,14 +187,13 @@ export interface GithubDoctorStats {
 	readonly newestFetchedAt: number | null
 }
 
-/** Age of the cached PR facts, which a rebuild cannot refill offline. Zero rows when the cache is missing. */
+/** Age of the cached PR facts, which a rebuild cannot refill offline. A cache that cannot be read counts as zero rows, so `doctor` still prints. */
 export function readGithubDoctorStats(options: JournalOptions | undefined): GithubDoctorStats {
 	const store = new CacheStore(options)
 	try {
 		const stats = store.getPullRequestStats()
 		return { pullRequests: stats.count, oldestFetchedAt: stats.oldestFetchedAt, newestFetchedAt: stats.newestFetchedAt }
-	} catch (error) {
-		if (!(error instanceof CacheSchemaMismatchError)) throw error
+	} catch {
 		return { pullRequests: 0, oldestFetchedAt: null, newestFetchedAt: null }
 	} finally {
 		store.close()

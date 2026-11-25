@@ -1147,8 +1147,7 @@ export async function runCli(
 				range: command.range,
 				nowMs,
 			})
-			const rendered = formatDoctorView(view, command.format)
-			io.stdout(command.noCache ? rendered : withGithubDoctor(rendered, command.format, readGithubDoctorStats(syncOptions)))
+			io.stdout(withGithubDoctor(formatDoctorView(view, command.format), command.format, readGithubDoctorStats(syncOptions)))
 			return view.ok ? 0 : 1
 		}
 		case 'summary': {
