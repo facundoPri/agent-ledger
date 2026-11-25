@@ -557,18 +557,13 @@ test('deduplicates shared skill_listing by hash, parses qualifiers/multiline ent
 		].join('\n')
 		const sharedNames = ['alpha-skill', 'bare-skill', 'bun', 'plugin:sub-skill']
 
-		// Verify pure parser rejects delimiter-free prose bullets (even without names[]) while keeping bare-skill
-		const parsedEntries = parseSkillListingContent(sharedListing, sharedNames)
+		// Verify pure parser rejects delimiter-free prose bullets deterministically from content alone while keeping bare-skill
+		const parsedEntries = parseSkillListingContent(sharedListing)
 		assert.deepEqual(
 			parsedEntries.map((e) => e.name),
 			sharedNames,
 		)
-		const parsedWithoutExpected = parseSkillListingContent(sharedListing)
-		assert.deepEqual(
-			parsedWithoutExpected.map((e) => e.name),
-			sharedNames,
-		)
-		assert.ok(!JSON.stringify(parsedWithoutExpected).includes(SENTINEL_PRIVATE))
+		assert.ok(!JSON.stringify(parsedEntries).includes(SENTINEL_PRIVATE))
 		// Multi-line continuation and prose bullet must be folded into alpha-skill chars
 		assert.ok(
 			parsedEntries[0]!.chars >
@@ -1142,4 +1137,101 @@ test('discloses row truncation in CLI text output when totalRows exceeds SKILLS_
 
 	const textOut = formatSkillsView(view, 'text')
 	assert.ok(textOut.includes(`showing: ${SKILLS_VIEW_MAX_ROWS} of ${SKILLS_VIEW_MAX_ROWS + 5} skills`))
+})
+
+test('preserves introducedOnReplay on buffered zero-prompt stub skill_body merged into a non-replay request', () => {
+	const snapshots = loadPriceSnapshots()
+	const tFork = makeThread('t-stub-replay-fork', 'main')
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+	const requests: Request[] = [
+		// seq 0: zero-prompt REPLAY stub carrying a replayed skill_body
+		makeRequest({
+			id: 'orig_stub',
+			thread: 't-stub-replay-fork',
+			seq: 0,
+			at: baseAt,
+			uncached: 0,
+			cacheRead: 0,
+			cacheWrite5m: 0,
+			output: 0,
+			replayOf: 'orig_stub',
+		}),
+		// seq 1: populated NON-replay continuation request
+		makeRequest({
+			id: 'fork_cont_1',
+			thread: 't-stub-replay-fork',
+			seq: 1,
+			at: baseAt + 5_000,
+			cacheWrite5m: 10_000,
+			output: 100,
+		}),
+	]
+	const additions: Addition[] = [
+		makeAddition({
+			thread: 't-stub-replay-fork',
+			seq: 0,
+			kind: 'skill_body',
+			name: 'replayed-skill',
+			toolUseId: 'tu_rep_body',
+			chars: 3_150,
+		}),
+	]
+
+	const ledger = analyzeLedger({ threads: [tFork], requests, additions, snapshots })
+	const bodyEntry = ledger.entries.find((e) => e.addition.kind === 'skill_body')!
+	assert.equal(bodyEntry.introducedOnReplay, true)
+
+	const analysis = analyzeSkills({ threads: [tFork], requests, additions, catalogs: [], snapshots, ledger })
+	const row = analysis.rows.find((r) => r.name === 'replayed-skill')!
+	// Replayed body must not inflate ownTokens or create a spurious fallback invocation on the fork.
+	assert.equal(row.bodyCarryOwnTokens, 0)
+	assert.ok(row.bodyCarryTokens > 0)
+	assert.equal(row.invocations, 0)
+	assert.equal(row.invokedThreads, 0)
+})
+
+test('catalog parsing depends strictly on hashed content and is independent of names[] attachment order', async () => {
+	await withTempDir(async (claudeDir) => {
+		const projectDir = join(claudeDir, 'projects', 'proj-order')
+		mkdirSync(projectDir, { recursive: true })
+		const sharedContent = '- alpha\n- beta'
+		const lines = [
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-order',
+				timestamp: '2026-11-24T10:00:00.000Z',
+				attachment: { type: 'skill_listing', content: sharedContent, names: ['alpha'] },
+			}),
+			JSON.stringify({
+				type: 'attachment',
+				sessionId: 'sess-order',
+				timestamp: '2026-11-24T10:00:01.000Z',
+				attachment: { type: 'skill_listing', content: sharedContent, names: ['alpha', 'beta'] },
+			}),
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-order',
+				timestamp: '2026-11-24T10:00:05.000Z',
+				message: {
+					id: 'msg_ord1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'text', text: 'ok' }],
+					usage: { input_tokens: 100, cache_creation_input_tokens: 1_000, output_tokens: 50 },
+				},
+			}),
+		]
+		writeFileSync(join(projectDir, 'sess-order.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+		const corpus = await readClaudeCorpus({ claudeDir })
+		assert.equal(corpus.catalogs.length, 1)
+		assert.deepEqual(
+			corpus.catalogs[0]!.entries.map((e) => e.name),
+			['alpha', 'beta'],
+		)
+		// Only the first attachment (names: ['alpha']) mismatched; the second (['alpha', 'beta']) matched cleanly!
+		assert.equal(corpus.skillCatalogStats.comparedListings, 2)
+		assert.equal(corpus.skillCatalogStats.mismatchedListings, 1)
+		assert.equal(corpus.skillCatalogStats.mismatchedEntries, 1)
+	})
 })

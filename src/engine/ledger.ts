@@ -578,7 +578,8 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 		let liveSpans: LiveSpan[] = []
 		let currentSegment = -1
 		let prevReq: Request | null = null
-		let pendingStubAdditions: Addition[] = []
+		let pendingStubAdditions: { readonly addition: Addition; readonly introducedOnReplay: boolean }[] =
+			[]
 
 		for (const curr of threadReqs) {
 			if (curr.segment !== currentSegment) {
@@ -598,58 +599,69 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				if (curr.at > latestAt) latestAt = curr.at
 			}
 
-			// Keep additions from zero-prompt stubs pending until the next populated request in the segment.
+			// Keep additions from zero-prompt stubs pending with their original replay flag until the next populated request.
 			if (currPrompt <= 0) {
-				if (rawStepAdditions.length > 0) {
-					pendingStubAdditions.push(...rawStepAdditions)
+				for (const addition of rawStepAdditions) {
+					pendingStubAdditions.push({ addition, introducedOnReplay })
 				}
 				continue
 			}
 
-			const stepAdditions =
+			const stepItems: readonly {
+				readonly addition: Addition
+				readonly introducedOnReplay: boolean
+			}[] =
 				pendingStubAdditions.length > 0
-					? [...pendingStubAdditions, ...rawStepAdditions]
-					: rawStepAdditions
+					? [
+							...pendingStubAdditions,
+							...rawStepAdditions.map((addition) => ({ addition, introducedOnReplay })),
+						]
+					: rawStepAdditions.map((addition) => ({ addition, introducedOnReplay }))
+			const stepAdditions = stepItems.map((item) => item.addition)
 			pendingStubAdditions = []
 			const isNewSegment = prevReq === null
 
 			if (isNewSegment) {
 				liveSpans = []
 
-				const nonBaseAdditions: Addition[] = []
-				const explicitBaseAdditions: Addition[] = []
-				for (const add of stepAdditions) {
-					if (add.kind === 'base') {
-						explicitBaseAdditions.push(add)
+				const nonBaseItems: { readonly addition: Addition; readonly introducedOnReplay: boolean }[] =
+					[]
+				const explicitBaseItems: {
+					readonly addition: Addition
+					readonly introducedOnReplay: boolean
+				}[] = []
+				for (const item of stepItems) {
+					if (item.addition.kind === 'base') {
+						explicitBaseItems.push(item)
 					} else {
-						nonBaseAdditions.push(add)
+						nonBaseItems.push(item)
 					}
 				}
 
-				const nonBaseEst = nonBaseAdditions.map((add) =>
-					estimateAdditionWeight(add, family, resolveRatio),
+				const nonBaseEst = nonBaseItems.map((item) =>
+					estimateAdditionWeight(item.addition, family, resolveRatio),
 				)
-				const explicitBaseEst = explicitBaseAdditions.map((add) =>
-					estimateAdditionWeight(add, family, resolveRatio),
+				const explicitBaseEst = explicitBaseItems.map((item) =>
+					estimateAdditionWeight(item.addition, family, resolveRatio),
 				)
 				const nonBaseSum = nonBaseEst.reduce((s, v) => s + v, 0)
 				const scale = nonBaseSum > currPrompt && currPrompt > 0 ? currPrompt / nonBaseSum : 1
 				const scaledNonBaseSum = nonBaseSum * scale
 				const baseRemainder = Math.max(0, currPrompt - scaledNonBaseSum)
 
-				if (explicitBaseAdditions.length > 0) {
+				if (explicitBaseItems.length > 0) {
 					const explicitSum = explicitBaseEst.reduce((s, v) => s + v, 0)
-					for (let j = 0; j < explicitBaseAdditions.length; j += 1) {
-						const add = explicitBaseAdditions[j]!
+					for (let j = 0; j < explicitBaseItems.length; j += 1) {
+						const item = explicitBaseItems[j]!
 						const ownTokens =
 							explicitSum > 0
 								? baseRemainder * (explicitBaseEst[j]! / explicitSum)
-								: baseRemainder / explicitBaseAdditions.length
+								: baseRemainder / explicitBaseItems.length
 						const entry = makeMutableEntry({
-							addition: add,
+							addition: item.addition,
 							segment: curr.segment,
 							modelFamily: family,
-							introducedOnReplay,
+							introducedOnReplay: item.introducedOnReplay,
 							ownTokens,
 							ownBasis: 'estimated',
 							callTokens: 0,
@@ -689,15 +701,15 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 					liveSpans.push({ kind: 'addition', tokens: baseRemainder, entry })
 				}
 
-				for (let j = 0; j < nonBaseAdditions.length; j += 1) {
-					const add = nonBaseAdditions[j]!
+				for (let j = 0; j < nonBaseItems.length; j += 1) {
+					const item = nonBaseItems[j]!
 					const ownTokens = nonBaseEst[j]! * scale
-					const callAlloc = computeCallAllocation(add, null, snapshots, usedSnapshots)
+					const callAlloc = computeCallAllocation(item.addition, null, snapshots, usedSnapshots)
 					const entry = makeMutableEntry({
-						addition: add,
+						addition: item.addition,
 						segment: curr.segment,
 						modelFamily: family,
-						introducedOnReplay,
+						introducedOnReplay: item.introducedOnReplay,
 						ownTokens,
 						ownBasis: 'estimated',
 						callTokens: callAlloc.callTokens,
@@ -718,7 +730,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 					liveSpans.push({ kind: 'assistant_output', tokens: delta.retainedOutput })
 				}
 
-				if (stepAdditions.length > 0) {
+				if (stepItems.length > 0) {
 					let assignedTokens: number[]
 					let ownBasis: MetricBasis
 
@@ -745,15 +757,15 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 								: stepAdditions.map(() => delta.appended / stepAdditions.length)
 					}
 
-					for (let j = 0; j < stepAdditions.length; j += 1) {
-						const add = stepAdditions[j]!
+					for (let j = 0; j < stepItems.length; j += 1) {
+						const item = stepItems[j]!
 						const ownTokens = assignedTokens[j]!
-						const callAlloc = computeCallAllocation(add, prev, snapshots, usedSnapshots)
+						const callAlloc = computeCallAllocation(item.addition, prev, snapshots, usedSnapshots)
 						const entry = makeMutableEntry({
-							addition: add,
+							addition: item.addition,
 							segment: curr.segment,
 							modelFamily: family,
-							introducedOnReplay,
+							introducedOnReplay: item.introducedOnReplay,
 							ownTokens,
 							ownBasis,
 							callTokens: callAlloc.callTokens,

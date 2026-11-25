@@ -485,20 +485,14 @@ function isSupportedSkillName(name: string): boolean {
 	return VALID_SKILL_NAME_PATTERN.test(name)
 }
 
-export function parseSkillListingContent(
-	content: string,
-	expectedNames?: readonly string[],
-): readonly CatalogEntry[] {
+export function parseSkillListingContent(content: string): readonly CatalogEntry[] {
 	const lines = content.split(/\r?\n/)
 	const entries: { name: string; chars: number }[] = []
-	const expectedSet =
-		expectedNames && expectedNames.length > 0 ? new Set<string>(expectedNames) : null
 
 	for (const line of lines) {
 		if (line.startsWith('- ')) {
 			const rest = line.slice(2)
 			const sepIdx = rest.indexOf(': ')
-			const hasDelimiter = sepIdx !== -1 || rest.endsWith(':')
 			let rawName =
 				sepIdx !== -1
 					? rest.slice(0, sepIdx).trim()
@@ -510,12 +504,7 @@ export function parseSkillListingContent(
 				rawName = qualified[1]!
 			}
 			const name = sanitizeSkillName(rawName)
-			const isValidEntry =
-				name !== null &&
-				isSupportedSkillName(name) &&
-				(hasDelimiter || expectedSet === null || expectedSet.has(name))
-
-			if (isValidEntry) {
+			if (name !== null && isSupportedSkillName(name)) {
 				entries.push({ name, chars: line.length })
 			} else if (entries.length > 0) {
 				// Reject prose bullets as skill names; count their characters as part of the preceding entry's description.
@@ -1287,7 +1276,7 @@ async function parseTranscriptFile(
 						if (!catalog) {
 							catalog = {
 								hash,
-								entries: parseSkillListingContent(rawContent, expectedNames ?? undefined),
+								entries: parseSkillListingContent(rawContent),
 							}
 							fileCatalogs.set(hash, catalog)
 						}
