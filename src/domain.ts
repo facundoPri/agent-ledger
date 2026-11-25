@@ -516,6 +516,8 @@ export interface ToolSpan {
 	readonly isError: boolean
 	readonly subagentType: string | null
 	readonly subagentModel: string | null
+	/** P7. Present and true when the call drives a browser or the desktop. Absent otherwise. */
+	readonly browser?: boolean
 }
 
 /** FACT. The record that started a turn after a wait. `detail` names the classification rule. */
@@ -573,3 +575,37 @@ export type Slice = {
 	| { readonly state: 'model' | 'tool'; readonly wake: null }
 	| { readonly state: 'wait_input'; readonly wake: Wake }
 )
+
+// P7: Codex thread facts. Lengths, names, ids, classes, and times only, never message or tool text.
+
+export type CodexFirstUserClass = 'dispatch' | 'orca_message' | 'human' | 'system'
+
+/** FACT. What a Codex rollout says about the thread as a whole. One row per Codex thread. */
+export interface CodexThreadFacts {
+	readonly thread: ThreadId
+	readonly originator: string | null
+	readonly source: string | null
+	readonly threadSource: string | null
+	/** Set only for a subagent or guardian child. */
+	readonly parentSessionId: string | null
+	/** True for a `codex exec` run. */
+	readonly oneShot: boolean
+	readonly planType: string | null
+	readonly cwd: string | null
+	readonly branch: string | null
+	readonly endedAt: number
+	readonly firstUserChars: number
+	readonly firstUserClass: CodexFirstUserClass | null
+	readonly orcaSessionId: string | null
+	readonly taskIds: readonly string[]
+	readonly dispatchIds: readonly string[]
+}
+
+/** DERIVED, never stored. The shell call of another session that was running when a `codex exec` run started. */
+export interface CodexLaunch {
+	readonly run: ThreadId
+	readonly launcher: ThreadId
+	readonly toolUseId: string
+	readonly via: 'codex_call' | 'same_cwd' | 'timing'
+}
+// end P7
