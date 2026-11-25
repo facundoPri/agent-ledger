@@ -7,9 +7,11 @@ import {
 	type SyncClaudeOptions,
 	type SyncOrcaOptions,
 } from '../sync.ts'
-import { buildSummaryView, type SummaryView } from '../views.ts'
+import { buildCacheView, buildSummaryView, type CacheView, type SummaryView } from '../views.ts'
 import {
 	LEDGER_SUMMARY_COMMAND,
+	type LedgerView,
+	type ViewName,
 	type ViewRequestInput,
 	type ViewResponse,
 } from './protocol.ts'
@@ -23,6 +25,7 @@ interface WorkerRuntime {
 	disposed: boolean
 	lastOrcaSync: OrcaSyncResult | null
 	lastSummary: SummaryView | null
+	lastCache: CacheView | null
 	claudeErrorName: string | null
 	orcaInFlight: Promise<void> | null
 	claudeInFlight: Promise<void> | null
@@ -115,17 +118,27 @@ function runBackgroundClaudeSync(
 			const synced = await syncClaude({ ...syncOptions, signal: controller.signal })
 			if (runtime.disposed || controller.signal.aborted) return
 
+			const generatedAt = Date.now()
 			const summary = buildSummaryView({
 				threads: synced.threads,
 				requests: synced.requests,
 				snapshots: synced.snapshots,
+				generatedAt,
+			})
+			const cache = buildCacheView({
+				threads: synced.threads,
+				requests: synced.requests,
+				prefixMutations: synced.prefixMutations,
+				snapshots: synced.snapshots,
+				generatedAt,
 			})
 			runtime.lastSummary = summary
+			runtime.lastCache = cache
 			runtime.claudeErrorName = null
-			updatedAt = summary.generatedAt
+			updatedAt = generatedAt
 			shouldNotify = true
 			orca.log(
-				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays (${synced.durationMs}ms)`,
+				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks (${synced.durationMs}ms)`,
 			)
 		} catch (error) {
 			if (runtime.disposed || controller.signal.aborted) return
@@ -153,30 +166,40 @@ function runBackgroundClaudeSync(
 	runtime.claudeInFlight = job
 }
 
+function isSupportedViewName(value: unknown): value is ViewName {
+	return value === 'summary' || value === 'cache'
+}
+
+function getCachedView(runtime: WorkerRuntime, name: ViewName): LedgerView | null {
+	return name === 'summary' ? runtime.lastSummary : runtime.lastCache
+}
+
 function handleViewRequest(
 	runtime: WorkerRuntime,
 	orca: OrcaWorkerApi,
 	input: ViewRequestInput,
 ): ViewResponse {
-	if (typeof input !== 'object' || input === null || input.name !== 'summary') {
+	if (typeof input !== 'object' || input === null || !isSupportedViewName(input.name)) {
 		throw makeHostError('invalid_params', 'Unsupported view name')
 	}
+
+	const cached = getCachedView(runtime, input.name)
 
 	if (input.refresh === true && !runtime.disposed && runtime.claudeInFlight === null) {
 		runtime.claudeErrorName = null
 		runBackgroundClaudeSync(runtime, orca)
-		return { status: 'syncing', view: runtime.lastSummary }
+		return { status: 'syncing', view: cached }
 	}
 
 	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
 		return {
 			status: 'error',
 			errorName: runtime.claudeErrorName,
-			view: runtime.lastSummary,
+			view: cached,
 		}
 	}
-	if (runtime.lastSummary !== null) {
-		return { status: 'ready', view: runtime.lastSummary }
+	if (cached !== null) {
+		return { status: 'ready', view: cached }
 	}
 	return { status: 'syncing', view: null }
 }
@@ -190,6 +213,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		disposed: false,
 		lastOrcaSync: null,
 		lastSummary: null,
+		lastCache: null,
 		claudeErrorName: null,
 		orcaInFlight: null,
 		claudeInFlight: null,

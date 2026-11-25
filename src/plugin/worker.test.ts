@@ -136,6 +136,31 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 			},
 			type: 'assistant',
 		}),
+		JSON.stringify({
+			parentUuid: 'u2',
+			sessionId: 'sess-worker-001',
+			cwd: '/tmp/synthetic-worker',
+			gitBranch: 'main',
+			timestamp: '2026-11-25T00:20:00.000Z',
+			message: {
+				id: 'msg_worker_002',
+				type: 'message',
+				role: 'assistant',
+				model: 'claude-opus-5-5[1m]',
+				content: [{ type: 'text', text: SENTINEL }],
+				usage: {
+					input_tokens: 0,
+					cache_read_input_tokens: 11000,
+					cache_creation_input_tokens: 50000,
+					cache_creation: {
+						ephemeral_5m_input_tokens: 50000,
+						ephemeral_1h_input_tokens: 0,
+					},
+					output_tokens: 200,
+				},
+			},
+			type: 'assistant',
+		}),
 	]
 	writeFileSync(join(projectDir, 'sess-worker-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
 }
@@ -217,17 +242,31 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 
 	const ready = await worker.request('view', { name: 'summary' })
 	assert.equal(ready.status, 'ready')
-	assert.equal(ready.view.totals.requests, 1)
-	assert.equal(ready.view.totals.claudeFamilyRequests, 1)
-	// Opus 5.5: (1000*4 + 50000*0.2 + 10000*5 + 500*20) / 1e6 = 0.074
+	assert.equal(ready.view.view, 'summary')
+	if (ready.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(ready.view.totals.requests, 2)
+	assert.equal(ready.view.totals.claudeFamilyRequests, 2)
+	// msg_worker_001: 0.074; msg_worker_002: (11000*0.2 + 50000*5 + 200*20) / 1e6 = 0.2562 -> total = 0.3302
 	assert.ok(ready.view.totals.claudeFamilyCostUsd !== null)
-	assert.ok(Math.abs(ready.view.totals.claudeFamilyCostUsd - 0.074) < 1e-9)
+	assert.ok(Math.abs(ready.view.totals.claudeFamilyCostUsd - 0.3302) < 1e-9)
 	assert.ok(!JSON.stringify(ready).includes(SENTINEL))
+
+	const cacheReady = await worker.request('view', { name: 'cache' })
+	assert.equal(cacheReady.status, 'ready')
+	assert.equal(cacheReady.view.view, 'cache')
+	if (cacheReady.view.view !== 'cache') throw new Error('Expected cache view')
+	assert.equal(cacheReady.view.totals.breaks, 1)
+	assert.equal(cacheReady.view.totals.partialBreaks, 1)
+	// P(0)=61,000, R(1)=11,000 -> L=50,000, rewrite=50,000 -> waste = 50,000 * (5 - 0.2) / 1e6 = 0.24
+	assert.ok(cacheReady.view.totals.wasteUsd !== null)
+	assert.ok(Math.abs(cacheReady.view.totals.wasteUsd - 0.24) < 1e-9)
+	assert.equal(cacheReady.view.worstBreaks[0]?.cause, 'ttl_expiry')
+	assert.ok(!JSON.stringify(cacheReady).includes(SENTINEL))
 
 	const syncedSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
 	assert.equal(
 		syncedSummary,
-		'Agent Ledger: $0.07 API-equiv (1 Claude requests) · 1 Orca dispatches (1 joined)',
+		'Agent Ledger: $0.33 API-equiv (2 Claude requests) · 1 Orca dispatches (1 joined)',
 	)
 	assert.deepEqual(worker.refusals, [])
 
@@ -275,5 +314,13 @@ test('notifies open panels with ledger.changed when initial Claude scan fails an
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
 	const recovered = await worker.request('view', { name: 'summary' })
 	assert.equal(recovered.status, 'ready')
-	assert.equal(recovered.view.totals.requests, 1)
+	assert.equal(recovered.view.view, 'summary')
+	if (recovered.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(recovered.view.totals.requests, 2)
+
+	const recoveredCache = await worker.request('view', { name: 'cache' })
+	assert.equal(recoveredCache.status, 'ready')
+	assert.equal(recoveredCache.view.view, 'cache')
+	if (recoveredCache.view.view !== 'cache') throw new Error('Expected cache view')
+	assert.equal(recoveredCache.view.totals.breaks, 1)
 })
