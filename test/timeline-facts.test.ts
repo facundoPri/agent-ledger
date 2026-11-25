@@ -136,6 +136,9 @@ test('extractBashSubcommand keeps only known subcommand words and never an argum
 	assert.equal(extractBashSubcommand('ls -la'), null)
 	assert.equal(extractBashSubcommand('git -C /tmp log'), null)
 	assert.equal(extractBashSubcommand('gh confidential-thing'), null)
+	assert.equal(extractBashSubcommand('gh repo clone status'), 'repo clone')
+	assert.equal(extractBashSubcommand('gh pr checkout review'), 'pr checkout')
+	assert.equal(extractBashSubcommand('gh api status'), 'api')
 })
 
 test('each Wake source classifies from a synthetic user record', async () => {

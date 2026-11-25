@@ -510,71 +510,61 @@ export function extractBashProgramKey(command: string): {
 	return { key: sanitizeKeyCandidate(firstRaw), piped }
 }
 
-interface SubcommandGrammar {
-	readonly limit: number
-	readonly words: ReadonlySet<string>
-}
-
 /**
- * Known subcommand words per program. A word outside the set ends the path, so a repository, branch, or script name that
- * follows a subcommand is never kept.
+ * Known command paths per program: a first word maps to the second words it accepts, and an empty list means the first
+ * word is a whole command. A word outside the grammar ends the path, and nothing follows a complete path, so a repository,
+ * branch, or script name is never kept, even when it spells a known word.
  */
-const SUBCOMMAND_GRAMMAR: ReadonlyMap<string, SubcommandGrammar> = new Map([
+const SUBCOMMAND_GRAMMAR: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>> = new Map<string, Record<string, readonly string[]>>([
 	[
 		'gh',
 		{
-			limit: 3,
-			words: new Set([
-				'api', 'auth', 'browse', 'cache', 'checkout', 'checks', 'clone', 'close', 'comment', 'create', 'diff', 'download',
-				'edit', 'fork', 'issue', 'list', 'merge', 'pr', 'ready', 'release', 'reopen', 'repo', 'rerun', 'review', 'run',
-				'search', 'status', 'view', 'watch', 'workflow',
-			]),
+			api: [],
+			auth: ['login', 'status'],
+			browse: [],
+			cache: ['list'],
+			issue: ['close', 'comment', 'create', 'edit', 'list', 'reopen', 'status', 'view'],
+			pr: ['checkout', 'checks', 'close', 'comment', 'create', 'diff', 'edit', 'list', 'merge', 'ready', 'reopen', 'review', 'status', 'view'],
+			release: ['create', 'download', 'list', 'view'],
+			repo: ['clone', 'create', 'fork', 'list', 'view'],
+			run: ['cancel', 'download', 'list', 'rerun', 'view', 'watch'],
+			search: [],
+			status: [],
+			workflow: ['list', 'run', 'view'],
 		},
 	],
 	[
 		'orca',
 		{
-			limit: 3,
-			words: new Set([
-				'ask', 'automation', 'browser', 'check', 'comment', 'computer', 'create', 'list', 'orchestration', 'read', 'reply',
-				'send', 'split', 'status', 'terminal', 'wait', 'worker-start', 'worktree',
-			]),
+			automation: [],
+			browser: [],
+			computer: [],
+			orchestration: ['ask', 'check', 'reply', 'send', 'worker-start'],
+			repo: [],
+			terminal: ['create', 'list', 'read', 'send', 'split', 'wait'],
+			worktree: ['create', 'list'],
 		},
 	],
 	[
 		'git',
-		{
-			limit: 1,
-			words: new Set([
-				'add', 'branch', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'diff', 'fetch', 'init', 'log', 'merge',
-				'pull', 'push', 'rebase', 'remote', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'show', 'stash',
-				'status', 'switch', 'tag', 'worktree',
-			]),
-		},
+		Object.fromEntries(
+			['add', 'branch', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'diff', 'fetch', 'init', 'log', 'merge', 'pull', 'push', 'rebase', 'remote', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'show', 'stash', 'status', 'switch', 'tag', 'worktree'].map((word) => [word, []]),
+		),
 	],
-	[
-		'npm',
-		{
-			limit: 1,
-			words: new Set(['ci', 'exec', 'install', 'ls', 'pack', 'publish', 'run', 'test', 'view']),
-		},
-	],
+	['npm', Object.fromEntries(['ci', 'exec', 'install', 'ls', 'pack', 'publish', 'run', 'test', 'view'].map((word) => [word, []]))],
 ])
 
-/** The leading subcommand words of `gh`, `orca`, `git`, and `npm` (`gh pr checks`), or null. Arguments are never kept. */
+/** The known subcommand path of `gh`, `orca`, `git`, and `npm` (`gh pr checks`), or null. Arguments are never kept. */
 export function extractBashSubcommand(command: string): string | null {
 	const tokens = tokenizeFirstCommandSegment(command)
 	let idx = 0
 	while (idx < tokens.length && ENV_ASSIGNMENT_PATTERN.test(tokens[idx]!)) idx += 1
 	if (idx >= tokens.length) return null
 	const grammar = SUBCOMMAND_GRAMMAR.get(pathBasename(tokens[idx]!))
-	if (grammar === undefined) return null
-	const words: string[] = []
-	for (const token of tokens.slice(idx + 1)) {
-		if (words.length === grammar.limit || !grammar.words.has(token)) break
-		words.push(token)
-	}
-	return words.length > 0 ? words.join(' ') : null
+	const first = tokens[idx + 1]
+	if (grammar === undefined || first === undefined || !Object.hasOwn(grammar, first)) return null
+	const second = tokens[idx + 2]
+	return second !== undefined && grammar[first]!.includes(second) ? `${first} ${second}` : first
 }
 
 export function extractMcpServerKey(toolName: string): string | null {
