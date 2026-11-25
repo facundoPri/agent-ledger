@@ -252,7 +252,7 @@ const BROWSER_CODE_SIGNALS: readonly { via: string; pattern: RegExp }[] = [
 	{ via: 'cdp', pattern: /\bnewCDPSession\b|\bpage\.cdp\(|--remote-debugging-port/ },
 	{
 		via: 'playwright',
-		pattern: /\bchromium\.launch\b|\bplaywright\b|\.newPage\(|\bpage\.(?:goto|getByRole|getByText|getByLabel|locator|screenshot|waitForSelector)\(/,
+		pattern: /\bchromium\.launch\b|(?:from|require\(|import\()\s*['"]playwright|\.newPage\(|\bpage\.(?:goto|getByRole|getByText|getByLabel|locator|screenshot|waitForSelector)\(/,
 	},
 ]
 
@@ -303,7 +303,8 @@ export function parseCall(payload: Rec): { callId: string; call: CallFacts } | n
 		}
 	}
 	const mcpBrowser = server !== null && BROWSER_MCP_SERVERS.has(server) ? `mcp:${server}` : null
-	const codeBrowser = BROWSER_CODE_SIGNALS.find((signal) => signal.pattern.test(code))?.via ?? null
+	// A patch edits files; it does not drive a browser, even when the file is a browser test.
+	const codeBrowser = name === 'apply_patch' ? null : BROWSER_CODE_SIGNALS.find((signal) => signal.pattern.test(code))?.via ?? null
 	return {
 		callId,
 		call: {

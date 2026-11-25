@@ -406,3 +406,48 @@ test('the view counts exec runs that hit the limit before their first request, a
 	assert.equal(view.cachedShare, 0.9)
 	assert.deepEqual(view.exec, { runs: 3, hitLimit: 2, hitBeforeFirstRequest: 1, launched: 0 })
 })
+
+test('a session that moves between roots keeps its thread across the sync', async () => {
+	await withTempDir(async (root) => {
+		const sessions = join(root, 'sessions')
+		const archived = join(root, 'archived')
+		const text = new RolloutBuilder(UUID_A).meta(0).turn(1).request(2, { input: 10, cached: 0, output: 1 }).text()
+		const old = writeRollout(sessions, UUID_A, text)
+		const roots = [
+			{ label: 'sessions', dir: sessions },
+			{ label: 'archived', dir: archived },
+		]
+		const store = new CacheStore({ ledgerHome: join(root, 'ledger') })
+		try {
+			mkdirSync(join(root, 'claude'))
+			await syncCache({ store, claudeDir: join(root, 'claude'), includeJournal: false })
+			await syncCodexCache(store, { roots })
+			rmSync(old)
+			writeRollout(archived, UUID_A, text)
+			const moved = await syncCodexCache(store, { roots })
+			assert.equal(moved.filesFailed, 0)
+			assert.equal(store.loadCodexThreads().length, 1)
+			assert.equal(store.loadClaudeData({ provider: 'codex' }).requests.length, 1)
+		} finally {
+			store.close()
+		}
+	})
+})
+
+test('replayed parent turns do not start the child thread or add wakes', () => {
+	const b = new RolloutBuilder(UUID_B).meta(0, { thread_source: 'subagent', source: 'cli', subagent_history_start_ordinal: 4 })
+	b.turn(-3600) // ordinals 1, 2: replayed parent turn
+	b.complete(-3500) // ordinal 3
+	b.turn(10).request(11, { input: 10, cached: 0, output: 1 })
+	const { thread, timeline } = fold(b)
+	assert.equal(thread.startedAt, CODEX_BASE + 10_000)
+	assert.equal(timeline.wakes.length, 1)
+})
+
+test('a patch that edits a browser test, or a grep for the word playwright, is not browser driving', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.raw('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'p1', input: "*** Update File: a.test.ts\n+await page.goto('x')" }, 2)
+	b.call(3, 'g1', 'exec_command', { cmd: 'grep -r playwright .' })
+	const spans = fold(b).timeline.toolSpans
+	assert.deepEqual(spans.map((span) => span.browser === true), [false, false])
+})

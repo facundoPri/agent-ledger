@@ -274,7 +274,8 @@ const HANDLERS: Handlers = {
 		const turn = state.turns.at(-1)
 		if (turn !== undefined) turn.model = cursor.model
 	},
-	turn_start: (state, cursor, event) => {
+	turn_start: (state, cursor, event, _ordinal, replay) => {
+		if (replay) return
 		const open = state.turns.at(-1)
 		if (open !== undefined && open.end === null) open.end = event.at
 		const known = event.trigger === null ? undefined : TRIGGER_WAKE[event.trigger]

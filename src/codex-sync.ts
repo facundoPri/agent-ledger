@@ -77,6 +77,8 @@ export async function syncCodexCache(store: CacheStore, options?: SyncCodexOptio
 		// Another sync may have written while this one waited for the lock; diff again under it.
 		const fresh = diff(discovered, writer.getSourceFiles('codex'))
 		filesUnchanged = fresh.unchanged
+		// Removals first: a session that moved between roots is one removed path and one new path with the same thread id.
+		if (fresh.removed.length > 0) filesRemoved = writer.removeSourceFiles(fresh.removed)
 		for (const file of fresh.changed) {
 			throwIfAborted(options?.signal)
 			const parsed = await parseCodexFile(file)
@@ -90,7 +92,6 @@ export async function syncCodexCache(store: CacheStore, options?: SyncCodexOptio
 				filesFailed += 1
 			}
 		}
-		if (fresh.removed.length > 0) filesRemoved = writer.removeSourceFiles(fresh.removed)
 	})
 	return { skipped: false, filesScanned: discovered.length, filesChanged, filesUnchanged, filesRemoved, filesFailed }
 }
