@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
 	PREFIX_MUTATION_SIGNALS,
+	type Addition,
 	type ClaudeThreadClass,
 	type CostStateObservation,
 	type ModelId,
@@ -26,6 +27,7 @@ export interface ClaudeAdapterOptions {
 export interface ClaudeCorpusResult {
 	readonly threads: readonly Thread[]
 	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
 	readonly parseErrors: readonly ParseErrorRecord[]
@@ -55,6 +57,29 @@ interface RequestDraft {
 	skill: string | null
 	branch: string | null
 	cwd: string | null
+	nonThinkingOutputChars: number
+	readonly seenToolUseChars: Map<string, number>
+}
+
+interface PendingAddition {
+	readonly kind: Addition['kind']
+	readonly name: string | null
+	readonly key: string | null
+	readonly toolUseId: string | null
+	readonly chars: number
+	readonly callChars: number
+	readonly image: boolean
+	readonly persisted: boolean
+	readonly piped?: boolean
+	readonly persistedBytes?: number | null
+}
+
+interface ToolUseMeta {
+	readonly name: string
+	readonly callChars: number
+	readonly key: string | null
+	readonly piped?: boolean
+	readonly skillName: string | null
 }
 
 const PREFIX_SCAN_BYTES = 200
@@ -64,6 +89,491 @@ const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
 const PREFIX_MUTATION_SIGNAL_SET: ReadonlySet<string> = new Set(PREFIX_MUTATION_SIGNALS)
+const SAFE_BASH_KEY_PATTERN = /^[A-Za-z0-9._-]{1,32}$/
+const ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/
+const SHELL_META_PATTERN = /[$`();<>&{}*?]/
+const PERSISTED_OUTPUT_MARKER = '<persisted-output>'
+const PERSISTED_OUTPUT_SIZE_PATTERN = /Output too large \(([\d.]+)\s*(B|KB|MB|GB)\)/i
+
+const INJECTED_ATTACHMENT_TYPES: ReadonlySet<string> = new Set([
+	'deferred_tools_delta',
+	'mcp_instructions_delta',
+	'agent_listing_delta',
+	'instructions',
+	'environment',
+])
+
+const NPX_SKIP_FLAGS: ReadonlySet<string> = new Set([
+	'-y',
+	'--yes',
+	'-q',
+	'--quiet',
+	'--no',
+	'--no-install',
+	'--prefer-offline',
+	'--offline',
+])
+
+const BUNX_SKIP_FLAGS: ReadonlySet<string> = new Set(['--bun', '-y', '--yes', '-q', '--quiet'])
+
+const BASH_SKIP_FLAGS: ReadonlySet<string> = new Set(['-e', '-u', '-x', '-l', '-s', '--noprofile', '--norc'])
+
+const NODE_EVAL_FLAGS: ReadonlySet<string> = new Set(['-e', '--eval', '-p', '--print'])
+const NODE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+	'-r',
+	'--require',
+	'--import',
+	'--loader',
+	'--env-file',
+	'-C',
+	'--conditions',
+])
+const PYTHON_BOOL_FLAGS: ReadonlySet<string> = new Set(['-u', '-B', '-E', '-O', '-s', '-S', '-I'])
+
+const TIMEOUT_VALUE_FLAGS: ReadonlySet<string> = new Set(['-k', '-s', '--kill-after', '--signal'])
+const TIMEOUT_BOOL_FLAGS: ReadonlySet<string> = new Set(['--preserve-status', '--foreground', '-v', '--verbose'])
+
+function hasUnquotedSinglePipe(command: string): boolean {
+	let inSingle = false
+	let inDouble = false
+	let escaped = false
+
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i]!
+		if (escaped) {
+			escaped = false
+			continue
+		}
+		if (inSingle) {
+			if (ch === "'") inSingle = false
+			continue
+		}
+		if (ch === '\\') {
+			escaped = true
+			continue
+		}
+		if (inDouble) {
+			if (ch === '"') inDouble = false
+			continue
+		}
+		if (ch === "'") {
+			inSingle = true
+			continue
+		}
+		if (ch === '"') {
+			inDouble = true
+			continue
+		}
+		if (ch === '|') {
+			const prev = i > 0 ? command[i - 1] : ''
+			const next = i + 1 < command.length ? command[i + 1] : ''
+			if (prev !== '|' && next !== '|') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+function tokenizeFirstCommandSegment(command: string): string[] {
+	const segments: string[][] = []
+	let current: string[] = []
+	let token = ''
+	let hasToken = false
+	let inSingle = false
+	let inDouble = false
+	let escaped = false
+
+	const flushToken = () => {
+		if (hasToken) {
+			current.push(token)
+			token = ''
+			hasToken = false
+		}
+	}
+
+	const flushSegment = () => {
+		flushToken()
+		if (current.length > 0) {
+			segments.push(current)
+			current = []
+		}
+	}
+
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i]!
+		if (escaped) {
+			token += ch
+			hasToken = true
+			escaped = false
+			continue
+		}
+		if (inSingle) {
+			if (ch === "'") {
+				inSingle = false
+			} else {
+				token += ch
+				hasToken = true
+			}
+			continue
+		}
+		if (ch === '\\') {
+			escaped = true
+			hasToken = true
+			continue
+		}
+		if (inDouble) {
+			if (ch === '"') {
+				inDouble = false
+			} else {
+				token += ch
+				hasToken = true
+			}
+			continue
+		}
+		if (ch === "'") {
+			inSingle = true
+			hasToken = true
+			continue
+		}
+		if (ch === '"') {
+			inDouble = true
+			hasToken = true
+			continue
+		}
+		if (ch === '#' && !hasToken && current.length === 0) {
+			while (i < command.length && command[i] !== '\n') i += 1
+			continue
+		}
+		if (ch === '\n' || ch === ';') {
+			flushSegment()
+			if (segments.length >= 6) break
+			continue
+		}
+		if (ch === '&' && command[i + 1] === '&') {
+			flushSegment()
+			i += 1
+			if (segments.length >= 6) break
+			continue
+		}
+		if (ch === '|') {
+			flushSegment()
+			break
+		}
+		if (ch === ' ' || ch === '\t' || ch === '\r') {
+			flushToken()
+			continue
+		}
+		token += ch
+		hasToken = true
+	}
+
+	flushSegment()
+
+	for (const seg of segments) {
+		if (seg.length === 0) continue
+		let start = 0
+		while (start < seg.length && ENV_ASSIGNMENT_PATTERN.test(seg[start]!)) {
+			start += 1
+		}
+		if (start < seg.length && pathBasename(seg[start]!) === 'cd') continue
+		return seg
+	}
+	return []
+}
+
+function pathBasename(rawToken: string): string {
+	const parts = rawToken.split(/[\\/]+/).filter((part) => part.length > 0)
+	return parts.length > 0 ? parts[parts.length - 1]! : rawToken
+}
+
+function sanitizeKeyCandidate(rawToken: string): string {
+	if (SHELL_META_PATTERN.test(rawToken)) return 'other'
+	const base = pathBasename(rawToken)
+	return SAFE_BASH_KEY_PATTERN.test(base) ? base : 'other'
+}
+
+export function extractBashProgramKey(command: string): {
+	readonly key: string
+	readonly piped: boolean
+} {
+	const piped = hasUnquotedSinglePipe(command)
+	const tokens = tokenizeFirstCommandSegment(command)
+	if (tokens.length === 0) {
+		return { key: 'other', piped }
+	}
+
+	let idx = 0
+	while (idx < tokens.length && ENV_ASSIGNMENT_PATTERN.test(tokens[idx]!)) {
+		idx += 1
+	}
+
+	if (idx < tokens.length && pathBasename(tokens[idx]!) === 'env') {
+		idx += 1
+		while (idx < tokens.length) {
+			const tok = tokens[idx]!
+			if (tok === '-u' || tok === '--unset') {
+				idx += 2
+				continue
+			}
+			if (tok.startsWith('-') || ENV_ASSIGNMENT_PATTERN.test(tok)) {
+				idx += 1
+				continue
+			}
+			break
+		}
+	}
+
+	if (idx >= tokens.length) {
+		return { key: 'other', piped }
+	}
+
+	const firstRaw = tokens[idx]!
+	if (SHELL_META_PATTERN.test(firstRaw)) {
+		return { key: 'other', piped }
+	}
+	const first = pathBasename(firstRaw)
+
+	if (first === 'npx') {
+		let next = idx + 1
+		while (next < tokens.length && NPX_SKIP_FLAGS.has(tokens[next]!)) {
+			next += 1
+		}
+		if (next < tokens.length && !tokens[next]!.startsWith('-')) {
+			return { key: sanitizeKeyCandidate(tokens[next]!), piped }
+		}
+		return { key: 'npx', piped }
+	}
+
+	if (first === 'bunx') {
+		let next = idx + 1
+		while (next < tokens.length && BUNX_SKIP_FLAGS.has(tokens[next]!)) {
+			next += 1
+		}
+		if (next < tokens.length && !tokens[next]!.startsWith('-')) {
+			return { key: sanitizeKeyCandidate(tokens[next]!), piped }
+		}
+		return { key: 'bunx', piped }
+	}
+
+	if (first === 'python3' || first === 'python') {
+		let next = idx + 1
+		while (next < tokens.length && PYTHON_BOOL_FLAGS.has(tokens[next]!)) {
+			next += 1
+		}
+		if (tokens[next] === '-m' && next + 1 < tokens.length) {
+			return { key: sanitizeKeyCandidate(tokens[next + 1]!), piped }
+		}
+		return { key: first, piped }
+	}
+
+	if (first === 'node') {
+		let next = idx + 1
+		while (next < tokens.length && tokens[next]!.startsWith('-')) {
+			const flag = tokens[next]!
+			if (NODE_EVAL_FLAGS.has(flag)) {
+				return { key: 'node', piped }
+			}
+			if (NODE_VALUE_FLAGS.has(flag)) {
+				next += 2
+				continue
+			}
+			next += 1
+		}
+		if (next < tokens.length) {
+			return { key: sanitizeKeyCandidate(tokens[next]!), piped }
+		}
+		return { key: 'node', piped }
+	}
+
+	if (first === 'bash' || first === 'sh') {
+		let next = idx + 1
+		while (next < tokens.length && BASH_SKIP_FLAGS.has(tokens[next]!)) {
+			next += 1
+		}
+		if (next < tokens.length && !tokens[next]!.startsWith('-')) {
+			return { key: sanitizeKeyCandidate(tokens[next]!), piped }
+		}
+		return { key: first, piped }
+	}
+
+	if (first === 'timeout') {
+		let next = idx + 1
+		while (next < tokens.length) {
+			const tok = tokens[next]!
+			if (TIMEOUT_VALUE_FLAGS.has(tok)) {
+				next += 2
+				continue
+			}
+			if (
+				TIMEOUT_BOOL_FLAGS.has(tok) ||
+				tok.startsWith('--kill-after=') ||
+				tok.startsWith('--signal=')
+			) {
+				next += 1
+				continue
+			}
+			break
+		}
+		// Skip duration token N, then take wrapped command X.
+		if (next + 1 < tokens.length) {
+			return { key: sanitizeKeyCandidate(tokens[next + 1]!), piped }
+		}
+		return { key: 'timeout', piped }
+	}
+
+	if (first === 'pnpm') {
+		if (tokens[idx + 1] === 'run' && idx + 2 < tokens.length && !tokens[idx + 2]!.startsWith('-')) {
+			const sub = sanitizeKeyCandidate(tokens[idx + 2]!)
+			if (sub === 'other') return { key: 'other', piped }
+			const combined = `pnpm ${sub}`
+			return { key: combined.length <= 32 ? combined : 'other', piped }
+		}
+		return { key: 'pnpm', piped }
+	}
+
+	return { key: sanitizeKeyCandidate(firstRaw), piped }
+}
+
+export function extractMcpServerKey(toolName: string): string | null {
+	if (!toolName.startsWith('mcp__')) return null
+	const parts = toolName.split('__')
+	const server = parts[1]?.replace(CONTROL_CHAR_PATTERN, '').trim() ?? ''
+	return server.length > 0 ? server : null
+}
+
+export function parsePersistedOutputBytes(text: string): number | null {
+	if (!text.includes(PERSISTED_OUTPUT_MARKER)) return null
+	const match = PERSISTED_OUTPUT_SIZE_PATTERN.exec(text)
+	if (!match) return null
+	const amount = Number.parseFloat(match[1]!)
+	if (!Number.isFinite(amount) || amount < 0) return null
+	const unit = match[2]!.toUpperCase()
+	const multiplier =
+		unit === 'GB'
+			? 1024 * 1024 * 1024
+			: unit === 'MB'
+				? 1024 * 1024
+				: unit === 'KB'
+					? 1024
+					: 1
+	return Math.round(amount * multiplier)
+}
+
+function measureMessageTextChars(content: unknown): {
+	readonly chars: number
+	readonly image: boolean
+} {
+	if (typeof content === 'string') {
+		return { chars: content.length, image: false }
+	}
+	if (!Array.isArray(content)) {
+		return { chars: 0, image: false }
+	}
+	let chars = 0
+	let image = false
+	for (const block of content) {
+		if (!isRecord(block)) continue
+		if (block.type === 'text' && typeof block.text === 'string') {
+			chars += block.text.length
+		} else if (block.type === 'image') {
+			image = true
+		}
+	}
+	return { chars, image }
+}
+
+function measureRenderedChars(rendered: unknown): number {
+	if (!Array.isArray(rendered)) return 0
+	let chars = 0
+	for (const entry of rendered) {
+		if (!isRecord(entry)) continue
+		const content = entry.content
+		if (typeof content === 'string') {
+			chars += content.length
+		} else if (Array.isArray(content)) {
+			chars += measureMessageTextChars(content).chars
+		}
+	}
+	return chars
+}
+
+function measureFallbackAttachmentChars(attachment: Record<string, unknown>, type: string): number {
+	if (type === 'skill_listing' && typeof attachment.content === 'string') {
+		return attachment.content.length
+	}
+	if (Array.isArray(attachment.addedLines)) {
+		let sum = 0
+		for (const line of attachment.addedLines) {
+			if (typeof line === 'string') sum += line.length
+		}
+		return sum
+	}
+	if (Array.isArray(attachment.addedBlocks)) {
+		let sum = 0
+		for (const block of attachment.addedBlocks) {
+			if (typeof block === 'string') sum += block.length
+		}
+		return sum
+	}
+	if (Array.isArray(attachment.files)) {
+		let sum = 0
+		for (const file of attachment.files) {
+			if (isRecord(file) && typeof file.content === 'string') {
+				sum += file.content.length
+			}
+		}
+		return sum
+	}
+	if (type === 'environment' && isRecord(attachment.snapshot)) {
+		return JSON.stringify(attachment.snapshot).length
+	}
+	return 0
+}
+
+function measureToolResultContent(content: unknown): {
+	readonly chars: number
+	readonly image: boolean
+	readonly persisted: boolean
+	readonly persistedBytes: number | null
+} {
+	if (typeof content === 'string') {
+		const persisted = content.includes(PERSISTED_OUTPUT_MARKER)
+		return {
+			chars: content.length,
+			image: false,
+			persisted,
+			persistedBytes: persisted ? parsePersistedOutputBytes(content) : null,
+		}
+	}
+	if (!Array.isArray(content)) {
+		return { chars: 0, image: false, persisted: false, persistedBytes: null }
+	}
+
+	let chars = 0
+	let image = false
+	let persisted = false
+	let persistedBytes: number | null = null
+
+	for (const block of content) {
+		if (!isRecord(block)) continue
+		if (block.type === 'text' && typeof block.text === 'string') {
+			chars += block.text.length
+			if (block.text.includes(PERSISTED_OUTPUT_MARKER)) {
+				persisted = true
+				if (persistedBytes === null) {
+					persistedBytes = parsePersistedOutputBytes(block.text)
+				}
+			}
+		} else if (block.type === 'image') {
+			image = true
+		} else if (block.type === 'tool_reference' && typeof block.tool_name === 'string') {
+			chars += block.tool_name.length
+		}
+	}
+
+	return { chars, image, persisted, persistedBytes }
+}
 
 const SKIPPED_PREFIX_TYPES: ReadonlySet<string> = new Set([
 	'api-request',
@@ -478,6 +988,7 @@ async function parseTranscriptFile(
 ): Promise<{
 	readonly thread: Thread
 	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
 	readonly prefixMutations: readonly PrefixMutationEvent[]
 	readonly costStates: readonly CostStateObservation[]
 }> {
@@ -489,6 +1000,9 @@ async function parseTranscriptFile(
 	throwIfAborted(signal)
 
 	const draftsByMsgId = new Map<string, RequestDraft>()
+	const toolUseById = new Map<string, ToolUseMeta>()
+	const additions: Addition[] = []
+	let pendingAdditions: PendingAddition[] = []
 	const prefixMutations: PrefixMutationEvent[] = []
 	const pendingPrefixSignals = new Set<PrefixMutationSignal>()
 	let nextSeq = 0
@@ -553,18 +1067,194 @@ async function parseTranscriptFile(
 		if (parsed.type === 'system') {
 			if (parsed.subtype === 'compact_boundary') {
 				currentSegment += 1
+				// Pre-compaction additions that never entered a request do not carry into the new segment.
+				pendingAdditions = []
 			}
 			continue
 		}
 
 		if (parsed.type === 'attachment') {
 			const attachment = parsed.attachment
-			if (
-				isRecord(attachment) &&
-				typeof attachment.type === 'string' &&
-				PREFIX_MUTATION_SIGNAL_SET.has(attachment.type)
-			) {
-				pendingPrefixSignals.add(attachment.type as PrefixMutationSignal)
+			if (isRecord(attachment) && typeof attachment.type === 'string') {
+				const attachmentType = attachment.type
+				if (PREFIX_MUTATION_SIGNAL_SET.has(attachmentType)) {
+					pendingPrefixSignals.add(attachmentType as PrefixMutationSignal)
+				}
+
+				const renderedChars = measureRenderedChars(parsed.rendered)
+				if (attachmentType === 'invoked_skills') {
+					const skills = Array.isArray(attachment.skills) ? attachment.skills : []
+					let emittedSkill = false
+					for (const entry of skills) {
+						if (!isRecord(entry) || typeof entry.content !== 'string' || entry.content.length === 0) {
+							continue
+						}
+						emittedSkill = true
+						pendingAdditions.push({
+							kind: 'skill_body',
+							name: asNonEmptyString(entry.name),
+							key: null,
+							toolUseId: null,
+							chars: entry.content.length,
+							callChars: 0,
+							image: false,
+							persisted: false,
+						})
+					}
+					if (!emittedSkill && renderedChars > 0) {
+						pendingAdditions.push({
+							kind: 'skill_body',
+							name: 'invoked_skills',
+							key: null,
+							toolUseId: null,
+							chars: renderedChars,
+							callChars: 0,
+							image: false,
+							persisted: false,
+						})
+					}
+				} else if (attachmentType === 'skill_listing') {
+					const chars =
+						renderedChars > 0
+							? renderedChars
+							: measureFallbackAttachmentChars(attachment, attachmentType)
+					if (chars > 0) {
+						pendingAdditions.push({
+							kind: 'skill_catalog',
+							name: attachmentType,
+							key: null,
+							toolUseId: null,
+							chars,
+							callChars: 0,
+							image: false,
+							persisted: false,
+						})
+					}
+				} else {
+					const chars =
+						renderedChars > 0
+							? renderedChars
+							: INJECTED_ATTACHMENT_TYPES.has(attachmentType)
+								? measureFallbackAttachmentChars(attachment, attachmentType)
+								: 0
+					if (chars > 0) {
+						pendingAdditions.push({
+							kind: 'injected',
+							name: attachmentType,
+							key: null,
+							toolUseId: null,
+							chars,
+							callChars: 0,
+							image: false,
+							persisted: false,
+						})
+					}
+				}
+			}
+			continue
+		}
+
+		if (parsed.type === 'user') {
+			const message = parsed.message
+			if (!isRecord(message)) continue
+			const msgContent = message.content
+
+			if (parsed.isCompactSummary === true) {
+				const measured = measureMessageTextChars(msgContent)
+				if (measured.chars > 0) {
+					pendingAdditions.push({
+						kind: 'compaction_summary',
+						name: null,
+						key: null,
+						toolUseId: null,
+						chars: measured.chars,
+						callChars: 0,
+						image: measured.image,
+						persisted: false,
+					})
+				}
+				continue
+			}
+
+			if (parsed.isVisibleInTranscriptOnly === true) {
+				continue
+			}
+
+			const isMeta = parsed.isMeta === true
+			const sourceToolUseId = asNonEmptyString(parsed.sourceToolUseID)
+			if (isMeta && sourceToolUseId !== null) {
+				const measured = measureMessageTextChars(msgContent)
+				if (measured.chars > 0 || measured.image) {
+					const sourceMeta = toolUseById.get(sourceToolUseId)
+					pendingAdditions.push({
+						kind: 'skill_body',
+						name: sourceMeta?.skillName ?? sourceMeta?.name ?? null,
+						key: null,
+						toolUseId: sourceToolUseId,
+						chars: measured.chars,
+						callChars: 0,
+						image: measured.image,
+						persisted: false,
+					})
+				}
+				continue
+			}
+
+			if (typeof msgContent === 'string') {
+				if (msgContent.length > 0) {
+					pendingAdditions.push({
+						kind: isMeta ? 'injected' : 'user',
+						name: isMeta ? 'meta' : null,
+						key: null,
+						toolUseId: null,
+						chars: msgContent.length,
+						callChars: 0,
+						image: false,
+						persisted: false,
+					})
+				}
+			} else if (Array.isArray(msgContent)) {
+				let userTextChars = 0
+				let userHasImage = false
+
+				for (const block of msgContent) {
+					if (!isRecord(block)) continue
+					if (block.type === 'tool_result') {
+						const toolUseId = asNonEmptyString(block.tool_use_id)
+						const toolMeta = toolUseId ? toolUseById.get(toolUseId) : undefined
+						const measured = measureToolResultContent(block.content)
+						const entry: PendingAddition = {
+							kind: 'tool_result',
+							name: toolMeta?.name ?? null,
+							key: toolMeta?.key ?? null,
+							toolUseId,
+							chars: measured.chars,
+							callChars: toolMeta?.callChars ?? 0,
+							image: measured.image,
+							persisted: measured.persisted,
+							...(toolMeta?.piped !== undefined ? { piped: toolMeta.piped } : {}),
+							...(measured.persisted ? { persistedBytes: measured.persistedBytes } : {}),
+						}
+						pendingAdditions.push(entry)
+					} else if (block.type === 'text' && typeof block.text === 'string') {
+						userTextChars += block.text.length
+					} else if (block.type === 'image') {
+						userHasImage = true
+					}
+				}
+
+				if (userTextChars > 0 || userHasImage) {
+					pendingAdditions.push({
+						kind: isMeta ? 'injected' : 'user',
+						name: isMeta ? 'meta' : null,
+						key: null,
+						toolUseId: null,
+						chars: userTextChars,
+						callChars: 0,
+						image: userHasImage,
+						persisted: false,
+					})
+				}
 			}
 			continue
 		}
@@ -576,6 +1266,42 @@ async function parseTranscriptFile(
 
 		const rawModel = asNonEmptyString(message.model)
 		if (!rawModel || rawModel === SYNTHETIC_MODEL) continue
+
+		// Extract tool_use metadata and non-thinking output chars across every content block.
+		let blockTextChars = 0
+		const blockToolUses: { readonly id: string | null; readonly chars: number }[] = []
+		if (Array.isArray(message.content)) {
+			for (const block of message.content) {
+				if (!isRecord(block)) continue
+				if (block.type === 'text' && typeof block.text === 'string') {
+					blockTextChars += block.text.length
+				} else if (block.type === 'tool_use') {
+					const toolId = asNonEmptyString(block.id)
+					const toolName = asNonEmptyString(block.name)
+					const callChars = block.input !== undefined ? JSON.stringify(block.input).length : 0
+					blockToolUses.push({ id: toolId, chars: callChars })
+					if (toolId && toolName) {
+						let key: string | null = null
+						let piped: boolean | undefined
+						let skillName: string | null = null
+						if (toolName === 'Bash') {
+							const rawCmd =
+								isRecord(block.input) && typeof block.input.command === 'string'
+									? block.input.command
+									: ''
+							const bash = extractBashProgramKey(rawCmd)
+							key = bash.key
+							piped = bash.piped
+						} else if (toolName.startsWith('mcp__')) {
+							key = extractMcpServerKey(toolName)
+						} else if (toolName === 'Skill') {
+							skillName = isRecord(block.input) ? asNonEmptyString(block.input.skill) : null
+						}
+						toolUseById.set(toolId, { name: toolName, callChars, key, piped, skillName })
+					}
+				}
+			}
+		}
 
 		const msgId = asNonEmptyString(message.id)
 		const usage = message.usage
@@ -598,6 +1324,24 @@ async function parseTranscriptFile(
 		const branch = asNonEmptyString(parsed.gitBranch)
 		const cwd = asNonEmptyString(parsed.cwd)
 
+		const addNonThinkingChars = (draft: RequestDraft) => {
+			draft.nonThinkingOutputChars += blockTextChars
+			for (const tu of blockToolUses) {
+				if (tu.id === null) {
+					draft.nonThinkingOutputChars += tu.chars
+					continue
+				}
+				const prevChars = draft.seenToolUseChars.get(tu.id)
+				if (prevChars === undefined) {
+					draft.seenToolUseChars.set(tu.id, tu.chars)
+					draft.nonThinkingOutputChars += tu.chars
+				} else if (tu.chars > prevChars) {
+					draft.seenToolUseChars.set(tu.id, tu.chars)
+					draft.nonThinkingOutputChars += tu.chars - prevChars
+				}
+			}
+		}
+
 		const existing = draftsByMsgId.get(msgId)
 		if (existing) {
 			// Later content blocks sharing message.id carry the cumulative final usage.
@@ -608,6 +1352,7 @@ async function parseTranscriptFile(
 			if (existing.skill === null && skill !== null) existing.skill = skill
 			if (existing.branch === null && branch !== null) existing.branch = branch
 			if (existing.cwd === null && cwd !== null) existing.cwd = cwd
+			addNonThinkingChars(existing)
 		} else {
 			if (pendingPrefixSignals.size > 0) {
 				for (const signalName of pendingPrefixSignals) {
@@ -619,7 +1364,17 @@ async function parseTranscriptFile(
 				}
 				pendingPrefixSignals.clear()
 			}
-			draftsByMsgId.set(msgId, {
+			if (pendingAdditions.length > 0) {
+				for (const pending of pendingAdditions) {
+					additions.push({
+						thread: item.threadId,
+						seq: nextSeq,
+						...pending,
+					})
+				}
+				pendingAdditions = []
+			}
+			const draft: RequestDraft = {
 				id: msgId as RequestId,
 				seq: nextSeq,
 				segment: currentSegment,
@@ -630,7 +1385,11 @@ async function parseTranscriptFile(
 				skill,
 				branch,
 				cwd,
-			})
+				nonThinkingOutputChars: 0,
+				seenToolUseChars: new Map(),
+			}
+			addNonThinkingChars(draft)
+			draftsByMsgId.set(msgId, draft)
 			nextSeq += 1
 		}
 	}
@@ -654,6 +1413,7 @@ async function parseTranscriptFile(
 			cwd: draft.cwd,
 			replayOf: null,
 			window: null,
+			nonThinkingOutputChars: draft.nonThinkingOutputChars,
 		})
 	}
 
@@ -675,7 +1435,7 @@ async function parseTranscriptFile(
 		? extractCostStateObservations(lastCostStateRecord, latestAt > 0 ? latestAt : fallbackTime)
 		: []
 
-	return { thread, requests, prefixMutations, costStates }
+	return { thread, requests, additions, prefixMutations, costStates }
 }
 
 function yieldToEventLoop(): Promise<void> {
@@ -704,6 +1464,7 @@ export async function readClaudeCorpus(
 
 	const threads: Thread[] = []
 	const requests: Request[] = []
+	const additions: Addition[] = []
 	const prefixMutations: PrefixMutationEvent[] = []
 	const costStates: CostStateObservation[] = []
 	const parseErrors: ParseErrorRecord[] = []
@@ -715,6 +1476,9 @@ export async function readClaudeCorpus(
 		threads.push(parsed.thread)
 		for (const req of parsed.requests) {
 			requests.push(req)
+		}
+		for (const addition of parsed.additions) {
+			additions.push(addition)
 		}
 		for (const mutation of parsed.prefixMutations) {
 			prefixMutations.push(mutation)
@@ -733,6 +1497,7 @@ export async function readClaudeCorpus(
 	return {
 		threads,
 		requests,
+		additions,
 		prefixMutations,
 		costStates,
 		parseErrors,
