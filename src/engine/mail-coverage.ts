@@ -10,7 +10,7 @@ export interface OrcaMailCoverage {
 }
 
 function oldest(values: readonly number[]): number | null {
-	return values.length === 0 ? null : Math.min(...values)
+	return values.length === 0 ? null : values.reduce((min, value) => Math.min(min, value))
 }
 
 export function buildOrcaMailCoverage(

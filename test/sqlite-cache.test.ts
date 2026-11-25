@@ -227,8 +227,13 @@ async function captureCli(
 
 function stripGeneratedAt(rawJson: string): unknown {
 	const parsed = JSON.parse(rawJson) as Record<string, unknown>
-	// orcaMail reads the journal, which only the cached path refreshes (syncAll runs syncOrca first).
-	const { generatedAt: _ignored, orcaMail: _mail, ...rest } = parsed
+	const { generatedAt: _ignored, ...rest } = parsed
+	return rest
+}
+
+/** `orcaMail` reads the journal, which lives in the ledger home, so two homes can differ on it alone. */
+function stripHomeState(rawJson: string): unknown {
+	const { orcaMail: _mail, ...rest } = stripGeneratedAt(rawJson) as Record<string, unknown>
 	return rest
 }
 
@@ -441,8 +446,8 @@ test('rebuild and incremental sync after appending lines produce identical JSON 
 			assert.equal(fromIncremental.code, fromRebuild.code)
 			assert.equal(fromIncremental.code, fromNoCache.code)
 			assert.deepEqual(
-				stripGeneratedAt(fromIncremental.stdout),
-				stripGeneratedAt(fromRebuild.stdout),
+				stripHomeState(fromIncremental.stdout),
+				stripHomeState(fromRebuild.stdout),
 				`incremental diverged from rebuild on ${cmd.join(' ')}`,
 			)
 			assert.deepEqual(

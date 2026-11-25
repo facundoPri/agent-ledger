@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -267,8 +267,16 @@ test('two processes writing the same snapshot append each record once', () =>
 		const script = `import { syncOrca } from ${JSON.stringify(join(REPO_ROOT, 'src/sync.ts'))};
 			const r = await syncOrca({ orcaDir: process.argv[1], ledgerHome: process.argv[2], nowMs: ${NOW} });
 			process.stdout.write(String(r.appended))`
-		const run = () => spawnSync(process.execPath, ['--input-type=module', '-e', script, orcaDir, ledgerHome], { encoding: 'utf8' })
-		const [a, b] = [run(), run()]
+		const run = () =>
+			new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+				const child = spawn(process.execPath, ['--input-type=module', '-e', script, orcaDir, ledgerHome])
+				let stdout = ''
+				let stderr = ''
+				child.stdout.on('data', (chunk) => (stdout += String(chunk)))
+				child.stderr.on('data', (chunk) => (stderr += String(chunk)))
+				child.on('close', (status) => done({ status, stdout, stderr }))
+			})
+		const [a, b] = await Promise.all([run(), run()])
 		assert.equal(a.status, 0, a.stderr)
 		assert.equal(b.status, 0, b.stderr)
 		assert.equal(Number(a.stdout) + Number(b.stdout), 14)

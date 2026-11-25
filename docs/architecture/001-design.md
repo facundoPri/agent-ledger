@@ -158,9 +158,9 @@ Orca 1.4.273 runs on Electron 43.8.10 with Node 24.22.1. That Node has `node:sql
 Two files with two lifecycles:
 
 - `~/.agent-ledger/cache.db` is a SQLite database in WAL mode that holds facts derived from source files. It can be deleted at any time. `agent-ledger sync --rebuild` deletes it and rebuilds it. A schema change bumps a version number and triggers a rebuild, so there are no migrations.
-- `~/.agent-ledger/journal/orca-YYYY-MM.ndjson` is append-only and never deleted. It holds only facts with no other home: Orca dispatch, task, and run rows that Orca may prune. A rebuild reads the journal as one more source, so it stays deterministic.
+- `~/.agent-ledger/journal/orca-YYYY-MM.ndjson` is append-only and never deleted. It holds only facts with no other home: Orca dispatch, task, and run rows, bot item events, and orchestration messages that Orca may prune. A rebuild reads the journal as one more source, so it stays deterministic.
 
-The journal writes an allowlist of columns, never a denylist: ids, `status`, `failure_count`, `retry_of_dispatch_id`, `creator_dispatch_id`, `follow_up_of_dispatch_id`, `origin_ref`, the three Orca session ids, `depth`, and timestamps. A test fails if any other key reaches a journal line. A writer takes an exclusive lock file (`open` with `wx`) before it appends, and readers dedupe lines by `(id, hash)`.
+The journal writes an allowlist of columns, never a denylist: ids, `status`, `failure_count`, `retry_of_dispatch_id`, `creator_dispatch_id`, `follow_up_of_dispatch_id`, `origin_ref`, the three Orca session ids, `depth`, and timestamps. Item events and messages add kinds, statuses, endpoint kinds, and text lengths, never text. The full per-family key lists are `JOURNAL_PAYLOAD_KEYS` in `src/domain.ts`. A test fails if any other key reaches a journal line. A writer takes an exclusive lock file (`open` with `wx`) before it appends, and readers dedupe lines by `(id, hash)`.
 
 A rebuild writes `cache.db.tmp` and renames it over `cache.db`. A process that holds the old file reopens it when the inode or `schema_version` changes. `AGENT_LEDGER_HOME` overrides `~/.agent-ledger` for tests and real checks.
 
