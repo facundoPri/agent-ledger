@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.orca/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+.DS_Store
+.env
+.env.*
+.scratch/
+tmp/
