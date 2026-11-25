@@ -1,0 +1,179 @@
+# agent-ledger
+
+> **Pending owner review.** These terms come from the architecture arena ([docs/architecture/001-design.md](docs/architecture/001-design.md)). Confirm or rename them before implementation starts.
+
+agent-ledger measures what local coding-agent sessions spend in tokens, API-equivalent dollars, and plan-window percentage, and says what to change to spend less.
+
+## Facts
+
+**Thread**:
+One transcript file that forms one linear prompt-cache chain: a Claude Code main file, a subagent file, or a Codex rollout.
+_Avoid_: Context, conversation, session (a session groups several threads)
+
+**Session**:
+The group of threads that share one provider `sessionId`: a main thread and the subagent threads it spawned.
+_Avoid_: Run, chat
+
+**Request**:
+One deduplicated model call, with its tokens by tier, model, time, and thread.
+_Avoid_: Turn, message, call, API request
+
+**Addition**:
+One thing that entered a thread's context before a request: a tool result, user text, a skill body, a skill catalog, an injected attachment, a compaction summary, or the base prompt. Stored as a length and a name, never as content.
+_Avoid_: Span, context item, chunk
+
+**Catalog**:
+One distinct skill listing, stored once by content hash with each entry's skill name and length.
+_Avoid_: Skill list, manifest
+
+**Evidence**:
+A ranked link from a thread, starting at one request, to a unit of work such as a ticket, a PR, or an Orca item.
+_Avoid_: Link, tag, attribution (attribution is the result of applying evidence)
+
+**Dispatch**:
+agent-ledger's journaled copy of one Orca dispatch row, with its worker and coordinator threads.
+_Avoid_: Job, task (an Orca task is the work a dispatch carries out)
+
+**Window sample**:
+One reading of a plan window's used percentage at a time, from Codex `rate_limits`, CodexBar history, or a quota rejection.
+_Avoid_: Quota snapshot, usage reading
+
+**Journal**:
+The append-only NDJSON files that hold facts with no other home, such as Orca dispatch rows that Orca may prune.
+_Avoid_: Log, history
+
+**Cache database**:
+The deletable SQLite file of facts derived from source files. A rebuild recreates it.
+_Avoid_: Index, ledger database
+
+## Tokens and money
+
+**Prompt**:
+The input-side tokens of one request: uncached, cache read, and cache write tokens together.
+_Avoid_: Context size, input (input alone is ambiguous across providers)
+
+**Uncached tokens**:
+Input tokens that were neither read from nor written to the prompt cache.
+_Avoid_: Input tokens (Codex counts cached tokens inside input)
+
+**Write tier**:
+The prompt-cache lifetime a cache write paid for: 5 minutes or 1 hour.
+_Avoid_: TTL mode, cache type
+
+**API-equivalent cost**:
+What a request would cost at list prices from a price snapshot. The owner pays for plans, so it is a unit for comparison, not a bill.
+_Avoid_: Spend, bill, actual cost
+
+**Price snapshot**:
+A dated JSON file of explicit dollars per million tokens for each model and each tier.
+_Avoid_: Rate card, multipliers
+
+**Basis**:
+How a number was obtained: exact (read from data), allocated (a measured total split by a rule), or estimated (no measurement covers it).
+_Avoid_: Confidence (confidence is a separate low flag on edge cases)
+
+**Band pricing**:
+The rule that prices each prompt token by its position: tokens inside the cache read pay the read price, the next written tokens pay the write tier, and the rest pay the uncached price.
+_Avoid_: Pro-rata cost, blended cost
+
+**Ledger closure**:
+The share of input-side cost that band pricing assigns to an addition. It must stay above 99%.
+_Avoid_: Coverage
+
+**Chars per token ratio**:
+The measured number of characters per token for one kind of addition and one model family, refit from the owner's own data.
+_Avoid_: chars/4, token estimate
+
+## Waste
+
+**Cache break**:
+A request whose cache read falls short of the previous request's prompt by more than 2,000 tokens and 5%.
+_Avoid_: Cache miss (a miss is any uncached token), cache bust
+
+**Partial break**:
+A cache break where the cache still read part of the prompt.
+_Avoid_: Soft miss
+
+**Rewrite**:
+The tokens a cache break wrote again although they were cached before.
+_Avoid_: Re-cache, waste tokens
+
+**Break cause**:
+The first matching reason for a cache break, in order: compaction, model switch, TTL expiry, prefix mutation, unexplained.
+_Avoid_: Root cause, reason code
+
+**Cold start**:
+The cache write on a thread's first request. Not a break.
+_Avoid_: Warmup
+
+**Carry cost**:
+What an addition costs across every later request in its segment that re-reads it.
+_Avoid_: Holding cost, residency cost
+
+**Amplification**:
+Carried tokens divided by an addition's own tokens.
+_Avoid_: Multiplier, inflation
+
+**Segment**:
+The run of requests in a thread between two compactions.
+_Avoid_: Window (a window is a plan window)
+
+**Unused Skill Context Tax**:
+The band cost of a catalog entry in threads where that skill was listed and not invoked.
+_Avoid_: Skill overhead, dead skill cost
+
+**Dead weight**:
+A skill listed in at least 20 threads in range and invoked in none.
+_Avoid_: Unused skill (any single thread can leave a skill unused)
+
+**Counterfactual**:
+A recommendation's gross saving, the premium it would cost, and the net of the two.
+_Avoid_: Savings estimate
+
+## Work and orchestration
+
+**Ref**:
+The identifier of a unit of work that spend is attributed to: `ticket:<KEY>`, `pr:<id>`, or `item:<uid>`.
+_Avoid_: Work item, WorkRef
+
+**Unattributed**:
+Spend with no evidence. Always shown as its own row.
+_Avoid_: Other, unknown
+
+**Coordination thread**:
+A thread that a dispatch or run names as coordinator or creator, including bot chats.
+_Avoid_: Orchestrator, manager
+
+**Worker thread**:
+A thread that a dispatch names as the worker that carries out a task.
+_Avoid_: Agent, executor
+
+**Orchestration tax**:
+Coordination cost divided by worker cost, per run or per bot.
+_Avoid_: Overhead, coordination cost ratio
+
+**Retry waste**:
+The cost of worker threads whose dispatch was retried or failed.
+_Avoid_: Failure cost
+
+**Preamble join**:
+Matching a thread to a pruned dispatch by the task and dispatch ids in the thread's first user record.
+_Avoid_: Regex attribution
+
+## Plan windows
+
+**Plan window**:
+A provider's rolling usage limit, 5 hours (300 minutes) or weekly (10080 minutes), identified by its reset time.
+_Avoid_: Quota, limit, bucket
+
+**Burn**:
+The plan-window percentage that one request or thread used.
+_Avoid_: Consumption, usage
+
+**Window rate**:
+Plan-window percentage per API-equivalent dollar, the median over the trailing 7 days. It fills intervals without samples.
+_Avoid_: Slope, coefficient
+
+**Burn rate**:
+Plan-window percentage per hour over the trailing 60 minutes. It drives the forecast.
+_Avoid_: Velocity
