@@ -578,14 +578,19 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 		let liveSpans: LiveSpan[] = []
 		let currentSegment = -1
 		let prevReq: Request | null = null
-		let pendingStubAdditions: { readonly addition: Addition; readonly introducedOnReplay: boolean }[] =
-			[]
+		let prevChronologicalReq: Request | null = null
+		let pendingStubAdditions: {
+			readonly addition: Addition
+			readonly introducedOnReplay: boolean
+			readonly producerReq: Request | null
+		}[] = []
 
 		for (const curr of threadReqs) {
 			if (curr.segment !== currentSegment) {
 				liveSpans = []
 				currentSegment = curr.segment
 				prevReq = null
+				prevChronologicalReq = null
 				pendingStubAdditions = []
 			}
 
@@ -593,30 +598,41 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			const family = modelFamily(curr.model)
 			const rawStepAdditions = bySeq?.get(curr.seq) ?? []
 			const introducedOnReplay = curr.replayOf !== null
+			const producerReq = prevChronologicalReq
 
 			if (curr.replayOf === null && curr.at > 0) {
 				if (curr.at < earliestAt) earliestAt = curr.at
 				if (curr.at > latestAt) latestAt = curr.at
 			}
 
-			// Keep additions from zero-prompt stubs pending with their original replay flag until the next populated request.
+			// Keep additions from zero-prompt stubs pending with their original replay flag and chronological producer until the next populated request.
 			if (currPrompt <= 0) {
 				for (const addition of rawStepAdditions) {
-					pendingStubAdditions.push({ addition, introducedOnReplay })
+					pendingStubAdditions.push({ addition, introducedOnReplay, producerReq })
 				}
+				prevChronologicalReq = curr
 				continue
 			}
 
 			const stepItems: readonly {
 				readonly addition: Addition
 				readonly introducedOnReplay: boolean
+				readonly producerReq: Request | null
 			}[] =
 				pendingStubAdditions.length > 0
 					? [
 							...pendingStubAdditions,
-							...rawStepAdditions.map((addition) => ({ addition, introducedOnReplay })),
+							...rawStepAdditions.map((addition) => ({
+								addition,
+								introducedOnReplay,
+								producerReq,
+							})),
 						]
-					: rawStepAdditions.map((addition) => ({ addition, introducedOnReplay }))
+					: rawStepAdditions.map((addition) => ({
+							addition,
+							introducedOnReplay,
+							producerReq,
+						}))
 			const stepAdditions = stepItems.map((item) => item.addition)
 			pendingStubAdditions = []
 			const isNewSegment = prevReq === null
@@ -624,11 +640,15 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			if (isNewSegment) {
 				liveSpans = []
 
-				const nonBaseItems: { readonly addition: Addition; readonly introducedOnReplay: boolean }[] =
-					[]
+				const nonBaseItems: {
+					readonly addition: Addition
+					readonly introducedOnReplay: boolean
+					readonly producerReq: Request | null
+				}[] = []
 				const explicitBaseItems: {
 					readonly addition: Addition
 					readonly introducedOnReplay: boolean
+					readonly producerReq: Request | null
 				}[] = []
 				for (const item of stepItems) {
 					if (item.addition.kind === 'base') {
@@ -704,7 +724,12 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				for (let j = 0; j < nonBaseItems.length; j += 1) {
 					const item = nonBaseItems[j]!
 					const ownTokens = nonBaseEst[j]! * scale
-					const callAlloc = computeCallAllocation(item.addition, null, snapshots, usedSnapshots)
+					const callAlloc = computeCallAllocation(
+						item.addition,
+						item.producerReq,
+						snapshots,
+						usedSnapshots,
+					)
 					const entry = makeMutableEntry({
 						addition: item.addition,
 						segment: curr.segment,
@@ -760,7 +785,12 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 					for (let j = 0; j < stepItems.length; j += 1) {
 						const item = stepItems[j]!
 						const ownTokens = assignedTokens[j]!
-						const callAlloc = computeCallAllocation(item.addition, prev, snapshots, usedSnapshots)
+						const callAlloc = computeCallAllocation(
+							item.addition,
+							item.producerReq,
+							snapshots,
+							usedSnapshots,
+						)
 						const entry = makeMutableEntry({
 							addition: item.addition,
 							segment: curr.segment,
@@ -873,6 +903,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			}
 
 			prevReq = curr
+			prevChronologicalReq = curr
 		}
 	}
 

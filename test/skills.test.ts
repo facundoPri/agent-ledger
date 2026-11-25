@@ -1190,6 +1190,60 @@ test('preserves introducedOnReplay on buffered zero-prompt stub skill_body merge
 	assert.equal(row.invokedThreads, 0)
 })
 
+test('preserves chronological tool-call producer across a zero-prompt intermediate request', () => {
+	const snapshots = loadPriceSnapshots()
+	const thread = makeThread('t-producer-zero', 'main')
+	const baseAt = Date.UTC(2026, 10, 24, 10, 0, 0)
+	// Request A: populated, 100 output tokens, 100 nonThinkingOutputChars
+	// Request B: zero prompt tokens, 200 output tokens, 400 nonThinkingOutputChars (produces 100-char tool_use)
+	// Request C: populated, receives B's tool_result -> must allocate 200 * (100 / 400) = 50 callTokens from B, NOT 100 from A.
+	const requests: Request[] = [
+		{
+			...makeRequest({ id: 'req_a', thread: 't-producer-zero', seq: 0, at: baseAt, cacheWrite5m: 5_000, output: 100 }),
+			nonThinkingOutputChars: 100,
+		},
+		{
+			...makeRequest({
+				id: 'req_b',
+				thread: 't-producer-zero',
+				seq: 1,
+				at: baseAt + 5_000,
+				uncached: 0,
+				cacheRead: 0,
+				cacheWrite5m: 0,
+				output: 200,
+			}),
+			nonThinkingOutputChars: 400,
+		},
+		makeRequest({
+			id: 'req_c',
+			thread: 't-producer-zero',
+			seq: 2,
+			at: baseAt + 10_000,
+			cacheRead: 5_000,
+			cacheWrite5m: 2_000,
+			output: 50,
+		}),
+	]
+	const additions: Addition[] = [
+		{
+			...makeAddition({
+				thread: 't-producer-zero',
+				seq: 2,
+				kind: 'tool_result',
+				name: 'Read',
+				toolUseId: 'tu_from_b',
+				chars: 1_000,
+			}),
+			callChars: 100,
+		},
+	]
+
+	const ledger = analyzeLedger({ threads: [thread], requests, additions, snapshots })
+	const toolEntry = ledger.entries.find((e) => e.addition.kind === 'tool_result')!
+	assert.ok(Math.abs(toolEntry.callTokens - 50) < 1e-9)
+})
+
 test('catalog parsing depends strictly on hashed content and is independent of names[] attachment order', async () => {
 	await withTempDir(async (claudeDir) => {
 		const projectDir = join(claudeDir, 'projects', 'proj-order')
