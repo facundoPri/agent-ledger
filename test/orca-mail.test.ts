@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -286,17 +286,21 @@ test('two processes writing the same snapshot append each record once', () =>
 			while (!existsSync(process.argv[3])) await new Promise((r) => setTimeout(r, 5));
 			const r = await syncOrca({ orcaDir: process.argv[1], ledgerHome: process.argv[2], nowMs: ${NOW} });
 			process.stdout.write(String(r.appended))`
+		const children: ChildProcess[] = []
 		let ready = 0
 		let onReady = () => {}
-		const bothReady = new Promise<void>((resolveReady) => {
+		let onEarlyExit: (message: string) => void = () => {}
+		const barrier = new Promise<void>((resolveReady, rejectReady) => {
 			onReady = () => {
 				ready += 1
 				if (ready === 2) resolveReady()
 			}
+			onEarlyExit = (message) => rejectReady(new Error(message))
 		})
 		const run = () =>
 			new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
 				const child = spawn(process.execPath, ['--input-type=module', '-e', script, orcaDir, ledgerHome, goFile])
+				children.push(child)
 				let stdout = ''
 				let stderr = ''
 				let announced = false
@@ -308,10 +312,19 @@ test('two processes writing the same snapshot append each record once', () =>
 					}
 				})
 				child.stderr.on('data', (chunk) => (stderr += String(chunk)))
-				child.on('close', (status) => done({ status, stdout: stdout.replace('READY\n', ''), stderr }))
+				child.on('error', (error) => onEarlyExit(error.message))
+				child.on('close', (status) => {
+					if (!announced) onEarlyExit(`child exited before READY (status ${String(status)}): ${stderr}`)
+					done({ status, stdout: stdout.replace('READY\n', ''), stderr })
+				})
 			})
 		const both = Promise.all([run(), run()])
-		await bothReady
+		try {
+			await barrier
+		} catch (error) {
+			for (const child of children) child.kill()
+			throw error
+		}
 		writeFileSync(goFile, '')
 		const [a, b] = await both
 		assert.equal(a.status, 0, a.stderr)
