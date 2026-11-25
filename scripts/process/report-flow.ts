@@ -20,7 +20,7 @@ import {
 	type WaitKind,
 	type WakeCause,
 } from './phases.ts'
-import { argValue, coverageNote, isMainModule, parseSince, writeProcessFile } from './shared.ts'
+import { argValue, coverageNote, DEFAULT_REPORT_SINCE, isMainModule, parseSince, writeProcessFile } from './shared.ts'
 import {
 	PHASES,
 	WAIT_OWNERS,
@@ -42,7 +42,6 @@ const NOTIFY_TOLERANCE_MS = 2 * MIN
 const STALL_MIN_MS = 15 * MIN
 const STALL_QUIET_BEFORE_MS = 5 * MIN
 const EPISODE_JOIN_GAP_MS = 2 * MIN
-const DEFAULT_SINCE = '2026-11-24T21:00:00-03:00'
 
 // ---------- intervals ----------
 
@@ -217,11 +216,16 @@ function roundsAt(pr: PrFact, until: number): number | null {
 /**
  * `readyAt` of collect-github.ts as of `until`: the later of the last check completion and the last
  * bot review on the head that was current at `until`, counting only times before `until` (and the merge).
+ * A PR still open at `until` with a check on that head unfinished at `until` is not ready. A PR merged
+ * before `until` keeps `readyAt`'s rule and ignores checks that finish after the merge: the owner merged
+ * without them, and its ready-to-merge time stays comparable with `readyToMergeMin`.
  */
 export function readyAtUntil(pr: PrFact, until: number): number | null {
 	const head = pushesOf(pr).filter((push) => push.pushedAt < until).at(-1)
 	if (head === undefined) return null
 	const shas = new Set(head.shas)
+	const mergedBefore = pr.mergedAt !== null && pr.mergedAt < until
+	if (!mergedBefore && pr.checks.some((check) => shas.has(check.headSha) && (check.completedAt === null || check.completedAt >= until))) return null
 	const cutoff = pr.mergedAt ?? Number.POSITIVE_INFINITY
 	const times: number[] = []
 	for (const check of pr.checks) if (shas.has(check.headSha) && check.completedAt !== null) times.push(check.completedAt)
@@ -1047,6 +1051,9 @@ function partition(lead: Interval, sets: Record<Exclude<PrPart, 'idle'>, Interva
 
 // ---------- items ----------
 
+/** Status columns of the item table: every non-done state `statusPeriods` yields, so the columns add up to the lead. */
+export const ITEM_STATUS_COLUMNS: readonly string[] = ['planned', 'in_progress', 'waiting', 'needs_you', ANSWERED]
+
 interface ItemLead {
 	item: ItemFact
 	leadMs: number
@@ -1449,11 +1456,11 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 
 	// ---- items
 	const items = itemLeads(ctx, allRequests)
-	const statuses = ['planned', 'in_progress', 'waiting', 'needs_you']
+	const statuses = ITEM_STATUS_COLUMNS
 	out.push(
 		table(
-			'Item lead time (Orca items touched in window). Minutes clipped to the window; lead = created (or window start) → last move to done (or window end). USD/tokens: Claude sessions linked through dispatches, split evenly when a session serves several items (allocated); Codex runs inherit their launcher\'s items (tokens only).',
-			['item', 'bot', 'project', 'done', 'lead', ...statuses, 'dispatches', 'PRs', 'requests', 'tokens M', 'USD'],
+			'Item lead time (Orca items touched in window). Minutes clipped to the window; lead = created (or window start) → last move to done (or window end); answered = in Needs you after the owner replied, before the next move. USD/tokens: Claude sessions linked through dispatches, split evenly when a session serves several items (allocated); Codex runs inherit their launcher\'s items (tokens only).',
+			['item', 'bot', 'project', 'done', 'lead', ...statuses.map((s) => (s === ANSWERED ? 'answered' : s)), 'dispatches', 'PRs', 'requests', 'tokens M', 'USD'],
 			[...items].sort((a, b) => a.item.number - b.item.number).map((i) => [`#${i.item.number}`, i.item.bot, i.item.project, i.done ? 'yes' : 'no', fmtNum(i.leadMs / MIN), ...statuses.map((s) => fmtNum((i.statusMs[s] ?? 0) / MIN)), i.dispatches, i.prs, fmtNum(i.requests), fmtNum(i.tokens / 1e6, 1), fmtNum(i.usd)]),
 		),
 	)
@@ -1535,7 +1542,7 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 }
 
 async function main(argv: readonly string[]): Promise<void> {
-	const since = parseSince(argValue(argv, '--since') ?? DEFAULT_SINCE)
+	const since = parseSince(argValue(argv, '--since') ?? DEFAULT_REPORT_SINCE)
 	const untilRaw = argValue(argv, '--until')
 	const data = await loadProcessData({ since, until: untilRaw === undefined ? undefined : parseSince(untilRaw) })
 	const report = buildFlowReport(data)

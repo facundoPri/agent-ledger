@@ -13,7 +13,7 @@ import {
 	type WaitSignals,
 } from '../scripts/process/phases.ts'
 import { joinProcessData, linkCodexLauncher, type ProcessSession } from '../scripts/process/join.ts'
-import { ANSWERED, dispatchWorking, isWorkerSignal, modelResumeAt, prStateAt, reactionMs, readyAtUntil, statusPeriods } from '../scripts/process/report-flow.ts'
+import { ANSWERED, dispatchWorking, ITEM_STATUS_COLUMNS, isWorkerSignal, modelResumeAt, prStateAt, reactionMs, readyAtUntil, statusPeriods } from '../scripts/process/report-flow.ts'
 import type { CodexSessionFacts, DispatchFact, GithubFile, ItemEvent, ItemFact, OrcaFile, OrcaMessage, PrFact, SessionFact, TimelineSlice, ToolCall } from '../scripts/process/types.ts'
 
 function phaseSignals(overrides: Partial<PhaseSignals> = {}): PhaseSignals {
@@ -420,4 +420,29 @@ test('readyAtUntil: readiness comes from the head current at until, not a push a
 	assert.equal(readyAtUntil(ready, T0), T0 - 45 * MIN)
 	assert.equal(readyAtUntil(ready, T0 + 35 * MIN), null, 'head b had no finished check yet')
 	assert.equal(readyAtUntil(ready, T0 + 60 * MIN), T0 + 40 * MIN)
+})
+
+test('readyAtUntil: an open PR with a head check unfinished at until is not ready', () => {
+	const commits = [{ sha: 'a', authoredAt: T0 - 60 * MIN, committedAt: T0 - 60 * MIN, pushedAt: T0 - 60 * MIN }]
+	const checks = [
+		{ name: 'lint', headSha: 'a', startedAt: T0 - 59 * MIN, completedAt: T0 - 50 * MIN, conclusion: 'success', isReviewBot: false },
+		{ name: 'test', headSha: 'a', startedAt: T0 - 59 * MIN, completedAt: T0 + 10 * MIN, conclusion: 'success', isReviewBot: false },
+	]
+	assert.equal(readyAtUntil(pr({ commits, checks }), T0), null, 'finishes after until')
+	assert.equal(readyAtUntil(pr({ commits, checks: [checks[0], { ...checks[1], completedAt: null }] }), T0), null, 'never finished')
+	assert.equal(readyAtUntil(pr({ commits, checks }), T0 + 20 * MIN), T0 + 10 * MIN)
+	const mergedEarly = pr({ commits, checks, mergedAt: T0 - 40 * MIN, closedAt: T0 - 40 * MIN })
+	assert.equal(readyAtUntil(mergedEarly, T0), T0 - 50 * MIN, 'a merged PR ignores checks that finish after the merge')
+})
+
+test('item table: the status columns cover the post-reply state, so they add up to the lead', () => {
+	const events: ItemEvent[] = [
+		{ id: 'e-0', at: T0, kind: 'status', to: 'needs_you', chars: 0 },
+		{ id: 'e-1', at: T0 + 10 * MIN, kind: 'owner_reply', actor: 'owner', chars: 0 },
+	]
+	const fixture = { ...item(6, []), createdAt: T0 - 30 * MIN, events }
+	const periods = statusPeriods(fixture, T0 + 60 * MIN)
+	const inColumns = periods.filter((p) => ITEM_STATUS_COLUMNS.includes(p.status)).reduce((total, p) => total + (p.end - p.start), 0)
+	assert.equal(inColumns, 90 * MIN)
+	assert.equal(periods.find((p) => p.status === ANSWERED)?.end, T0 + 60 * MIN)
 })

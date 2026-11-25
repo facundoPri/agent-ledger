@@ -2,6 +2,9 @@
  * Runs the collectors, then the three reports, over one range. Two runs at the same time share one
  * output folder, so their files can mix. Give each run its own `AGENT_LEDGER_PROCESS_HOME`.
  *
+ * Without `--since`, the reports start at `DEFAULT_REPORT_SINCE`, passed to them explicitly. The
+ * collectors start at the earlier of the `--collect-since` look-back (default 14d) and the report start.
+ *
  * Relative `--since`, `--until`, and `--collect-since` values are resolved once and passed to every
  * child as ISO timestamps. Without `--until`, a run that collects ends its reports at the time the
  * collection finished. With `--no-collect` and no `--until`, no `--until` is passed, so each report
@@ -10,7 +13,7 @@
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { argValue, isMainModule, parseSince } from './shared.ts'
+import { argValue, DEFAULT_REPORT_SINCE, isMainModule, parseSince } from './shared.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -41,18 +44,17 @@ export interface RunPlan {
 
 export function planRun(argv: readonly string[], nowMs: number): RunPlan {
 	const toIso = (raw: string): string => new Date(parseSince(raw, nowMs)).toISOString()
-	const sinceRaw = argValue(argv, '--since')
+	const sinceRaw = argValue(argv, '--since') ?? DEFAULT_REPORT_SINCE
 	const untilRaw = argValue(argv, '--until')
 	const reportArgs = ['--summary']
-	if (sinceRaw !== undefined) reportArgs.push('--since', toIso(sinceRaw))
+	reportArgs.push('--since', toIso(sinceRaw))
 	if (untilRaw !== undefined) reportArgs.push('--until', toIso(untilRaw))
 
 	if (argv.includes('--no-collect')) return { collectSince: null, reportArgs, endsAtCollection: false }
 	// The collectors must reach back at least as far as the reports.
 	const collectMs = parseSince(argValue(argv, '--collect-since') ?? COLLECT_SINCE, nowMs)
-	const sinceMs = sinceRaw === undefined ? collectMs : parseSince(sinceRaw, nowMs)
 	return {
-		collectSince: new Date(Math.min(collectMs, sinceMs)).toISOString(),
+		collectSince: new Date(Math.min(collectMs, parseSince(sinceRaw, nowMs))).toISOString(),
 		reportArgs,
 		endsAtCollection: untilRaw === undefined,
 	}

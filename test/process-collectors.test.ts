@@ -89,6 +89,7 @@ import { planRun } from '../scripts/process/run.ts'
 import {
 	argValue,
 	coverageNote,
+	DEFAULT_REPORT_SINCE,
 	isMainModule,
 	parseOrcaRepos,
 	parseSince,
@@ -262,6 +263,15 @@ describe('shared', () => {
 		assert.equal(planRun([], now).collectSince, iso(now - 14 * day))
 	})
 
+	test('planRun passes the default report start explicitly and never collects later than it', () => {
+		const now = Date.UTC(2026, 10, 25, 12, 0, 0)
+		const defaultStart = new Date(DEFAULT_REPORT_SINCE).toISOString()
+		const plan = planRun(['--collect-since', '1h'], now)
+		assert.deepEqual(plan.reportArgs, ['--summary', '--since', defaultStart])
+		assert.equal(plan.collectSince, defaultStart)
+		assert.equal(planRun(['--since', '1h', '--collect-since', '3h'], now).collectSince, new Date(now - 3 * HOUR).toISOString())
+	})
+
 	test('planRun passes no --until with --no-collect unless one is given, and collects nothing', () => {
 		const now = Date.UTC(2026, 10, 25, 12, 0, 0)
 		assert.deepEqual(planRun(['--no-collect', '--since', '3d'], now), {
@@ -269,7 +279,13 @@ describe('shared', () => {
 			reportArgs: ['--summary', '--since', new Date(now - 72 * HOUR).toISOString()],
 			endsAtCollection: false,
 		})
-		assert.deepEqual(planRun(['--no-collect', '--until', '2026-11-25T10:00:00Z'], now).reportArgs, ['--summary', '--until', '2026-11-25T10:00:00.000Z'])
+		assert.deepEqual(planRun(['--no-collect', '--until', '2026-11-25T10:00:00Z'], now).reportArgs, [
+			'--summary',
+			'--since',
+			new Date(DEFAULT_REPORT_SINCE).toISOString(),
+			'--until',
+			'2026-11-25T10:00:00.000Z',
+		])
 	})
 
 	test('readProcessFile names the file when it is not valid JSON or not an object', async () => {
@@ -862,6 +878,19 @@ describe('collect-github', () => {
 		assert.equal(outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN, result: 'finished' })).outcome, 'reviewed')
 		// A check collected before `result` existed keeps counting as a review.
 		assert.equal(outcomeOf(botCheck('c1', { conclusion: 'SUCCESS', completedAt: T0 + MIN })).outcome, 'reviewed')
+	})
+
+	test('pushReports ignores a bot check that finished before a restored push', () => {
+		const reports = pushReports(
+			pr({
+				commits: [commit('c1', T0 + 60 * MIN)],
+				checks: [
+					botCheck('c1', { conclusion: 'SKIPPED', completedAt: T0 + MIN }),
+					botCheck('c1', { conclusion: null, startedAt: T0 + 61 * MIN, completedAt: null }),
+				],
+			}),
+		)
+		assert.equal(reports[0].outcome, 'running')
 	})
 
 	test('pushReports reads a rate-limited check by its result class', () => {
@@ -2343,6 +2372,11 @@ describe('collect-orca', () => {
 		}
 		const automations = await readAutomations(new Set(), call)
 		assert.deepEqual(automations.map((a) => [a.id, a.runs ?? null]), [['a1', null], ['a2', []], ['a3', [{ at: 5, status: 'ok' }]]])
+		const crashing = async (args: readonly string[]) => {
+			if (args[1] === 'runs') throw new Error('spawn orca ENOENT\nextra')
+			return { ok: true, code: null, result: { automations: [{ id: 'a9', rrule: 'x' }] } }
+		}
+		assert.deepEqual((await readAutomations(new Set(), crashing)).map((a) => [a.id, a.runs ?? null]), [['a9', null]])
 		await assert.rejects(readAutomations(new Set(), async () => ({ ok: false, code: 'internal', result: {} })), /orca automations list failed/)
 	})
 

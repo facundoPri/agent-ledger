@@ -72,6 +72,9 @@ const DURATION_UNITS_MS: Readonly<Record<string, number>> = {
 	w: 604_800_000,
 }
 
+/** Start of the reports when `--since` is omitted. `run.ts` passes it explicitly, and the two reports use the same value. */
+export const DEFAULT_REPORT_SINCE = '2026-11-24T21:00:00-03:00'
+
 /** Accepts `7d`, `36h`, `2w`, `all`, or an ISO date. */
 export function parseSince(raw: string | undefined, nowMs: number = Date.now()): number {
 	if (raw === undefined || raw === '') return nowMs - 7 * DURATION_UNITS_MS.d

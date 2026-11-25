@@ -737,14 +737,22 @@ export async function readAutomations(linkedRefs: ReadonlySet<string>, call: Orc
 		const id = str(automation.id)
 		if (id === null) continue
 		seen.add(id)
-		const runsResult = await call(['automations', 'runs', '--id', id, '--limit', '100'])
+		let runsResult: CliResult | null = null
+		try {
+			runsResult = await call(['automations', 'runs', '--id', id, '--limit', '100'])
+		} catch (error) {
+			// No JSON on stdout (for example a crash or a missing binary) leaves this automation's history unavailable.
+			process.stderr.write(`orca automations runs failed for ${id}: ${error instanceof Error ? error.message.split('\n')[0] : 'unknown error'}\n`)
+		}
 		const fact: OrcaFile['automations'][number] = {
 			id,
 			kind: automationKind(automation),
 			createdAt: num(automation.createdAt),
 			firesAt: num(rec(automation.once).by) ?? num(automation.nextRunAt),
 		}
-		if (runsResult.ok) {
+		if (runsResult === null) {
+			// Already warned above.
+		} else if (runsResult.ok) {
 			fact.runs = arr(runsResult.result.runs).flatMap((run) => {
 				const at = num(rec(run).scheduledFor)
 				return at === null ? [] : [{ at, status: str(rec(run).status) ?? 'unknown' }]

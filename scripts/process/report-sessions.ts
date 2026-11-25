@@ -1,5 +1,5 @@
 import { loadPriceSnapshots } from '../../src/prices/load.ts'
-import { argValue, coverageNote, isMainModule, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
+import { argValue, coverageNote, DEFAULT_REPORT_SINCE, isMainModule, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
 import type {
 	CacheBreakPoint,
 	CompactionEvent,
@@ -19,7 +19,6 @@ import type {
 
 // ---------- Lookup tables ----------
 
-const DEFAULT_SINCE = '2026-11-24T21:00:00-03:00'
 const LOCAL_OFFSET_MS = -3 * 3_600_000
 const MINUTE_MS = 60_000
 const BUCKET_MS = 5 * MINUTE_MS
@@ -2012,7 +2011,7 @@ async function main(argv: readonly string[]): Promise<void> {
 	if (collected.length === 0) throw new Error('no collector output found; run the collectors first')
 	const untilArg = argValue(argv, '--until')
 	const range: Range = {
-		since: parseSince(argValue(argv, '--since') ?? DEFAULT_SINCE),
+		since: parseSince(argValue(argv, '--since') ?? DEFAULT_REPORT_SINCE),
 		until: untilArg === undefined ? Math.max(...collected) : parseSince(untilArg),
 	}
 	const report = buildReport(files, range, argValue(argv, '--session') ?? null)

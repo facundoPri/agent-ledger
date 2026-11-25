@@ -628,9 +628,14 @@ interface NoResultContext {
 	hasNext: boolean
 }
 
+/** Bot checks on the push's shas that did not finish before the push; an older one belongs to an earlier push of a restored sha. */
 function botChecksOf(ctx: NoResultContext): PrCheck[] {
 	const shas = new Set(ctx.push.shas)
-	return ctx.pr.checks.filter((check) => check.isReviewBot && shas.has(check.headSha))
+	return ctx.pr.checks.filter((check) => {
+		if (!check.isReviewBot || !shas.has(check.headSha)) return false
+		const at = check.completedAt ?? check.startedAt
+		return at === null || at >= ctx.push.pushedAt
+	})
 }
 
 function noticesOf(ctx: NoResultContext, kind: string): PrComment[] {
