@@ -308,8 +308,8 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		else if (ended && mode === 'model' && pending.size === 0) {
 			mode = 'wait_input'
 			endedMessage = messageId
-		} else if (apiError !== null && mode === 'tool') {
-			// An API error ends the turn with calls still unanswered. They stay open: no result time is invented.
+		} else if (ended && mode === 'tool' && started.length === 0) {
+			// A final message or an API error ends the turn with calls still unanswered. They stay open: no result time is invented.
 			pending.clear()
 			mode = 'wait_input'
 			endedMessage = messageId
@@ -355,6 +355,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			const recordAt = Number.isNaN(parsedAt) ? null : parsedAt
 			const at = recordAt === null ? clock : Math.max(recordAt, clock)
 			if (recordAt !== null && recordAt < clock) outOfOrder += 1
+			clock = at
 
 			if (type === 'system') {
 				if (record.subtype === 'compact_boundary') {
@@ -373,7 +374,6 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 				return
 			}
 
-			clock = at
 			const timed = main && record.isSidechain !== true
 			if (type === 'assistant') onAssistant(record, at, timed)
 			else onUser(record, at, timed)

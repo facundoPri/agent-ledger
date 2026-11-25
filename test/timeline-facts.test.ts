@@ -123,15 +123,19 @@ test('tool spans pair by id, keep structure only, and leave a torn pair with end
 	assert.ok(!JSON.stringify(facts).includes(SENTINEL_PRIVATE))
 })
 
-test('extractBashSubcommand keeps only slug words of gh, orca, git, and npm', () => {
+test('extractBashSubcommand keeps only known subcommand words and never an argument', () => {
 	assert.equal(extractBashSubcommand('gh pr view 12'), 'pr view')
 	assert.equal(extractBashSubcommand('GH_TOKEN=x gh api repos/o/r'), 'api')
 	assert.equal(extractBashSubcommand('orca orchestration check --wait'), 'orchestration check')
 	assert.equal(extractBashSubcommand('git checkout feature-branch'), 'checkout')
 	assert.equal(extractBashSubcommand('npm run check'), 'run')
 	assert.equal(extractBashSubcommand('cd /tmp && gh issue create --title "x"'), 'issue create')
+	assert.equal(extractBashSubcommand('gh repo clone confidential-project'), 'repo clone')
+	assert.equal(extractBashSubcommand('gh pr checks confidential'), 'pr checks')
+	assert.equal(extractBashSubcommand('npm run confidential-script'), 'run')
 	assert.equal(extractBashSubcommand('ls -la'), null)
 	assert.equal(extractBashSubcommand('git -C /tmp log'), null)
+	assert.equal(extractBashSubcommand('gh confidential-thing'), null)
 })
 
 test('each Wake source classifies from a synthetic user record', async () => {
@@ -176,6 +180,20 @@ test('a prompt that arrives mid-turn is not a Wake, and an unprompted assistant 
 	)
 })
 
+test('a final message ends a turn that still has an unanswered tool call, so the next prompt wakes', async () => {
+	const facts = await mainFacts([
+		prompt(0, 'go', { promptSource: 'typed' }),
+		assistant(1, 'msg_1', [toolUse('toolu_torn', 'Bash', { command: 'sleep 1' })], {}, 'tool_use'),
+		assistant(5, 'msg_2', [{ type: 'text', text: 'moving on' }], {}, 'end_turn'),
+		prompt(100, 'next', { promptSource: 'typed' }),
+	])
+	assert.deepEqual(
+		facts.wakes.map((wake) => wake.at - BASE),
+		[0, 100_000],
+	)
+	assert.equal(facts.toolSpans[0]!.end, null)
+})
+
 test('compaction boundaries, API errors, and interrupts become facts with no text', async () => {
 	const facts = await mainFacts([
 		prompt(0, 'go', { promptSource: 'typed' }),
@@ -194,6 +212,15 @@ test('compaction boundaries, API errors, and interrupts become facts with no tex
 test('timestamps that go backwards are counted, not reordered', async () => {
 	const facts = await mainFacts([
 		prompt(10, 'go', { promptSource: 'typed' }),
+		assistant(5, 'msg_early', [{ type: 'text', text: 'ok' }], {}, 'end_turn'),
+	])
+	assert.equal(facts.outOfOrder, 1)
+})
+
+test('a system record advances the clock, so an earlier record after it counts as out of order', async () => {
+	const facts = await mainFacts([
+		prompt(0, 'go', { promptSource: 'typed' }),
+		{ type: 'system', subtype: 'compact_boundary', timestamp: at(10), compactMetadata: { trigger: 'auto' } },
 		assistant(5, 'msg_early', [{ type: 'text', text: 'ok' }], {}, 'end_turn'),
 	])
 	assert.equal(facts.outOfOrder, 1)

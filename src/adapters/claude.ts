@@ -510,13 +510,56 @@ export function extractBashProgramKey(command: string): {
 	return { key: sanitizeKeyCandidate(firstRaw), piped }
 }
 
-const SUBCOMMAND_WORD_LIMITS: ReadonlyMap<string, number> = new Map([
-	['gh', 3],
-	['orca', 3],
-	['git', 1],
-	['npm', 1],
+interface SubcommandGrammar {
+	readonly limit: number
+	readonly words: ReadonlySet<string>
+}
+
+/**
+ * Known subcommand words per program. A word outside the set ends the path, so a repository, branch, or script name that
+ * follows a subcommand is never kept.
+ */
+const SUBCOMMAND_GRAMMAR: ReadonlyMap<string, SubcommandGrammar> = new Map([
+	[
+		'gh',
+		{
+			limit: 3,
+			words: new Set([
+				'api', 'auth', 'browse', 'cache', 'checkout', 'checks', 'clone', 'close', 'comment', 'create', 'diff', 'download',
+				'edit', 'fork', 'issue', 'list', 'merge', 'pr', 'ready', 'release', 'reopen', 'repo', 'rerun', 'review', 'run',
+				'search', 'status', 'view', 'watch', 'workflow',
+			]),
+		},
+	],
+	[
+		'orca',
+		{
+			limit: 3,
+			words: new Set([
+				'ask', 'automation', 'browser', 'check', 'comment', 'computer', 'create', 'list', 'orchestration', 'read', 'reply',
+				'send', 'split', 'status', 'terminal', 'wait', 'worker-start', 'worktree',
+			]),
+		},
+	],
+	[
+		'git',
+		{
+			limit: 1,
+			words: new Set([
+				'add', 'branch', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'diff', 'fetch', 'init', 'log', 'merge',
+				'pull', 'push', 'rebase', 'remote', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'show', 'stash',
+				'status', 'switch', 'tag', 'worktree',
+			]),
+		},
+	],
+	[
+		'npm',
+		{
+			limit: 1,
+			words: new Set(['ci', 'exec', 'install', 'ls', 'pack', 'publish', 'run', 'test', 'view']),
+		},
+	],
 ])
-const SUBCOMMAND_WORD_PATTERN = /^[a-z][a-z0-9-]{0,23}$/
 
 /** The leading subcommand words of `gh`, `orca`, `git`, and `npm` (`gh pr checks`), or null. Arguments are never kept. */
 export function extractBashSubcommand(command: string): string | null {
@@ -524,11 +567,11 @@ export function extractBashSubcommand(command: string): string | null {
 	let idx = 0
 	while (idx < tokens.length && ENV_ASSIGNMENT_PATTERN.test(tokens[idx]!)) idx += 1
 	if (idx >= tokens.length) return null
-	const limit = SUBCOMMAND_WORD_LIMITS.get(pathBasename(tokens[idx]!))
-	if (limit === undefined) return null
+	const grammar = SUBCOMMAND_GRAMMAR.get(pathBasename(tokens[idx]!))
+	if (grammar === undefined) return null
 	const words: string[] = []
 	for (const token of tokens.slice(idx + 1)) {
-		if (words.length === limit || !SUBCOMMAND_WORD_PATTERN.test(token)) break
+		if (words.length === grammar.limit || !grammar.words.has(token)) break
 		words.push(token)
 	}
 	return words.length > 0 ? words.join(' ') : null
