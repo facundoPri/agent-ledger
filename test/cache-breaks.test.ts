@@ -464,8 +464,10 @@ test('counterfactual withholds TTL advice when incomplete, accounts writes after
 	assert.ok(incCf.unpricedEvents > 0)
 	assert.equal(incCf.recommendChange, false)
 	assert.equal(incAnalysis.recommendation.kind, 'keep_defaults')
+	assert.equal(incAnalysis.recommendation.basis, 'estimated')
+	assert.match(incAnalysis.recommendation.action, /incomplete/i)
 
-	// 2) Exact request following a partial-usage predecessor still charges 5m->1h write premium
+	// 2) Exact request following a partial-usage predecessor charges both 5m->1h write premium and 1h->5m read penalty
 	const snapshots = loadPriceSnapshots()
 	const afterPartialThread = makeThread('t-after-partial', 'subagent')
 	const afterPartial = analyzeCacheBreaks({
@@ -496,6 +498,72 @@ test('counterfactual withholds TTL advice when incomplete, accounts writes after
 	assert.ok(apCf)
 	// 100,000 * (8 - 5) / 1e6 = $0.30
 	assert.ok(Math.abs(apCf.premiumUsd - 0.3) < 1e-9)
+
+	// Partial predecessor with 1h writes followed within (5m, 1h] by exact request reading cached tokens charges 1h->5m read penalty
+	const partial1hPredThread = makeThread('t-after-partial-1h', 'main')
+	const partial1hPred = analyzeCacheBreaks({
+		threads: [partial1hPredThread],
+		requests: [
+			makeRequest({
+				id: 'ap1h0',
+				thread: 't-after-partial-1h',
+				seq: 0,
+				at: baseAt,
+				model: 'gpt-5.6-sol',
+				cacheWrite1h: 50_000,
+				usageTrust: 'partial',
+			}),
+			makeRequest({
+				id: 'ap1h1',
+				thread: 't-after-partial-1h',
+				seq: 1,
+				at: baseAt + 20 * 60_000,
+				model: 'claude-opus-5-5',
+				cacheRead: 50_000,
+				cacheWrite1h: 10_000,
+				usageTrust: 'exact',
+			}),
+		],
+		snapshots,
+	})
+	const ap1hCf = partial1hPred.ttlCounterfactual.find((r) => r.threadClass === 'main')
+	assert.ok(ap1hCf)
+	// Gross = 10k * (8-5)/1e6 = $0.03; Premium = 50k * (5-0.2)/1e6 = $0.24 -> net = -$0.21
+	assert.ok(Math.abs(ap1hCf.grossSavingUsd - 0.03) < 1e-9)
+	assert.ok(Math.abs(ap1hCf.premiumUsd - 0.24) < 1e-9)
+	assert.equal(ap1hCf.recommendChange, false)
+
+	// 2b) Mixed 5m+1h predecessor (51k 5m, 49k 1h) followed after 20m by 49k surviving reads charges 1h->5m penalty
+	const mixedThread = makeThread('t-mixed-1h', 'main')
+	const mixedRes = analyzeCacheBreaks({
+		threads: [mixedThread],
+		requests: [
+			makeRequest({
+				id: 'mx0',
+				thread: 't-mixed-1h',
+				seq: 0,
+				at: baseAt,
+				cacheWrite5m: 51_000,
+				cacheWrite1h: 49_000,
+			}),
+			makeRequest({
+				id: 'mx1',
+				thread: 't-mixed-1h',
+				seq: 1,
+				at: baseAt + 20 * 60_000,
+				cacheRead: 49_000,
+				cacheWrite1h: 3_000,
+			}),
+		],
+		snapshots,
+	})
+	const mixedCf = mixedRes.ttlCounterfactual.find((r) => r.threadClass === 'main')
+	assert.ok(mixedCf)
+	assert.equal(mixedCf.currentTier, '1h')
+	// Gross = 52k * (8-5)/1e6 = $0.156; Premium = 49k * (5-0.2)/1e6 = $0.2352 -> net = -$0.0792
+	assert.ok(Math.abs(mixedCf.grossSavingUsd - 0.156) < 1e-9)
+	assert.ok(Math.abs(mixedCf.premiumUsd - 0.2352) < 1e-9)
+	assert.equal(mixedCf.recommendChange, false)
 
 	// 3) Partial break on 1h tier inside (5m, 1h] charges surviving cacheRead in 1h->5m premium
 	const mainThread = makeThread('t-1h-partial', 'main')

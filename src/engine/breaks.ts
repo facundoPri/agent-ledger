@@ -656,6 +656,21 @@ function buildRecommendation(
 		}
 	}
 
+	const hasIncompleteTtl = ttlCounterfactual.some((row) => row.incomplete)
+	if (hasIncompleteTtl) {
+		return {
+			kind: 'keep_defaults',
+			title: 'Keep current cache TTL defaults',
+			action:
+				'Pricing data is incomplete to determine net TTL savings, and no idle main-thread resume waste was detected. Keep current TTL defaults.',
+			grossUsd: 0,
+			premiumUsd: 0,
+			netUsd: 0,
+			netPerWeekUsd: spanDays !== null && spanDays >= 1 ? 0 : null,
+			basis: 'estimated',
+		}
+	}
+
 	return {
 		kind: 'keep_defaults',
 		title: 'Keep current cache TTL defaults',
@@ -807,6 +822,33 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 				}
 			}
 
+			const accountDowngradeReadPenalty = (
+				prevReq: Request,
+				prevTierForReq: WriteTier,
+				gapForReq: number | null,
+			): void => {
+				// Any surviving cacheRead in (5m, 1h] after a pure or mixed 1h write relied on the 1h TTL.
+				const has1hReadEvidence =
+					prevTierForReq === '1h' || prevReq.tokens.cacheWrite1h > 0
+				if (
+					cfBucket !== null &&
+					has1hReadEvidence &&
+					gapForReq !== null &&
+					gapForReq > TTL_5M_MS &&
+					gapForReq <= TTL_1H_MS &&
+					curr.tokens.cacheRead > 0
+				) {
+					cfBucket.eligible1hTo5m += 1
+					const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
+					const pRead = resolvedPrices?.prices.cacheRead ?? null
+					if (p5 !== null && pRead !== null) {
+						cfBucket.premium1hTo5m += (curr.tokens.cacheRead * (p5 - pRead)) / TOKENS_PER_MILLION
+					} else {
+						cfBucket.unpriced1hTo5m += 1
+					}
+				}
+			}
+
 			if (i === 0) {
 				coldStartWriteTokens += wTotal
 				accountCounterfactualWrites(0)
@@ -815,8 +857,11 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 			}
 
 			const prev = threadRequests[i - 1]!
+			const prevTier: WriteTier = observedWriteTier(prev) ?? lastObservedTier
+			const gapMs = computeGapMs(prev.at, curr.at)
 			if (prev.usageTrust !== 'exact') {
 				growthWriteTokens += wTotal
+				accountDowngradeReadPenalty(prev, prevTier, gapMs)
 				accountCounterfactualWrites(0)
 				if (currObservedTier !== null) lastObservedTier = currObservedTier
 				continue
@@ -827,9 +872,7 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 
 			const prevPrompt = promptTokens(prev.tokens)
 			const loss = prevPrompt - curr.tokens.cacheRead
-			const prevTier: WriteTier = observedWriteTier(prev) ?? lastObservedTier
 			const prevTtlMs = ttlMsForTier(prevTier)
-			const gapMs = computeGapMs(prev.at, curr.at)
 			const broke = isCacheBreak(prevPrompt, curr.tokens.cacheRead)
 
 			let rewriteWriteForCurr = 0
@@ -998,25 +1041,7 @@ export function analyzeCacheBreaks(params: AnalyzeCacheBreaksParams): CacheBreak
 				growthWriteTokens += wTotal
 			}
 
-			// 1h -> 5m counterfactual penalty: reads in (5m, 1h] on the 1h tier would expire under 5m, including surviving reads on partial breaks.
-			if (
-				cfBucket !== null &&
-				prevTier === '1h' &&
-				gapMs !== null &&
-				gapMs > TTL_5M_MS &&
-				gapMs <= TTL_1H_MS &&
-				curr.tokens.cacheRead > 0
-			) {
-				cfBucket.eligible1hTo5m += 1
-				const p5 = resolvedPrices?.prices.cacheWrite5m ?? null
-				const pRead = resolvedPrices?.prices.cacheRead ?? null
-				if (p5 !== null && pRead !== null) {
-					cfBucket.premium1hTo5m += (curr.tokens.cacheRead * (p5 - pRead)) / TOKENS_PER_MILLION
-				} else {
-					cfBucket.unpriced1hTo5m += 1
-				}
-			}
-
+			accountDowngradeReadPenalty(prev, prevTier, gapMs)
 			accountCounterfactualWrites(rewriteWriteForCurr)
 
 			if (currObservedTier !== null) lastObservedTier = currObservedTier
