@@ -8,7 +8,8 @@ import {
 	type TestPanel,
 } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
-import type { CacheView, SummaryView } from '../views.ts'
+import type { ToolsGroupBy } from '../engine/tools.ts'
+import type { CacheView, SummaryView, ToolsView } from '../views.ts'
 import * as panelModule from './panel.tsx'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
 
@@ -579,4 +580,210 @@ test('shows stale-data warning above empty state when cache refresh fails after 
 	assert.deepEqual(panel.refusals, [])
 	assert.ok(panel.find({ type: 'Callout', text: /EACCES/ }))
 	assert.ok(panel.find({ type: 'EmptyState' }))
+})
+
+function makeToolsView(by: ToolsGroupBy = 'tool'): ToolsView {
+	const rows =
+		by === 'program'
+			? [
+					{
+						key: 'vitest',
+						countsBasis: 'exact' as const,
+						calls: 2,
+						pipedCalls: 1,
+						imageCalls: 0,
+						persistedCalls: 1,
+						persistedFullBytes: 120_000,
+						callTokens: 200,
+						callCostUsd: 0.004,
+						callCostBasis: 'allocated' as const,
+						ownTokens: 12_000,
+						ownTokensP50: 6_000,
+						ownTokensP90: 10_800,
+						carriedTokens: 720_000,
+						contextTokenShare: 0.36,
+						amplification: 60,
+						carryCostUsd: 2.15,
+						basis: 'exact' as const,
+						unpricedCalls: 0,
+					},
+				]
+			: [
+					{
+						key: 'Bash',
+						countsBasis: 'exact' as const,
+						calls: 2,
+						pipedCalls: 1,
+						imageCalls: 0,
+						persistedCalls: 1,
+						persistedFullBytes: 120_000,
+						callTokens: 200,
+						callCostUsd: 0.004,
+						callCostBasis: 'allocated' as const,
+						ownTokens: 12_000,
+						ownTokensP50: 6_000,
+						ownTokensP90: 10_800,
+						carriedTokens: 720_000,
+						contextTokenShare: 0.36,
+						amplification: 60,
+						carryCostUsd: 2.15,
+						basis: 'exact' as const,
+						unpricedCalls: 0,
+					},
+					{
+						key: 'Read',
+						countsBasis: 'exact' as const,
+						calls: 1,
+						pipedCalls: 0,
+						imageCalls: 0,
+						persistedCalls: 0,
+						persistedFullBytes: 0,
+						callTokens: 100,
+						callCostUsd: 0.002,
+						callCostBasis: 'allocated' as const,
+						ownTokens: 3_000,
+						ownTokensP50: 3_000,
+						ownTokensP90: 3_000,
+						carriedTokens: 60_000,
+						contextTokenShare: 0.03,
+						amplification: 20,
+						carryCostUsd: 0.25,
+						basis: 'allocated' as const,
+						unpricedCalls: 0,
+					},
+				]
+
+	return {
+		view: 'tools',
+		by,
+		generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+		priceSnapshotId: '2026-11-25',
+		priceSnapshotIdsUsed: ['2026-11-25'],
+		latestAvailableSnapshotId: '2026-11-25',
+		spanDays: 7,
+		totalGroups: rows.length,
+		recommendation: {
+			kind: 'filter_bash_output',
+			title: 'Filter large Bash outputs before returning them to context',
+			action:
+				'Bash results over 10k tokens (1 calls) carry $2.15 (~$2.15/week). Pipe test or command output through a filter or write it to a file.',
+			affectedCalls: 1,
+			thresholdTokens: 10_000,
+			grossUsd: 2.15,
+			premiumUsd: 0,
+			netUsd: 2.15,
+			netPerWeekUsd: 2.15,
+			basis: 'exact',
+		},
+		totals: {
+			countsBasis: 'exact',
+			calls: 3,
+			totalContextTokens: 2_000_000,
+			toolContextTokens: 780_000,
+			toolContextShare: 0.39,
+			ownTokens: 15_000,
+			carriedTokens: 780_000,
+			amplification: 52,
+			callTokens: 300,
+			callCostUsd: 0.006,
+			callCostBasis: 'allocated',
+			carryCostUsd: 2.4,
+			carryCostBasis: 'allocated',
+			unpricedCalls: 0,
+			imageCalls: 0,
+			persistedCalls: 1,
+			persistedFullBytes: 120_000,
+			bashCalls: 2,
+			bashOwnTokens: 12_000,
+			bashCarriedTokens: 720_000,
+			bashContextShare: 0.36,
+			bashAmplification: 60,
+			bashCarryCostUsd: 2.15,
+			bashCarryBasis: 'exact',
+		},
+		rows,
+		topResults: [
+			{
+				id: 'proj/sess-1:1:tu_bash_1',
+				thread: 'proj/sess-1' as ThreadId,
+				seq: 1,
+				tool: 'Bash',
+				program: 'vitest',
+				toolUseId: 'tu_bash_1',
+				chars: 28_000,
+				ownTokens: 11_000,
+				carriedTokens: 660_000,
+				amplification: 60,
+				carryCostUsd: 2.15,
+				callCostUsd: 0.003,
+				basis: 'exact',
+				image: false,
+				persisted: true,
+				persistedBytes: 120_000,
+				piped: true,
+			},
+		],
+		persisted: {
+			count: 1,
+			previewChars: 2_000,
+			fullBytes: 120_000,
+			ownTokens: 11_000,
+			carriedTokens: 660_000,
+			carryCostUsd: 2.15,
+			basis: 'exact',
+		},
+	}
+}
+
+test('switches to Context Amplification tab, renders Callout/Badges/Tables, and switches grouping via Select', async () => {
+	const summary = makeSummary(12.34)
+	const requested: ViewRequestInput[] = []
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				requested.push(input)
+				if (input.name === 'tools') {
+					return { status: 'ready', view: makeToolsView(input.by ?? 'tool') }
+				}
+				return { status: 'ready', view: summary }
+			},
+		},
+	})
+	panel = await mount(panelModule, { host })
+
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'tools')
+
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+	assert.ok(panel.find({ type: 'Callout', text: /Filter large Bash outputs/ }))
+	assert.ok(panel.find({ type: 'Badge', text: 'carry: allocated' }))
+	assert.ok(panel.find({ type: 'Badge', text: 'call: allocated' }))
+
+	const groupTable = panel.find({ type: 'Table', label: 'Amplification by tool' })
+	assert.ok(groupTable)
+	assert.deepEqual(panel.rowsOf(groupTable), ['Bash', 'Read'])
+
+	const topTable = panel.find({ type: 'Table', label: 'Top tool results by carry $' })
+	assert.ok(topTable)
+	assert.deepEqual(panel.rowsOf(topTable), ['proj/sess-1:1:tu_bash_1'])
+
+	const select = panel.find({ type: 'Select', label: 'Group by' })
+	assert.ok(select)
+	await panel.select(select, 'program')
+
+	const programTable = panel.find({ type: 'Table', label: 'Amplification by Bash program' })
+	assert.ok(programTable)
+	assert.deepEqual(panel.rowsOf(programTable), ['vitest'])
+	assert.deepEqual(
+		requested.map((r) => ({ name: r.name, by: r.by })),
+		[
+			{ name: 'summary', by: undefined },
+			{ name: 'tools', by: 'tool' },
+			{ name: 'tools', by: 'program' },
+		],
+	)
 })

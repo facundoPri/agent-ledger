@@ -1,6 +1,6 @@
 import { defineCheck, hostError } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
-import type { CacheView, SummaryView } from '../views.ts'
+import type { CacheView, SummaryView, ToolsView } from '../views.ts'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
 
 const READY_SUMMARY: SummaryView = {
@@ -527,8 +527,202 @@ const EMPTY_CACHE: CacheView = {
 	worstBreaks: [],
 }
 
-function respondFor(input: ViewRequestInput, summary: SummaryView, cache: CacheView): ViewResponse {
-	return { status: 'ready', view: input.name === 'cache' ? cache : summary }
+const READY_TOOLS: ToolsView = {
+	view: 'tools',
+	by: 'tool',
+	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: ['2026-11-25'],
+	latestAvailableSnapshotId: '2026-11-25',
+	spanDays: 7,
+	totalGroups: 2,
+	recommendation: {
+		kind: 'filter_bash_output',
+		title: 'Filter large Bash outputs before returning them to context',
+		action:
+			'Bash results over 10k tokens (1 calls) carry $0.42 (~$0.42/week). Pipe test or command output through a filter or write it to a file.',
+		affectedCalls: 1,
+		thresholdTokens: 10_000,
+		grossUsd: 0.42,
+		premiumUsd: 0,
+		netUsd: 0.42,
+		netPerWeekUsd: 0.42,
+		basis: 'exact',
+	},
+	totals: {
+		countsBasis: 'exact',
+		calls: 3,
+		totalContextTokens: 1_000_000,
+		toolContextTokens: 450_000,
+		toolContextShare: 0.45,
+		ownTokens: 15_000,
+		carriedTokens: 450_000,
+		amplification: 30,
+		callTokens: 300,
+		callCostUsd: 0.006,
+		callCostBasis: 'allocated',
+		carryCostUsd: 0.54,
+		carryCostBasis: 'exact',
+		unpricedCalls: 0,
+		imageCalls: 0,
+		persistedCalls: 1,
+		persistedFullBytes: 120_000,
+		bashCalls: 2,
+		bashOwnTokens: 12_000,
+		bashCarriedTokens: 360_000,
+		bashContextShare: 0.36,
+		bashAmplification: 30,
+		bashCarryCostUsd: 0.45,
+		bashCarryBasis: 'exact',
+	},
+	rows: [
+		{
+			key: 'Bash',
+			countsBasis: 'exact',
+			calls: 2,
+			pipedCalls: 1,
+			imageCalls: 0,
+			persistedCalls: 1,
+			persistedFullBytes: 120_000,
+			callTokens: 200,
+			callCostUsd: 0.004,
+			callCostBasis: 'allocated',
+			ownTokens: 12_000,
+			ownTokensP50: 6_000,
+			ownTokensP90: 10_800,
+			carriedTokens: 360_000,
+			contextTokenShare: 0.36,
+			amplification: 30,
+			carryCostUsd: 0.45,
+			basis: 'exact',
+			unpricedCalls: 0,
+		},
+		{
+			key: 'Read',
+			countsBasis: 'exact',
+			calls: 1,
+			pipedCalls: 0,
+			imageCalls: 0,
+			persistedCalls: 0,
+			persistedFullBytes: 0,
+			callTokens: 100,
+			callCostUsd: 0.002,
+			callCostBasis: 'allocated',
+			ownTokens: 3_000,
+			ownTokensP50: 3_000,
+			ownTokensP90: 3_000,
+			carriedTokens: 90_000,
+			contextTokenShare: 0.09,
+			amplification: 30,
+			carryCostUsd: 0.09,
+			basis: 'exact',
+			unpricedCalls: 0,
+		},
+	],
+	topResults: [
+		{
+			id: 'proj/sess-check-001:1:toolu_bash_1',
+			thread: 'proj/sess-check-001' as ThreadId,
+			seq: 1,
+			tool: 'Bash',
+			program: 'vitest',
+			toolUseId: 'toolu_bash_1',
+			chars: 28_000,
+			ownTokens: 11_000,
+			carriedTokens: 330_000,
+			amplification: 30,
+			carryCostUsd: 0.42,
+			callCostUsd: 0.003,
+			basis: 'exact',
+			image: false,
+			persisted: true,
+			persistedBytes: 120_000,
+			piped: true,
+		},
+	],
+	persisted: {
+		count: 1,
+		previewChars: 2_000,
+		fullBytes: 120_000,
+		ownTokens: 11_000,
+		carriedTokens: 330_000,
+		carryCostUsd: 0.42,
+		basis: 'exact',
+	},
+}
+
+const EMPTY_TOOLS: ToolsView = {
+	view: 'tools',
+	by: 'tool',
+	generatedAt: Date.UTC(2026, 10, 25, 12, 0, 0),
+	priceSnapshotId: '2026-11-25',
+	priceSnapshotIdsUsed: [],
+	latestAvailableSnapshotId: '2026-11-25',
+	spanDays: null,
+	totalGroups: 0,
+	recommendation: {
+		kind: 'none',
+		title: 'No oversized tool results detected',
+		action: 'No tool results exceeded 10k tokens with priced carry cost in this range.',
+		affectedCalls: 0,
+		thresholdTokens: 10_000,
+		grossUsd: 0,
+		premiumUsd: 0,
+		netUsd: 0,
+		netPerWeekUsd: null,
+		basis: 'exact',
+	},
+	totals: {
+		countsBasis: 'exact',
+		calls: 0,
+		totalContextTokens: 0,
+		toolContextTokens: 0,
+		toolContextShare: 0,
+		ownTokens: 0,
+		carriedTokens: 0,
+		amplification: 0,
+		callTokens: 0,
+		callCostUsd: 0,
+		callCostBasis: 'allocated',
+		carryCostUsd: 0,
+		carryCostBasis: 'exact',
+		unpricedCalls: 0,
+		imageCalls: 0,
+		persistedCalls: 0,
+		persistedFullBytes: 0,
+		bashCalls: 0,
+		bashOwnTokens: 0,
+		bashCarriedTokens: 0,
+		bashContextShare: 0,
+		bashAmplification: 0,
+		bashCarryCostUsd: 0,
+		bashCarryBasis: 'exact',
+	},
+	rows: [],
+	topResults: [],
+	persisted: {
+		count: 0,
+		previewChars: 0,
+		fullBytes: 0,
+		ownTokens: 0,
+		carriedTokens: 0,
+		carryCostUsd: 0,
+		basis: 'exact',
+	},
+}
+
+function respondFor(
+	input: ViewRequestInput,
+	summary: SummaryView,
+	cache: CacheView,
+	tools: ToolsView,
+): ViewResponse {
+	if (input.name === 'cache') return { status: 'ready', view: cache }
+	if (input.name === 'tools') {
+		const by = input.by ?? 'tool'
+		return { status: 'ready', view: { ...tools, by } }
+	}
+	return { status: 'ready', view: summary }
 }
 
 const syncingResponse: ViewResponse = { status: 'syncing', view: null }
@@ -536,12 +730,12 @@ const syncingResponse: ViewResponse = { status: 'syncing', view: null }
 export default defineCheck({
 	ready: {
 		requests: {
-			view: (input) => respondFor(input, READY_SUMMARY, READY_CACHE),
+			view: (input) => respondFor(input, READY_SUMMARY, READY_CACHE, READY_TOOLS),
 		},
 	},
 	empty: {
 		requests: {
-			view: (input) => respondFor(input, EMPTY_SUMMARY, EMPTY_CACHE),
+			view: (input) => respondFor(input, EMPTY_SUMMARY, EMPTY_CACHE, EMPTY_TOOLS),
 		},
 	},
 	syncing: {
