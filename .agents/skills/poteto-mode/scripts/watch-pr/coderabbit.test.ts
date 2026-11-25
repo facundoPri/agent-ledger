@@ -128,13 +128,14 @@ describe("CodeRabbit gate", () => {
   });
 
   it("starts the cap once only CodeRabbit is pending, counted from watcher start", async () => {
-    const { verdict } = await run((poll) =>
+    const { verdict, emitted } = await run((poll) =>
       poll < 5 ? [ci("pending"), codeRabbit("pending")] : [ci(), codeRabbit("pending")]
     );
     expect(verdict).toMatchObject({
       kind: "TIMEOUT",
       reason: { kind: "coderabbit-not-reviewed" },
     });
+    expect(coderabbitWaits(emitted)).toBe(7);
   });
 
   it("honours --timeout while the gate waits", async () => {
@@ -146,6 +147,55 @@ describe("CodeRabbit gate", () => {
       reason: { kind: "coderabbit-not-reviewed" },
     });
     expect(polls).toBeLessThan(13);
+  });
+
+  it("a second CodeRabbit-named check that is pending is not hidden by a passed one", async () => {
+    const { verdict } = await run(() => [
+      ci(),
+      passingCheck("CodeRabbit"),
+      pendingCheck("CodeRabbit review"),
+    ]);
+    expect(verdict).toMatchObject({
+      kind: "TIMEOUT",
+      reason: { kind: "coderabbit-not-reviewed" },
+    });
+  });
+
+  it("names the PR that is waiting as the frontier in stack mode", async () => {
+    const second: PrContext = { ...context, number: parsePrNumber(2) };
+    let now = 0;
+    const emitted: ProgressVerdict[] = [];
+    const base = fakeReader();
+    const reader = {
+      ...base,
+      async checksFastPath(requested: PrContext) {
+        return {
+          kind: "checks" as const,
+          checks:
+            requested.number === 2
+              ? [ci(), codeRabbit("pending")]
+              : [ci(), codeRabbit("pass")],
+        };
+      },
+    };
+    const clock: WatchClock = {
+      now: () => now,
+      observedAt: () => "t",
+      sleep: async (seconds) => {
+        now += seconds;
+      },
+    };
+    await runSimple({
+      dependencies: { reader, clock, emit: (v) => emitted.push(v) },
+      contexts: [context, second],
+      mode: "stack",
+      statusOnly: false,
+      options: { ...options, coderabbitWait: 120 },
+    });
+    const waiting = emitted.find(
+      (v) => v.kind === "WAITING" && v.reason.kind === "coderabbit"
+    );
+    expect(waiting).toMatchObject({ frontier: { number: 2 } });
   });
 
   it("a failing check still blocks before the CodeRabbit wait", async () => {

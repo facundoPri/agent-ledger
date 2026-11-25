@@ -428,9 +428,9 @@ export function coderabbitState(
   let missing: T.PrContext | null = null;
   for (const row of rows) {
     if (row.kind !== "open") continue;
-    const check = row.ci.all.find(isCoderabbit);
-    if (check === undefined) missing ??= row.context;
-    else if (check.kind === "pending")
+    const checks = row.ci.all.filter(isCoderabbit);
+    if (checks.length === 0) missing ??= row.context;
+    else if (checks.some((check) => check.kind === "pending"))
       return { state: "pending", pr: row.context };
   }
   return missing !== null && requireCoderabbit
@@ -513,7 +513,7 @@ export async function runSimple(args: {
         stamp({
           kind: "WAITING",
           terminal: false,
-          frontier: review.pr,
+          frontier: decision.kind === "waiting" ? decision.frontier : review.pr,
           reason: { kind: "coderabbit", state: review.state },
         })
       );
