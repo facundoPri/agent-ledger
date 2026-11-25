@@ -1242,6 +1242,9 @@ test('preserves chronological tool-call producer across a zero-prompt intermedia
 	const ledger = analyzeLedger({ threads: [thread], requests, additions, snapshots })
 	const toolEntry = ledger.entries.find((e) => e.addition.kind === 'tool_result')!
 	assert.ok(Math.abs(toolEntry.callTokens - 50) < 1e-9)
+	// rawDelta = 7,000 - 5,000 = 2,000; retained output = A(100) + B(200) = 300 -> appended ownTokens = 1,700 (not 1,900)
+	assert.ok(Math.abs(toolEntry.ownTokens - 1_700) < 1e-9)
+	assert.ok(ledger.closure.maxRequestConservationErrorUsd < 1e-12)
 })
 
 test('catalog parsing depends strictly on hashed content and is independent of names[] attachment order', async () => {

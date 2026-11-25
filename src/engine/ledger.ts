@@ -221,20 +221,34 @@ function computeStepTokenDelta(
 	prev: Request,
 	curr: Request,
 	stepAdditions: readonly Addition[],
+	interveningStubs: readonly Request[] = [],
 ): StepTokenDelta {
 	const rawDelta = promptTokens(curr.tokens) - promptTokens(prev.tokens)
-	const exactTrust = curr.usageTrust === 'exact' && prev.usageTrust === 'exact'
+	const exactTrust =
+		curr.usageTrust === 'exact' &&
+		prev.usageTrust === 'exact' &&
+		interveningStubs.every((stub) => stub.usageTrust === 'exact')
 
 	// Legacy Claude 4.5 models strip prior thinking on new user turns while retaining it on tool_result continuations.
 	const hasToolContinuation = stepAdditions.some((add) => add.kind === 'tool_result')
-	const stripsPriorThinking =
-		prev.tokens.reasoning > 0 &&
-		!hasToolContinuation &&
-		LEGACY_STRIPPED_THINKING_MODEL.test(prev.model)
+	let stripsPriorThinking = false
+	let expectedRetainedOutput = 0
 
-	const expectedRetainedOutput = stripsPriorThinking
-		? Math.max(0, prev.tokens.output - prev.tokens.reasoning)
-		: Math.max(0, prev.tokens.output)
+	const retainedFrom = (source: Request) => {
+		const strips =
+			source.tokens.reasoning > 0 &&
+			!hasToolContinuation &&
+			LEGACY_STRIPPED_THINKING_MODEL.test(source.model)
+		if (strips) stripsPriorThinking = true
+		return strips
+			? Math.max(0, source.tokens.output - source.tokens.reasoning)
+			: Math.max(0, source.tokens.output)
+	}
+
+	expectedRetainedOutput += retainedFrom(prev)
+	for (const stub of interveningStubs) {
+		expectedRetainedOutput += retainedFrom(stub)
+	}
 	const appended = rawDelta - expectedRetainedOutput
 
 	const retainedOutput = exactTrust
@@ -277,7 +291,7 @@ export function fitCharsPerTokenRatios(
 			const stepAdditions = bySeq.get(curr.seq) ?? []
 			const currPrompt = promptTokens(curr.tokens)
 			if (currPrompt <= 0) {
-				if (stepAdditions.length > 0) hasPendingStubAdditions = true
+				if (stepAdditions.length > 0 || curr.tokens.output > 0) hasPendingStubAdditions = true
 				continue
 			}
 
@@ -584,6 +598,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			readonly introducedOnReplay: boolean
 			readonly producerReq: Request | null
 		}[] = []
+		let pendingStubRequests: Request[] = []
 
 		for (const curr of threadReqs) {
 			if (curr.segment !== currentSegment) {
@@ -592,6 +607,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				prevReq = null
 				prevChronologicalReq = null
 				pendingStubAdditions = []
+				pendingStubRequests = []
 			}
 
 			const currPrompt = promptTokens(curr.tokens)
@@ -605,14 +621,20 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				if (curr.at > latestAt) latestAt = curr.at
 			}
 
-			// Keep additions from zero-prompt stubs pending with their original replay flag and chronological producer until the next populated request.
+			// Keep additions and outputs from zero-prompt stubs pending until the next populated request.
 			if (currPrompt <= 0) {
 				for (const addition of rawStepAdditions) {
 					pendingStubAdditions.push({ addition, introducedOnReplay, producerReq })
 				}
+				if (prevReq !== null) {
+					pendingStubRequests.push(curr)
+				}
 				prevChronologicalReq = curr
 				continue
 			}
+
+			const interveningStubs = pendingStubRequests
+			pendingStubRequests = []
 
 			const stepItems: readonly {
 				readonly addition: Addition
@@ -748,7 +770,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 				}
 			} else {
 				const prev = prevReq!
-				const delta = computeStepTokenDelta(prev, curr, stepAdditions)
+				const delta = computeStepTokenDelta(prev, curr, stepAdditions, interveningStubs)
 
 				// Prior assistant output re-enters the prompt ahead of this step's new additions.
 				if (delta.retainedOutput > 0) {
