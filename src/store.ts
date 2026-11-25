@@ -26,6 +26,8 @@ import {
 	type CatalogEntry,
 	type CostStateObservation,
 	type Dispatch,
+	type ItemEvent,
+	type OrcaMessage,
 	type DispatchJoin,
 	type Evidence,
 	type EvidenceSource,
@@ -194,6 +196,38 @@ function sanitizePayload(payload: OrcaJournalPayload): OrcaJournalPayload {
 				dispatch_id: payload.dispatch_id,
 				created_at: payload.created_at,
 				closed_at: payload.closed_at,
+			}
+		case 'item_event':
+			return {
+				kind: 'item_event',
+				id: payload.id,
+				item_uid: payload.item_uid,
+				at: payload.at,
+				event_kind: payload.event_kind,
+				from: payload.from,
+				to: payload.to,
+				actor: payload.actor,
+				chars: payload.chars,
+				answers: payload.answers,
+				cause: payload.cause,
+				ref: payload.ref,
+			}
+		case 'message':
+			return {
+				kind: 'message',
+				id: payload.id,
+				message_type: payload.message_type,
+				at: payload.at,
+				delivered_at: payload.delivered_at,
+				from: payload.from,
+				to: payload.to,
+				from_kind: payload.from_kind,
+				to_kind: payload.to_kind,
+				task_id: payload.task_id,
+				dispatch_id: payload.dispatch_id,
+				thread_id: payload.thread_id,
+				chars: payload.chars,
+				outcome: payload.outcome,
 			}
 	}
 }
@@ -397,6 +431,93 @@ function parseJournalPayload(
 				dispatch_id: dispatchId,
 				created_at: createdAt,
 				closed_at: closedAt,
+			}
+		}
+		case 'item_event': {
+			const itemUid = asNonEmptyString(record.item_uid)
+			const at = asFiniteNumber(record.at)
+			const eventKind = asNonEmptyString(record.event_kind)
+			const from = asNullableString(record.from)
+			const to = asNullableString(record.to)
+			const actor = asNonEmptyString(record.actor)
+			const chars = asFiniteNumber(record.chars)
+			const answers = asNullableString(record.answers)
+			const cause = asNullableString(record.cause)
+			const ref = asNullableString(record.ref)
+			if (
+				!itemUid ||
+				at === null ||
+				!eventKind ||
+				from === undefined ||
+				to === undefined ||
+				!actor ||
+				chars === null ||
+				answers === undefined ||
+				cause === undefined ||
+				ref === undefined
+			) {
+				return null
+			}
+			return {
+				kind: 'item_event',
+				id,
+				item_uid: itemUid,
+				at,
+				event_kind: eventKind,
+				from,
+				to,
+				actor,
+				chars,
+				answers,
+				cause,
+				ref,
+			}
+		}
+		case 'message': {
+			const messageType = asNonEmptyString(record.message_type)
+			const at = asFiniteNumber(record.at)
+			const deliveredAt = record.delivered_at === null ? null : asFiniteNumber(record.delivered_at)
+			const from = asNullableString(record.from)
+			const to = asNullableString(record.to)
+			const fromKind = asNonEmptyString(record.from_kind)
+			const toKind = asNonEmptyString(record.to_kind)
+			const taskId = asNullableString(record.task_id)
+			const dispatchId = asNullableString(record.dispatch_id)
+			const threadId = asNullableString(record.thread_id)
+			const chars = asFiniteNumber(record.chars)
+			const outcome = asNullableString(record.outcome)
+			if (
+				!messageType ||
+				at === null ||
+				record.delivered_at === undefined ||
+				(record.delivered_at !== null && deliveredAt === null) ||
+				from === undefined ||
+				to === undefined ||
+				!fromKind ||
+				!toKind ||
+				taskId === undefined ||
+				dispatchId === undefined ||
+				threadId === undefined ||
+				chars === null ||
+				outcome === undefined
+			) {
+				return null
+			}
+			return {
+				kind: 'message',
+				id,
+				message_type: messageType,
+				at,
+				delivered_at: deliveredAt,
+				from,
+				to,
+				from_kind: fromKind,
+				to_kind: toKind,
+				task_id: taskId,
+				dispatch_id: dispatchId,
+				thread_id: threadId,
+				chars,
+				outcome,
 			}
 		}
 	}
@@ -831,6 +952,63 @@ export function projectDispatches(entries: readonly OrcaJournalEntry[]): Dispatc
 	}
 
 	return [...byId.values()]
+}
+
+function latestEntries<K extends OrcaJournalKind>(
+	entries: readonly OrcaJournalEntry[],
+	kind: K,
+): { readonly entry: Extract<OrcaJournalEntry, { readonly kind: K }>; readonly firstSeen: number }[] {
+	const byId = new Map<string, { entry: Extract<OrcaJournalEntry, { readonly kind: K }>; firstSeen: number }>()
+	for (const entry of entries) {
+		if (entry.kind !== kind) continue
+		const typed = entry as Extract<OrcaJournalEntry, { readonly kind: K }>
+		const existing = byId.get(entry.id)
+		byId.set(entry.id, {
+			entry: existing && existing.entry.observed_at > typed.observed_at ? existing.entry : typed,
+			firstSeen: existing ? Math.min(existing.firstSeen, typed.observed_at) : typed.observed_at,
+		})
+	}
+	return [...byId.values()]
+}
+
+export function projectItemEvents(entries: readonly OrcaJournalEntry[]): ItemEvent[] {
+	return latestEntries(entries, 'item_event')
+		.map(({ entry, firstSeen }) => ({
+			id: entry.id,
+			itemUid: entry.item_uid,
+			at: entry.at,
+			kind: entry.event_kind,
+			from: entry.from,
+			to: entry.to,
+			actor: entry.actor,
+			chars: entry.chars,
+			answers: entry.answers,
+			cause: entry.cause,
+			ref: entry.ref,
+			firstSeen,
+		}))
+		.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
+}
+
+export function projectMessages(entries: readonly OrcaJournalEntry[]): OrcaMessage[] {
+	return latestEntries(entries, 'message')
+		.map(({ entry, firstSeen }) => ({
+			id: entry.id,
+			type: entry.message_type,
+			at: entry.at,
+			deliveredAt: entry.delivered_at,
+			from: entry.from,
+			to: entry.to,
+			fromKind: entry.from_kind,
+			toKind: entry.to_kind,
+			taskId: entry.task_id,
+			dispatchId: entry.dispatch_id,
+			threadId: entry.thread_id,
+			chars: entry.chars,
+			outcome: entry.outcome,
+			firstSeen,
+		}))
+		.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
 }
 
 export interface DiscoveredJournalFile {

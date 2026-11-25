@@ -57,7 +57,7 @@ Not useful: `stats-cache.json` (stale), `metrics/`, `cost-tracker.log` (2 lines 
 |---|---|
 | `orchestration.db` (SQLite) | `tasks` (ids, status, timestamps), `dispatch_contexts` (`assignee_orca_session_id`, `creator_orca_session_id`, `retry_of_dispatch_id`, `failure_count`, `origin_ref`, `status`, `depth`, timestamps), `runs` (`coordinator_orca_session_id`), `messages.type` [M]. Text columns such as `task_title`, `display_name`, `spec`, `result`, `last_failure`, `last_error`, `termination_reason`, `start_options`, and message bodies are never read |
 | `agent-session-domain.db` | `agent_session_records.record_json.providerHandleChain[].handle.{provider, sessionId, threadId}` maps an Orca session id to the Claude transcript file name (`sessionId`) or Codex thread (`threadId`) [M] |
-| `bot-items.sqlite`, `bot-work.sqlite` | Items, `item_links(kind: dispatch, pr, file, automation)`, and the bot to chat to task to dispatch map [M] |
+| `bot-items.sqlite`, `bot-work.sqlite` | Items, `item_events` (journaled as ids, kinds, statuses, times, and text lengths only), `item_links(kind: dispatch, pr, file, automation)`, and the bot to chat to task to dispatch map [M] |
 | `profiles/local-default/orca-data.json` | `worktreeMeta.*.{linkedLinearIssue, linkedPR}` (4 and 1 of 17) [M] |
 | `~/.orca/bots/<id>/bot.json` | Bot identity (`agent: claude` for all 6) [M] |
 
