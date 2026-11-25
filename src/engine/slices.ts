@@ -40,8 +40,8 @@ function threadSlices(
 	const spansByStart = [...spans].sort((a, b) => a.start - b.start)
 	const requestTimes = requests.map((request) => request.at).sort((a, b) => a - b)
 	const slices: Slice[] = []
-	const push = (state: Slice['state'], start: number, end: number, wake: Wake | null) => {
-		if (end > start) slices.push({ thread, state, start, end, wake })
+	const push = (state: 'model' | 'tool', start: number, end: number) => {
+		if (end > start) slices.push({ thread, state, start, end, wake: null })
 	}
 
 	let spanIndex = 0
@@ -50,7 +50,7 @@ function threadSlices(
 	for (let i = 0; i < ordered.length; i += 1) {
 		const wake = ordered[i]!
 		const limit = ordered[i + 1]?.at ?? Number.POSITIVE_INFINITY
-		if (previousEnd !== null) push('wait_input', previousEnd, wake.at, wake)
+		if (previousEnd !== null && wake.at > previousEnd) slices.push({ thread, state: 'wait_input', start: previousEnd, end: wake.at, wake })
 
 		// A turn ends at its last activity. A span with no end contributes only its start.
 		let turnEnd = wake.at
@@ -74,11 +74,11 @@ function threadSlices(
 			const start = Math.max(tool.start, cursor)
 			const end = Math.min(tool.end, turnEnd)
 			if (end <= start) continue
-			push('model', cursor, start, null)
-			push('tool', start, end, null)
+			push('model', cursor, start)
+			push('tool', start, end)
 			cursor = end
 		}
-		push('model', cursor, turnEnd, null)
+		push('model', cursor, turnEnd)
 		previousEnd = turnEnd
 	}
 	return slices

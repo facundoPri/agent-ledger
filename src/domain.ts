@@ -565,10 +565,11 @@ export interface TimelineFacts {
 export type SliceState = 'model' | 'tool' | 'wait_input'
 
 /** DERIVED, never stored. Slices of one thread do not overlap. A `wait_input` slice names the Wake that ended it. */
-export interface Slice {
+export type Slice = {
 	readonly thread: ThreadId
-	readonly state: SliceState
 	readonly start: number
 	readonly end: number
-	readonly wake: Wake | null
-}
+} & (
+	| { readonly state: 'model' | 'tool'; readonly wake: null }
+	| { readonly state: 'wait_input'; readonly wake: Wake }
+)
