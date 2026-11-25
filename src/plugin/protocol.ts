@@ -1,9 +1,11 @@
 import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
+import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { RuntimeProbe } from '../runtime.ts'
 import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
+export const ALL_WORKSPACES_ID = 'all'
 
 export type ViewName = 'waste' | 'summary' | 'cache' | 'tools' | 'skills'
 
@@ -11,27 +13,50 @@ export type ViewRangeParam = TimeRangePreset | TimeRangeInput
 
 export type LedgerView = WasteView | SummaryView | CacheView | ToolsView | SkillsView
 
+export interface ViewPageInfo {
+	readonly offset: number
+	readonly limit: number
+	readonly returned: number
+	readonly total: number
+	readonly hasMore: boolean
+	readonly nextOffset: number | null
+}
+
+interface ViewRequestBase {
+	readonly range?: ViewRangeParam
+	readonly workspaceId?: string | null
+	readonly offset?: number
+	readonly limit?: number
+	readonly refresh?: boolean
+}
+
 export type ViewRequestInput =
-	| { readonly name: 'waste'; readonly range?: ViewRangeParam; readonly refresh?: boolean }
-	| { readonly name: 'summary'; readonly range?: ViewRangeParam; readonly refresh?: boolean }
-	| { readonly name: 'cache'; readonly range?: ViewRangeParam; readonly refresh?: boolean }
-	| {
+	| (ViewRequestBase & { readonly name: 'waste' })
+	| (ViewRequestBase & { readonly name: 'summary' })
+	| (ViewRequestBase & { readonly name: 'cache' })
+	| (ViewRequestBase & {
 			readonly name: 'tools'
 			readonly by?: ToolsGroupBy
-			readonly range?: ViewRangeParam
-			readonly refresh?: boolean
-	  }
-	| {
+	  })
+	| (ViewRequestBase & {
 			readonly name: 'skills'
 			readonly unusedOnly?: boolean
-			readonly range?: ViewRangeParam
-			readonly refresh?: boolean
-	  }
+	  })
+
+interface ViewResponseMeta {
+	readonly page?: ViewPageInfo
+	readonly workspaces?: readonly WorkspaceOption[]
+	readonly workspaceId?: string | null
+}
 
 export type ViewResponse =
-	| { readonly status: 'syncing'; readonly view: LedgerView | null }
-	| { readonly status: 'ready'; readonly view: LedgerView }
-	| { readonly status: 'error'; readonly errorName: string; readonly view: LedgerView | null }
+	| (ViewResponseMeta & { readonly status: 'syncing'; readonly view: LedgerView | null })
+	| (ViewResponseMeta & { readonly status: 'ready'; readonly view: LedgerView })
+	| (ViewResponseMeta & {
+			readonly status: 'error'
+			readonly errorName: string
+			readonly view: LedgerView | null
+	  })
 
 export interface LedgerChangedEvent {
 	readonly updatedAt: number

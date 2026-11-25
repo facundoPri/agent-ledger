@@ -5,11 +5,14 @@ import {
 	mockHost,
 	mount,
 	test,
+	type CheckScenario,
 	type TestPanel,
 } from 'orca/testing'
 import type { ModelId, RequestId, ThreadId } from '../domain.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
+import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView } from '../views.ts'
+import checkScenarios from './panel.check.ts'
 import * as panelModule from './panel.tsx'
 import type { ViewRequestInput, ViewResponse } from './protocol.ts'
 
@@ -1194,4 +1197,352 @@ test('discloses truncation and displayed-row sorting when totalRows exceeds reta
 	await panel.select(tabs, 'skills')
 
 	assert.ok(panel.find({ text: /Showing 2 of 250 skills \(sorting applies to displayed rows\)/ }))
+})
+
+test('mounts every panel.check.ts scenario cleanly with zero errors, warnings, refusals, or auto-exports', async () => {
+	const scenarioAssertions: Record<keyof typeof checkScenarios, (p: TestPanel) => void> = {
+		empty: (p) => {
+			assert.ok(p.find({ type: 'EmptyState', text: /No Claude requests found/ }))
+		},
+		loading: (p) => {
+			assert.ok(p.find({ type: 'Spinner', label: /Scanning local transcripts/ }))
+		},
+		waste: (p) => {
+			assert.ok(p.find({ type: 'Table', label: 'Ranked waste drivers' }))
+			assert.ok(p.find({ type: 'Select', label: 'Range' }))
+			assert.ok(p.find({ type: 'Select', label: 'Workspace' }))
+			assert.ok(p.find({ type: 'Button', text: 'Export JSON' }))
+		},
+		summary: (p) => {
+			assert.ok(p.find({ type: 'Table', label: 'Spend by model' }))
+			assert.ok(p.find({ type: 'KeyValue', label: 'Totals' }))
+		},
+		cache: (p) => {
+			assert.ok(p.find({ type: 'Table', label: 'Cache breaks by cause' }))
+			assert.ok(p.find({ type: 'Table', label: 'Worst cache breaks' }))
+		},
+		tools: (p) => {
+			assert.ok(p.find({ type: 'Table', label: 'Amplification by tool' }))
+			assert.ok(p.find({ type: 'Table', label: 'Top tool results by carry $' }))
+		},
+		skills: (p) => {
+			assert.ok(p.find({ type: 'Table', label: 'Skill ROI & dead weight' }))
+			assert.ok(p.find({ type: 'KeyValue', label: 'Skill ROI summary' }))
+		},
+		error: (p) => {
+			assert.ok(p.find({ type: 'Callout', text: /unavailable/ }))
+		},
+	}
+
+	for (const [name, scenario] of Object.entries(checkScenarios) as [
+		keyof typeof checkScenarios,
+		CheckScenario,
+	][]) {
+		const host = mockHost({
+			capabilities: scenario.capabilities,
+			results: scenario.results,
+			requests: scenario.requests,
+			storage: scenario.storage,
+			settings: scenario.settings,
+			secrets: scenario.secrets,
+		})
+		panel = await mount(panelModule, {
+			host,
+			persisted: scenario.persisted,
+			theme: scenario.theme,
+		})
+		assert.deepEqual(panel.errors, [], `scenario ${name} had errors`)
+		assert.deepEqual(panel.warnings, [], `scenario ${name} had warnings`)
+		assert.deepEqual(panel.refusals, [], `scenario ${name} had refusals`)
+		assert.equal(host.callsOf('files.saveAs').length, 0, `scenario ${name} must not call saveAs on load`)
+		scenarioAssertions[name](panel)
+		await panel.unmount()
+		panel = undefined
+	}
+})
+
+test('range and workspace Select controls query the worker and persist keyed atoms across reloads', async () => {
+	const workspaces: readonly WorkspaceOption[] = [
+		{ id: 'ws-alpha', label: 'alpha (main)', kind: 'worktree', branch: 'main' },
+		{ id: 'ws-beta', label: 'beta (feat/ui)', kind: 'worktree', branch: 'feat/ui' },
+	]
+	const requested: ViewRequestInput[] = []
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				requested.push(input)
+				const net = input.workspaceId === 'ws-alpha' ? 5.5 : input.range === '7d' ? 8.25 : 14.2
+				const view = makeWasteView(net)
+				const nextRange: WasteView['range'] =
+					input.range === '7d'
+						? {
+								kind: 'preset',
+								preset: '7d',
+								sinceMs: Date.UTC(2026, 10, 18, 12, 0, 0),
+								untilMs: null,
+								explicitDays: 7,
+								label: '7d',
+							}
+						: input.range === '30d'
+							? {
+									kind: 'preset',
+									preset: '30d',
+									sinceMs: Date.UTC(2026, 9, 26, 12, 0, 0),
+									untilMs: null,
+									explicitDays: 30,
+									label: '30d',
+								}
+							: view.range
+				return {
+					status: 'ready',
+					view: {
+						...view,
+						range: nextRange,
+					},
+					workspaces,
+					workspaceId: input.workspaceId ?? null,
+				}
+			},
+		},
+	})
+
+	panel = await mount(panelModule, { host })
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Range' }), 'all')
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Workspace' }), 'all')
+
+	const rangeSelect = panel.find({ type: 'Select', label: 'Range' })
+	assert.ok(rangeSelect)
+	await panel.select(rangeSelect, '7d')
+	assert.equal(panel.persisted.plugin['ledger:range'], '7d')
+	assert.ok(panel.find({ text: /\$8\.25/ }))
+
+	const workspaceSelect = panel.find({ type: 'Select', label: 'Workspace' })
+	assert.ok(workspaceSelect)
+	await panel.select(workspaceSelect, 'ws-alpha')
+	assert.equal(panel.persisted.plugin['ledger:workspace'], 'ws-alpha')
+	assert.ok(panel.find({ text: /\$5\.50/ }))
+
+	assert.deepEqual(
+		requested.map((r) => ({ name: r.name, range: r.range, workspaceId: r.workspaceId })),
+		[
+			{ name: 'waste', range: 'all', workspaceId: undefined },
+			{ name: 'waste', range: '7d', workspaceId: undefined },
+			{ name: 'waste', range: '7d', workspaceId: 'ws-alpha' },
+		],
+	)
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+
+	// Simulate hot reload / reopen with persisted keyed atoms.
+	const savedPersisted = { plugin: { ...panel.persisted.plugin, 'ledger:tab': 'cache' } }
+	await panel.unmount()
+
+	const reloadRequested: ViewRequestInput[] = []
+	const reloadHost = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				reloadRequested.push(input)
+				return {
+					status: 'ready',
+					view: input.name === 'cache' ? makeCacheView(4.6) : makeWasteView(14.2),
+					workspaces,
+					workspaceId: input.workspaceId ?? null,
+				}
+			},
+		},
+	})
+	panel = await mount(panelModule, { host: reloadHost, persisted: savedPersisted })
+
+	assert.equal(panel.valueOf({ type: 'Tabs', label: 'Ledger views' }), 'cache')
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Range' }), '7d')
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Workspace' }), 'ws-alpha')
+	assert.deepEqual(
+		reloadRequested.map((r) => ({ name: r.name, range: r.range, workspaceId: r.workspaceId })),
+		[{ name: 'cache', range: '7d', workspaceId: 'ws-alpha' }],
+	)
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+})
+
+test('resets persisted workspace to all workspaces if the workspace no longer exists', async () => {
+	const workspaces: readonly WorkspaceOption[] = [
+		{ id: 'ws-current', label: 'current (main)', kind: 'worktree', branch: 'main' },
+	]
+	const requested: ViewRequestInput[] = []
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				requested.push(input)
+				return {
+					status: 'ready',
+					view: makeWasteView(12.0),
+					workspaces,
+					workspaceId: input.workspaceId ?? null,
+				}
+			},
+		},
+	})
+
+	panel = await mount(panelModule, {
+		host,
+		persisted: { plugin: { 'ledger:workspace': 'ws-deleted' } },
+	})
+
+	assert.equal(panel.valueOf({ type: 'Select', label: 'Workspace' }), 'all')
+	assert.equal(panel.persisted.plugin['ledger:workspace'], 'all')
+	assert.deepEqual(
+		requested.map((r) => r.workspaceId),
+		['ws-deleted', undefined],
+	)
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.refusals, [])
+})
+
+test('Export JSON calls files.saveAs only on button press with the active view JSON', async () => {
+	const waste = makeWasteView(19.5)
+	const summary = makeSummary(7.25)
+	const host = mockHost({
+		results: {
+			'files.saveAs': { status: 'saved' },
+		},
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => ({
+				status: 'ready',
+				view: input.name === 'summary' ? summary : waste,
+			}),
+		},
+	})
+
+	panel = await mount(panelModule, { host })
+	assert.equal(host.callsOf('files.saveAs').length, 0)
+
+	const exportButton = panel.find({ type: 'Button', text: 'Export JSON' })
+	assert.ok(exportButton)
+	await panel.press(exportButton)
+
+	const callsAfterWaste = host.callsOf('files.saveAs') as {
+		suggestedName?: string
+		mimeType?: string
+		data: string
+	}[]
+	assert.equal(callsAfterWaste.length, 1)
+	assert.equal(callsAfterWaste[0]?.suggestedName, 'agent-ledger-waste-all.json')
+	assert.equal(callsAfterWaste[0]?.mimeType, 'application/json')
+	assert.deepEqual(JSON.parse(callsAfterWaste[0]!.data), waste)
+	assert.ok(panel.find({ text: /Exported agent-ledger-waste-all\.json/ }))
+
+	// Switch tab and range, then export again.
+	const tabs = panel.find({ type: 'Tabs', label: 'Ledger views' })
+	assert.ok(tabs)
+	await panel.select(tabs, 'summary')
+	const rangeSelect = panel.find({ type: 'Select', label: 'Range' })
+	assert.ok(rangeSelect)
+	await panel.select(rangeSelect, '30d')
+
+	const exportSummaryBtn = panel.find({ type: 'Button', text: 'Export JSON' })
+	assert.ok(exportSummaryBtn)
+	await panel.press(exportSummaryBtn)
+
+	const callsAfterSummary = host.callsOf('files.saveAs') as {
+		suggestedName?: string
+		mimeType?: string
+		data: string
+	}[]
+	assert.equal(callsAfterSummary.length, 2)
+	assert.equal(callsAfterSummary[1]?.suggestedName, 'agent-ledger-summary-30d.json')
+	assert.deepEqual(JSON.parse(callsAfterSummary[1]!.data), summary)
+
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+})
+
+test('supports Table hasMore and onLoadMore pagination when worker returns paged rows', async () => {
+	const fullSummary = makeSummary(12.34)
+	const requestedOffsets: (number | undefined)[] = []
+
+	const host = mockHost({
+		requests: {
+			view: (input: ViewRequestInput): ViewResponse => {
+				if (input.name === 'summary') {
+					requestedOffsets.push(input.offset)
+					const offset = input.offset ?? 0
+					const slice = fullSummary.byModel.slice(offset, offset + 1)
+					const nextOffset = offset + slice.length < fullSummary.byModel.length ? offset + slice.length : null
+					return {
+						status: 'ready',
+						view: { ...fullSummary, byModel: slice },
+						page: {
+							offset,
+							limit: 1,
+							returned: slice.length,
+							total: fullSummary.byModel.length,
+							hasMore: nextOffset !== null,
+							nextOffset,
+						},
+					}
+				}
+				return { status: 'ready', view: makeWasteView(14.2) }
+			},
+		},
+	})
+
+	panel = await mount(panelModule, {
+		host,
+		persisted: { plugin: { 'ledger:tab': 'summary' } },
+	})
+
+	const table = panel.find({ type: 'Table', label: 'Spend by model' })
+	assert.ok(table)
+	assert.deepEqual(panel.rowsOf(table), ['claude-opus-5-5'])
+	assert.ok(panel.find({ text: /Showing 1 of 2 models/ }))
+
+	await panel.loadMore(table)
+	assert.deepEqual(panel.rowsOf(table), ['claude-opus-5-5', 'gpt-5.6-sol'])
+	assert.deepEqual(requestedOffsets, [undefined, 1])
+	assert.deepEqual(panel.errors, [])
+	assert.deepEqual(panel.warnings, [])
+	assert.deepEqual(panel.refusals, [])
+})
+
+test('every tab renders cleanly in light and dark themes and fits tables within 360px width', async () => {
+	const tabTables: readonly { readonly scenario: 'waste' | 'summary' | 'cache' | 'tools' | 'skills'; readonly label: string }[] = [
+		{ scenario: 'waste', label: 'Ranked waste drivers' },
+		{ scenario: 'summary', label: 'Spend by model' },
+		{ scenario: 'cache', label: 'Cache breaks by cause' },
+		{ scenario: 'tools', label: 'Amplification by tool' },
+		{ scenario: 'skills', label: 'Skill ROI & dead weight' },
+	]
+
+	for (const theme of ['light', 'dark'] as const) {
+		for (const { scenario: name, label } of tabTables) {
+			const scenario = checkScenarios[name] as CheckScenario
+			const host = mockHost({
+				capabilities: scenario.capabilities,
+				results: scenario.results,
+				requests: scenario.requests,
+			})
+			panel = await mount(panelModule, {
+				host,
+				persisted: scenario.persisted,
+				theme,
+			})
+			assert.deepEqual(panel.errors, [], `${name} (${theme}) errors`)
+			assert.deepEqual(panel.warnings, [], `${name} (${theme}) warnings`)
+			assert.deepEqual(panel.refusals, [], `${name} (${theme}) refusals`)
+
+			const table = panel.find({ type: 'Table', label })
+			assert.ok(table, `expected table "${label}" in ${name} (${theme})`)
+			const visibleAt360 = panel.columnsOf(table, { width: 360 })
+			assert.ok(
+				visibleAt360.length >= 3 && visibleAt360.length <= 5,
+				`expected 3-5 visible columns at 360px for ${label}, got ${visibleAt360.length}: ${visibleAt360.join(', ')}`,
+			)
+			await panel.unmount()
+			panel = undefined
+		}
+	}
 })

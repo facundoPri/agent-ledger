@@ -850,10 +850,14 @@ export function buildCacheView(params: {
 	readonly range?: TimeRange
 	readonly nowMs?: number
 	readonly generatedAt?: number
+	readonly maxWorstBreaks?: number
+	readonly maxIdleResumeThreads?: number
 }): CacheView {
 	const range = params.range ?? ALL_TIME_RANGE
 	const generatedAt = params.generatedAt ?? Date.now()
 	const nowMs = params.nowMs ?? generatedAt
+	const maxWorstBreaks = params.maxWorstBreaks ?? CACHE_VIEW_WORST_LIMIT
+	const maxIdleResumeThreads = params.maxIdleResumeThreads ?? CACHE_VIEW_IDLE_RESUME_LIMIT
 	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
 	const analysis = analyzeCacheBreaks({
 		threads: params.threads,
@@ -882,9 +886,9 @@ export function buildCacheView(params: {
 		ttlCounterfactual: analysis.ttlCounterfactual,
 		idleResume: {
 			totals: analysis.idleResumeTotals,
-			threads: analysis.idleResumeThreads.slice(0, CACHE_VIEW_IDLE_RESUME_LIMIT),
+			threads: analysis.idleResumeThreads.slice(0, maxIdleResumeThreads),
 		},
-		worstBreaks: analysis.breaks.slice(0, CACHE_VIEW_WORST_LIMIT),
+		worstBreaks: analysis.breaks.slice(0, maxWorstBreaks),
 	}
 }
 
@@ -950,10 +954,12 @@ export function buildToolsView(params: {
 	readonly range?: TimeRange
 	readonly nowMs?: number
 	readonly generatedAt?: number
+	readonly maxRows?: number
 }): ToolsView {
 	const range = params.range ?? ALL_TIME_RANGE
 	const generatedAt = params.generatedAt ?? Date.now()
 	const nowMs = params.nowMs ?? generatedAt
+	const maxRows = params.maxRows ?? TOOLS_VIEW_MAX_ROWS
 	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
 	const analysis = analyzeTools({
 		threads: params.threads,
@@ -980,7 +986,7 @@ export function buildToolsView(params: {
 		totalGroups: analysis.rows.length,
 		recommendation: analysis.recommendation,
 		totals: analysis.totals,
-		rows: analysis.rows.slice(0, TOOLS_VIEW_MAX_ROWS),
+		rows: analysis.rows.slice(0, maxRows),
 		toolSummary: analysis.toolSummary,
 		topResults: analysis.topResults,
 		persisted: analysis.persisted,
@@ -1019,10 +1025,12 @@ export function buildSkillsView(params: {
 	readonly range?: TimeRange
 	readonly nowMs?: number
 	readonly generatedAt?: number
+	readonly maxRows?: number
 }): SkillsView {
 	const range = params.range ?? ALL_TIME_RANGE
 	const generatedAt = params.generatedAt ?? Date.now()
 	const nowMs = params.nowMs ?? generatedAt
+	const maxRows = params.maxRows ?? SKILLS_VIEW_MAX_ROWS
 	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
 	const analysis = analyzeSkills({
 		threads: params.threads,
@@ -1053,7 +1061,7 @@ export function buildSkillsView(params: {
 		totals: analysis.totals,
 		byThreadClass: analysis.byThreadClass,
 		nameMatch: analysis.nameMatch,
-		rows: analysis.rows.slice(0, SKILLS_VIEW_MAX_ROWS),
+		rows: analysis.rows.slice(0, maxRows),
 	}
 }
 

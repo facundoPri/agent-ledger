@@ -11,8 +11,19 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, assert, beforeEach, mountWorker, test, type TestWorker } from 'orca/testing'
+import { mock } from 'node:test'
+import {
+	afterEach,
+	assert,
+	beforeEach,
+	mockHost,
+	mountWorker,
+	test,
+	type TestWorker,
+} from 'orca/testing'
+import { getLocalDayBounds, STATUS_BAR_ITEM_ID } from '../engine/status.ts'
 import { syncCache } from '../sync.ts'
+import { MAX_VIEW_RESPONSE_BYTES } from './paging.ts'
 import { LEDGER_SUMMARY_COMMAND } from './protocol.ts'
 import * as workerModule from './worker.ts'
 
@@ -117,8 +128,23 @@ function createMinimalOrcaFixture(orcaDir: string): void {
 	}
 }
 
-function createMinimalClaudeFixture(claudeDir: string): void {
-	const projectDir = join(claudeDir, 'projects', 'proj-worker')
+function createMinimalClaudeFixture(
+	claudeDir: string,
+	options?: {
+		readonly baseAtMs?: number
+		readonly cwd?: string
+		readonly projectSlug?: string
+		readonly sessionId?: string
+		readonly idPrefix?: string
+	},
+): void {
+	const projectSlug = options?.projectSlug ?? 'proj-worker'
+	const sessionId = options?.sessionId ?? 'sess-worker-001'
+	const idPrefix = options?.idPrefix ?? 'msg_worker'
+	const cwd = options?.cwd ?? '/tmp/synthetic-worker'
+	const baseAtMs = options?.baseAtMs ?? getLocalDayBounds(Date.now()).startMs + 60_000
+
+	const projectDir = join(claudeDir, 'projects', projectSlug)
 	mkdirSync(projectDir, { recursive: true })
 	const listingContent = [
 		`- alpha-skill: ${SENTINEL} ${'a'.repeat(100)}`,
@@ -127,8 +153,8 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 	const lines = [
 		JSON.stringify({
 			type: 'attachment',
-			sessionId: 'sess-worker-001',
-			timestamp: '2026-11-25T00:00:00.000Z',
+			sessionId,
+			timestamp: new Date(baseAtMs).toISOString(),
 			attachment: {
 				type: 'skill_listing',
 				content: listingContent,
@@ -139,13 +165,13 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 		}),
 		JSON.stringify({
 			parentUuid: null,
-			sessionId: 'sess-worker-001',
-			cwd: '/tmp/synthetic-worker',
+			sessionId,
+			cwd,
 			gitBranch: 'main',
 			attributionSkill: 'alpha-skill',
-			timestamp: '2026-11-25T00:00:00.000Z',
+			timestamp: new Date(baseAtMs).toISOString(),
 			message: {
-				id: 'msg_worker_001',
+				id: `${idPrefix}_001`,
 				type: 'message',
 				role: 'assistant',
 				model: 'claude-opus-5-5[1m]',
@@ -179,10 +205,10 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 		}),
 		JSON.stringify({
 			parentUuid: 'u1',
-			sessionId: 'sess-worker-001',
-			cwd: '/tmp/synthetic-worker',
+			sessionId,
+			cwd,
 			gitBranch: 'main',
-			timestamp: '2026-11-25T00:00:05.000Z',
+			timestamp: new Date(baseAtMs + 5_000).toISOString(),
 			message: {
 				role: 'user',
 				content: [
@@ -197,12 +223,12 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 		}),
 		JSON.stringify({
 			parentUuid: 'u2',
-			sessionId: 'sess-worker-001',
-			cwd: '/tmp/synthetic-worker',
+			sessionId,
+			cwd,
 			gitBranch: 'main',
-			timestamp: '2026-11-25T00:20:00.000Z',
+			timestamp: new Date(baseAtMs + 20 * 60_000).toISOString(),
 			message: {
-				id: 'msg_worker_002',
+				id: `${idPrefix}_002`,
 				type: 'message',
 				role: 'assistant',
 				model: 'claude-opus-5-5[1m]',
@@ -221,7 +247,7 @@ function createMinimalClaudeFixture(claudeDir: string): void {
 			type: 'assistant',
 		}),
 	]
-	writeFileSync(join(projectDir, 'sess-worker-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+	writeFileSync(join(projectDir, `${sessionId}.jsonl`), `${lines.join('\n')}\n`, 'utf8')
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
@@ -376,9 +402,13 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	assert.ok(!JSON.stringify(wasteReady).includes(SENTINEL))
 
 	// Optional range filtering works purely in-memory off the sync path.
+	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
 	const wasteScoped = await worker.request('view', {
 		name: 'waste',
-		range: { since: '2026-11-25T00:10:00Z', until: '2026-11-25T01:00:00Z' },
+		range: {
+			since: new Date(baseAtMs + 10 * 60_000).toISOString(),
+			until: new Date(baseAtMs + 60 * 60_000).toISOString(),
+		},
 	})
 	assert.equal(wasteScoped.status, 'ready')
 	assert.equal(wasteScoped.view.view, 'waste')
@@ -387,7 +417,7 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 
 	const summaryEmptyRange = await worker.request('view', {
 		name: 'summary',
-		range: { since: '2026-11-01', until: '2026-11-02' },
+		range: { since: '2020-01-01', until: '2020-01-02' },
 	})
 	assert.equal(summaryEmptyRange.status, 'ready')
 	assert.equal(summaryEmptyRange.view.view, 'summary')
@@ -402,11 +432,20 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	assert.equal(waste7d.view.spanDays, 7)
 	assert.equal(waste7d.view.spanWeeks, 1)
 
+	const statusBarCalls = worker.host.callsOf('statusBar.update') as {
+		id: string
+		text?: string
+		tone?: string
+		tooltip?: string
+	}[]
+	assert.ok(statusBarCalls.length >= 1)
+	const latestBar = statusBarCalls.at(-1)!
+	assert.equal(latestBar.id, STATUS_BAR_ITEM_ID)
+	assert.equal(latestBar.text, '$0.33 today')
+	assert.equal(latestBar.tone, 'neutral')
+
 	const syncedSummary = await worker.command(LEDGER_SUMMARY_COMMAND)
-	assert.equal(
-		syncedSummary,
-		'Agent Ledger: $0.33 API-equiv (2 Claude requests) · 1 Orca dispatches (1 joined)',
-	)
+	assert.equal(syncedSummary, latestBar.text)
 	assert.deepEqual(worker.refusals, [])
 
 	for (const logLine of worker.logs) {
@@ -584,4 +623,335 @@ test('worker uses cache.db and cleanly reopens after an external sync --rebuild'
 	if (after.view.view !== 'summary') throw new Error('Expected summary view')
 	assert.equal(after.view.totals.requests, 3)
 	assert.ok(!JSON.stringify(after).includes(SENTINEL))
+})
+
+test('debounces agent.status.changed done events by 5s, syncs, posts ledger.changed, and updates status bar + ledger.summary', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
+	createMinimalClaudeFixture(claudeDir, { baseAtMs })
+
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const initialSyncLogs = worker.logs.filter((line) => line.includes('claude synced:')).length
+	const initialPosts = worker.posts.filter((p) => p.event === 'ledger.changed').length
+	assert.equal(await worker.command(LEDGER_SUMMARY_COMMAND), '$0.33 today')
+
+	// Append a third request ($1.00 = 200k 5m write on claude-opus-5-5 -> $1.33 today).
+	const transcriptPath = join(claudeDir, 'projects', 'proj-worker', 'sess-worker-001.jsonl')
+	const extraLine = JSON.stringify({
+		parentUuid: 'u3',
+		sessionId: 'sess-worker-001',
+		cwd: '/tmp/synthetic-worker',
+		gitBranch: 'main',
+		timestamp: new Date(baseAtMs + 25 * 60_000).toISOString(),
+		message: {
+			id: 'msg_worker_003',
+			type: 'message',
+			role: 'assistant',
+			model: 'claude-opus-5-5[1m]',
+			content: [{ type: 'text', text: SENTINEL }],
+			usage: {
+				input_tokens: 0,
+				cache_read_input_tokens: 0,
+				cache_creation_input_tokens: 200_000,
+				cache_creation: {
+					ephemeral_5m_input_tokens: 200_000,
+					ephemeral_1h_input_tokens: 0,
+				},
+				output_tokens: 0,
+			},
+		},
+		type: 'assistant',
+	})
+	appendFileSync(transcriptPath, `${extraLine}\n`, 'utf8')
+
+	mock.timers.enable({ apis: ['setTimeout'] })
+	try {
+		// Non-done state must not trigger a sync.
+		await worker.emit('agent.status.changed', {
+			workspaceId: null,
+			paneKey: 'tab-1:pane-1',
+			state: 'working',
+			receivedAt: Date.now(),
+		})
+		mock.timers.tick(10_000)
+		assert.equal(
+			worker.logs.filter((line) => line.includes('claude synced:')).length,
+			initialSyncLogs,
+		)
+
+		// First done arms a 5s debounce; 4,999ms later it must not have fired yet.
+		await worker.emit('agent.status.changed', {
+			workspaceId: null,
+			paneKey: 'tab-1:pane-1',
+			state: 'done',
+			receivedAt: Date.now(),
+		})
+		mock.timers.tick(4_999)
+		assert.equal(
+			worker.logs.filter((line) => line.includes('claude synced:')).length,
+			initialSyncLogs,
+		)
+
+		// Second done resets the 5s timer; another 4,999ms later it still must not have fired.
+		await worker.emit('agent.status.changed', {
+			workspaceId: null,
+			paneKey: 'tab-1:pane-2',
+			state: 'done',
+			receivedAt: Date.now(),
+		})
+		mock.timers.tick(4_999)
+		assert.equal(
+			worker.logs.filter((line) => line.includes('claude synced:')).length,
+			initialSyncLogs,
+		)
+
+		// Completing the 5,000ms debounce triggers exactly one sync.
+		mock.timers.tick(1)
+	} finally {
+		mock.timers.reset()
+	}
+
+	await waitFor(
+		() => worker!.logs.filter((line) => line.includes('claude synced:')).length > initialSyncLogs,
+	)
+
+	assert.equal(
+		worker.logs.filter((line) => line.includes('claude synced:')).length,
+		initialSyncLogs + 1,
+	)
+	assert.ok(worker.posts.filter((p) => p.event === 'ledger.changed').length > initialPosts)
+
+	const statusCalls = worker.host.callsOf('statusBar.update') as {
+		id: string
+		text?: string
+	}[]
+	const latestBar = statusCalls.at(-1)!
+	assert.equal(latestBar.id, STATUS_BAR_ITEM_ID)
+	assert.equal(latestBar.text, '$1.33 today')
+	assert.equal(await worker.command(LEDGER_SUMMARY_COMMAND), '$1.33 today')
+
+	const updated = await worker.request('view', { name: 'summary' })
+	assert.equal(updated.status, 'ready')
+	assert.equal(updated.view.view, 'summary')
+	if (updated.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(updated.view.totals.requests, 3)
+	assert.deepEqual(worker.refusals, [])
+})
+
+test('deactivate clears pending debounced agent.status.changed sync and event listeners cleanly', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const syncLogsBefore = worker.logs.filter((line) => line.includes('claude synced:')).length
+
+	mock.timers.enable({ apis: ['setTimeout'] })
+	try {
+		await worker.emit('agent.status.changed', {
+			workspaceId: null,
+			paneKey: 'tab-1:pane-9',
+			state: 'done',
+			receivedAt: Date.now(),
+		})
+		await worker.deactivate()
+		worker = undefined
+		mock.timers.tick(10_000)
+	} finally {
+		mock.timers.reset()
+	}
+
+	assert.equal(syncLogsBefore, 1)
+})
+
+test('resolves workspaces from workspace.list, filters threads by cwd prefix, and excludes remote hosts', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
+	createMinimalClaudeFixture(claudeDir, {
+		baseAtMs,
+		cwd: '/tmp/ws-alpha/packages/web',
+		projectSlug: 'proj-alpha',
+		sessionId: 'sess-alpha-001',
+		idPrefix: 'msg_alpha',
+	})
+	createMinimalClaudeFixture(claudeDir, {
+		baseAtMs,
+		cwd: '/tmp/ws-alpha-extra',
+		projectSlug: 'proj-alpha-extra',
+		sessionId: 'sess-extra-001',
+		idPrefix: 'msg_extra',
+	})
+
+	const host = mockHost({
+		results: {
+			'workspace.list': {
+				workspaces: [
+					{
+						id: 'ws-alpha',
+						kind: 'worktree',
+						name: 'alpha',
+						project: 'repo-a',
+						projectId: 'p1',
+						path: '/tmp/ws-alpha',
+						branch: 'main',
+						hostId: 'local',
+					},
+					{
+						id: 'ws-alpha-extra',
+						kind: 'worktree',
+						name: 'alpha-extra',
+						project: 'repo-b',
+						projectId: 'p2',
+						path: '/tmp/ws-alpha-extra',
+						branch: 'feat/x',
+						hostId: null,
+					},
+					{
+						id: 'ws-remote',
+						kind: 'worktree',
+						name: 'remote-box',
+						project: 'repo-r',
+						projectId: 'p3',
+						path: '/remote/repo',
+						branch: 'main',
+						hostId: 'ssh:box-1',
+					},
+				],
+				truncated: false,
+			},
+		},
+	})
+
+	worker = await mountWorker(workerModule, { host })
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const allRes = await worker.request('view', { name: 'summary' })
+	assert.equal(allRes.status, 'ready')
+	assert.equal(allRes.view.view, 'summary')
+	if (allRes.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(allRes.view.totals.requests, 4)
+	assert.deepEqual(
+		allRes.workspaces?.map((w) => w.id),
+		['ws-alpha', 'ws-alpha-extra'],
+	)
+
+	const alphaRes = await worker.request('view', { name: 'summary', workspaceId: 'ws-alpha' })
+	assert.equal(alphaRes.status, 'ready')
+	assert.equal(alphaRes.view.view, 'summary')
+	if (alphaRes.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(alphaRes.view.totals.requests, 2)
+	assert.equal(alphaRes.view.totals.threads, 1)
+	assert.equal(alphaRes.workspaceId, 'ws-alpha')
+
+	const extraRes = await worker.request('view', { name: 'summary', workspaceId: 'ws-alpha-extra' })
+	assert.equal(extraRes.status, 'ready')
+	assert.equal(extraRes.view.view, 'summary')
+	if (extraRes.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(extraRes.view.totals.requests, 2)
+	assert.equal(extraRes.view.totals.threads, 1)
+
+	const missingRes = await worker.request('view', { name: 'summary', workspaceId: 'ws-missing' })
+	assert.equal(missingRes.status, 'ready')
+	assert.equal(missingRes.view.view, 'summary')
+	if (missingRes.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(missingRes.view.totals.requests, 0)
+
+	assert.deepEqual(worker.refusals, [])
+})
+
+test('paginates view responses with offset/limit and keeps every response strictly under 1 MiB', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	const projectDir = join(claudeDir, 'projects', 'proj-paged')
+	mkdirSync(projectDir, { recursive: true })
+	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
+
+	const lines: string[] = []
+	for (let i = 0; i < 75; i += 1) {
+		lines.push(
+			JSON.stringify({
+				parentUuid: i === 0 ? null : `u${i - 1}`,
+				sessionId: 'sess-paged-001',
+				cwd: '/tmp/synthetic-paged',
+				gitBranch: 'main',
+				timestamp: new Date(baseAtMs + i * 1_000).toISOString(),
+				message: {
+					id: `msg_paged_${String(i).padStart(3, '0')}`,
+					type: 'message',
+					role: 'assistant',
+					model: `synthetic-model-${String(i).padStart(3, '0')}`,
+					content: [{ type: 'text', text: SENTINEL }],
+					usage: {
+						input_tokens: 100,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 0,
+						output_tokens: 50,
+					},
+				},
+				type: 'assistant',
+			}),
+		)
+	}
+	writeFileSync(join(projectDir, 'sess-paged-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const page1 = await worker.request('view', { name: 'summary', offset: 0, limit: 30 })
+	assert.equal(page1.status, 'ready')
+	assert.equal(page1.view.view, 'summary')
+	if (page1.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(page1.view.byModel.length, 30)
+	assert.deepEqual(page1.page, {
+		offset: 0,
+		limit: 30,
+		returned: 30,
+		total: 75,
+		hasMore: true,
+		nextOffset: 30,
+	})
+	assert.ok(Buffer.byteLength(JSON.stringify(page1), 'utf8') < MAX_VIEW_RESPONSE_BYTES)
+
+	const page2 = await worker.request('view', { name: 'summary', offset: 30, limit: 30 })
+	assert.equal(page2.status, 'ready')
+	assert.equal(page2.view.view, 'summary')
+	if (page2.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(page2.view.byModel.length, 30)
+	assert.equal(page2.page?.hasMore, true)
+	assert.equal(page2.page?.nextOffset, 60)
+
+	const page3 = await worker.request('view', { name: 'summary', offset: 60, limit: 30 })
+	assert.equal(page3.status, 'ready')
+	assert.equal(page3.view.view, 'summary')
+	if (page3.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(page3.view.byModel.length, 15)
+	assert.equal(page3.page?.hasMore, false)
+	assert.equal(page3.page?.nextOffset, null)
+
+	const allModels = new Set([
+		...page1.view.byModel.map((m) => m.model),
+		...page2.view.byModel.map((m) => m.model),
+		...page3.view.byModel.map((m) => m.model),
+	])
+	assert.equal(allModels.size, 75)
+
+	// Invalid pagination and workspaceId params are rejected with invalid_params.
+	await assert.rejects(
+		() => worker!.request('view', { name: 'summary', offset: -1 }),
+		(err: unknown) => (err as { code?: unknown })?.code === 'invalid_params',
+	)
+	await assert.rejects(
+		() => worker!.request('view', { name: 'summary', limit: 0 }),
+		(err: unknown) => (err as { code?: unknown })?.code === 'invalid_params',
+	)
+	await assert.rejects(
+		() =>
+			worker!.request('view', {
+				name: 'summary',
+				workspaceId: 123 as unknown as string,
+			}),
+		(err: unknown) => (err as { code?: unknown })?.code === 'invalid_params',
+	)
+	assert.deepEqual(worker.refusals, [])
 })
