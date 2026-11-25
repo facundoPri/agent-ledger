@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { appendFile, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises'
+import { appendFile, link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import {
@@ -39,10 +39,10 @@ const DEFAULT_LOCK_TIMEOUT_MS = 5_000
 const DEFAULT_STALE_LOCK_MS = 30_000
 const DEAD_OWNER_GRACE_MS = 500
 const RECLAIM_LOCK_STALE_MS = 5_000
-const MAX_RECLAIM_GENERATIONS = 8
 const JOURNAL_FILE_PATTERN = /^orca-\d{4}-\d{2}\.ndjson$/
 const LOCK_FILENAME = '.orca.lock'
 const RECLAIM_LOCK_PREFIX = '.orca.lock.reclaim.'
+const TEMP_LOCK_PREFIX = '.orca.lock.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
@@ -505,34 +505,49 @@ interface AcquiredLock {
 }
 
 async function tryCreateExclusiveLock(lockPath: string): Promise<AcquiredLock | null> {
-	const token = `${process.pid}:${Date.now()}:${randomBytes(8).toString('hex')}`
+	const nonce = randomBytes(8).toString('hex')
+	const token = `${process.pid}:${Date.now()}:${nonce}`
+	const journalDir = resolve(lockPath, '..')
+	const tempPath = join(journalDir, `${TEMP_LOCK_PREFIX}${process.pid}.${nonce}`)
+
+	// Write and close the owner payload in a private temp file, then publish it with link()
+	// so the lock path never exists empty and close failures cannot strand a live-PID lock.
+	const handle = await open(tempPath, 'wx', JOURNAL_FILE_MODE)
+	let createdIno: number
 	try {
-		const handle = await open(lockPath, 'wx', JOURNAL_FILE_MODE)
-		let createdIno: number | undefined
-		try {
-			createdIno = (await handle.stat()).ino
-			await handle.writeFile(token, 'utf8')
-		} catch (writeError) {
-			await handle.close().catch(() => {})
-			if (createdIno !== undefined) {
-				const current = await stat(lockPath).catch(() => null)
-				if (current && current.ino === createdIno) {
-					await unlink(lockPath).catch(() => {})
-				}
-			}
-			throw writeError
-		}
+		await handle.writeFile(token, 'utf8')
+		createdIno = (await handle.stat()).ino
+	} catch (error) {
+		await handle.close().catch(() => {})
+		await unlink(tempPath).catch(() => {})
+		throw error
+	}
+
+	try {
 		await handle.close()
+	} catch (error) {
+		await unlink(tempPath).catch(() => {})
+		throw error
+	}
+
+	try {
+		await link(tempPath, lockPath)
 		return { lockPath, token, ino: createdIno }
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
 			return null
 		}
 		throw error
+	} finally {
+		await unlink(tempPath).catch(() => {})
 	}
 }
 
-async function tryRemoveStaleLock(lockPath: string, staleLockMs: number): Promise<boolean> {
+async function tryRemoveStaleLock(
+	lockPath: string,
+	staleLockMs: number,
+	deadline: number,
+): Promise<boolean> {
 	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs)
 	if (!initial.stale || initial.ino === null || initial.instanceId === null) return false
 
@@ -545,7 +560,7 @@ async function tryRemoveStaleLock(lockPath: string, staleLockMs: number): Promis
 
 	// Bind each reclaim lock to this exact dead lock instance and advance generation
 	// only when a previous reclaimer crashed, so a live reclaim file is never unlinked.
-	for (let generation = 0; generation < MAX_RECLAIM_GENERATIONS; generation += 1) {
+	for (let generation = 0; Date.now() < deadline; generation += 1) {
 		const candidatePath = reclaimPathFor(generation)
 		const created = await tryCreateExclusiveLock(candidatePath)
 		if (created) {
@@ -596,7 +611,7 @@ async function acquireLock(
 		const created = await tryCreateExclusiveLock(lockPath)
 		if (created) return created
 
-		const cleared = await tryRemoveStaleLock(lockPath, staleLockMs)
+		const cleared = await tryRemoveStaleLock(lockPath, staleLockMs, deadline)
 		if (cleared) continue
 
 		if (Date.now() >= deadline) {

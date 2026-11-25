@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
 	appendFileSync,
@@ -361,6 +361,17 @@ test('concurrent in-process and cross-process writers produce zero duplicate lin
 	})
 })
 
+function getExitedPid(): number {
+	const child = spawnSync(process.execPath, ['-e', ''])
+	assert.equal(child.status, 0)
+	assert.ok(typeof child.pid === 'number' && child.pid > 0)
+	assert.throws(
+		() => process.kill(child.pid!, 0),
+		(error: unknown) => (error as NodeJS.ErrnoException).code === 'ESRCH',
+	)
+	return child.pid
+}
+
 test('reclaims dead-PID stale lock, keeps live-PID lock exclusive, and deduplicates consecutive duplicate lines on read', async () => {
 	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
 		createOrcaFixture(orcaDir)
@@ -386,7 +397,9 @@ test('reclaims dead-PID stale lock, keeps live-PID lock exclusive, and deduplica
 			'live-PID lock must not be reclaimed based on age alone',
 		)
 
-		const deadToken = '999999:0:dead'
+		const deadMainPid = getExitedPid()
+		const deadReclaimPid = getExitedPid()
+		const deadToken = `${deadMainPid}:0:dead`
 		writeFileSync(lockPath, deadToken, 'utf8')
 		utimesSync(lockPath, staleDate, staleDate)
 		const deadIno = statSync(lockPath).ino
@@ -408,7 +421,7 @@ test('reclaims dead-PID stale lock, keeps live-PID lock exclusive, and deduplica
 			'live-PID reclaim lock blocks concurrent stale reclamation',
 		)
 
-		writeFileSync(liveReclaimPath, '999998:0:dead-reclaimer', 'utf8')
+		writeFileSync(liveReclaimPath, `${deadReclaimPid}:0:dead-reclaimer`, 'utf8')
 		utimesSync(liveReclaimPath, staleDate, staleDate)
 		updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'failed' })
 		const second = await syncOrca({
