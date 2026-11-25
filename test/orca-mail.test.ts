@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -243,6 +243,19 @@ test('a mail schema change is reported as a parse error and does not stop dispat
 		assert.equal(result.stats.parseErrors, 1)
 	}))
 
+test('a pruned provenance row keeps the ids an earlier snapshot journaled', () =>
+	withDirs(async ({ orcaDir, ledgerHome }) => {
+		buildFixture(orcaDir)
+		await syncOrca({ orcaDir, ledgerHome, nowMs: NOW })
+		const db = open(orcaDir, 'orchestration.db')
+		db.exec('DELETE FROM message_dispatch_provenance')
+		db.close()
+		const next = await syncOrca({ orcaDir, ledgerHome, nowMs: NOW + 60_000 })
+		assert.equal(next.appended, 1, 'the degraded read is journaled as a new line')
+		const m2 = projectMessages((await readOrcaJournal({ ledgerHome })).entries).find((m) => m.id === 'm2')
+		assert.deepEqual([m2?.taskId, m2?.dispatchId], ['task_2', 'ctx_2'])
+	}))
+
 test('malformed JSON columns and missing optional columns do not fail the snapshot', () =>
 	withDirs(async ({ orcaDir, ledgerHome }) => {
 		const items = open(orcaDir, 'bot-items.sqlite')
@@ -265,19 +278,42 @@ test('malformed JSON columns and missing optional columns do not fail the snapsh
 test('two processes writing the same snapshot append each record once', () =>
 	withDirs(async ({ orcaDir, ledgerHome }) => {
 		buildFixture(orcaDir)
-		const script = `import { syncOrca } from ${JSON.stringify(join(REPO_ROOT, 'src/sync.ts'))};
+		// Each child loads its modules, prints READY, and waits for the go file, so both sync at once.
+		const goFile = join(orcaDir, 'go')
+		const script = `import { existsSync } from 'node:fs';
+			import { syncOrca } from ${JSON.stringify(join(REPO_ROOT, 'src/sync.ts'))};
+			process.stdout.write('READY\\n');
+			while (!existsSync(process.argv[3])) await new Promise((r) => setTimeout(r, 5));
 			const r = await syncOrca({ orcaDir: process.argv[1], ledgerHome: process.argv[2], nowMs: ${NOW} });
 			process.stdout.write(String(r.appended))`
+		let ready = 0
+		let onReady = () => {}
+		const bothReady = new Promise<void>((resolveReady) => {
+			onReady = () => {
+				ready += 1
+				if (ready === 2) resolveReady()
+			}
+		})
 		const run = () =>
 			new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
-				const child = spawn(process.execPath, ['--input-type=module', '-e', script, orcaDir, ledgerHome])
+				const child = spawn(process.execPath, ['--input-type=module', '-e', script, orcaDir, ledgerHome, goFile])
 				let stdout = ''
 				let stderr = ''
-				child.stdout.on('data', (chunk) => (stdout += String(chunk)))
+				let announced = false
+				child.stdout.on('data', (chunk) => {
+					stdout += String(chunk)
+					if (!announced && stdout.includes('READY')) {
+						announced = true
+						onReady()
+					}
+				})
 				child.stderr.on('data', (chunk) => (stderr += String(chunk)))
-				child.on('close', (status) => done({ status, stdout, stderr }))
+				child.on('close', (status) => done({ status, stdout: stdout.replace('READY\n', ''), stderr }))
 			})
-		const [a, b] = await Promise.all([run(), run()])
+		const both = Promise.all([run(), run()])
+		await bothReady
+		writeFileSync(goFile, '')
+		const [a, b] = await both
 		assert.equal(a.status, 0, a.stderr)
 		assert.equal(b.status, 0, b.stderr)
 		assert.equal(Number(a.stdout) + Number(b.stdout), 14)

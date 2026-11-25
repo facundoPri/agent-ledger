@@ -993,6 +993,17 @@ export function projectItemEvents(entries: readonly OrcaJournalEntry[]): ItemEve
 export function projectMessages(entries: readonly OrcaJournalEntry[]): OrcaMessage[] {
 	const latest = latestEntries(entries, 'message')
 	const askIds = new Set(latest.filter(({ entry }) => entry.message_type === 'ask').map(({ entry }) => entry.id))
+	// Orca may prune a provenance row before its message. A later line with a null id must not erase
+	// the id an earlier line carried, so the latest non-null value wins.
+	const lastKnown = new Map<string, { taskId: string | null; dispatchId: string | null }>()
+	for (const entry of [...entries].sort((a, b) => a.observed_at - b.observed_at)) {
+		if (entry.kind !== 'message') continue
+		const known = lastKnown.get(entry.id)
+		lastKnown.set(entry.id, {
+			taskId: entry.task_id ?? known?.taskId ?? null,
+			dispatchId: entry.dispatch_id ?? known?.dispatchId ?? null,
+		})
+	}
 	return latest
 		.map(({ entry, firstSeen }) => ({
 			id: entry.id,
@@ -1006,8 +1017,8 @@ export function projectMessages(entries: readonly OrcaJournalEntry[]): OrcaMessa
 			to: entry.to,
 			fromKind: entry.from_kind,
 			toKind: entry.to_kind,
-			taskId: entry.task_id,
-			dispatchId: entry.dispatch_id,
+			taskId: lastKnown.get(entry.id)?.taskId ?? null,
+			dispatchId: lastKnown.get(entry.id)?.dispatchId ?? null,
 			threadId: entry.thread_id,
 			chars: entry.chars,
 			outcome: entry.outcome,
