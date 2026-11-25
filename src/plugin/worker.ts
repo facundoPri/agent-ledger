@@ -1,18 +1,35 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { probe } from '../runtime.ts'
-import { syncOrca, type OrcaSyncResult, type SyncOrcaOptions } from '../sync.ts'
-import { LEDGER_SUMMARY_COMMAND } from './protocol.ts'
+import {
+	syncClaude,
+	syncOrca,
+	type OrcaSyncResult,
+	type SyncClaudeOptions,
+	type SyncOrcaOptions,
+} from '../sync.ts'
+import { buildSummaryView, type SummaryView } from '../views.ts'
+import {
+	LEDGER_SUMMARY_COMMAND,
+	type ViewRequestInput,
+	type ViewResponse,
+} from './protocol.ts'
 
 export const ORCA_SYNC_INTERVAL_MS = 10 * 60 * 1000
+export const CLAUDE_SYNC_INTERVAL_MS = 60 * 1000
 
 const SUMMARY_PLACEHOLDER = 'Agent Ledger: ready (no data synced yet)'
 
 interface WorkerRuntime {
 	disposed: boolean
-	lastSync: OrcaSyncResult | null
-	inFlight: Promise<void> | null
+	lastOrcaSync: OrcaSyncResult | null
+	lastSummary: SummaryView | null
+	claudeErrorName: string | null
+	orcaInFlight: Promise<void> | null
+	claudeInFlight: Promise<void> | null
+	claudeAbort: AbortController | null
 	initialTimer: ReturnType<typeof setTimeout> | null
-	intervalTimer: ReturnType<typeof setInterval> | null
+	orcaIntervalTimer: ReturnType<typeof setInterval> | null
+	claudeIntervalTimer: ReturnType<typeof setInterval> | null
 	disposables: Disposable[]
 }
 
@@ -25,23 +42,45 @@ function toErrorName(error: unknown): string {
 	return 'Error'
 }
 
-function formatWorkerSummary(result: OrcaSyncResult | null): string {
-	if (!result) return SUMMARY_PLACEHOLDER
-	return `Agent Ledger: ${result.stats.dispatches} Orca dispatches (${result.stats.dispatchesJoined} joined)`
+function makeHostError(code: string, message: string): Error & { code: string } {
+	const error = new Error(message) as Error & { code: string }
+	error.code = code
+	return error
 }
 
-function runBackgroundSync(
+function formatUsd(value: number | null): string {
+	if (value === null) return 'n/a'
+	return `$${value.toFixed(2)}`
+}
+
+function formatWorkerSummary(runtime: WorkerRuntime): string {
+	const parts: string[] = []
+	if (runtime.lastSummary) {
+		const totals = runtime.lastSummary.totals
+		parts.push(
+			`${formatUsd(totals.claudeFamilyCostUsd)} API-equiv (${totals.claudeFamilyRequests} Claude requests)`,
+		)
+	}
+	if (runtime.lastOrcaSync) {
+		const stats = runtime.lastOrcaSync.stats
+		parts.push(`${stats.dispatches} Orca dispatches (${stats.dispatchesJoined} joined)`)
+	}
+	if (parts.length === 0) return SUMMARY_PLACEHOLDER
+	return `Agent Ledger: ${parts.join(' · ')}`
+}
+
+function runBackgroundOrcaSync(
 	runtime: WorkerRuntime,
 	orca: OrcaWorkerApi,
 	syncOptions?: SyncOrcaOptions,
 ): void {
-	if (runtime.disposed || runtime.inFlight !== null) return
+	if (runtime.disposed || runtime.orcaInFlight !== null) return
 
 	const execute = async (): Promise<void> => {
 		try {
 			const result = await syncOrca(syncOptions)
 			if (runtime.disposed) return
-			runtime.lastSync = result
+			runtime.lastOrcaSync = result
 			orca.log(
 				`orca journal synced: ${result.appended} appended, ${result.stats.dispatches} dispatches (${result.stats.dispatchesJoined} joined)`,
 			)
@@ -49,14 +88,73 @@ function runBackgroundSync(
 			if (runtime.disposed) return
 			orca.log(`orca journal sync failed (${toErrorName(error)})`)
 		} finally {
-			if (runtime.inFlight === job) {
-				runtime.inFlight = null
+			if (runtime.orcaInFlight === job) {
+				runtime.orcaInFlight = null
 			}
 		}
 	}
 
 	const job = execute()
-	runtime.inFlight = job
+	runtime.orcaInFlight = job
+}
+
+function runBackgroundClaudeSync(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	syncOptions?: SyncClaudeOptions,
+): void {
+	if (runtime.disposed || runtime.claudeInFlight !== null) return
+
+	const controller = new AbortController()
+	runtime.claudeAbort = controller
+
+	const execute = async (): Promise<void> => {
+		try {
+			const synced = await syncClaude({ ...syncOptions, signal: controller.signal })
+			if (runtime.disposed || controller.signal.aborted) return
+
+			const summary = buildSummaryView({
+				threads: synced.threads,
+				requests: synced.requests,
+				snapshots: synced.snapshots,
+			})
+			runtime.lastSummary = summary
+			runtime.claudeErrorName = null
+			orca.log(
+				`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays (${synced.durationMs}ms)`,
+			)
+			orca.panels.post('ledger.changed', { updatedAt: summary.generatedAt })
+		} catch (error) {
+			if (runtime.disposed || controller.signal.aborted) return
+			const errorName = toErrorName(error)
+			runtime.claudeErrorName = errorName
+			orca.log(`claude sync failed (${errorName})`)
+		} finally {
+			if (runtime.claudeAbort === controller) {
+				runtime.claudeAbort = null
+			}
+			if (runtime.claudeInFlight === job) {
+				runtime.claudeInFlight = null
+			}
+		}
+	}
+
+	const job = execute()
+	runtime.claudeInFlight = job
+}
+
+function handleViewRequest(runtime: WorkerRuntime, input: ViewRequestInput): ViewResponse {
+	if (typeof input !== 'object' || input === null || input.name !== 'summary') {
+		throw makeHostError('invalid_params', 'Unsupported view name')
+	}
+
+	if (runtime.lastSummary !== null) {
+		return { status: 'ready', view: runtime.lastSummary }
+	}
+	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
+		return { status: 'error', errorName: runtime.claudeErrorName, view: null }
+	}
+	return { status: 'syncing', view: null }
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -66,29 +164,41 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 	const runtime: WorkerRuntime = {
 		disposed: false,
-		lastSync: null,
-		inFlight: null,
+		lastOrcaSync: null,
+		lastSummary: null,
+		claudeErrorName: null,
+		orcaInFlight: null,
+		claudeInFlight: null,
+		claudeAbort: null,
 		initialTimer: null,
-		intervalTimer: null,
+		orcaIntervalTimer: null,
+		claudeIntervalTimer: null,
 		disposables: [],
 	}
 	activeRuntime = runtime
 
 	runtime.disposables = [
 		orca.panels.handle('ledger.ping', () => probe()),
-		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => formatWorkerSummary(runtime.lastSync)),
+		orca.panels.handle('view', (input) => handleViewRequest(runtime, input)),
+		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => formatWorkerSummary(runtime)),
 	]
 
 	runtime.initialTimer = setTimeout(() => {
 		runtime.initialTimer = null
-		runBackgroundSync(runtime, orca)
+		runBackgroundOrcaSync(runtime, orca)
+		runBackgroundClaudeSync(runtime, orca)
 	}, 0)
 	runtime.initialTimer.unref?.()
 
-	runtime.intervalTimer = setInterval(() => {
-		runBackgroundSync(runtime, orca)
+	runtime.orcaIntervalTimer = setInterval(() => {
+		runBackgroundOrcaSync(runtime, orca)
 	}, ORCA_SYNC_INTERVAL_MS)
-	runtime.intervalTimer.unref?.()
+	runtime.orcaIntervalTimer.unref?.()
+
+	runtime.claudeIntervalTimer = setInterval(() => {
+		runBackgroundClaudeSync(runtime, orca)
+	}, CLAUDE_SYNC_INTERVAL_MS)
+	runtime.claudeIntervalTimer.unref?.()
 }
 
 export async function deactivate(): Promise<void> {
@@ -101,17 +211,27 @@ export async function deactivate(): Promise<void> {
 		clearTimeout(runtime.initialTimer)
 		runtime.initialTimer = null
 	}
-	if (runtime.intervalTimer !== null) {
-		clearInterval(runtime.intervalTimer)
-		runtime.intervalTimer = null
+	if (runtime.orcaIntervalTimer !== null) {
+		clearInterval(runtime.orcaIntervalTimer)
+		runtime.orcaIntervalTimer = null
 	}
+	if (runtime.claudeIntervalTimer !== null) {
+		clearInterval(runtime.claudeIntervalTimer)
+		runtime.claudeIntervalTimer = null
+	}
+
+	runtime.claudeAbort?.abort()
+	runtime.claudeAbort = null
 
 	for (const disposable of runtime.disposables) {
 		disposable.dispose()
 	}
 	runtime.disposables = []
 
-	if (runtime.inFlight !== null) {
-		await runtime.inFlight
+	const pending: Promise<void>[] = []
+	if (runtime.orcaInFlight !== null) pending.push(runtime.orcaInFlight)
+	if (runtime.claudeInFlight !== null) pending.push(runtime.claudeInFlight)
+	if (pending.length > 0) {
+		await Promise.allSettled(pending)
 	}
 }
