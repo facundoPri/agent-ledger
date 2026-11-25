@@ -1,18 +1,32 @@
 import { createHash } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
 	BotWorkJournalPayload,
+	Dispatch,
 	DispatchJournalPayload,
+	Evidence,
 	ItemLinkJournalPayload,
 	OrcaJournalPayload,
 	ParseErrorRecord,
 	ProviderSessionRef,
+	Request,
 	RunJournalPayload,
 	TaskJournalPayload,
+	Thread,
+	ThreadId,
+	WorkRef,
 } from '../domain.ts'
+import {
+	normalizeItemRef,
+	normalizeLinearIssueRef,
+	normalizeOriginRef,
+	normalizePrRefString,
+	normalizeRepoSlug,
+} from '../engine/work.ts'
+import { matchesWorkspacePath, normalizePathPrefix } from '../engine/workspace.ts'
 
 export interface OrcaAdapterOptions {
 	readonly orcaDir?: string
@@ -466,4 +480,365 @@ export function readOrcaSnapshot(options?: OrcaAdapterOptions): OrcaSnapshot {
 			parseErrors: parseErrors.length,
 		},
 	}
+}
+
+const ORCA_WORKTREE_DATA_REL_PATH = join('profiles', 'local-default', 'orca-data.json')
+
+export interface WorktreeMetaLink {
+	readonly path: string
+	readonly ref: WorkRef
+}
+
+export type OrcaWorktreeMetaStat =
+	| {
+			readonly kind: 'exists'
+			readonly fullPath: string
+			readonly size: number
+			readonly mtimeMs: number
+	  }
+	| {
+			readonly kind: 'missing'
+			readonly fullPath: string
+	  }
+	| {
+			readonly kind: 'error'
+			readonly fullPath: string
+			readonly errorName: string
+	  }
+
+export type OrcaWorktreeMetaResult =
+	| {
+			readonly kind: 'ok'
+			readonly links: readonly WorktreeMetaLink[]
+			readonly parseErrors: readonly ParseErrorRecord[]
+	  }
+	| {
+			readonly kind: 'missing'
+			readonly links: readonly []
+			readonly parseErrors: readonly []
+	  }
+	| {
+			readonly kind: 'error'
+			readonly links: readonly []
+			readonly parseErrors: readonly ParseErrorRecord[]
+	  }
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function extractRepoSlugFromRemoteIdentity(identity: unknown): string | null {
+	if (!isPlainRecord(identity)) return null
+	const canonicalKey = asString(identity.canonicalKey)
+	if (canonicalKey) {
+		const slug = normalizeRepoSlug(canonicalKey)
+		if (slug) return slug
+	}
+	const remoteUrl = asString(identity.remoteUrl)
+	if (remoteUrl) {
+		const cleaned = remoteUrl.replace(/^[a-z]+:\/\/[^/]+\//i, '').replace(/^[^@]+@[^:]+:/, '')
+		const slug = normalizeRepoSlug(cleaned)
+		if (slug) return slug
+	}
+	return null
+}
+
+function extractWorktreePathFromKey(rawKey: string): { readonly projectId: string | null; readonly path: string | null } {
+	const sepIdx = rawKey.indexOf('::')
+	const projectId = sepIdx > 0 ? rawKey.slice(0, sepIdx) : null
+	const rawPath = sepIdx >= 0 ? rawKey.slice(sepIdx + 2) : rawKey
+	const normalized = normalizePathPrefix(rawPath)
+	if (normalized.length === 0) {
+		return { projectId, path: null }
+	}
+	if (!normalized.startsWith('/') && !/^[A-Za-z]:\//.test(normalized)) {
+		return { projectId, path: null }
+	}
+	return { projectId, path: normalized }
+}
+
+export function statOrcaWorktreeMeta(
+	options?: OrcaAdapterOptions,
+	env: NodeJS.ProcessEnv = process.env,
+): OrcaWorktreeMetaStat {
+	const orcaDir = resolveOrcaDir(options, env)
+	const fullPath = join(orcaDir, ORCA_WORKTREE_DATA_REL_PATH)
+	try {
+		const info = statSync(fullPath)
+		if (!info.isFile()) {
+			return { kind: 'missing', fullPath }
+		}
+		return { kind: 'exists', fullPath, size: info.size, mtimeMs: info.mtimeMs }
+	} catch (error) {
+		const code =
+			typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+				? error.code
+				: null
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
+			return { kind: 'missing', fullPath }
+		}
+		return {
+			kind: 'error',
+			fullPath,
+			errorName: toErrorName(error),
+		}
+	}
+}
+
+export function readOrcaWorktreeMeta(
+	options?: OrcaAdapterOptions,
+	env: NodeJS.ProcessEnv = process.env,
+): OrcaWorktreeMetaResult {
+	const info = statOrcaWorktreeMeta(options, env)
+	if (info.kind === 'missing') {
+		return { kind: 'missing', links: [], parseErrors: [] }
+	}
+	if (info.kind === 'error') {
+		return {
+			kind: 'error',
+			links: [],
+			parseErrors: [
+				{
+					file: 'profiles/local-default/orca-data.json',
+					line: 1,
+					errorName: info.errorName,
+				},
+			],
+		}
+	}
+
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(readFileSync(info.fullPath, 'utf8'))
+	} catch (error) {
+		const code =
+			typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+				? error.code
+				: null
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
+			return { kind: 'missing', links: [], parseErrors: [] }
+		}
+		return {
+			kind: 'error',
+			links: [],
+			parseErrors: [
+				{
+					file: 'profiles/local-default/orca-data.json',
+					line: 1,
+					errorName: toErrorName(error),
+				},
+			],
+		}
+	}
+
+	if (!isPlainRecord(parsed)) {
+		return { kind: 'ok', links: [], parseErrors: [] }
+	}
+
+	const repoSlugByProjectId = new Map<string, string>()
+	if (Array.isArray(parsed.projects)) {
+		for (const item of parsed.projects) {
+			if (!isPlainRecord(item)) continue
+			const id = asString(item.id)
+			const slug = extractRepoSlugFromRemoteIdentity(item.gitRemoteIdentity)
+			if (id && slug) {
+				repoSlugByProjectId.set(id, slug)
+			}
+		}
+	}
+	if (Array.isArray(parsed.repos)) {
+		for (const item of parsed.repos) {
+			if (!isPlainRecord(item)) continue
+			const id = asString(item.id)
+			const slug = extractRepoSlugFromRemoteIdentity(item.gitRemoteIdentity)
+			if (id && slug && !repoSlugByProjectId.has(id)) {
+				repoSlugByProjectId.set(id, slug)
+			}
+		}
+	}
+
+	const rawWorktreeMeta = parsed.worktreeMeta
+	if (!isPlainRecord(rawWorktreeMeta)) {
+		return { kind: 'ok', links: [], parseErrors: [] }
+	}
+
+	const linksByPath = new Map<string, WorkRef>()
+	for (const [rawKey, rawValue] of Object.entries(rawWorktreeMeta)) {
+		if (!isPlainRecord(rawValue)) continue
+		const hostId = asString(rawValue.hostId)
+		if (hostId !== null && hostId !== 'local') continue
+
+		const { projectId: keyProjectId, path } = extractWorktreePathFromKey(rawKey)
+		if (!path) continue
+
+		const projectId = asString(rawValue.projectId) ?? keyProjectId
+		const repoSlug = projectId ? (repoSlugByProjectId.get(projectId) ?? null) : null
+
+		const linearRef = normalizeLinearIssueRef(asString(rawValue.linkedLinearIssue))
+		const prRaw =
+			typeof rawValue.linkedPR === 'number' || typeof rawValue.linkedPR === 'string'
+				? rawValue.linkedPR
+				: null
+		const prRef = normalizePrRefString(prRaw, repoSlug)
+
+		// Prefer linkedLinearIssue when a worktree sets both issue and PR so rank 3 stays deterministic.
+		const ref = linearRef ?? prRef
+		if (ref !== null) {
+			linksByPath.set(path, ref)
+		}
+	}
+
+	const links: WorktreeMetaLink[] = [...linksByPath.entries()]
+		.map(([path, ref]): WorktreeMetaLink => ({ path, ref }))
+		.sort((a, b) => b.path.length - a.path.length || a.path.localeCompare(b.path))
+
+	return { kind: 'ok', links, parseErrors: [] }
+}
+
+function resolveWorkerThreadIds(
+	threads: readonly Thread[],
+	workerRef: ThreadId | null,
+): readonly ThreadId[] {
+	if (!workerRef) return []
+	const exact: ThreadId[] = []
+	const bySession: ThreadId[] = []
+	for (const thread of threads) {
+		if (thread.id === workerRef) {
+			exact.push(thread.id)
+		} else if (thread.source === 'main' && thread.sessionId === workerRef) {
+			bySession.push(thread.id)
+		}
+	}
+	return exact.length > 0 ? exact : bySession
+}
+
+export function deriveOrcaJournalEvidence(params: {
+	readonly threads: readonly Thread[]
+	readonly dispatches: readonly Dispatch[]
+	readonly itemLinks: readonly ItemLinkJournalPayload[]
+}): readonly Evidence[] {
+	const dispatchById = new Map<string, Dispatch>()
+	for (const d of params.dispatches) {
+		dispatchById.set(d.id, d)
+	}
+
+	const out: Evidence[] = []
+	const seen = new Set<string>()
+	const pushEvidence = (ev: Evidence) => {
+		const key = `${ev.thread}\0${ev.fromSeq}\0${ev.source}\0${ev.ref}`
+		if (!seen.has(key)) {
+			seen.add(key)
+			out.push(ev)
+		}
+	}
+
+	// Rank 1: orca_item_link (bot-items item_links linking an item to a dispatch whose worker is this thread).
+	for (const link of params.itemLinks) {
+		if (link.link_kind !== 'dispatch' || !link.item_uid) continue
+		const ref = normalizeItemRef(link.item_uid)
+		if (!ref) continue
+		const dispatch = dispatchById.get(link.ref)
+		if (!dispatch) continue
+		for (const threadId of resolveWorkerThreadIds(params.threads, dispatch.worker)) {
+			pushEvidence({
+				thread: threadId,
+				fromSeq: 0,
+				ref,
+				source: 'orca_item_link',
+			})
+		}
+	}
+
+	// Rank 2: dispatch_origin (origin_ref on the thread's dispatch).
+	for (const dispatch of params.dispatches) {
+		const ref = normalizeOriginRef(dispatch.originRef)
+		if (!ref) continue
+		for (const threadId of resolveWorkerThreadIds(params.threads, dispatch.worker)) {
+			pushEvidence({
+				thread: threadId,
+				fromSeq: 0,
+				ref,
+				source: 'dispatch_origin',
+			})
+		}
+	}
+
+	return out
+}
+
+export function deriveWorktreeMetaEvidence(params: {
+	readonly threads: readonly Thread[]
+	readonly requests: readonly Request[]
+	readonly worktreeLinks: readonly WorktreeMetaLink[]
+}): readonly Evidence[] {
+	if (params.worktreeLinks.length === 0) return []
+
+	// Links sorted longest path first so nested worktrees pick the most specific match.
+	const sortedLinks = params.worktreeLinks
+		.slice()
+		.sort((a, b) => b.path.length - a.path.length || a.path.localeCompare(b.path))
+
+	const threadById = new Map<ThreadId, Thread>()
+	for (const t of params.threads) threadById.set(t.id, t)
+
+	const reqsByThread = new Map<ThreadId, Request[]>()
+	for (const req of params.requests) {
+		const thread = threadById.get(req.thread)
+		if (thread?.parent !== null && thread?.parent !== undefined) continue
+		const list = reqsByThread.get(req.thread)
+		if (list) list.push(req)
+		else reqsByThread.set(req.thread, [req])
+	}
+
+	const out: Evidence[] = []
+	for (const [threadId, reqs] of reqsByThread.entries()) {
+		reqs.sort((a, b) => a.seq - b.seq)
+		let active: { readonly fromSeq: number; readonly ref: WorkRef } | null = null
+		let prevSeq = -1
+		for (const req of reqs) {
+			if (req.cwd !== null && req.cwd.trim().length > 0) {
+				let matchedRef: WorkRef | null = null
+				for (const link of sortedLinks) {
+					if (matchesWorkspacePath(req.cwd, link.path)) {
+						matchedRef = link.ref
+						break
+					}
+				}
+				if (matchedRef === null) {
+					if (active !== null && prevSeq >= active.fromSeq) {
+						out.push({
+							thread: threadId,
+							fromSeq: active.fromSeq,
+							untilSeq: prevSeq,
+							ref: active.ref,
+							source: 'worktree_meta',
+						})
+						active = null
+					}
+				} else if (active === null) {
+					active = { fromSeq: req.seq, ref: matchedRef }
+				} else if (active.ref !== matchedRef) {
+					out.push({
+						thread: threadId,
+						fromSeq: active.fromSeq,
+						untilSeq: prevSeq >= active.fromSeq ? prevSeq : active.fromSeq,
+						ref: active.ref,
+						source: 'worktree_meta',
+					})
+					active = { fromSeq: req.seq, ref: matchedRef }
+				}
+			}
+			prevSeq = req.seq
+		}
+		if (active !== null) {
+			out.push({
+				thread: threadId,
+				fromSeq: active.fromSeq,
+				ref: active.ref,
+				source: 'worktree_meta',
+			})
+		}
+	}
+
+	return out
 }

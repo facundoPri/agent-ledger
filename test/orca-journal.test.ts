@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { openOrcaDatabaseReadOnly, readOrcaSnapshot } from '../src/adapters/orca.ts'
+import { readOrcaFullSnapshot } from '../src/adapters/orca-mail.ts'
 import { runCli } from '../src/cli.ts'
 import {
 	JOURNAL_ENVELOPE_KEYS,
@@ -286,7 +287,7 @@ test('concurrent in-process and cross-process writers produce zero duplicate lin
 	await withTempDirs(async ({ orcaDir, ledgerHome }) => {
 		createOrcaFixture(orcaDir)
 		const nowMs = Date.UTC(2026, 10, 25, 12, 0, 0)
-		const snapshot = readOrcaSnapshot({ orcaDir })
+		const snapshot = readOrcaFullSnapshot({ orcaDir })
 
 		const inProcessResults = await Promise.all([
 			appendOrcaJournal(snapshot.records, { ledgerHome, nowMs }),
@@ -308,7 +309,7 @@ test('concurrent in-process and cross-process writers produce zero duplicate lin
 						releaseFirstHolder = resolveHold
 					})
 					updateDispatchStatus({ orcaDir, dispatchId: 'ctx_bbbbbbbbbbbb', status: 'completed' })
-					return readOrcaSnapshot({ orcaDir })
+					return readOrcaFullSnapshot({ orcaDir })
 				},
 				{ ledgerHome: orderedHome, nowMs },
 			)
@@ -507,7 +508,7 @@ test('CLI sync --orca supports --summary, --json, and rejects missing --orca', a
 		const summaryText = summaryOut.join('\n')
 		assert.match(summaryText, /^dispatches: 3$/m)
 		assert.match(summaryText, /^dispatches_joined: 2$/m)
-		assert.match(summaryText, /^lines_appended: 11$/m)
+		assert.match(summaryText, /^lines_appended: 13$/m)
 		assert.ok(!summaryText.includes(SENTINEL_PRIVATE))
 		assert.ok(!summaryText.includes(orcaDir))
 		assert.ok(!summaryText.includes(ledgerHome))
@@ -529,11 +530,11 @@ test('CLI sync --orca supports --summary, --json, and rejects missing --orca', a
 
 		const errLines: string[] = []
 		const code3 = await runCli(
-			['sync'],
+			['sync', '--unknown-flag'],
 			{ stdout: () => {}, stderr: (line) => errLines.push(line) },
 			{ orcaDir, ledgerHome },
 		)
 		assert.equal(code3, 2)
-		assert.match(errLines.join('\n'), /sync --orca/)
+		assert.match(errLines.join('\n'), /Unknown option for sync/)
 	})
 })

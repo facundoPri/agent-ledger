@@ -37,6 +37,16 @@ interface MaskedSource {
 	readonly literals: readonly string[]
 }
 
+const REGEX_PRECEDING_KEYWORD = /(?:^|[^\w$.])(?:return|typeof|case|void|delete|throw|in|of|new|else|do|yield|await)$/
+
+/** A `/` starts a regex literal after an operator, an opening bracket, a statement start, or a keyword, never after an operand. */
+function regexMayStart(out: string): boolean {
+	const before = out.trimEnd()
+	if (before.length === 0) return true
+	if (/[(,=:[!&|?{};+\-*%<>~^]$/.test(before)) return true
+	return REGEX_PRECEDING_KEYWORD.test(before)
+}
+
 function maskLiteralsAndStripComments(source: string): MaskedSource {
 	const literals: string[] = []
 	const len = source.length
@@ -104,6 +114,7 @@ function maskLiteralsAndStripComments(source: string): MaskedSource {
 						break
 					}
 					if (c === '$' && source[i + 1] === '{') {
+						if (!hasSubstitution) out += '`__SUBST__'
 						hasSubstitution = true
 						i += 2
 						out += ' '
@@ -113,6 +124,27 @@ function maskLiteralsAndStripComments(source: string): MaskedSource {
 					}
 					i += 1
 				}
+				if (hasSubstitution) out += '`'
+				continue
+			}
+
+			if (ch === '/' && next !== '/' && next !== '*' && regexMayStart(out)) {
+				i += 1
+				let inClass = false
+				while (i < len && source[i] !== '\n') {
+					const c = source[i]
+					if (c === '\\' && i + 1 < len) {
+						i += 2
+						continue
+					}
+					if (c === '[') inClass = true
+					else if (c === ']') inClass = false
+					else if (c === '/' && !inClass) break
+					i += 1
+				}
+				i += 1
+				while (i < len && /[a-z]/.test(source[i]!)) i += 1
+				out += '/__RE__/'
 				continue
 			}
 
@@ -301,6 +333,12 @@ test('extractImports distinguishes runtime imports, type-only imports, comments,
 		"const mod = await import('node:os')",
 		"const withOpts = await import('node:crypto', {})",
 		'const tmpl = await import(`node:url`)',
+		'export const quote = /"/;',
+		"import 'node:zlib'",
+		"const classQuote = /[/'`]x/g.test(a) ? 1 : 2",
+		"import 'node:dns'",
+		"const half = total / 2 / 3; const withSubst = await import(`./${'helper.ts'}`)",
+		"const nested = `${require('node:net')}`",
 	].join('\n')
 
 	const parsed = extractImports(sample)
@@ -312,9 +350,12 @@ test('extractImports distinguishes runtime imports, type-only imports, comments,
 		{ specifier: './runtime.ts', typeOnly: false },
 		{ specifier: './runtime.ts', typeOnly: false },
 		{ specifier: './runtime-types.ts', typeOnly: true },
+		{ specifier: 'node:zlib', typeOnly: false },
+		{ specifier: 'node:dns', typeOnly: false },
 		{ specifier: 'node:os', typeOnly: false },
 		{ specifier: 'node:crypto', typeOnly: false },
 		{ specifier: 'node:url', typeOnly: false },
+		{ specifier: 'node:net', typeOnly: false },
 	])
 })
 
