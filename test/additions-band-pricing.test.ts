@@ -403,6 +403,7 @@ test('extractBashProgramKey enforces home-path basename, wrapper unwrapping, pip
 	assert.deepEqual(extractBashProgramKey('git diff || true'), { key: 'git', piped: false })
 	assert.deepEqual(extractBashProgramKey('echo "a|b"'), { key: 'echo', piped: false })
 	assert.deepEqual(extractBashProgramKey('git status # | next step'), { key: 'git', piped: false })
+	assert.deepEqual(extractBashProgramKey('echo a\\ # | wc -c'), { key: 'echo', piped: true })
 	assert.deepEqual(extractBashProgramKey('git status | head -n 5 # comment'), {
 		key: 'git',
 		piped: true,
@@ -1157,4 +1158,102 @@ test('ledger handles contraction persistence, uncovered prompt growth offset, im
 	const mcpSummary = manyView.toolSummary.find((r) => r.label === 'mcp')
 	assert.ok(mcpSummary)
 	assert.equal(mcpSummary.calls, 205)
+
+	// 7) Same-segment contraction preserves confirmed cached prefix intact and drops evicted tail instead of assigning cacheRead to it
+	const prefixRes = analyzeLedger({
+		threads: [makeThread('t-prefix-contract')],
+		requests: [
+			makeRequest({
+				id: 'pc0',
+				thread: 't-prefix-contract',
+				seq: 0,
+				at: baseAt,
+				cacheWrite5m: 4_096,
+			}),
+			makeRequest({
+				id: 'pc1',
+				thread: 't-prefix-contract',
+				seq: 1,
+				at: baseAt + 30_000,
+				cacheRead: 4_096,
+				cacheWrite5m: 4_096,
+			}),
+			// Prompt rolls back to the original 4,096 cached base -> tool_result from pc1 is evicted, NOT read at 2,048 tokens
+			makeRequest({
+				id: 'pc2',
+				thread: 't-prefix-contract',
+				seq: 2,
+				at: baseAt + 60_000,
+				cacheRead: 4_096,
+			}),
+		],
+		additions: [
+			makeAddition({ thread: 't-prefix-contract', seq: 0, kind: 'base', chars: 12_000 }),
+			makeAddition({
+				thread: 't-prefix-contract',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Bash',
+				key: 'git',
+				toolUseId: 'tu_evicted',
+				chars: 9_600,
+			}),
+		],
+		snapshots,
+	})
+	const evictedEntry = prefixRes.entries.find((e) => e.addition.toolUseId === 'tu_evicted')!
+	// Carried ONLY once (at pc1, 4,096 tokens), never charged cacheRead at pc2
+	assert.equal(evictedEntry.carryRequests, 1)
+	assert.ok(Math.abs(evictedEntry.carriedTokens - 4_096) < 1e-9)
+
+	// 8) Orphan unpriced replay-only fork carry reports carryCostUsd: null (not 0) while keeping calls: 0
+	const orphanReplay = analyzeTools({
+		threads: [makeThread('t-orphan-fork')],
+		requests: [
+			makeRequest({
+				id: 'of-0',
+				thread: 't-orphan-fork',
+				seq: 0,
+				at: baseAt,
+				model: 'claude-opus-4-6',
+				cacheWrite5m: 10_000,
+				replayOf: 'of-0',
+			}),
+			makeRequest({
+				id: 'of-1',
+				thread: 't-orphan-fork',
+				seq: 1,
+				at: baseAt + 30_000,
+				model: 'claude-opus-4-6',
+				cacheRead: 10_000,
+				cacheWrite5m: 2_000,
+				replayOf: 'of-1',
+			}),
+			makeRequest({
+				id: 'of-2',
+				thread: 't-orphan-fork',
+				seq: 2,
+				at: baseAt + 60_000,
+				model: 'claude-opus-4-6',
+				cacheRead: 12_000,
+				cacheWrite5m: 1_000,
+			}),
+		],
+		additions: [
+			makeAddition({
+				thread: 't-orphan-fork',
+				seq: 1,
+				kind: 'tool_result',
+				name: 'Bash',
+				key: 'git',
+				toolUseId: 'tu_orphan_only',
+				chars: 4_800,
+			}),
+		],
+		snapshots,
+	})
+	assert.equal(orphanReplay.totals.calls, 0)
+	assert.equal(orphanReplay.totals.carryCostUsd, null)
+	assert.equal(orphanReplay.rows[0]!.calls, 0)
+	assert.equal(orphanReplay.rows[0]!.carryCostUsd, null)
 })

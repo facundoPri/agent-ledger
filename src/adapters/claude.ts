@@ -139,49 +139,44 @@ function hasUnquotedSinglePipe(command: string): boolean {
 	let inSingle = false
 	let inDouble = false
 	let escaped = false
+	let atWordBoundary = true
 
 	for (let i = 0; i < command.length; i += 1) {
 		const ch = command[i]!
 		if (escaped) {
 			escaped = false
+			atWordBoundary = false
 			continue
 		}
 		if (inSingle) {
 			if (ch === "'") inSingle = false
+			atWordBoundary = false
 			continue
 		}
 		if (ch === '\\') {
 			escaped = true
+			atWordBoundary = false
 			continue
 		}
 		if (inDouble) {
 			if (ch === '"') inDouble = false
+			atWordBoundary = false
 			continue
 		}
 		if (ch === "'") {
 			inSingle = true
+			atWordBoundary = false
 			continue
 		}
 		if (ch === '"') {
 			inDouble = true
+			atWordBoundary = false
 			continue
 		}
-		if (ch === '#') {
-			const prev = i > 0 ? command[i - 1] : ''
-			if (
-				i === 0 ||
-				prev === ' ' ||
-				prev === '\t' ||
-				prev === '\n' ||
-				prev === '\r' ||
-				prev === ';' ||
-				prev === '&' ||
-				prev === '|' ||
-				prev === '('
-			) {
-				while (i < command.length && command[i] !== '\n') i += 1
-				continue
-			}
+		if (ch === '#' && atWordBoundary) {
+			while (i < command.length && command[i] !== '\n') i += 1
+			atWordBoundary = true
+			continue
 		}
 		if (ch === '|') {
 			const prev = i > 0 ? command[i - 1] : ''
@@ -189,7 +184,17 @@ function hasUnquotedSinglePipe(command: string): boolean {
 			if (prev !== '|' && next !== '|') {
 				return true
 			}
+			atWordBoundary = true
+			continue
 		}
+		atWordBoundary =
+			ch === ' ' ||
+			ch === '\t' ||
+			ch === '\n' ||
+			ch === '\r' ||
+			ch === ';' ||
+			ch === '&' ||
+			ch === '('
 	}
 	return false
 }

@@ -480,17 +480,45 @@ function makeMutableEntry(params: {
 	}
 }
 
-function reconcileLiveSpansToPrompt(liveSpans: LiveSpan[], currPrompt: number): LiveSpan[] {
+function cloneSpanWithTokens(span: LiveSpan, tokens: number): LiveSpan {
+	if (span.kind === 'addition') {
+		return { kind: 'addition', tokens, entry: span.entry }
+	}
+	if (span.kind === 'assistant_output') {
+		return { kind: 'assistant_output', tokens }
+	}
+	return { kind: 'unowned', tokens }
+}
+
+function reconcileLiveSpansToPrompt(
+	liveSpans: LiveSpan[],
+	currPrompt: number,
+	confirmedCacheRead: number,
+): LiveSpan[] {
 	if (currPrompt <= 0) return []
 	const liveSum = liveSpans.reduce((s, span) => s + span.tokens, 0)
 	if (liveSum > currPrompt) {
-		const scale = currPrompt / liveSum
+		// Preserve spans inside the confirmed cache-read prefix unchanged; reconcile only the unconfirmed suffix.
+		const confirmedPrefix = Math.max(0, Math.min(confirmedCacheRead, currPrompt, liveSum))
+		const suffixBudget = Math.max(0, currPrompt - confirmedPrefix)
+		const suffixSum = liveSum - confirmedPrefix
+		const suffixScale = suffixSum > 0 && suffixBudget > 0 ? suffixBudget / suffixSum : 0
+
 		const retained: LiveSpan[] = []
+		let remainingPrefix = confirmedPrefix
 		for (const span of liveSpans) {
-			const nextTokens = span.tokens * scale
-			if (nextTokens > 0) {
-				span.tokens = nextTokens
+			if (span.tokens <= 0) continue
+			if (remainingPrefix >= span.tokens) {
+				remainingPrefix -= span.tokens
 				retained.push(span)
+				continue
+			}
+			const keptFromPrefix = remainingPrefix
+			const suffixPart = span.tokens - keptFromPrefix
+			remainingPrefix = 0
+			const nextTokens = keptFromPrefix + suffixPart * suffixScale
+			if (nextTokens > 0) {
+				retained.push(cloneSpanWithTokens(span, nextTokens))
 			}
 		}
 		return retained
@@ -703,7 +731,7 @@ export function analyzeLedger(params: AnalyzeLedgerParams): LedgerAnalysis {
 			}
 
 			// Reconcile layout to currPrompt for every request (including replays) so contractions and uncovered growth persist.
-			liveSpans = reconcileLiveSpansToPrompt(liveSpans, currPrompt)
+			liveSpans = reconcileLiveSpansToPrompt(liveSpans, currPrompt, curr.tokens.cacheRead)
 
 			if (curr.replayOf === null && currPrompt > 0) {
 				const r = curr.tokens.cacheRead

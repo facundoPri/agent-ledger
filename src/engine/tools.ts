@@ -195,6 +195,7 @@ interface MutableGroupBucket {
 	carriedTokens: number
 	carryCostUsdSum: number
 	pricedCarryCosts: number
+	hasUnpricedCarry: boolean
 	unpricedCalls: number
 	hasEstimatedCarry: boolean
 	hasAllocatedCarry: boolean
@@ -255,6 +256,7 @@ function makeGroupBucket(key: string): MutableGroupBucket {
 		carriedTokens: 0,
 		carryCostUsdSum: 0,
 		pricedCarryCosts: 0,
+		hasUnpricedCarry: false,
 		unpricedCalls: 0,
 		hasEstimatedCarry: false,
 		hasAllocatedCarry: false,
@@ -477,6 +479,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 	let totalEstimatedCallCosts = 0
 	let totalCarryCostUsdSum = 0
 	let totalPricedCarry = 0
+	let totalHasUnpricedCarry = false
 	let totalUnpricedCalls = 0
 	let totalHasEstimatedCarry = false
 	let totalHasAllocatedCarry = false
@@ -542,6 +545,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			totalCarryCostUsdSum += carryCostUsd
 			if (item.hasPricedCarry) totalPricedCarry += 1
 		}
+		if (item.hasUnpricedCarry || carryCostUsd === null) totalHasUnpricedCarry = true
 		if (carryBasis === 'estimated') totalHasEstimatedCarry = true
 		if (carryBasis === 'allocated') totalHasAllocatedCarry = true
 
@@ -642,6 +646,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 				bucket.carryCostUsdSum += carryCostUsd
 				if (item.hasPricedCarry) bucket.pricedCarryCosts += 1
 			}
+			if (item.hasUnpricedCarry || carryCostUsd === null) bucket.hasUnpricedCarry = true
 			if (carryBasis === 'estimated') bucket.hasEstimatedCarry = true
 			if (carryBasis === 'allocated') bucket.hasAllocatedCarry = true
 
@@ -675,7 +680,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 			const carryCostUsd =
 				bucket.pricedCarryCosts > 0
 					? bucket.carryCostUsdSum
-					: bucket.unpricedCalls > 0
+					: bucket.hasUnpricedCarry
 						? null
 						: 0
 			const callCostUsd =
@@ -748,7 +753,7 @@ export function analyzeTools(params: AnalyzeToolsParams): ToolsAnalysis {
 	})
 
 	const totalCarryCostUsd =
-		totalPricedCarry > 0 ? totalCarryCostUsdSum : totalUnpricedCalls > 0 ? null : 0
+		totalPricedCarry > 0 ? totalCarryCostUsdSum : totalHasUnpricedCarry ? null : 0
 	const totalCallCostUsd =
 		totalPricedCallCosts > 0 ? totalCallCostUsdSum : totalUnpricedCallCosts > 0 ? null : 0
 	const totalCallCostBasis: MetricBasis =
