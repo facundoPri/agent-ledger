@@ -378,3 +378,29 @@ type RequireExactKeys<T extends Record<OrcaJournalKind, true>> = T
 export type JournalPayloadKeysExactCheck = RequireExactKeys<
 	AssertPayloadKeysExact<typeof JOURNAL_PAYLOAD_KEYS>
 >
+
+export const WORKER_CLASSES = ['implementation', 'arena', 'retro'] as const
+export type WorkerClass = (typeof WORKER_CLASSES)[number]
+
+export interface SpecClausePattern {
+	readonly source: string
+	readonly flags: string
+}
+
+/** One clause a worker spec can carry. `classes` lists the worker classes that require it. */
+export interface SpecClause {
+	readonly id: string
+	readonly patterns: readonly SpecClausePattern[]
+	readonly classes: readonly WorkerClass[]
+	readonly why: string
+}
+
+/** Clause ids only: a lint result never holds spec text. */
+export interface SpecLintResult {
+	readonly workerClass: WorkerClass
+	readonly required: readonly string[]
+	readonly present: readonly string[]
+	readonly missing: readonly string[]
+	/** Clauses found in the spec that the class does not require. */
+	readonly extra: readonly string[]
+}

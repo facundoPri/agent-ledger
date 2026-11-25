@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "clauses": [
+    {
+      "id": "poteto_mode",
+      "patterns": [{ "source": "poteto[- ]?mode", "flags": "i" }],
+      "classes": ["implementation"],
+      "why": "Workers follow the repo's poteto-mode skill, so specs stop differing from one dispatch to the next."
+    },
+    {
+      "id": "one_pr_per_ticket",
+      "patterns": [
+        { "source": "(un solo pr|pr:\\s*uno solo|\\bone (single )?pr\\b|single pr|un pr por|one pr per|un pr para|one pr for)", "flags": "i" }
+      ],
+      "classes": ["implementation"],
+      "why": "One PR per ticket keeps each PR reviewable and its lead time attributable."
+    },
+    {
+      "id": "no_merge",
+      "patterns": [
+        { "source": "(no (mergees|merge|mergear|mergeés)|sin merge(ar|ás|es)?|do not merge|don'?t merge|must not merge|never merge|nunca merge)", "flags": "i" }
+      ],
+      "classes": ["implementation"],
+      "why": "Only the owner merges, so a worker must stop at merge-ready."
+    },
+    {
+      "id": "babysit",
+      "patterns": [
+        { "source": "(babysit|due[ñn][oa] del pr|owner of the pr|merge[- ]ready|list[oa] para merge)", "flags": "i" }
+      ],
+      "classes": ["implementation"],
+      "why": "The worker owns its PR until it is ready, which means watching checks and reviews with watch-pr."
+    },
+    {
+      "id": "coderabbit",
+      "patterns": [{ "source": "code\\s?rabbit", "flags": "i" }],
+      "classes": ["implementation"],
+      "why": "CodeRabbit is the base review, so the spec says to wait for it on the head."
+    },
+    {
+      "id": "coderabbit_cap",
+      "patterns": [
+        {
+          "source": "(code\\s?rabbit[^\\n]{0,200}(\\bcap\\b|\\btope\\b|l[ií]mite|quota|cuota|m[aá]ximo|rate.?limit|\\d+\\s*(min|minutos|rondas|rounds|veces|times))|(\\bcap\\b|\\btope\\b|l[ií]mite|quota|cuota|m[aá]ximo|rate.?limit)[^\\n]{0,200}code\\s?rabbit)",
+          "flags": "i"
+        }
+      ],
+      "classes": ["implementation"],
+      "why": "An explicit wait cap for CodeRabbit keeps a worker from waiting on a bot that never answers."
+    },
+    {
+      "id": "gpt_review",
+      "patterns": [
+        { "source": "(codex exec|gpt-?[\\d.]+-?sol|gpt[- ]?6\\.2|gpt review|revisi[oó]n gpt|review(?:ar)? con gpt)", "flags": "i" }
+      ],
+      "classes": [],
+      "why": "Historical: GPT reviewed PRs until 2026-11-25. It is no longer required."
+    },
+    {
+      "id": "claude_review_if_risky",
+      "patterns": [
+        { "source": "(claude[^\\n]{0,120}(riesg|risky)|(riesg|risky)[^\\n]{0,120}claude)", "flags": "i" },
+        { "source": "(code\\s?rabbit[^\\n]{0,160}(no revis|not review|skipped)[^\\n]{0,160}claude|claude[^\\n]{0,160}(no revis|not review|skipped)[^\\n]{0,160}code\\s?rabbit)", "flags": "i" }
+      ],
+      "classes": ["implementation"],
+      "why": "A Claude review runs only when the PR is risky or CodeRabbit did not review the head, so the worker knows when to ask for one."
+    },
+    {
+      "id": "status_before_wait",
+      "patterns": [
+        {
+          "source": "(status (line|update)|l[ií]nea de estado|avis[aá][^\\n]{0,60}(antes|espera)|before (a |any )?long wait|antes de (una )?(espera|esperar|entrar)|orchestration send[^\\n]{0,60}--type status)",
+          "flags": "i"
+        }
+      ],
+      "classes": ["implementation"],
+      "why": "A status line before a long wait stops the owner from seeing a worker as stuck."
+    },
+    {
+      "id": "worker_done_draft",
+      "patterns": [
+        { "source": "((borrador|draft)[^\\n]{0,80}worker_done|worker_done[^\\n]{0,80}(borrador|draft))", "flags": "i" }
+      ],
+      "classes": ["implementation"],
+      "why": "A worker_done draft in the scratchpad keeps deviations and unverified items from being lost when the context compacts."
+    },
+    {
+      "id": "linear_ticket",
+      "patterns": [{ "source": "\\b[A-Z]{2,6}-\\d{1,5}\\b", "flags": "" }],
+      "classes": ["implementation"],
+      "why": "A ticket id links the PR to its item."
+    },
+    {
+      "id": "small_tier",
+      "patterns": [
+        { "source": "(nivel chico|small tier|(menos de|under|fewer than|<)\\s*100 (l[ií]neas|lines))", "flags": "i" }
+      ],
+      "classes": [],
+      "why": "Informational: PRs under 100 changed lines run light (one review round, no browser pass unless the UI changed)."
+    }
+  ]
+}

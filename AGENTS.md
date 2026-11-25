@@ -4,8 +4,9 @@
 
 - **Mandatory workflow**: Load and follow `.agents/skills/poteto-mode/SKILL.md` for all project work (bundled skills live in `.agents/skills/` and are linked from `.claude/skills/`).
 - **Model split**:
-  - Architecture & design arenas: **Opus** + **Fable** (`effort: high` max).
-  - Product implementation: **Gemini 4 Neon** only.
+  - Design arenas: **Opus** + **Fable** (`effort: high` max).
+  - Roadmap implementation (`docs/architecture/001-roadmap.md`): **Gemini 4 Neon**.
+  - Process tools (P1 to P15 in `docs/process/003-tools-plan.md`): **Sonnet**, with **Opus** only for P10, P13, and P15.
 - **Privacy**: Never commit personal session logs, raw transcripts, prompts, tokens, credentials, or user-specific private paths/data from `~/.claude`, `~/.codex`, `~/.gemini`, `~/.orca`, or `~/Library/Application Support/`. Use synthetic fixtures for tests and sanitized schemas in docs.
 - **PRs**: Never merge PRs without explicit owner approval.
 
