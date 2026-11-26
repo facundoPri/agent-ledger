@@ -47,10 +47,28 @@ export function offsetAt(ms, timeZone) {
 	return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000
 }
 
-/** The instant of local midnight starting `year-month-day` (month 1-12; day may overflow, Date.UTC normalizes). */
+const dateNum = (p) => p.year * 10_000 + p.month * 100 + p.day
+
+/**
+ * The first instant of local date `year-month-day` (month 1-12; day may overflow, Date.UTC normalizes). Tries the offsets
+ * on either side of a DST change; where the change skips midnight itself, the day starts at the transition, found by
+ * bisection.
+ */
 export function localMidnight(year, month, day, timeZone) {
 	const wall = Date.UTC(year, month - 1, day)
-	return wall - offsetAt(wall - offsetAt(wall, timeZone), timeZone)
+	const n = new Date(wall)
+	const target = n.getUTCFullYear() * 10_000 + (n.getUTCMonth() + 1) * 100 + n.getUTCDate()
+	const candidates = [wall - offsetAt(wall - DAY_MS, timeZone), wall - offsetAt(wall + DAY_MS, timeZone)]
+	const starts = candidates.filter((c) => dateNum(zonedParts(c, timeZone)) === target && dateNum(zonedParts(c - 1000, timeZone)) < target)
+	if (starts.length > 0) return Math.min(...starts)
+	let lo = Math.min(...candidates) - 3 * HOUR_MS
+	let hi = Math.max(...candidates) + 3 * HOUR_MS
+	while (hi - lo > 1000) {
+		const mid = Math.floor((lo + hi) / 2000) * 1000
+		if (dateNum(zonedParts(mid, timeZone)) < target) lo = mid
+		else hi = mid
+	}
+	return hi
 }
 
 const dayKey = (ms, timeZone) => fmt(timeZone, 'ca-day', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
@@ -136,7 +154,9 @@ export function timeTicks(x0, x1, plotWidth, timeZone, kind) {
 		for (let guard = 0; guard < 200; guard += 1, wall += step) {
 			const at = wall - offsetAt(wall - offsetAt(x0, timeZone), timeZone)
 			if (at > x1) break
-			if (at >= x0) ticks.push({ at, label: fmt(timeZone, 'gb-hour', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(at)) })
+			// A wall hour that a DST change skips maps onto another hour: leave it out rather than label it twice.
+			if (at < x0 || zonedParts(at, timeZone).hour !== new Date(wall).getUTCHours() || at === ticks.at(-1)?.at) continue
+			ticks.push({ at, label: fmt(timeZone, 'gb-hour', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(at)) })
 		}
 		return ticks
 	}
@@ -216,18 +236,23 @@ export function windowStops(window, nowMs, timeZone) {
 	return stops
 }
 
+/** End of day `day` of the budget month: the next local midnight, so 23 h and 25 h days end right. */
+function dayEnd(budget, year, month, day, timeZone) {
+	return day === budget.daysInMonth ? budget.monthEndsAt : localMidnight(year, month, day + 1, timeZone)
+}
+
 /** Stops of the cumulative chart: one per day of the month; days after today carry the cadence projection. */
 export function cumulativeStops(budget, nowMs, timeZone) {
 	const stops = []
 	const capRow = budget.capUsd === null ? [] : [['cap', `Cap ${usd(budget.capUsd)}`]]
-	for (const d of budget.days) {
-		const at = Math.min(d.startsAt + DAY_MS, nowMs)
+	const [y, m] = budget.month.split('-').map(Number)
+	for (const [i, d] of budget.days.entries()) {
+		const at = Math.min(dayEnd(budget, y, m, i + 1, timeZone), nowMs)
 		stops.push({ at, value: d.cumulativeUsd, header: dayLabel(d.startsAt, timeZone), rows: [['measured', `${usd(d.cumulativeUsd)} total`], ['bar', `${cents(d.spentUsd)} that day`], ...capRow] })
 	}
-	const [y, m] = budget.month.split('-').map(Number)
 	for (let day = budget.days.length + 1; day <= budget.daysInMonth; day += 1) {
 		const startsAt = localMidnight(y, m, day, timeZone)
-		const at = day === budget.daysInMonth ? budget.monthEndsAt : localMidnight(y, m, day + 1, timeZone)
+		const at = dayEnd(budget, y, m, day, timeZone)
 		const value = budget.spentUsd + budget.cadenceUsdPerDay * ((at - nowMs) / DAY_MS)
 		stops.push({ at, value, header: dayLabel(startsAt, timeZone), rows: [['projection', `~${usd(value)} projected`], ...capRow] })
 	}
@@ -332,7 +357,7 @@ export function renderCumulativeSvg(budget, { nowMs, timeZone, width }) {
 	const monthName = fmt(timeZone, 'us-month', { month: 'short' }).format(new Date(x0 + DAY_MS / 2))
 	const [yy, mm] = budget.month.split('-').map(Number)
 	const xTicks = monthTicks(budget.daysInMonth, f.plotRight - f.plotLeft, monthName).map((t) => ({ at: localMidnight(yy, mm, t.day, timeZone), label: t.label }))
-	const line = [{ at: x0, value: 0 }, ...budget.days.map((d) => ({ at: Math.min(d.startsAt + DAY_MS, nowMs), value: d.cumulativeUsd }))]
+	const line = [{ at: x0, value: 0 }, ...budget.days.map((d, i) => ({ at: Math.min(dayEnd(budget, yy, mm, i + 1, timeZone), nowMs), value: d.cumulativeUsd }))]
 	const nowX = x(Math.min(nowMs, x1))
 	const parts = [gradient('area-cumulative'), yGrid(f, ticks, y), xLabels(f, xTicks, x)]
 	if (budget.capUsd !== null) {
@@ -371,7 +396,7 @@ export function renderDailySvg(budget, { nowMs, timeZone, width }) {
 	parts.push(`<rect class="band" visibility="hidden" x="0" y="${f.plotTop}" width="${f1(slot)}" height="${f.plotBottom - f.plotTop}" rx="3"/>`)
 	const stops = []
 	budget.days.forEach((d, i) => {
-		const today = i === budget.days.length - 1 && nowMs < d.startsAt + DAY_MS
+		const today = i === budget.days.length - 1 && nowMs < dayEnd(budget, ...budget.month.split('-').map(Number), i + 1, timeZone)
 		if (d.spentUsd > 0) {
 			const h = Math.max(MIN_BAR_HEIGHT, f.plotBottom - y(d.spentUsd))
 			const left = center(i) - barW / 2
@@ -544,4 +569,35 @@ export function renderPlan(response, { provider, nowMs, widths = {}, capNotice =
 			? `<p class="empty">${provider === 'codex' ? 'No Codex rate_limits in the cache yet.' : 'No CodexBar history found, so there are no Claude window readings.'}</p>`
 			: `<div class="windows">${renderWindowCard(view.fiveHour, { nowMs, timeZone, provider, width: widths.five })}${renderWindowCard(view.weekly, { nowMs, timeZone, allowance: view.fiveHourAllowance, provider, width: widths.weekly })}</div>`
 	return `${failed}${sourceErrors.join('')}${windows}${renderBudgetCard(plan.budget, { nowMs, timeZone, widths, capNotice })}`
+}
+
+/**
+ * Runs panel loads one at a time. A plain reload asked for while one is already queued joins it; an explicit input (a cap
+ * write) always runs. A failing step goes to `onError` and never jams the queue.
+ * @param {(input: unknown) => Promise<void>} run
+ */
+export function createLoadQueue(run) {
+	let chain = Promise.resolve()
+	let reloadQueued = false
+	const queue = {
+		/** @type {(error: unknown) => void} */
+		onError: (error) => console.error(error),
+		/** @param {unknown} [input] */
+		load(input) {
+			if (input === undefined) {
+				if (reloadQueued) return chain
+				reloadQueued = true
+			}
+			chain = chain.then(async () => {
+				if (input === undefined) reloadQueued = false
+				try {
+					await run(input)
+				} catch (error) {
+					queue.onError(error)
+				}
+			})
+			return chain
+		},
+	}
+	return queue
 }

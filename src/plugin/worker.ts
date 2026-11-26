@@ -227,6 +227,8 @@ function refreshPlan(runtime: WorkerRuntime, orca: OrcaWorkerApi, nowMs: number,
 }
 
 async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, input: unknown): Promise<PlanResponse> {
+	// A request the host delivers after deactivate collected its pending work must not write the config either.
+	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
 	if (isRecord(input) && Object.hasOwn(input, 'capUsd')) {
 		const cap = input.capUsd
 		if (cap !== null && !isValidCap(cap)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')

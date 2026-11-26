@@ -549,6 +549,7 @@
 			let capDraft = null
 			let capNotice = null
 			const active = new Map()
+			let rendering = false
 
 			function measure() {
 				const next = {}
@@ -564,55 +565,58 @@
 				const focusIndex = focusChart === null ? undefined : active.get(focusChart)
 				const capFocused = focused?.name === 'cap'
 				const selection = capFocused ? [focused.selectionStart, focused.selectionEnd] : null
-				for (let pass = 0; pass < 2; pass += 1) {
-					root.innerHTML = chart.renderPlan(last, { provider, nowMs: Date.now(), widths, capNotice })
-					const measured = measure()
-					const changed = Object.keys(measured).some((k) => Math.abs((widths[k] ?? 0) - measured[k]) > 1)
-					widths = { ...widths, ...measured }
-					if (!changed) break
-				}
-				root.querySelectorAll('details').forEach((d, i) => (d.open = openDetails[i] ?? false))
-				for (const b of document.querySelectorAll('[data-provider]')) b.setAttribute('aria-pressed', String(b.dataset.provider === provider))
-				const cap = root.querySelector('input[name="cap"]')
-				if (cap !== null && capDraft !== null) cap.value = capDraft
-				if (cap !== null && capFocused) {
-					cap.focus({ preventScroll: true })
-					if (selection !== null && selection[0] !== null) cap.setSelectionRange(selection[0], selection[1])
+				// Replacing the DOM drops pointer hover; focus is restored below. Focus events during the swap are not the reader's.
+				for (const key of [...active.keys()]) if (key !== focusChart) active.delete(key)
+				rendering = true
+				try {
+					for (let pass = 0; pass < 2; pass += 1) {
+						root.innerHTML = chart.renderPlan(last, { provider, nowMs: Date.now(), widths, capNotice })
+						const measured = measure()
+						const changed = Object.keys(measured).some((k) => Math.abs((widths[k] ?? 0) - measured[k]) > 1)
+						widths = { ...widths, ...measured }
+						if (!changed) break
+					}
+					root.querySelectorAll('details').forEach((d, i) => (d.open = openDetails[i] ?? false))
+					for (const b of document.querySelectorAll('[data-provider]')) b.setAttribute('aria-pressed', String(b.dataset.provider === provider))
+					const cap = root.querySelector('input[name="cap"]')
+					if (cap !== null && capDraft !== null) cap.value = capDraft
+					if (cap !== null && capFocused) {
+						cap.focus({ preventScroll: true })
+						if (selection !== null && selection[0] !== null) cap.setSelectionRange(selection[0], selection[1])
+					}
+				} finally {
+					rendering = false
 				}
 				if (focusChart !== null) {
 					const plot = root.querySelector(`.plot[data-chart="${focusChart}"]`)
 					if (plot !== null) {
-						plot.focus({ preventScroll: true })
+						rendering = true
+						try {
+							plot.focus({ preventScroll: true })
+						} finally {
+							rendering = false
+						}
 						if (focusIndex !== undefined) setActive(plot, focusIndex, { instant: true })
 					}
 				}
 			}
 
-			// Requests run one at a time. A plain reload asked for while one is queued joins it; a cap write always runs.
-			let chain = Promise.resolve()
-			let reloadQueued = false
-			function load(input) {
-				if (input === undefined) {
-					if (reloadQueued) return chain
-					reloadQueued = true
-				}
-				chain = chain.then(async () => {
-					if (input === undefined) reloadQueued = false
-					try {
-						last = await orca.plugin.request('plan', input ?? {})
-						if (input !== undefined) {
-							capNotice = null
-							capDraft = null
-						}
-					} catch (error) {
-						const reason = error?.message ?? error?.code ?? 'Error'
-						if (input !== undefined) capNotice = `Cap not saved: ${reason}`
-						else last = { status: 'error', errorName: error?.code ?? 'Error', plan: last?.plan ?? null, timeZone: last?.timeZone ?? 'UTC' }
+			// Requests run one at a time; a reload asked for while one is queued joins it (see createLoadQueue).
+			const queue = chart.createLoadQueue(async (input) => {
+				try {
+					last = await orca.plugin.request('plan', input ?? {})
+					if (input !== undefined) {
+						capNotice = null
+						capDraft = null
 					}
-					render()
-				})
-				return chain
-			}
+				} catch (error) {
+					const reason = error?.message ?? error?.code ?? 'Error'
+					if (input !== undefined) capNotice = `Cap not saved: ${reason}`
+					else last = { status: 'error', errorName: error?.code ?? 'Error', plan: last?.plan ?? null, timeZone: last?.timeZone ?? 'UTC' }
+				}
+				render()
+			})
+			const load = (input) => queue.load(input)
 
 			document.addEventListener('click', (event) => {
 				const target = event.target.closest('button')
@@ -625,7 +629,10 @@
 				else if (target.dataset.action === 'clear-cap') void load({ capUsd: null })
 			})
 			document.addEventListener('input', (event) => {
-				if (event.target.name === 'cap') capDraft = event.target.value
+				if (event.target.name !== 'cap') return
+				capDraft = event.target.value
+				// Editing the amount answers a "Cap not saved" notice; it goes on the next render.
+				capNotice = null
 			})
 			document.addEventListener('submit', (event) => {
 				event.preventDefault()
@@ -733,6 +740,7 @@
 				for (const plot of root.querySelectorAll('.plot')) if (plot !== document.activeElement) clear(plot)
 			})
 			root.addEventListener('focusin', (event) => {
+				if (rendering) return
 				const plot = event.target.closest?.('.plot')
 				if (plot === null || plot !== event.target || active.has(plot.dataset.chart)) return
 				// Focus starts at "now": the last reading, or today's day.
@@ -741,6 +749,7 @@
 				setActive(plot, stops.some((s) => s.r[0]?.[0] === 'projection') ? nowIndex : stops.length - 1, { instant: true, announce: true })
 			})
 			root.addEventListener('focusout', (event) => {
+				if (rendering) return
 				const plot = event.target.closest?.('.plot')
 				if (plot !== null && plot === event.target) clear(plot)
 			})

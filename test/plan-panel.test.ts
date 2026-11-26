@@ -6,8 +6,10 @@ import { formatStatusBarPresentation, pickUrgentWindow, type TodaySpendSummary }
 import { readFileSync } from 'node:fs'
 import {
 	burndownGeometry,
+	createLoadQueue,
 	cumulativeStops,
 	dollarTicks,
+	localMidnight,
 	monthTicks,
 	paceDelta,
 	renderBurndownSvg,
@@ -310,4 +312,55 @@ test('the panel explains missing data instead of drawing empty charts, and escap
 	assert.match(error, /claude\.json is not valid JSON/)
 	const idle = planOf(windowOf({ status: 'idle', current: null, startsAt: null, resetsAt: null, points: [] }))
 	assert.match(renderPlan({ status: 'ready', plan: { claude: idle, codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW }), /No active window\. Starts with your next message\./)
+})
+
+test('DST: a skipped hour is not labeled twice, and a day whose midnight DST skips starts at the transition', () => {
+	// New York springs forward at 02:00 on 2026-03-08: 01:00 is followed by 03:00.
+	const ny = timeTicks(Date.UTC(2026, 2, 8, 4), Date.UTC(2026, 2, 8, 9), 600, 'America/New_York', 'hours')
+	assert.deepEqual(ny.map((t) => t.label), ['23:00', '00:00', '01:00', '03:00', '04:00', '05:00'])
+	assert.equal(new Set(ny.map((t) => t.at)).size, ny.length)
+	const nyWide = timeTicks(Date.UTC(2026, 2, 8, 4), Date.UTC(2026, 2, 8, 12), 200, 'America/New_York', 'hours')
+	assert.ok(nyWide.every((t) => /^\d\d:00$/.test(t.label)) && new Set(nyWide.map((t) => t.label)).size === nyWide.length, nyWide.map((t) => t.label).join(','))
+	// Santiago skips 2026-09-06 00:00 (clocks jump to 01:00): the day starts at 04:00Z, local 01:00.
+	assert.equal(localMidnight(2026, 9, 6, 'America/Santiago'), Date.UTC(2026, 8, 6, 4))
+	assert.equal(localMidnight(2026, 3, 8, 'America/Havana'), Date.UTC(2026, 2, 8, 5))
+	assert.equal(localMidnight(2026, 11, 26, 'America/Los_Angeles'), Date.UTC(2026, 10, 26, 8))
+	const days = timeTicks(Date.UTC(2026, 8, 3, 12), Date.UTC(2026, 8, 9, 12), 600, 'America/Santiago', 'days')
+	assert.equal(new Set(days.map((t) => t.label)).size, days.length, days.map((t) => t.label).join(','))
+})
+
+test('a 25-hour day ends at the next local midnight, not 24 hours later', () => {
+	// New York falls back on 2026-11-01: that day lasts 25 hours.
+	const tz = 'America/New_York'
+	const start = localMidnight(2026, 11, 1, tz)
+	const next = localMidnight(2026, 11, 2, tz)
+	assert.equal(next - start, 25 * HOUR)
+	const budget = budgetOf({ timeZone: tz, monthStartsAt: start, monthEndsAt: localMidnight(2026, 12, 1, tz), days: [{ date: '2026-11-01', startsAt: start, spentUsd: 10, cumulativeUsd: 10 }, { date: '2026-11-02', startsAt: next, spentUsd: 5, cumulativeUsd: 15 }] })
+	assert.equal(cumulativeStops(budget, NOW, tz)[0].at, next)
+})
+
+test('the load queue runs requests in order, coalesces queued reloads, and survives a failing step', async () => {
+	const seen: string[] = []
+	let fail = true
+	let release: () => void = () => {}
+	const queue = createLoadQueue(async (input: unknown) => {
+		seen.push(input === undefined ? 'reload' : JSON.stringify(input))
+		if (fail) {
+			fail = false
+			await new Promise<void>((resolve) => (release = resolve))
+			throw new Error('render blew up')
+		}
+	})
+	const errors: unknown[] = []
+	queue.onError = (error: unknown) => errors.push(error)
+	const first = queue.load()
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.deepEqual(seen, ['reload'], 'the first reload is running')
+	const runs = [queue.load(), queue.load(), queue.load({ capUsd: 5 }), queue.load()]
+	release()
+	await Promise.all([first, ...runs])
+	assert.deepEqual(seen, ['reload', 'reload', '{"capUsd":5}'], 'reloads asked for while one runs merge into one; the cap write runs in order')
+	assert.equal(errors.length, 1)
+	await queue.load()
+	assert.equal(seen.length, 4, 'a failure does not jam later loads')
 })
