@@ -90,6 +90,22 @@ test('the status bar names a window that runs out, with its time, and warns', ()
 	assert.match(bar.tooltip, /≈3\.5 full 5h windows left/)
 })
 
+test('a clamped tooltip keeps the refresh error and the waiting counts ahead of the window detail', () => {
+	const plan = planOf(windowOf(), weekOf({ averageExhaustsAt: NOW + 40 * HOUR, averageProjectedAtResetPercent: null }))
+	const bar = formatStatusBarPresentation({
+		synced: true,
+		today,
+		urgentWindow: pickUrgentWindow(plan, NOW, TZ),
+		waiting: { owner: 3, coordinator: 12, unknown: 7 },
+		errorName: 'SomeVeryLongErrorNameThatKeepsGoing',
+		nowMs: NOW,
+		timeZone: TZ,
+	})
+	assert.ok(bar.tooltip.length <= 256)
+	assert.match(bar.tooltip, /refresh failed \(SomeVeryLongErrorNameThatKeepsGoing\)/)
+	assert.match(bar.tooltip, /12 waiting for the coordinator, 7 waiting, cause unknown/)
+})
+
 test('the tooltip stays within the 256 characters Orca accepts', () => {
 	const plan = planOf(windowOf({ status: 'runs_out', exhaustsAt: NOW + HOUR }))
 	const bar = formatStatusBarPresentation({
@@ -371,6 +387,20 @@ test('the load queue runs requests in order, coalesces queued reloads, and survi
 	assert.equal(seen.length, 4, 'a failure does not jam later loads')
 })
 
+test('the load queue survives an error handler that throws', async () => {
+	let calls = 0
+	const queue = createLoadQueue(async () => {
+		calls += 1
+		if (calls === 1) throw new Error('render blew up')
+	})
+	queue.onError = () => {
+		throw new Error('handler blew up')
+	}
+	await queue.load()
+	await queue.load({ capUsd: 5 })
+	assert.equal(calls, 2)
+})
+
 // ---------- weekly: two projections and the 5 h windows ----------
 
 const WEEK_START = NOW - 4 * 24 * HOUR
@@ -433,9 +463,8 @@ test('the weekly chart draws one strip mark per 5 h window: solid when sampled, 
 test('every 5 h window is reachable by a stop that carries its rows; stops outside a window carry none', () => {
 	const stops = stopsOf(weeklySvg(weekOf()))
 	for (const w of WINDOWS) {
-		const hit = stops.filter((s: { r: string[][] }) => s.r.some((r) => r[1]!.startsWith('5 h window') && r[0]!.startsWith('win')))
-		assert.ok(hit.some((s: { band?: number }) => s.band !== undefined), 'some stop names each window')
-		void w
+		const when = fiveHourWindowRows(w, TZ)[0]![1]
+		assert.ok(stops.some((s: { r: string[][]; band?: number }) => s.band !== undefined && s.r.some((r) => r[1] === when)), `a stop names ${when}`)
 	}
 	const named = stops.filter((s: { r: string[][] }) => s.r.some((r) => r[0]!.startsWith('win')))
 	assert.ok(named.length >= WINDOWS.length)
@@ -448,7 +477,7 @@ test('5 h window rows name the span, the weekly share, the peak and the basis', 
 	const at = Date.UTC(2026, 10, 26, 14, 5)
 	assert.deepEqual(fiveHourWindowRows(win(at, 5, { weeklyUsedPercent: 12, peakFiveHourPercent: 87 }), TZ), [
 		['win', '5 h window Thu 14:05 – 19:05'],
-		['win', '12% of weekly · 5 h peak 87% · exact'],
+		['win', '~12% of weekly · 5 h peak 87% · exact'],
 	])
 	assert.deepEqual(fiveHourWindowRows(win(Date.UTC(2026, 10, 26, 22, 10), 5, { basis: 'estimated', peakFiveHourPercent: null, weeklyUsedPercent: 12, open: true }), TZ), [
 		['win est open', '5 h window Thu 22:10 – Fri 03:10 · open'],
@@ -501,4 +530,29 @@ test('weekly status wording: both, one, or neither projection running out', () =
 	assert.match(html, /At 60 min pace/)
 	const plain = renderPlan({ status: 'ready', plan: { claude: planOf(windowOf(), weekOf()), codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
 	assert.doesNotMatch(plain, /5 h windows<\/summary>|key win/)
+})
+
+test('a held weekly reading draws no average projection, matching the engine', () => {
+	const held = weekOf({
+		status: 'uncalibrated',
+		current: { at: NOW, usedPercent: 50, basis: 'held' },
+		exhaustsAt: null,
+		projectedAtResetPercent: null,
+		averageExhaustsAt: null,
+		averageProjectedAtResetPercent: null,
+	})
+	assert.doesNotMatch(weeklySvg(held, []), /class="projection avg"/)
+	assert.ok(stopsOf(weeklySvg(held, [])).every((s: { r: string[][] }) => s.r[0]?.[0] !== 'projection avg'))
+	const bar = formatStatusBarPresentation({ synced: true, today, urgentWindow: pickUrgentWindow(planOf(windowOf(), held), NOW, TZ), nowMs: NOW, timeZone: TZ })
+	assert.doesNotMatch(bar.tooltip, /avg \d/, 'the tooltip names no average pace the engine did not project')
+})
+
+test('a window whose only stop sits at its end still gets a stop of its own', () => {
+	// The 24 h-ago reading sits exactly where the first window ends and the second begins.
+	const windows = [win(NOW - 29 * HOUR, 5), win(NOW - 24 * HOUR, 5, { basis: 'estimated', peakFiveHourPercent: null })]
+	const stops = stopsOf(weeklySvg(weekOf(), windows))
+	for (const w of windows) {
+		const when = fiveHourWindowRows(w, TZ)[0]![1]
+		assert.ok(stops.some((s: { r: string[][] }) => s.r.some((r) => r[1] === when)), `a stop names ${when}`)
+	}
 })

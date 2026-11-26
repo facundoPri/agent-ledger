@@ -814,8 +814,9 @@
 				if (plot === null || plot !== event.target || active.has(plot.dataset.chart)) return
 				// Focus starts at "now": the last reading, or today's day.
 				const stops = stopsOf(plot)
-				const nowIndex = Math.max(0, stops.findIndex((s) => s.r[0]?.[0] === 'projection') - 1)
-				setActive(plot, stops.some((s) => s.r[0]?.[0] === 'projection') ? nowIndex : stops.length - 1, { instant: true, announce: true })
+				const isProjection = (s) => String(s.r[0]?.[0] ?? '').startsWith('projection')
+				const nowIndex = Math.max(0, stops.findIndex(isProjection) - 1)
+				setActive(plot, stops.some(isProjection) ? nowIndex : stops.length - 1, { instant: true, announce: true })
 			})
 			root.addEventListener('focusout', (event) => {
 				if (rendering) return

@@ -205,7 +205,9 @@ export function burndownGeometry(window) {
 		return [window.current, { at: endAt, usedPercent: endUsed }]
 	}
 	const projection = project(window.pace.currentPctPerHour)
-	const average = window.windowMinutes === 10080 ? project(window.pace.averagePctPerHour) : []
+	// The engine projects the average only for a calibrated, live reading; draw it only when it did.
+	const averaged = window.averageExhaustsAt != null || window.averageProjectedAtResetPercent != null
+	const average = window.windowMinutes === 10080 && averaged ? project(window.pace.averagePctPerHour) : []
 	return { x0, x1, measured, estimated, projection, average, ideal: [{ at: x0, usedPercent: 0 }, { at: x1, usedPercent: 100 }] }
 }
 
@@ -230,7 +232,8 @@ const winClock = (ms, timeZone) => fmt(timeZone, 'gb-time', { hour: '2-digit', m
 export function fiveHourWindowRows(w, timeZone) {
 	const sameDay = dayKey(w.startsAt, timeZone) === dayKey(w.endsAt, timeZone)
 	const when = `5 h window ${winDay(w.startsAt, timeZone)} ${winClock(w.startsAt, timeZone)} – ${sameDay ? '' : `${winDay(w.endsAt, timeZone)} `}${winClock(w.endsAt, timeZone)}${w.open ? ' · open' : ''}`
-	const approx = w.basis === 'exact' ? '' : '~'
+	// The weekly share comes from local spend or interpolated weekly readings, an estimate either way.
+	const approx = '~'
 	const weekly =
 		w.weeklyUsedPercent === null ? 'weekly use n/a' : w.weeklyUsedPercent > 0 && w.weeklyUsedPercent < 0.5 ? `<1% of weekly` : `${approx}${Math.round(w.weeklyUsedPercent)}% of weekly`
 	const parts = [weekly, ...(w.peakFiveHourPercent === null ? [] : [`5 h peak ${Math.round(w.peakFiveHourPercent)}%`]), w.basis]
@@ -300,7 +303,8 @@ export function windowStops(window, nowMs, timeZone, fiveHourWindows = []) {
 	const inside = (w, at) => w.startsAt <= at && at < w.endsAt
 	for (const w of fiveHourWindows) {
 		const last = Math.min(w.endsAt, nowMs)
-		if (!stops.some((s) => s.at >= w.startsAt && s.at <= last)) {
+		// A stop exactly at the end belongs to the next window, so it does not count here.
+		if (!stops.some((s) => inside(w, s.at))) {
 			const at = Math.round((Math.max(w.startsAt, g.x0) + last) / 2)
 			stops.push({ at, value: lineAt(at), header: header(at), rows: [] })
 		}
@@ -775,7 +779,11 @@ export function createLoadQueue(run) {
 				try {
 					await run(input)
 				} catch (error) {
-					queue.onError(error)
+					try {
+						queue.onError(error)
+					} catch {
+						// A failing error handler must not jam later loads either.
+					}
 				}
 			})
 			return chain

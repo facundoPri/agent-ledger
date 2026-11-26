@@ -55,6 +55,13 @@ export function spendBetween(index: SpendIndex, from: number, to: number, includ
 	return Math.max(0, index.cumulative[upperBound(index, to)]! - index.cumulative[start]!)
 }
 
+/** Spend in `[from, to)` when `excludeTo`, else `[from, to]`. */
+function spendInWindow(index: SpendIndex, from: number, to: number, excludeTo: boolean): number {
+	if (to < from) return 0
+	const end = excludeTo ? lowerBound(index, to) : upperBound(index, to)
+	return Math.max(0, index.cumulative[end]! - index.cumulative[lowerBound(index, from)]!)
+}
+
 /** The first spend at or after `t`, or null. */
 function firstSpendAtOrAfter(index: SpendIndex, t: number): number | null {
 	const i = lowerBound(index, t)
@@ -443,7 +450,11 @@ export function deriveFiveHourWindows(fiveSamples: readonly WindowSample[], spen
 	let cursor = from
 	for (const w of sampled) {
 		fill(cursor, w.startsAt)
-		spans.push({ startsAt: w.startsAt, endsAt: w.endsAt, basis: 'exact', peak: w.peak })
+		// A window that opened before the weekly window counts only its weekly part, and none ends past the weekly reset.
+		const startsAt = Math.max(w.startsAt, from)
+		const endsAt = Math.min(w.endsAt, weekly.resetsAt)
+		if (endsAt <= startsAt) continue
+		spans.push({ startsAt, endsAt, basis: 'exact', peak: w.peak })
 		cursor = Math.max(cursor, w.endsAt)
 	}
 	fill(cursor, weekly.resetsAt)
@@ -451,8 +462,9 @@ export function deriveFiveHourWindows(fiveSamples: readonly WindowSample[], spen
 	return spans.map((w) => {
 		const until = Math.min(w.endsAt, nowMs)
 		let weeklyUsedPercent: number | null = null
-		if (weekly.pctPerUsd !== null) weeklyUsedPercent = spendBetween(spend, w.startsAt, until, true) * weekly.pctPerUsd
-		else if (weekly.points.length > 1) weeklyUsedPercent = Math.max(0, usedAt(weekly.points, until) - usedAt(weekly.points, Math.max(w.startsAt, from)))
+		// A window is [startsAt, endsAt): spend exactly at its end opens the next one and counts there only.
+		if (weekly.pctPerUsd !== null) weeklyUsedPercent = spendInWindow(spend, w.startsAt, until, until === w.endsAt) * weekly.pctPerUsd
+		else if (weekly.points.length > 1) weeklyUsedPercent = Math.max(0, usedAt(weekly.points, until) - usedAt(weekly.points, w.startsAt))
 		return { startsAt: w.startsAt, endsAt: w.endsAt, basis: w.basis, open: w.startsAt <= nowMs && nowMs < w.endsAt, weeklyUsedPercent, peakFiveHourPercent: w.peak }
 	})
 }

@@ -41,11 +41,16 @@ export function pickUrgentWindow(plan: PlanView | null, nowMs: number, timeZone:
 	if (plan === null) return null
 	const open = [plan.fiveHour, plan.weekly].filter((w) => w.current !== null)
 	if (open.length === 0) return null
-	const rank = (w: WindowBurndown) => (w.status === 'exhausted' ? 2 : windowRunOut(w) !== null ? 1 : 0)
+	// Out, then a run-out at every pace the window projects, then a run-out at one weekly pace only, then on track.
+	const rank = (w: WindowBurndown) => {
+		if (w.status === 'exhausted') return 3
+		const runOut = windowRunOut(w)
+		return runOut === null ? 0 : runOut.pace === null ? 2 : 1
+	}
 	const pick = open.reduce((best, w) => {
 		if (rank(w) !== rank(best)) return rank(w) > rank(best) ? w : best
-		if (rank(w) === 2) return w.windowMinutes > best.windowMinutes ? w : best
-		if (rank(w) === 1) return windowRunOut(w)!.at < windowRunOut(best)!.at ? w : best
+		if (rank(w) === 3) return w.windowMinutes > best.windowMinutes ? w : best
+		if (rank(w) > 0) return windowRunOut(w)!.at < windowRunOut(best)!.at ? w : best
 		return w.current!.usedPercent > best.current!.usedPercent ? w : best
 	})
 	const detail = [plan.fiveHour, plan.weekly].map((w) => describeWindow(w, nowMs, timeZone)).join('; ')
@@ -79,7 +84,10 @@ function describeWindow(w: WindowBurndown, nowMs: number, timeZone: string): str
 	if (w.windowMinutes === 10080) {
 		const parts = [
 			projection('24 h pace', w.pace.currentPctPerHour, w.exhaustsAt, w.projectedAtResetPercent),
-			projection('avg', w.pace.averagePctPerHour, w.averageExhaustsAt, w.averageProjectedAtResetPercent),
+			// The engine projects the average only for a calibrated, live reading.
+			w.averageExhaustsAt === null && w.averageProjectedAtResetPercent === null
+				? null
+				: projection('avg', w.pace.averagePctPerHour, w.averageExhaustsAt, w.averageProjectedAtResetPercent),
 		].filter((p) => p !== null)
 		return parts.length === 0 ? `${used}, ${reset}` : `${used}, ${parts.join(', ')}`
 	}
@@ -261,7 +269,7 @@ export function formatStatusBarPresentation(params: {
 	if (waiting !== null && waiting.unknown > 0) waitingParts.push(`${waiting.unknown} waiting, cause unknown`)
 	const waitingSuffix = waitingParts.length > 0 ? ` · ${waitingParts.join(', ')}` : ''
 	const windowSuffix = urgentWindow === null ? '' : ` · ${urgentWindow.detail}`
-	const tooltip = clampTooltip(`Agent Ledger: ${text} (${requestLabel} today, ${today.basis})${windowSuffix}${waitingSuffix}${errorSuffix}`)
+	const tooltip = clampTooltip(`Agent Ledger: ${text} (${requestLabel} today, ${today.basis})${errorSuffix}${waitingSuffix}${windowSuffix}`)
 	const icon: StatusBarIcon = urgentWindow !== null && urgentWindow.state !== 'ok' ? 'warning' : 'gauge'
 
 	return { text, tone, icon, tooltip }

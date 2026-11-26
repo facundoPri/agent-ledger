@@ -255,3 +255,49 @@ test('the windows CLI prints both projections and the 5 h windows', () => {
 	assert.match(text, /five_hour_windows count=1\n {2}2026-11-26T09:00:00\.000Z \.\. 2026-11-26T14:00:00\.000Z basis=exact open weekly_used=[\d.]+% peak_5h=40\.0%/)
 	assert.match(formatPlanView(view, 'claude', 'json'), /"averageExhaustsAt"/)
 })
+
+test('a sampled window that opened before the weekly start counts only its weekly part', () => {
+	const reset = WEEK_START + 3 * HOUR
+	const spend = [{ at: WEEK_START - HOUR, costUsd: 10 }, { at: WEEK_START + HOUR, costUsd: 1 }]
+	const [w, ...rest] = derive([sample(300, WEEK_START + 2 * HOUR, 40, reset)], spend, 1)
+	assert.deepEqual(rest, [])
+	assert.deepEqual([w!.startsAt, w!.endsAt, w!.basis], [WEEK_START, reset, 'exact'])
+	assert.equal(w!.weeklyUsedPercent, 1, "last week's spend stays out")
+})
+
+test('spend exactly at a window end counts in the next window only', () => {
+	const t = WEEK_START + 10 * HOUR
+	// Estimated: $1 opens a window, $5 lands exactly at its end and opens the next.
+	const estimated = derive([], [{ at: t, costUsd: 1 }, { at: t + 5 * HOUR, costUsd: 5 }], 1)
+	assert.deepEqual(estimated.map((w) => [w.startsAt - t, w.weeklyUsedPercent]), [[0, 1], [5 * HOUR, 5]])
+	// Sampled: $2 exactly at the reset of a sampled window.
+	const reset = t + 3 * HOUR
+	const sampled = derive([sample(300, t + HOUR, 30, reset)], [{ at: t, costUsd: 1 }, { at: reset, costUsd: 2 }], 1)
+	assert.deepEqual(sampled.map((w) => [w.startsAt - t, w.basis, w.weeklyUsedPercent]), [[-2 * HOUR, 'exact', 1], [3 * HOUR, 'estimated', 2]])
+})
+
+test('a 5 h run-out at its own pace outranks a weekly run-out at one pace only', () => {
+	const reset = NOW + 3 * HOUR
+	const five = buildWindowBurndown(300, [sample(300, NOW - HOUR, 60, reset), sample(300, NOW, 90, reset)], indexSpend([]), NOW, null)
+	assert.ok(five.exhaustsAt !== null && five.exhaustsAt - NOW < 30 * MIN)
+	const weekly = weeklyAt(99.9, 99.9)
+	assert.ok(weekly.averageExhaustsAt !== null && weekly.averageExhaustsAt < five.exhaustsAt, 'the weekly average runs out first')
+	const pick = pickUrgentWindow({ ...planWith(weekly), fiveHour: five }, NOW, TZ)!
+	assert.deepEqual([pick.label, pick.pace], ['5h', null])
+	assert.equal(formatStatusBarPresentation({ synced: true, today, urgentWindow: pick, nowMs: NOW, timeZone: TZ }).tone, 'danger')
+})
+
+test('5 h samples in any order give the same windows', () => {
+	const r1 = NOW - 20 * HOUR
+	const r2 = r1 + 6 * HOUR
+	const five = [sample(300, r1 - 4 * HOUR, 30, r1), sample(300, r1 - HOUR, 72, r1), sample(300, r2 - 3 * HOUR, 55, r2)]
+	assert.deepEqual(derive([...five].reverse(), []), derive(five, []))
+	assert.equal(derive(five, []).length, 2)
+})
+
+test('a sampled window never runs past the weekly reset', () => {
+	const weekReset = NOW + 2 * HOUR
+	const weekly = buildWindowBurndown(10080, [sample(10080, NOW - HOUR, 30, weekReset)], indexSpend([]), NOW, null)
+	const [w] = deriveFiveHourWindows([sample(300, NOW - HOUR, 40, NOW + 3 * HOUR)], indexSpend([]), weekly, NOW)
+	assert.deepEqual([w!.startsAt, w!.endsAt, w!.open], [NOW - 2 * HOUR, weekReset, true])
+})
