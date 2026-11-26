@@ -15,6 +15,7 @@ export interface PlanData {
 	readonly claude: PlanView | null
 	readonly codex: PlanView | null
 	readonly budget: BudgetView
+	readonly errors: PlanErrors
 }
 
 /** Priced local spend, replays dropped: per provider for the windows, and all of it for the monthly cap. */
@@ -29,6 +30,13 @@ export interface PlanSources {
 	readonly codexSamples: readonly WindowSample[]
 	readonly claudeRejections: readonly QuotaRejection[]
 	readonly capUsd: number | null
+	/** A source that failed to read: the other views still build. */
+	readonly errors: PlanErrors
+}
+
+export interface PlanErrors {
+	readonly codexbar: string | null
+	readonly cap: string | null
 }
 
 export function planSpend(threads: readonly Thread[], requests: readonly Request[], snapshots: readonly PriceSnapshot[]): PlanSpend {
@@ -50,11 +58,21 @@ export function planSpend(threads: readonly Thread[], requests: readonly Request
 }
 
 export function readPlanSources(store: CacheStore, options: PlanCliOptions | undefined): PlanSources {
+	const attempt = <T>(read: () => T): { value: T | null; error: string | null } => {
+		try {
+			return { value: read(), error: null }
+		} catch (error) {
+			return { value: null, error: error instanceof Error ? error.message : String(error) }
+		}
+	}
+	const claude = attempt(() => readCodexbarHistory('claude', options)?.samples ?? null)
+	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
 	return {
-		claudeSamples: readCodexbarHistory('claude', options)?.samples ?? null,
+		claudeSamples: claude.value,
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
-		capUsd: readMonthlyCap(resolveLedgerHome(options)),
+		capUsd: cap.value,
+		errors: { codexbar: claude.error, cap: cap.error },
 	}
 }
 
@@ -70,7 +88,7 @@ export function buildPlanData(spend: PlanSpend, sources: PlanSources, nowMs: num
 			? null
 			: buildPlanView({ provider: 'codex', samples: sources.codexSamples, spend: spend.byProvider.get('codex') ?? EMPTY_SPEND, nowMs })
 	const budget = buildBudgetView({ spend: spend.all, capUsd: sources.capUsd, nowMs, timeZone })
-	return { claude, codex, budget }
+	return { claude, codex, budget, errors: sources.errors }
 }
 
 export function localTimeZone(): string {

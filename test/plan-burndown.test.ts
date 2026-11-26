@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { parseCodexbarHistory, resolveCodexbarDir } from '../src/adapters/codexbar.ts'
 import { readMonthlyCap, writeMonthlyCap } from '../src/budget-config.ts'
+import { readPlanSources } from '../src/plan-cli.ts'
+import { CacheStore } from '../src/store.ts'
 import { parseArgs } from '../src/cli.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { buildBudgetView, zonedMidnight } from '../src/engine/budget.ts'
@@ -89,6 +91,7 @@ test('spend since the last sample is estimated with the rate, or held when there
 	assert.deepEqual(estimated.current, { at: now, usedPercent: 30, basis: 'estimated' })
 	const held = buildWindowBurndown(300, samples, spend, now, null)
 	assert.deepEqual(held.current, { at: now, usedPercent: 20, basis: 'held' })
+	assert.equal(held.status, 'uncalibrated')
 	const capped = buildWindowBurndown(300, samples, [{ at: T0 + 90 * MIN, costUsd: 500 }], now, 2)
 	assert.equal(capped.current?.usedPercent, 100)
 	assert.equal(capped.status, 'exhausted')
@@ -105,6 +108,26 @@ test('a quota rejection after the last sample pins the window whose reset it nam
 	assert.equal(otherWindow.current?.usedPercent, 70)
 	const beforeSample = burndownOf(300, samples, indexSpend([]), now, null, [{ at: T0 + 30 * MIN, resetsAt: reset }])
 	assert.equal(beforeSample.current?.usedPercent, 70)
+})
+
+test('a 5 h rejection near the weekly reset pins only the 5 h window', () => {
+	const now = T0
+	const samples = [sample(300, now - 10 * MIN, 60, now + 20 * MIN), sample(10080, now - 10 * MIN, 55, now + 40 * MIN)]
+	const view = buildPlanView({ provider: 'claude', samples, spend: indexSpend([]), rejections: [{ at: now - 5 * MIN, resetsAt: now + 20 * MIN }], nowMs: now })
+	assert.equal(view.fiveHour.status, 'exhausted')
+	assert.equal(view.weekly.current?.usedPercent, 55)
+	const weeklyHit = buildPlanView({ provider: 'claude', samples, spend: indexSpend([]), rejections: [{ at: now - 5 * MIN, resetsAt: now + 40 * MIN }], nowMs: now })
+	assert.equal(weeklyHit.weekly.status, 'exhausted')
+	assert.equal(weeklyHit.fiveHour.current?.usedPercent, 60)
+})
+
+test('a held reading with heavy spend has no pace and is uncalibrated, not on track', () => {
+	const reset = T0 + 5 * HOUR
+	const w = buildWindowBurndown(300, [sample(300, T0 + HOUR, 90, reset)], [{ at: T0 + 2 * HOUR, costUsd: 50 }, { at: T0 + 170 * MIN, costUsd: 50 }], T0 + 3 * HOUR, null)
+	assert.equal(w.status, 'uncalibrated')
+	assert.equal(w.pace.currentPctPerHour, null)
+	assert.equal(w.exhaustsAt, null)
+	assert.equal(w.pace.currentUsdPerHour, 50)
 })
 
 test('after a 5 h reset with no new use the window is idle; the first use after it opens an estimated window', () => {
@@ -198,7 +221,7 @@ test('5 h windows left counts windows by time and by the weekly percentage a ful
 
 const TZ = 'America/Buenos_Aires'
 
-test('daily spend buckets follow the time zone, and spend from last month stays out', () => {
+test('daily spend buckets follow the time zone; last month stays out of the spend but feeds the 7-day cadence', () => {
 	const now = Date.UTC(2026, 10, 3, 15)
 	const spend = [
 		{ at: Date.UTC(2026, 10, 1, 2), costUsd: 7 },
@@ -211,7 +234,8 @@ test('daily spend buckets follow the time zone, and spend from last month stays 
 	assert.deepEqual(view.days.map((d) => [d.date, d.spentUsd, d.cumulativeUsd]), [['2026-11-01', 5, 5], ['2026-11-02', 3, 8], ['2026-11-03', 0, 8]])
 	assert.equal(view.status, 'no_cap')
 	assert.equal(view.remainingUsd, null)
-	assert.equal(view.cadenceUsdPerDay, (8 / (now - view.monthStartsAt)) * DAY)
+	assert.equal(view.spentUsd, 8)
+	assert.equal(view.cadenceUsdPerDay, 15 / 7)
 })
 
 test('a cap already passed reports the moment spend crossed it', () => {
@@ -227,13 +251,13 @@ test('a cap already passed reports the moment spend crossed it', () => {
 
 test('the trailing 7-day cadence projects the cap crossing', () => {
 	const now = Date.UTC(2026, 10, 15, 3)
-	const spend = spendEvery(now - 7 * DAY, now, DAY, 10)
-	const view = buildBudgetView({ spend, capUsd: 200, nowMs: now, timeZone: TZ })
+	const spend = [{ at: now - 10 * DAY, costUsd: 1000 }, ...spendEvery(now - 7 * DAY, now, DAY, 10)]
+	const view = buildBudgetView({ spend, capUsd: 1200, nowMs: now, timeZone: TZ })
 	assert.equal(view.cadenceUsdPerDay, 10)
 	assert.equal(view.status, 'crosses')
 	assert.equal(view.capReachedAt, now + 13 * DAY)
 	assert.equal(view.capReachedProjected, true)
-	const under = buildBudgetView({ spend, capUsd: 1000, nowMs: now, timeZone: TZ })
+	const under = buildBudgetView({ spend, capUsd: 2000, nowMs: now, timeZone: TZ })
 	assert.equal(under.status, 'under')
 	assert.equal(under.capReachedAt, null)
 })
@@ -248,19 +272,23 @@ test('a projected crossing that lands on or after the month end is under', () =>
 test('spend at the very start of the month counts toward the cadence, and cents summing to the cap reach it', () => {
 	const start = Date.UTC(2026, 10, 1, 3)
 	const view = buildBudgetView({ spend: [{ at: start, costUsd: 10 }], capUsd: 50, nowMs: start + DAY, timeZone: TZ })
-	assert.equal(view.cadenceUsdPerDay, 10)
+	assert.equal(view.cadenceUsdPerDay, 10 / 7)
 	const cents = buildBudgetView({ spend: [{ at: start + HOUR, costUsd: 0.09 }, { at: start + 2 * HOUR, costUsd: 0.01 }], capUsd: 0.1, nowMs: start + 20 * DAY, timeZone: TZ })
 	assert.equal(cents.status, 'over')
 	assert.equal(cents.capReachedAt, start + 2 * HOUR)
 })
 
-test('a new month starts from zero; December rolls into January', () => {
+test('a new month starts from zero spend; December rolls into January; the cadence carries over', () => {
 	const now = Date.UTC(2027, 0, 1, 3, 30)
-	const view = buildBudgetView({ spend: [{ at: Date.UTC(2026, 11, 31, 12), costUsd: 999 }], capUsd: 100, nowMs: now, timeZone: TZ })
+	const view = buildBudgetView({ spend: [{ at: Date.UTC(2026, 11, 31, 12), costUsd: 70 }], capUsd: 100, nowMs: now, timeZone: TZ })
 	assert.equal(view.month, '2027-01')
 	assert.equal(view.spentUsd, 0)
-	assert.equal(view.status, 'under')
-	assert.equal(view.averageUsdPerDay, null)
+	assert.equal(view.averageUsdPerDay, null, 'no month average in the first day')
+	assert.equal(view.cadenceUsdPerDay, 10)
+	assert.equal(view.status, 'crosses')
+	assert.equal(view.capReachedAt, now + 10 * DAY)
+	const burst = buildBudgetView({ spend: [{ at: now - 30 * MIN, costUsd: 20 }], capUsd: 400, nowMs: now, timeZone: TZ })
+	assert.equal(burst.status, 'under', 'one burst after midnight on the 1st does not project a blown cap')
 	const dec = buildBudgetView({ spend: [], capUsd: 100, nowMs: Date.UTC(2026, 11, 20), timeZone: TZ })
 	assert.equal(dec.monthEndsAt, Date.UTC(2027, 0, 1, 3))
 	assert.equal(dec.daysInMonth, 31)
@@ -300,6 +328,32 @@ test('an explicit CodexBar directory that is a file fails loudly', () => {
 		assert.equal(resolveCodexbarDir({ codexbarDir: home }).dir, home)
 	} finally {
 		rmSync(home, { recursive: true, force: true })
+	}
+})
+
+test('a torn CodexBar file fails only the windows read, without quoting the file, and a bad cap fails only the budget', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-sources-'))
+	const store = new CacheStore({ ledgerHome: join(root, 'home') })
+	try {
+		await store.rebuildWith(() => {})
+		mkdirSync(join(root, 'cb'))
+		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts":{"secret-key-123":[{"windowMinutes":300,"entries":[{"capturedAt":"2026')
+		mkdirSync(join(root, 'home'), { recursive: true })
+		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: 250 } }))
+		const sources = readPlanSources(store, { codexbarDir: join(root, 'cb'), ledgerHome: join(root, 'home') })
+		assert.equal(sources.claudeSamples, null)
+		assert.match(sources.errors.codexbar ?? '', /claude\.json is not valid JSON/)
+		assert.doesNotMatch(sources.errors.codexbar ?? '', /secret-key/)
+		assert.equal(sources.capUsd, 250)
+		assert.equal(sources.errors.cap, null)
+		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: -1 } }))
+		writeFileSync(join(root, 'cb', 'claude.json'), JSON.stringify({ accounts: {} }))
+		const badCap = readPlanSources(store, { codexbarDir: join(root, 'cb'), ledgerHome: join(root, 'home') })
+		assert.match(badCap.errors.cap ?? '', /positive number/)
+		assert.equal(badCap.errors.codexbar, null)
+	} finally {
+		store.close()
+		rmSync(root, { recursive: true, force: true })
 	}
 })
 

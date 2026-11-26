@@ -26,7 +26,7 @@ export interface BudgetView {
 	readonly remainingUsd: number | null
 	/** Month-to-date spend per elapsed day. */
 	readonly averageUsdPerDay: number | null
-	/** Spend over the trailing 7 days (clipped to the month) per day: the current cadence. */
+	/** Spend over the trailing 7 days per day, reaching into last month, so the first hours of a month do not swing it. */
 	readonly cadenceUsdPerDay: number | null
 	/** Remaining cap per day left, the pace that lands exactly on the cap. */
 	readonly sustainableUsdPerDay: number | null
@@ -39,8 +39,8 @@ export interface BudgetView {
 
 const DAY_MS = 86_400_000
 const CADENCE_DAYS = 7
-/** An average over less than this of the month swings on one request. */
-const MIN_ELAPSED_MS = 60 * 60_000
+/** A month-to-date average over less than a day swings on one request. */
+const MIN_AVERAGE_ELAPSED_MS = DAY_MS
 
 export interface BuildBudgetInput {
 	readonly spend: readonly SpendPoint[]
@@ -78,10 +78,9 @@ export function buildBudgetView(input: BuildBudgetInput): BudgetView {
 	const spentUsd = cumulative
 	const elapsed = nowMs - monthStartsAt
 	const left = monthEndsAt - nowMs
-	const averageUsdPerDay = elapsed < MIN_ELAPSED_MS ? null : (spentUsd / elapsed) * DAY_MS
-	const cadenceFrom = Math.max(monthStartsAt, nowMs - CADENCE_DAYS * DAY_MS)
-	const cadenceSpan = nowMs - cadenceFrom
-	const cadenceUsdPerDay = cadenceSpan < MIN_ELAPSED_MS ? null : (sum(inMonth.filter((p) => p.at >= cadenceFrom)) / cadenceSpan) * DAY_MS
+	const averageUsdPerDay = elapsed < MIN_AVERAGE_ELAPSED_MS ? null : (spentUsd / elapsed) * DAY_MS
+	const cadenceFrom = nowMs - CADENCE_DAYS * DAY_MS
+	const cadenceUsdPerDay = (sum(input.spend.filter((p) => p.at > cadenceFrom && p.at <= nowMs)) / (CADENCE_DAYS * DAY_MS)) * DAY_MS
 	const projectedMonthEndUsd = cadenceUsdPerDay === null ? null : spentUsd + cadenceUsdPerDay * (left / DAY_MS)
 
 	const cap = input.capUsd

@@ -1826,11 +1826,19 @@ export async function runCli(
 		}
 		case 'windows': {
 			const data = await loadPlanData(syncOptions, nowMs)
+			if (command.provider === 'claude' && data.errors.codexbar !== null) {
+				io.stderr(data.errors.codexbar)
+				return 1
+			}
 			io.stdout(formatPlanView(command.provider === 'claude' ? data.claude : data.codex, command.provider, command.format))
 			return 0
 		}
 		case 'budget': {
 			const data = await loadPlanData(syncOptions, nowMs)
+			if (data.errors.cap !== null) {
+				io.stderr(data.errors.cap)
+				return 1
+			}
 			io.stdout(formatBudgetView(data.budget, command.format))
 			return 0
 		}

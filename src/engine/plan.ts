@@ -83,9 +83,10 @@ export interface BurnPoint {
 
 /**
  * `idle`: no window is open (no use since the last reset). `warming_up`: too little of the window has passed for a pace.
+ * `uncalibrated`: local spend since the last reading has no rate to convert it, so no pace can be trusted.
  * `on_track`: at the current pace the window lasts until its reset. `runs_out`: it reaches 100% before the reset.
  */
-export type WindowStatus = 'idle' | 'warming_up' | 'on_track' | 'runs_out' | 'exhausted'
+export type WindowStatus = 'idle' | 'warming_up' | 'uncalibrated' | 'on_track' | 'runs_out' | 'exhausted'
 
 export interface WindowPace {
 	/** Percentage points per hour over the trailing 60 minutes (24 hours for the weekly window), or since the window opened when shorter. */
@@ -172,20 +173,30 @@ export function buildPlanView(input: BuildPlanInput): PlanView {
 	const weekSamples = byWindow(10080)
 	const fiveCal = calibrate(fiveSamples, spend, input.nowMs)
 	const weekCal = calibrate(weekSamples, spend, input.nowMs)
-	const rejections = input.rejections ?? []
-	const fiveHour = buildWindowBurndown(300, fiveSamples, spend, input.nowMs, fiveCal.pctPerUsd, rejections)
-	const weekly = buildWindowBurndown(10080, weekSamples, spend, input.nowMs, weekCal.pctPerUsd, rejections)
-	const outsideIntervals = fiveCal.intervals.length + weekCal.intervals.length
-	const outside = [...fiveCal.intervals.map((i) => [i, fiveCal.pctPerUsd] as const), ...weekCal.intervals.map((i) => [i, weekCal.pctPerUsd] as const)].filter(
-		([interval, rate]) => rate !== null && interval.deltaPct > OUTSIDE_USE_FACTOR * rate * interval.usd,
-	).length
+	// A rejection does not say which window refused, so it pins only the open window whose reset it names most closely.
+	const unpinnedFive = buildWindowBurndown(300, fiveSamples, spend, input.nowMs, fiveCal.pctPerUsd)
+	const unpinnedWeek = buildWindowBurndown(10080, weekSamples, spend, input.nowMs, weekCal.pctPerUsd)
+	const toFive: QuotaRejection[] = []
+	const toWeek: QuotaRejection[] = []
+	for (const r of input.rejections ?? []) {
+		const gap = (w: WindowBurndown) => (w.resetsAt === null ? Infinity : Math.abs(r.resetsAt - w.resetsAt))
+		if (gap(unpinnedFive) <= gap(unpinnedWeek)) toFive.push(r)
+		else toWeek.push(r)
+	}
+	const fiveHour = toFive.length === 0 ? unpinnedFive : buildWindowBurndown(300, fiveSamples, spend, input.nowMs, fiveCal.pctPerUsd, toFive)
+	const weekly = toWeek.length === 0 ? unpinnedWeek : buildWindowBurndown(10080, weekSamples, spend, input.nowMs, weekCal.pctPerUsd, toWeek)
+	const rated = [
+		...(fiveCal.pctPerUsd === null ? [] : fiveCal.intervals.map((i) => [i, fiveCal.pctPerUsd!] as const)),
+		...(weekCal.pctPerUsd === null ? [] : weekCal.intervals.map((i) => [i, weekCal.pctPerUsd!] as const)),
+	]
+	const outside = rated.filter(([interval, rate]) => interval.deltaPct > OUTSIDE_USE_FACTOR * rate * interval.usd).length
 	return {
 		provider: input.provider,
 		generatedAt: input.nowMs,
 		fiveHour,
 		weekly,
 		fiveHourAllowance: buildAllowance(fiveHour, weekly, fiveCal.pctPerUsd, weekCal.pctPerUsd, input.nowMs),
-		outsideUseShare: outsideIntervals === 0 || fiveCal.pctPerUsd === null ? null : outside / outsideIntervals,
+		outsideUseShare: rated.length === 0 ? null : outside / rated.length,
 		calibrationIntervals: { fiveHour: fiveCal.intervals.length, weekly: weekCal.intervals.length },
 	}
 }
@@ -302,7 +313,7 @@ export function buildWindowBurndown(
 	const hoursLeft = (open.resetsAt - nowMs) / HOUR_MS
 	const paceFrom = Math.max(open.startsAt, nowMs - PACE_LOOKBACK_MS[minutes])
 	const paceSpan = nowMs - paceFrom
-	const currentPctPerHour = paceSpan < MIN_PACE_SPAN_MS ? null : ((current.usedPercent - usedAtTime(paceFrom)) / paceSpan) * HOUR_MS
+	const currentPctPerHour = paceSpan < MIN_PACE_SPAN_MS || current.basis === 'held' ? null : ((current.usedPercent - usedAtTime(paceFrom)) / paceSpan) * HOUR_MS
 	const averagePctPerHour = elapsed < MIN_PACE_SPAN_MS ? null : (current.usedPercent / elapsed) * HOUR_MS
 	const pace: WindowPace = {
 		currentPctPerHour,
@@ -318,6 +329,8 @@ export function buildWindowBurndown(
 	if (current.usedPercent >= 100) {
 		status = 'exhausted'
 		projectedAtResetPercent = current.usedPercent
+	} else if (current.basis === 'held') {
+		status = 'uncalibrated'
 	} else if (currentPctPerHour === null) {
 		status = 'warming_up'
 	} else {
