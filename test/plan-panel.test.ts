@@ -102,6 +102,10 @@ test('an exhausted weekly window outranks a 5 h run-out, and the earlier run-out
 	const pick = pickUrgentWindow(both, NOW, TZ)
 	assert.equal(pick?.label, 'wk')
 	assert.equal(pick?.exhaustsAt, NOW + 30 * MIN)
+	const weeklyLater = windowOf({ windowMinutes: 10080, status: 'runs_out', exhaustsAt: NOW + 2 * HOUR, current: { at: NOW, usedPercent: 99, basis: 'exact' } })
+	const fiveFirst = pickUrgentWindow(planOf(windowOf({ status: 'runs_out', exhaustsAt: NOW + HOUR }), weeklyLater), NOW, TZ)
+	assert.equal(fiveFirst?.label, '5h', 'the 5 h window wins when it runs out first, though the weekly one is fuller')
+	assert.equal(fiveFirst?.exhaustsAt, NOW + HOUR)
 })
 
 test('an on-track window keeps today\'s spend, and no plan keeps the old text', () => {

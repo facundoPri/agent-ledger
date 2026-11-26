@@ -111,6 +111,8 @@ interface WorkerRuntime {
 	planSpend: PlanSpend | null
 	lastPlan: PlanData | null
 	planErrorName: string | null
+	/** Plan requests still running, so `deactivate()` waits for them before closing the cache. */
+	planInFlight: Set<Promise<unknown>>
 	rangeViewCache: Map<string, LedgerView>
 	workspacesLoaded: boolean
 	workspacesLoadedAt: number
@@ -230,10 +232,19 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 		if (cap !== null && !isValidCap(cap)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
 		await writeMonthlyCap(resolveLedgerHome(), cap)
 	}
+	// A deactivate that ran during the cap write closed the cache: do not reopen it.
+	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
 	if (runtime.planSpend === null) return { status: 'syncing', plan: null, timeZone: localTimeZone() }
 	refreshPlan(runtime, orca, Date.now())
 	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan: runtime.lastPlan, timeZone: localTimeZone() }
 	return { status: 'ready', plan: runtime.lastPlan!, timeZone: localTimeZone() }
+}
+
+function trackPlanRequest<T>(runtime: WorkerRuntime, request: Promise<T>): Promise<T> {
+	runtime.planInFlight.add(request)
+	const forget = () => runtime.planInFlight.delete(request)
+	request.then(forget, forget)
+	return request
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -994,6 +1005,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		planSpend: null,
 		lastPlan: null,
 		planErrorName: null,
+		planInFlight: new Set(),
 		rangeViewCache: new Map(),
 		workspacesLoaded: false,
 		workspacesLoadedAt: 0,
@@ -1018,7 +1030,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 	runtime.disposables = [
 		orca.panels.handle('ledger.ping', () => probe()),
 		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
-		orca.panels.handle('plan', (input) => handlePlanRequest(runtime, orca, input)),
+		orca.panels.handle('plan', (input) => trackPlanRequest(runtime, handlePlanRequest(runtime, orca, input))),
 		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => runtime.lastStatusBar.text),
 		orca.events.on('agent.status.changed', (payload) => {
 			if (payload.state === 'done') {
@@ -1078,7 +1090,7 @@ export async function deactivate(): Promise<void> {
 	}
 	runtime.disposables = []
 
-	const pending: Promise<void>[] = []
+	const pending: Promise<unknown>[] = [...runtime.planInFlight]
 	if (runtime.orcaInFlight !== null) pending.push(runtime.orcaInFlight)
 	if (runtime.claudeInFlight !== null) pending.push(runtime.claudeInFlight)
 	if (runtime.workspacesInFlight !== null) pending.push(runtime.workspacesInFlight)
