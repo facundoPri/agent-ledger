@@ -160,7 +160,8 @@ export function monthTicks(daysInMonth, plotWidth, monthLabel) {
 		days.push(1)
 		for (let d = 5; d <= daysInMonth; d += 5) days.push(d)
 	} else for (let d = 1; d <= daysInMonth; d += step) days.push(d)
-	return days.map((day) => ({ day, label: day === 1 ? `${monthLabel} 1` : String(day) }))
+	// "Nov 1" is about twice as wide as a day number: keep the next label clear of it.
+	return days.filter((day) => day === 1 || (day - 1) * slot >= 40).map((day) => ({ day, label: day === 1 ? `${monthLabel} 1` : String(day) }))
 }
 
 /** The remaining-percent line the burndown plots, with the projection from now at the current pace. */
@@ -240,8 +241,10 @@ function svgOpen(kind, f, label, stops, extra = '') {
 	return `<svg class="chart" width="${f.width}" height="${f.height}" viewBox="0 0 ${f.width} ${f.height}" role="img" aria-label="${escapeHtml(label)}" data-kind="${kind}" data-stops="${data}"${extra}>`
 }
 
-function hoverLayer(f, withLine = true) {
-	return `<g class="hover" visibility="hidden">${withLine ? `<line class="crosshair" x1="0" x2="0" y1="${f.plotTop}" y2="${f.plotBottom}"/>` : ''}<circle class="hover-dot" r="4" cx="0" cy="0"/></g>`
+/** Crosshair and dot for lines; bars get neither, their band marks the day. */
+function hoverLayer(f, kind = 'line') {
+	if (kind === 'bars') return '<g class="hover" visibility="hidden"></g>'
+	return `<g class="hover" visibility="hidden"><line class="crosshair" x1="0" x2="0" y1="${f.plotTop}" y2="${f.plotBottom}"/><circle class="hover-dot" r="4" cx="0" cy="0"/></g>`
 }
 
 function gradient(id) {
@@ -387,7 +390,7 @@ export function renderDailySvg(budget, { nowMs, timeZone, width }) {
 		parts.push(`<line class="avg" x1="${f.plotLeft}" x2="${f.plotRight}" y1="${ay}" y2="${ay}"/>`)
 		parts.push(`<text class="avg-label" x="${f.plotRight}" y="${f1(y(avg) - 4)}" text-anchor="end">${escapeHtml(`avg ${usd(avg)}`)}</text>`)
 	}
-	parts.push(hoverLayer(f, false))
+	parts.push(hoverLayer(f, 'bars'))
 	return `${svgOpen('daily', f, 'Spend per day this month', stops)}${parts.join('')}</svg>`
 }
 

@@ -111,6 +111,7 @@
 			.windows {
 				display: grid;
 				gap: 12px;
+				align-items: start;
 				margin-bottom: 12px;
 			}
 			@container (min-width: 720px) {
@@ -682,8 +683,10 @@
 					line.setAttribute('x2', stop.x)
 				}
 				const dot = hover.querySelector('.hover-dot')
-				dot.setAttribute('cx', stop.x)
-				dot.setAttribute('cy', stop.y)
+				if (dot !== null) {
+					dot.setAttribute('cx', stop.x)
+					dot.setAttribute('cy', stop.y)
+				}
 				hover.setAttribute('visibility', 'visible')
 				const band = svg.querySelector('.band')
 				if (band !== null && stop.band !== undefined) {
