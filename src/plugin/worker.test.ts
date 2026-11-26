@@ -34,6 +34,7 @@ let tempRoot: string | undefined
 let prevLedgerHome: string | undefined
 let prevOrcaDir: string | undefined
 let prevClaudeDir: string | undefined
+let prevCodexbarDir: string | undefined
 
 function createMinimalOrcaFixture(orcaDir: string): void {
 	const orch = new DatabaseSync(join(orcaDir, 'orchestration.db'))
@@ -264,6 +265,7 @@ beforeEach(() => {
 	prevLedgerHome = process.env.AGENT_LEDGER_HOME
 	prevOrcaDir = process.env.AGENT_LEDGER_ORCA_DIR
 	prevClaudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR
+	prevCodexbarDir = process.env.AGENT_LEDGER_CODEXBAR_DIR
 	tempRoot = mkdtempSync(join(tmpdir(), 'agent-ledger-worker-test-'))
 	const orcaDir = join(tempRoot, 'orca')
 	const claudeDir = join(tempRoot, 'claude')
@@ -273,6 +275,10 @@ beforeEach(() => {
 	process.env.AGENT_LEDGER_HOME = ledgerHome
 	process.env.AGENT_LEDGER_ORCA_DIR = orcaDir
 	process.env.AGENT_LEDGER_CLAUDE_DIR = claudeDir
+	// The default CodexBar folder is the owner's real history; every test points at its own.
+	const codexbarDir = join(tempRoot, 'codexbar')
+	mkdirSync(codexbarDir, { recursive: true })
+	process.env.AGENT_LEDGER_CODEXBAR_DIR = codexbarDir
 })
 
 afterEach(async () => {
@@ -284,6 +290,8 @@ afterEach(async () => {
 	else process.env.AGENT_LEDGER_ORCA_DIR = prevOrcaDir
 	if (prevClaudeDir === undefined) delete process.env.AGENT_LEDGER_CLAUDE_DIR
 	else process.env.AGENT_LEDGER_CLAUDE_DIR = prevClaudeDir
+	if (prevCodexbarDir === undefined) delete process.env.AGENT_LEDGER_CODEXBAR_DIR
+	else process.env.AGENT_LEDGER_CODEXBAR_DIR = prevCodexbarDir
 	if (tempRoot) {
 		rmSync(tempRoot, { recursive: true, force: true })
 		tempRoot = undefined
@@ -1353,4 +1361,78 @@ test('workspace-scoped work view preserves inherited parent ticket attribution f
 	assert.equal(scoped.view.totals.unattributedRequests, 0)
 	assert.ok(scoped.view.rows.some((r) => r.ref === 'ticket:SYN-888' && r.basis === 'exact'))
 	assert.deepEqual(worker.refusals, [])
+})
+
+/** One weekly sample 30 min ago; the 5 h window climbs from 70% (50 min ago) to `fiveHourUsed` (5 min ago), so it runs out within half an hour. */
+function writeCodexbarFixture(dir: string, nowMs: number, fiveHourUsed: number, weeklyUsed: number): void {
+	const entry = (agoMs: number, used: number, resetsInMs: number) => ({
+		capturedAt: new Date(nowMs - agoMs).toISOString(),
+		usedPercent: used,
+		resetsAt: new Date(nowMs + resetsInMs).toISOString(),
+	})
+	const fiveHour = { name: 'session', windowMinutes: 300, entries: [entry(50 * 60_000, 70, 2 * 3_600_000), entry(5 * 60_000, fiveHourUsed, 2 * 3_600_000)] }
+	const weekly = { name: 'weekly', windowMinutes: 10080, entries: [entry(30 * 60_000, weeklyUsed, 3 * 86_400_000)] }
+	writeFileSync(join(dir, 'claude.json'), JSON.stringify({ version: 1, preferredAccountKey: 'acct-a', accounts: { 'acct-a': [fiveHour, weekly] } }))
+}
+
+test('plan: answers syncing, then the CodexBar burndown, names the window in the status bar, and sets the monthly cap', async () => {
+	createMinimalOrcaFixture(process.env.AGENT_LEDGER_ORCA_DIR!)
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	writeCodexbarFixture(process.env.AGENT_LEDGER_CODEXBAR_DIR!, Date.now(), 92, 40)
+
+	worker = await mountWorker(workerModule)
+	const early = await worker.request('plan', {})
+	assert.ok(early.status === 'syncing' || early.status === 'ready')
+
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	await waitFor(() => worker!.posts.some((p) => p.event === 'plan.changed'))
+
+	const ready = await worker.request('plan', {})
+	assert.equal(ready.status, 'ready')
+	assert.equal(ready.plan?.claude?.fiveHour.current?.usedPercent, 92)
+	assert.equal(ready.plan?.claude?.weekly.current?.usedPercent, 40)
+	assert.equal(ready.plan?.budget.capUsd, null)
+	assert.ok(!JSON.stringify(ready).includes('acct-a'), 'the CodexBar account key never reaches the panel')
+
+	const calls = worker.host.callsOf('statusBar.update') as { text?: string; tone?: string; tooltip?: string }[]
+	const latest = calls.at(-1)!
+	assert.match(latest.text ?? '', /^5h 92% · out \d\d:\d\d$/)
+	assert.equal(latest.tone, 'danger')
+	assert.match(latest.tooltip ?? '', /weekly 40% used \(exact\)/)
+
+	const capped = await worker.request('plan', { capUsd: 300 })
+	assert.equal(capped.status, 'ready')
+	assert.equal(capped.plan?.budget.capUsd, 300)
+	const config = JSON.parse(readFileSync(join(process.env.AGENT_LEDGER_HOME!, 'config.json'), 'utf8'))
+	assert.deepEqual(config, { budget: { monthlyUsd: 300 } })
+	const cleared = await worker.request('plan', { capUsd: null })
+	assert.equal(cleared.plan?.budget.capUsd, null)
+
+	await assert.rejects(worker.request('plan', { capUsd: -5 }), (error: unknown) => (error as { code?: string }).code === 'invalid_params')
+})
+
+test('plan: deactivate waits for a cap write in flight, and the request does not reopen the cache', async () => {
+	createMinimalOrcaFixture(process.env.AGENT_LEDGER_ORCA_DIR!)
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	// Another process holds the config lock, so the cap write waits.
+	const lock = join(process.env.AGENT_LEDGER_HOME!, 'config.json.lock')
+	writeFileSync(lock, `${process.pid}:0:held`)
+	const pending = worker.request('plan', { capUsd: 300 })
+	const outcome = pending.then(
+		() => 'resolved',
+		(error: unknown) => (error as { code?: string }).code,
+	)
+	let deactivated = false
+	const stopping = worker.deactivate().then(() => {
+		deactivated = true
+	})
+	await new Promise((resolve) => setTimeout(resolve, 150))
+	assert.equal(deactivated, false, 'deactivate waits for the plan request')
+	rmSync(lock)
+	await stopping
+	worker = undefined
+	assert.equal(await outcome, 'unavailable', 'the request stops before touching the closed cache')
 })

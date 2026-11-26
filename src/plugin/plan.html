@@ -1,0 +1,853 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Plan Burndown</title>
+		<style>
+			:root {
+				--surface: #fcfcfb;
+				--card: #ffffff;
+				--text: #0b0b0b;
+				--text-2: #52514e;
+				--muted: #6f6d68;
+				--grid: #ebeae4;
+				--border: #e1e0d9;
+				--series: #2a78d6;
+				--area-top: rgba(42, 120, 214, 0.16);
+				--area-bottom: rgba(42, 120, 214, 0);
+				--critical: #d03b3b;
+				--ok: #2f7d4f;
+				--pill-good-bg: rgba(47, 125, 79, 0.12);
+				--pill-good-fg: #2f7d4f;
+				--pill-bad-bg: rgba(208, 59, 59, 0.12);
+				--pill-bad-fg: #b42f2f;
+				--pill-neutral-bg: #efeee9;
+				--pill-neutral-fg: #52514e;
+				--tip-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 6px 16px rgba(0, 0, 0, 0.1);
+				--win: #8f8d87;
+				--warn-fg: #8a5a00;
+				--warn-bg: rgba(138, 90, 0, 0.14);
+				--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+			}
+			:root.dark {
+				--surface: #1a1a19;
+				--card: #222220;
+				--text: #f0efec;
+				--text-2: #c3c2b7;
+				--muted: #9a988f;
+				--grid: #2e2e2b;
+				--border: #33332f;
+				--series: #3987e5;
+				--area-top: rgba(57, 135, 229, 0.22);
+				--area-bottom: rgba(57, 135, 229, 0.02);
+				--critical: #e05252;
+				--ok: #5bb37f;
+				--pill-good-bg: rgba(91, 179, 127, 0.16);
+				--pill-good-fg: #5bb37f;
+				--pill-bad-bg: rgba(224, 82, 82, 0.18);
+				--pill-bad-fg: #f07070;
+				--pill-neutral-bg: #2e2e2b;
+				--pill-neutral-fg: #c3c2b7;
+				--tip-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 16px rgba(0, 0, 0, 0.35);
+				--win: #7d7b74;
+				--warn-fg: #e0a83a;
+				--warn-bg: rgba(224, 168, 58, 0.18);
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				padding: 12px;
+				font: 12px/1.4 system-ui, -apple-system, sans-serif;
+				color: var(--orca-foreground, var(--text));
+				background: var(--orca-background, var(--surface));
+				-webkit-font-smoothing: antialiased;
+			}
+			.shell {
+				max-width: 1120px;
+				margin: 0 auto;
+				container-type: inline-size;
+			}
+			.toolbar {
+				display: flex;
+				gap: 8px;
+				align-items: center;
+				margin-bottom: 12px;
+			}
+			.toolbar .spacer {
+				flex: 1;
+			}
+			button {
+				font: inherit;
+				color: var(--text);
+				background: transparent;
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 3px 10px;
+				cursor: pointer;
+				transition: transform 120ms var(--ease-out), background-color 120ms ease;
+			}
+			button:active {
+				transform: scale(0.97);
+			}
+			button:focus-visible,
+			input:focus-visible {
+				outline: 2px solid var(--series);
+				outline-offset: 1px;
+			}
+			.seg {
+				display: inline-flex;
+				padding: 2px;
+				gap: 2px;
+				background: var(--grid);
+				border-radius: 8px;
+			}
+			.seg button {
+				border: 0;
+				color: var(--text-2);
+				padding: 3px 12px;
+			}
+			.seg button[aria-pressed='true'] {
+				background: var(--card);
+				color: var(--text);
+				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+			}
+			.windows {
+				display: grid;
+				gap: 12px;
+				align-items: start;
+				margin-bottom: 12px;
+			}
+			@container (min-width: 720px) {
+				.windows,
+				.budget-plots {
+					grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+				}
+			}
+			.card {
+				min-width: 0;
+				background: var(--card);
+				border: 1px solid var(--border);
+				border-radius: 10px;
+				padding: 14px;
+				margin-bottom: 12px;
+			}
+			.windows .card {
+				margin-bottom: 0;
+			}
+			.card header {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px 10px;
+				align-items: center;
+				justify-content: space-between;
+			}
+			h2 {
+				margin: 0;
+				font-size: 13px;
+				font-weight: 600;
+			}
+			h3 {
+				margin: 0 0 6px;
+				font-size: 11px;
+				font-weight: 500;
+				color: var(--text-2);
+			}
+			.status {
+				font-size: 11px;
+				color: var(--text-2);
+				border-radius: 5px;
+				padding: 1px 6px;
+			}
+			.status.critical {
+				color: var(--pill-bad-fg);
+				background: var(--pill-bad-bg);
+				font-weight: 600;
+			}
+			.status.warn {
+				color: var(--warn-fg);
+				background: var(--warn-bg);
+				font-weight: 600;
+			}
+			.status.ok::before {
+				content: '● ';
+				color: var(--ok);
+			}
+			.hero {
+				margin: 10px 0 12px;
+			}
+			.hero-label,
+			.meta-label {
+				font-size: 11px;
+				color: var(--text-2);
+			}
+			.hero-row {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				gap: 4px 8px;
+			}
+			.hero-value {
+				font-size: 22px;
+				font-weight: 600;
+				letter-spacing: -0.01em;
+				line-height: 1.25;
+			}
+			.hero-sub,
+			.meta-sub {
+				font-size: 10.5px;
+				color: var(--muted);
+			}
+			.hero-sub {
+				font-size: 11px;
+			}
+			.pill {
+				font-size: 10.5px;
+				font-weight: 600;
+				padding: 1px 6px;
+				border-radius: 5px;
+				white-space: nowrap;
+				font-variant-numeric: tabular-nums;
+			}
+			.pill.good {
+				background: var(--pill-good-bg);
+				color: var(--pill-good-fg);
+			}
+			.pill.bad {
+				background: var(--pill-bad-bg);
+				color: var(--pill-bad-fg);
+			}
+			.pill.neutral {
+				background: var(--pill-neutral-bg);
+				color: var(--pill-neutral-fg);
+			}
+			.metas {
+				display: grid;
+				grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+				gap: 8px 12px;
+				padding: 10px 0 12px;
+				border-top: 1px solid var(--grid);
+			}
+			.meta-value {
+				font-size: 13px;
+				font-weight: 600;
+				font-variant-numeric: tabular-nums;
+			}
+			.budget-plots {
+				display: grid;
+				gap: 14px 16px;
+			}
+			.sub-plot {
+				min-width: 0;
+			}
+			.plot {
+				position: relative;
+				min-width: 0;
+				border-radius: 6px;
+			}
+			.plot:focus-visible {
+				outline: 2px solid var(--series);
+				outline-offset: 2px;
+			}
+			svg.chart {
+				display: block;
+				overflow: visible;
+				font-variant-numeric: tabular-nums;
+			}
+			.grid {
+				stroke: var(--grid);
+				stroke-width: 1;
+			}
+			.axis {
+				fill: var(--muted);
+				font-size: 10px;
+			}
+			.label {
+				fill: var(--text);
+				font-size: 11px;
+				font-weight: 600;
+				paint-order: stroke;
+				stroke: var(--card);
+				stroke-width: 3px;
+				stroke-linejoin: round;
+			}
+			.critical-label {
+				fill: var(--critical);
+				font-size: 10px;
+				font-weight: 600;
+			}
+			.avg-label {
+				fill: var(--text-2);
+				font-size: 10px;
+				paint-order: stroke;
+				stroke: var(--card);
+				stroke-width: 3px;
+			}
+			.area-top {
+				stop-color: var(--area-top);
+			}
+			.area-bottom {
+				stop-color: var(--area-bottom);
+			}
+			.area {
+				stroke: none;
+			}
+			.ideal {
+				fill: none;
+				stroke: var(--muted);
+				stroke-width: 1;
+				opacity: 0.8;
+			}
+			.measured {
+				fill: none;
+				stroke: var(--series);
+				stroke-width: 2;
+				stroke-linejoin: round;
+				stroke-linecap: round;
+			}
+			.estimated {
+				fill: none;
+				stroke: var(--series);
+				stroke-width: 2;
+				stroke-dasharray: 0.1 5;
+				stroke-linecap: round;
+			}
+			.projection {
+				fill: none;
+				stroke: var(--series);
+				stroke-width: 1.5;
+				stroke-dasharray: 5 4;
+			}
+			.projection.avg {
+				stroke-dasharray: 10 3 2 3;
+				stroke-linecap: butt;
+			}
+			.proj-label {
+				paint-order: stroke;
+				stroke: var(--card);
+				stroke-width: 3px;
+			}
+			.win {
+				fill: var(--win);
+			}
+			line.win {
+				stroke: var(--win);
+				stroke-width: 2.5;
+				stroke-dasharray: 0.1 4;
+				stroke-linecap: round;
+			}
+			.win.open {
+				fill: var(--text);
+			}
+			line.win.open {
+				stroke: var(--text);
+				stroke-width: 3.5;
+			}
+			.win-col {
+				fill: var(--text);
+				opacity: 0.04;
+			}
+			.now {
+				stroke: var(--text-2);
+				stroke-width: 1;
+				opacity: 0.35;
+			}
+			.cap {
+				stroke: var(--text);
+				stroke-width: 1;
+			}
+			.avg {
+				stroke: var(--text-2);
+				stroke-width: 1;
+			}
+			.dot {
+				fill: var(--series);
+				stroke: var(--card);
+				stroke-width: 2;
+			}
+			.dot.hollow {
+				fill: var(--card);
+				stroke: var(--series);
+			}
+			.critical {
+				fill: var(--critical);
+				stroke: var(--card);
+				stroke-width: 2;
+			}
+			.critical-rule {
+				stroke: var(--critical);
+				stroke-width: 1;
+				stroke-dasharray: 2 2;
+			}
+			.bar {
+				fill: var(--series);
+			}
+			.bar.today {
+				opacity: 0.55;
+			}
+			.band {
+				fill: var(--text);
+				opacity: 0.06;
+			}
+			.crosshair {
+				stroke: var(--text-2);
+				stroke-width: 1;
+				opacity: 0.6;
+			}
+			.hover-dot {
+				fill: var(--card);
+				stroke: var(--text);
+				stroke-width: 2;
+			}
+			.legend {
+				color: var(--text-2);
+				font-size: 10.5px;
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px 12px;
+				align-items: center;
+				margin-top: 6px;
+			}
+			.legend .item {
+				display: inline-flex;
+				align-items: center;
+				gap: 5px;
+				white-space: nowrap;
+			}
+			.key {
+				display: inline-block;
+				width: 16px;
+				height: 0;
+				border-top: 2px solid var(--series);
+			}
+			.key.estimated {
+				border-top-style: dotted;
+			}
+			.key.projection {
+				border-top-style: dashed;
+			}
+			.key.ideal {
+				border-top: 1px solid var(--muted);
+			}
+			.key.avg {
+				border-top: 1px solid var(--text-2);
+			}
+			.key.bar {
+				width: 8px;
+				height: 10px;
+				border: 0;
+				border-radius: 2px 2px 0 0;
+				background: var(--series);
+			}
+			.key.projection.avg {
+				width: 20px;
+				height: 2px;
+				border: 0;
+				background: repeating-linear-gradient(90deg, var(--series) 0 10px, transparent 10px 13px, var(--series) 13px 15px, transparent 15px 18px);
+			}
+			.key.win {
+				width: 10px;
+				height: 5px;
+				border: 0;
+				border-radius: 1px;
+				background: var(--win);
+			}
+			.key.win.est {
+				height: 0;
+				border-top: 2px dotted var(--win);
+				background: none;
+			}
+			.key.win.open {
+				background: var(--text);
+			}
+			.key.win.est.open {
+				background: none;
+				border-top-color: var(--text);
+			}
+			.key.cap {
+				border-top: 1px solid var(--text);
+			}
+			.key.critical {
+				width: 8px;
+				height: 8px;
+				border: 0;
+				border-radius: 50%;
+				background: var(--critical);
+			}
+			.tooltip {
+				position: absolute;
+				left: 0;
+				top: 0;
+				z-index: 2;
+				pointer-events: none;
+				background: var(--card);
+				color: var(--text);
+				border: 1px solid var(--border);
+				border-radius: 8px;
+				padding: 6px 8px;
+				font-size: 11px;
+				white-space: nowrap;
+				box-shadow: var(--tip-shadow);
+				font-variant-numeric: tabular-nums;
+				opacity: 0;
+				visibility: hidden;
+				transition: opacity 80ms ease-out, visibility 0s linear 80ms;
+			}
+			.tooltip.open {
+				opacity: 1;
+				visibility: visible;
+				transition: opacity 120ms var(--ease-out), visibility 0s;
+			}
+			.tooltip.instant {
+				transition: none;
+			}
+			.tip-head {
+				font-size: 10.5px;
+				color: var(--muted);
+				margin-bottom: 2px;
+			}
+			.tip-row {
+				display: flex;
+				align-items: center;
+				gap: 6px;
+				font-weight: 600;
+			}
+			.tip-row + .tip-row {
+				font-weight: 400;
+				color: var(--text-2);
+			}
+			.tip-row .key {
+				width: 10px;
+			}
+			.tip-row .key.bar {
+				width: 6px;
+				height: 8px;
+			}
+			details {
+				margin-top: 8px;
+				color: var(--text-2);
+			}
+			summary {
+				cursor: pointer;
+				font-size: 11px;
+			}
+			table {
+				width: 100%;
+				border-collapse: collapse;
+				font-variant-numeric: tabular-nums;
+			}
+			th,
+			td {
+				text-align: left;
+				padding: 2px 4px;
+				border-bottom: 1px solid var(--grid);
+			}
+			.cap-form {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px 8px;
+				align-items: center;
+				margin-top: 12px;
+				padding-top: 10px;
+				border-top: 1px solid var(--grid);
+				color: var(--text-2);
+			}
+			.cap-form input {
+				width: 96px;
+				font: inherit;
+				color: var(--text);
+				background: transparent;
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 3px 6px;
+				font-variant-numeric: tabular-nums;
+			}
+			.cap-form .error {
+				flex-basis: 100%;
+				margin: 0;
+			}
+			.empty {
+				color: var(--text-2);
+			}
+			.error {
+				color: var(--critical);
+			}
+			.sr-only {
+				position: absolute;
+				width: 1px;
+				height: 1px;
+				overflow: hidden;
+				clip-path: inset(50%);
+				white-space: nowrap;
+			}
+			@media (prefers-reduced-motion: reduce) {
+				*,
+				*::before,
+				*::after {
+					transition: none !important;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<div class="shell">
+			<div class="toolbar">
+				<div class="seg" role="group" aria-label="Provider">
+					<button type="button" data-provider="claude" aria-pressed="true">Claude</button>
+					<button type="button" data-provider="codex" aria-pressed="false">Codex</button>
+				</div>
+				<span class="spacer"></span>
+				<button type="button" data-action="refresh">Refresh</button>
+			</div>
+			<main id="root"><p class="empty">Loading…</p></main>
+			<div id="live" class="sr-only" aria-live="polite"></div>
+		</div>
+		<script type="module">
+			const chart = await import('./plan-chart.js')
+			const root = document.getElementById('root')
+			const live = document.getElementById('live')
+			let provider = 'claude'
+			let last = null
+			let widths = {}
+			let capDraft = null
+			let capNotice = null
+			const active = new Map()
+			let rendering = false
+
+			function measure() {
+				const next = {}
+				for (const plot of root.querySelectorAll('.plot[data-chart]')) next[plot.dataset.chart] = Math.round(plot.clientWidth)
+				return next
+			}
+
+			function render() {
+				// A tick re-renders the whole panel: keep what the reader is doing (open tables, cap draft, focused chart).
+				const openDetails = [...root.querySelectorAll('details')].map((d) => d.open)
+				const focused = document.activeElement
+				const focusChart = focused?.closest?.('.plot')?.dataset.chart ?? null
+				const focusIndex = focusChart === null ? undefined : active.get(focusChart)
+				const capFocused = focused?.name === 'cap'
+				const selection = capFocused ? [focused.selectionStart, focused.selectionEnd] : null
+				// Replacing the DOM drops pointer hover; focus is restored below. Focus events during the swap are not the reader's.
+				for (const key of [...active.keys()]) if (key !== focusChart) active.delete(key)
+				rendering = true
+				try {
+					for (let pass = 0; pass < 2; pass += 1) {
+						root.innerHTML = chart.renderPlan(last, { provider, nowMs: Date.now(), widths, capNotice })
+						const measured = measure()
+						const changed = Object.keys(measured).some((k) => Math.abs((widths[k] ?? 0) - measured[k]) > 1)
+						widths = { ...widths, ...measured }
+						if (!changed) break
+					}
+					root.querySelectorAll('details').forEach((d, i) => (d.open = openDetails[i] ?? false))
+					for (const b of document.querySelectorAll('[data-provider]')) b.setAttribute('aria-pressed', String(b.dataset.provider === provider))
+					const cap = root.querySelector('input[name="cap"]')
+					if (cap !== null && capDraft !== null) cap.value = capDraft
+					if (cap !== null && capFocused) {
+						cap.focus({ preventScroll: true })
+						if (selection !== null && selection[0] !== null) cap.setSelectionRange(selection[0], selection[1])
+					}
+				} finally {
+					rendering = false
+				}
+				if (focusChart !== null) {
+					const plot = root.querySelector(`.plot[data-chart="${focusChart}"]`)
+					if (plot !== null) {
+						rendering = true
+						try {
+							plot.focus({ preventScroll: true })
+						} finally {
+							rendering = false
+						}
+						if (focusIndex !== undefined) setActive(plot, focusIndex, { instant: true })
+					}
+				}
+			}
+
+			// Requests run one at a time; a reload asked for while one is queued joins it (see createLoadQueue).
+			const queue = chart.createLoadQueue(async (input) => {
+				try {
+					last = await orca.plugin.request('plan', input ?? {})
+					if (input !== undefined) {
+						capNotice = null
+						capDraft = null
+					}
+				} catch (error) {
+					const reason = error?.message ?? error?.code ?? 'Error'
+					if (input !== undefined) capNotice = `Cap not saved: ${reason}`
+					else last = { status: 'error', errorName: error?.code ?? 'Error', plan: last?.plan ?? null, timeZone: last?.timeZone ?? 'UTC' }
+				}
+				render()
+			})
+			const load = (input) => queue.load(input)
+
+			document.addEventListener('click', (event) => {
+				const target = event.target.closest('button')
+				if (target === null) return
+				if (target.dataset.provider) {
+					provider = target.dataset.provider
+					active.clear()
+					render()
+				} else if (target.dataset.action === 'refresh') void load()
+				else if (target.dataset.action === 'clear-cap') void load({ capUsd: null })
+			})
+			document.addEventListener('input', (event) => {
+				if (event.target.name !== 'cap') return
+				capDraft = event.target.value
+				// Editing the amount answers a "Cap not saved" notice; it goes on the next render.
+				capNotice = null
+			})
+			document.addEventListener('submit', (event) => {
+				event.preventDefault()
+				const raw = String(new FormData(event.target).get('cap') ?? '').replace(/[$,\s]/g, '')
+				const value = Number(raw)
+				if (raw === '' || !Number.isFinite(value) || value <= 0) {
+					capNotice = 'Cap not saved: enter a positive amount in USD'
+					render()
+					return
+				}
+				void load({ capUsd: value })
+			})
+
+			// ---------- hover and keyboard ----------
+
+			function stopsOf(plot) {
+				const svg = plot.querySelector('svg.chart')
+				if (svg === null) return []
+				try {
+					return JSON.parse(svg.dataset.stops)
+				} catch {
+					return []
+				}
+			}
+
+			function tipContent(tip, stop) {
+				tip.replaceChildren()
+				const head = document.createElement('div')
+				head.className = 'tip-head'
+				head.textContent = stop.h
+				tip.append(head)
+				for (const [key, text] of stop.r) {
+					const row = document.createElement('div')
+					row.className = 'tip-row'
+					const swatch = document.createElement('span')
+					swatch.className = `key ${key}`
+					const label = document.createElement('span')
+					label.textContent = text
+					row.append(swatch, label)
+					tip.append(row)
+				}
+			}
+
+			function setActive(plot, index, { instant = false, announce = false } = {}) {
+				const stops = stopsOf(plot)
+				if (stops.length === 0) return
+				const i = Math.max(0, Math.min(stops.length - 1, index))
+				const stop = stops[i]
+				active.set(plot.dataset.chart, i)
+				const svg = plot.querySelector('svg.chart')
+				const hover = svg.querySelector('g.hover')
+				const line = hover.querySelector('.crosshair')
+				if (line !== null) {
+					line.setAttribute('x1', stop.x)
+					line.setAttribute('x2', stop.x)
+				}
+				const dot = hover.querySelector('.hover-dot')
+				if (dot !== null) {
+					dot.setAttribute('cx', stop.x)
+					dot.setAttribute('cy', stop.y)
+				}
+				hover.setAttribute('visibility', 'visible')
+				const band = svg.querySelector('.band')
+				if (band !== null) {
+					if (stop.band === undefined) band.setAttribute('visibility', 'hidden')
+					else {
+						band.setAttribute('x', stop.band)
+						if (stop.bw !== undefined) band.setAttribute('width', stop.bw)
+						band.setAttribute('visibility', 'visible')
+					}
+				}
+				const tip = plot.querySelector('.tooltip')
+				tipContent(tip, stop)
+				tip.classList.toggle('instant', instant)
+				tip.classList.add('open')
+				const w = tip.offsetWidth
+				const h = tip.offsetHeight
+				const x = Math.max(0, Math.min(plot.clientWidth - w, stop.x - w / 2))
+				const above = stop.y - h - 10
+				const y = above >= -4 ? above : stop.y + 12
+				tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
+				if (announce) live.textContent = [stop.h, ...stop.r.map((r) => r[1])].join(', ')
+			}
+
+			function clear(plot) {
+				active.delete(plot.dataset.chart)
+				plot.querySelector('g.hover')?.setAttribute('visibility', 'hidden')
+				plot.querySelector('.band')?.setAttribute('visibility', 'hidden')
+				plot.querySelector('.tooltip')?.classList.remove('open', 'instant')
+			}
+
+			function nearest(stops, px) {
+				let best = 0
+				for (let i = 1; i < stops.length; i += 1) if (Math.abs(stops[i].x - px) < Math.abs(stops[best].x - px)) best = i
+				return best
+			}
+
+			root.addEventListener('pointermove', (event) => {
+				const plot = event.target.closest('.plot')
+				for (const other of root.querySelectorAll('.plot')) if (other !== plot && active.has(other.dataset.chart)) clear(other)
+				if (plot === null) return
+				const stops = stopsOf(plot)
+				if (stops.length === 0) return
+				const px = event.clientX - plot.getBoundingClientRect().left
+				const i = nearest(stops, px)
+				if (active.get(plot.dataset.chart) !== i) setActive(plot, i, { instant: active.has(plot.dataset.chart) })
+			})
+			root.addEventListener('pointerleave', () => {
+				for (const plot of root.querySelectorAll('.plot')) if (plot !== document.activeElement) clear(plot)
+			})
+			root.addEventListener('focusin', (event) => {
+				if (rendering) return
+				const plot = event.target.closest?.('.plot')
+				if (plot === null || plot !== event.target || active.has(plot.dataset.chart)) return
+				// Focus starts at "now": the last reading, or today's day.
+				const stops = stopsOf(plot)
+				const isProjection = (s) => String(s.r[0]?.[0] ?? '').startsWith('projection')
+				const nowIndex = Math.max(0, stops.findIndex(isProjection) - 1)
+				setActive(plot, stops.some(isProjection) ? nowIndex : stops.length - 1, { instant: true, announce: true })
+			})
+			root.addEventListener('focusout', (event) => {
+				if (rendering) return
+				const plot = event.target.closest?.('.plot')
+				if (plot !== null && plot === event.target) clear(plot)
+			})
+			root.addEventListener('keydown', (event) => {
+				const plot = event.target.closest?.('.plot')
+				if (plot === null || plot !== event.target) return
+				const stops = stopsOf(plot)
+				const at = active.get(plot.dataset.chart) ?? 0
+				const moves = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: stops.length - 1 }
+				if (event.key in moves) {
+					event.preventDefault()
+					setActive(plot, moves[event.key], { instant: true, announce: true })
+				} else if (event.key === 'Escape') clear(plot)
+			})
+
+			let lastWidth = 0
+			let frame = 0
+			new ResizeObserver((entries) => {
+				const width = Math.round(entries[0].contentRect.width)
+				if (width === lastWidth) return
+				lastWidth = width
+				cancelAnimationFrame(frame)
+				frame = requestAnimationFrame(() => render())
+			}).observe(root)
+
+			orca.plugin.on('plan.changed', () => void load())
+			orca.on('theme', () => render())
+			void load()
+		</script>
+	</body>
+</html>
