@@ -465,7 +465,8 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 | `skills [--unused]` | Work $, body carry $, tax $, dead weight |
 | `work [REF]` | Cost per ticket, PR, or item with the evidence chain |
 | `orca [--run ID]` | Orchestration tax per run and per bot |
-| `windows` | Window burn, top consumers, forecast |
+| `windows [--provider claude\|codex]` | Burndown of the 5 h and weekly windows: used %, basis, current and average pace, sustainable pace, exhaustion time, 5 h windows left before the weekly reset, window rate, outside-use share |
+| `budget`, `budget set <usd>`, `budget clear` | Monthly API-equivalent spend against `budget.monthlyUsd` in `config.json`: daily spend, average and 7-day cadence, projected month end, when spend reaches the cap |
 | `explain <break\|ref\|thread> <id>` | The evidence behind one number |
 
 `--json` prints the view model the panel renders. Every number in JSON carries its `basis`. View models contain local paths, branch names, refs, and program names, so they stay on this Mac. `--summary` prints aggregate numbers only, with no names, paths, or ids, and is the only output meant for pasting into PRs or issues.

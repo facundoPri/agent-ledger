@@ -38,6 +38,14 @@ _Avoid_: Job, task (an Orca task is the work a dispatch carries out)
 One reading of a plan window's used percentage at a time, from Codex `rate_limits`, CodexBar history, or a quota rejection.
 _Avoid_: Quota snapshot, usage reading
 
+**Window burndown**:
+The remaining percentage of one open plan window from its start to its reset, with the pace that projects when it reaches 100%. Between two window samples the current reading is `estimated` from local API-equivalent cost times the window rate, or `held` when no rate is calibrated yet.
+_Avoid_: Quota graph, usage chart
+
+**Monthly cap**:
+`budget.monthlyUsd` in `config.json`: the API-equivalent dollars the owner allows in one calendar month of the local time zone.
+_Avoid_: Budget limit, spend limit
+
 **Journal**:
 The append-only NDJSON files that hold facts with no other home, such as Orca dispatch rows, bot item events, and orchestration messages that Orca may prune. Item events and messages keep ids, kinds, statuses, times, and text lengths, never text.
 _Avoid_: Log, history
