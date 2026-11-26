@@ -14,6 +14,8 @@ export interface UrgentWindowSummary {
 	readonly estimated: boolean
 	readonly state: 'ok' | 'runs_out' | 'exhausted'
 	readonly exhaustsAt: number | null
+	/** Weekly only: the one projection that runs out when the other does not (`24 h` pace or window `avg`); null otherwise. */
+	readonly pace: '24 h' | 'avg' | null
 	readonly resetsAt: number | null
 	/** Both windows in words, for the tooltip. */
 	readonly detail: string
@@ -21,25 +23,41 @@ export interface UrgentWindowSummary {
 
 const RUN_OUT_DANGER_MS = 30 * 60_000
 
+/**
+ * When the window runs out, and at which pace. The weekly window projects at two paces (the last 24 h and the window
+ * average): the earlier run-out counts, and `pace` names it when only one of them runs out. The 5 h window uses its
+ * 60-minute pace only.
+ */
+export function windowRunOut(w: WindowBurndown): { at: number; pace: '24 h' | 'avg' | null } | null {
+	const current = w.exhaustsAt
+	const average = w.windowMinutes === 10080 && w.status !== 'exhausted' ? w.averageExhaustsAt : null
+	if (current !== null && average !== null) return { at: Math.min(current, average), pace: null }
+	if (current !== null) return { at: current, pace: w.windowMinutes === 10080 && w.averageProjectedAtResetPercent !== null ? '24 h' : null }
+	if (average !== null) return { at: average, pace: 'avg' }
+	return null
+}
+
 export function pickUrgentWindow(plan: PlanView | null, nowMs: number, timeZone: string): UrgentWindowSummary | null {
 	if (plan === null) return null
 	const open = [plan.fiveHour, plan.weekly].filter((w) => w.current !== null)
 	if (open.length === 0) return null
-	const rank = (w: WindowBurndown) => (w.status === 'exhausted' ? 2 : w.status === 'runs_out' ? 1 : 0)
+	const rank = (w: WindowBurndown) => (w.status === 'exhausted' ? 2 : windowRunOut(w) !== null ? 1 : 0)
 	const pick = open.reduce((best, w) => {
 		if (rank(w) !== rank(best)) return rank(w) > rank(best) ? w : best
 		if (rank(w) === 2) return w.windowMinutes > best.windowMinutes ? w : best
-		if (rank(w) === 1) return w.exhaustsAt! < best.exhaustsAt! ? w : best
+		if (rank(w) === 1) return windowRunOut(w)!.at < windowRunOut(best)!.at ? w : best
 		return w.current!.usedPercent > best.current!.usedPercent ? w : best
 	})
 	const detail = [plan.fiveHour, plan.weekly].map((w) => describeWindow(w, nowMs, timeZone)).join('; ')
 	const left = plan.fiveHourAllowance?.byWeeklyBudget
+	const runOut = pick.status === 'exhausted' ? null : windowRunOut(pick)
 	return {
 		label: pick.windowMinutes === 300 ? '5h' : 'wk',
 		usedPercent: pick.current!.usedPercent,
 		estimated: pick.current!.basis !== 'exact',
-		state: pick.status === 'exhausted' ? 'exhausted' : pick.status === 'runs_out' ? 'runs_out' : 'ok',
-		exhaustsAt: pick.exhaustsAt,
+		state: pick.status === 'exhausted' ? 'exhausted' : runOut !== null ? 'runs_out' : 'ok',
+		exhaustsAt: runOut?.at ?? null,
+		pace: runOut?.pace ?? null,
 		resetsAt: pick.resetsAt,
 		detail: left === null || left === undefined ? detail : `${detail}; ≈${left.toFixed(1)} full 5h windows left`,
 	}
@@ -49,15 +67,24 @@ function describeWindow(w: WindowBurndown, nowMs: number, timeZone: string): str
 	const name = w.windowMinutes === 300 ? '5h' : 'weekly'
 	if (w.current === null) return `${name} idle`
 	const basis = w.current.basis === 'exact' ? 'exact' : w.current.basis === 'estimated' ? 'est.' : 'last reading'
-	const pace = w.pace.currentPctPerHour === null ? '' : ` at ${w.pace.currentPctPerHour.toFixed(1)}%/h`
 	const note = w.status === 'uncalibrated' ? ', no rate yet' : ''
-	const end =
-		w.status === 'exhausted'
-			? `out, resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
-			: w.exhaustsAt !== null
-				? `out ${formatClock(w.exhaustsAt, nowMs, timeZone)}${pace}`
-				: `resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
-	return `${name} ${Math.round(w.current.usedPercent)}% used (${basis}${note}), ${end}`
+	const used = `${name} ${Math.round(w.current.usedPercent)}% used (${basis}${note})`
+	if (w.status === 'exhausted') return `${used}, out, resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
+	const reset = `resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
+	const projection = (label: string, pctPerHour: number | null, exhaustsAt: number | null, atReset: number | null): string | null => {
+		if (pctPerHour === null) return null
+		const end = exhaustsAt !== null ? `out ${formatClock(exhaustsAt, nowMs, timeZone)}` : atReset === null ? reset : `~${Math.max(0, Math.round(100 - atReset))}% left at reset`
+		return `${label} ${pctPerHour.toFixed(1)}%/h ${end}`
+	}
+	if (w.windowMinutes === 10080) {
+		const parts = [
+			projection('24 h pace', w.pace.currentPctPerHour, w.exhaustsAt, w.projectedAtResetPercent),
+			projection('avg', w.pace.averagePctPerHour, w.averageExhaustsAt, w.averageProjectedAtResetPercent),
+		].filter((p) => p !== null)
+		return parts.length === 0 ? `${used}, ${reset}` : `${used}, ${parts.join(', ')}`
+	}
+	const pace = w.pace.currentPctPerHour === null ? '' : ` at ${w.pace.currentPctPerHour.toFixed(1)}%/h`
+	return w.exhaustsAt !== null ? `${used}, out ${formatClock(w.exhaustsAt, nowMs, timeZone)}${pace}` : `${used}, ${reset}`
 }
 
 /** `17:40` on the same local day, `Thu 14:00` otherwise. */
@@ -213,7 +240,8 @@ export function formatStatusBarPresentation(params: {
 		if (urgentWindow.state === 'exhausted') {
 			tone = 'danger'
 		} else if (urgentWindow.state === 'runs_out') {
-			tone = urgentWindow.exhaustsAt !== null && urgentWindow.exhaustsAt - nowMs <= RUN_OUT_DANGER_MS ? 'danger' : 'warning'
+			// Only one weekly projection running out is a warning; both, or the 5 h window, turn danger in the last 30 minutes.
+			tone = urgentWindow.pace === null && urgentWindow.exhaustsAt !== null && urgentWindow.exhaustsAt - nowMs <= RUN_OUT_DANGER_MS ? 'danger' : 'warning'
 		} else if (urgentWindow.usedPercent > 90) {
 			tone = 'danger'
 		} else if (urgentWindow.usedPercent > 80) {
@@ -253,6 +281,6 @@ function urgentWindowPercent(w: UrgentWindowSummary): string {
 /** The run-out and exhausted texts replace today's spend; an on-track window keeps it. */
 function formatUrgentWindow(w: UrgentWindowSummary, nowMs: number, timeZone: string): string | null {
 	if (w.state === 'exhausted') return `${w.label} out${w.resetsAt === null ? '' : ` · resets ${formatClock(w.resetsAt, nowMs, timeZone)}`}`
-	if (w.state === 'runs_out' && w.exhaustsAt !== null) return `${urgentWindowPercent(w)} · out ${formatClock(w.exhaustsAt, nowMs, timeZone)}`
+	if (w.state === 'runs_out' && w.exhaustsAt !== null) return `${urgentWindowPercent(w)} · out ${formatClock(w.exhaustsAt, nowMs, timeZone)}${w.pace === null ? '' : ` (${w.pace})`}`
 	return null
 }

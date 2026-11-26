@@ -247,7 +247,7 @@ test('computeTodaySpend and formatStatusBarPresentation handle today bounds, rep
 	const warnBar = formatStatusBarPresentation({
 		synced: true,
 		today: { ...today, costUsd: 38.2 },
-		urgentWindow: { label: '5h', usedPercent: 85, estimated: false, state: 'ok', exhaustsAt: null, resetsAt: null, detail: '5h 85% used (exact)' },
+		urgentWindow: { label: '5h', usedPercent: 85, estimated: false, state: 'ok', exhaustsAt: null, pace: null, resetsAt: null, detail: '5h 85% used (exact)' },
 	})
 	assert.equal(warnBar.text, '5h 85% · $38 today')
 	assert.equal(warnBar.tone, 'warning')
@@ -255,7 +255,7 @@ test('computeTodaySpend and formatStatusBarPresentation handle today bounds, rep
 	const dangerBar = formatStatusBarPresentation({
 		synced: true,
 		today: { ...today, costUsd: 38.2 },
-		urgentWindow: { label: '5h', usedPercent: 94, estimated: false, state: 'ok', exhaustsAt: null, resetsAt: null, detail: '5h 94% used (exact)' },
+		urgentWindow: { label: '5h', usedPercent: 94, estimated: false, state: 'ok', exhaustsAt: null, pace: null, resetsAt: null, detail: '5h 94% used (exact)' },
 	})
 	assert.equal(dangerBar.text, '5h 94% · $38 today')
 	assert.equal(dangerBar.tone, 'danger')

@@ -12,6 +12,8 @@ export const DEFAULT_WIDTH = 320
 /** Height and padding per chart kind, in CSS pixels. */
 export const CHART = {
 	window: { height: 184, top: 16, right: 12, bottom: 24, left: 34 },
+	/** The weekly burndown leaves 10 px more below its baseline for the strip of 5 h windows. */
+	weekly: { height: 194, top: 16, right: 12, bottom: 34, left: 34 },
 	cumulative: { height: 184, top: 16, right: 12, bottom: 24, left: 46 },
 	daily: { height: 132, top: 10, right: 12, bottom: 24, left: 46 },
 }
@@ -184,7 +186,10 @@ export function monthTicks(daysInMonth, plotWidth, monthLabel) {
 	return days.filter((day) => day === 1 || (day - 1) * slot >= 40).map((day) => ({ day, label: day === 1 ? `${monthLabel} 1` : String(day) }))
 }
 
-/** The remaining-percent line the burndown plots, with the projection from now at the current pace. */
+/**
+ * The remaining-percent line the burndown plots, with the projections from now: the current pace (60 min for the 5 h
+ * window, 24 h for the weekly one) and, for the weekly window, the average pace since it opened.
+ */
 export function burndownGeometry(window) {
 	if (window.current === null || window.startsAt === null || window.resetsAt === null) return null
 	const x0 = window.startsAt
@@ -192,48 +197,119 @@ export function burndownGeometry(window) {
 	const measured = window.points.filter((p) => p.basis === 'exact' || p === window.points[0])
 	const lastMeasured = measured.at(-1)
 	const estimated = window.current.basis === 'exact' ? [] : [lastMeasured, window.current].filter(Boolean)
-	let projection = []
-	const pace = window.pace.currentPctPerHour
-	if (window.status !== 'exhausted' && pace !== null) {
+	const project = (pace) => {
+		if (window.status === 'exhausted' || pace === null || pace === undefined) return []
 		const remaining = 100 - window.current.usedPercent
 		const endAt = pace > 0 ? Math.min(x1, window.current.at + (remaining / pace) * HOUR_MS) : x1
 		const endUsed = Math.min(100, window.current.usedPercent + Math.max(0, pace) * ((endAt - window.current.at) / HOUR_MS))
-		projection = [window.current, { at: endAt, usedPercent: endUsed }]
+		return [window.current, { at: endAt, usedPercent: endUsed }]
 	}
-	return { x0, x1, measured, estimated, projection, ideal: [{ at: x0, usedPercent: 0 }, { at: x1, usedPercent: 100 }] }
+	const projection = project(window.pace.currentPctPerHour)
+	const average = window.windowMinutes === 10080 ? project(window.pace.averagePctPerHour) : []
+	return { x0, x1, measured, estimated, projection, average, ideal: [{ at: x0, usedPercent: 0 }, { at: x1, usedPercent: 100 }] }
 }
 
 const BASIS_WORD = { exact: 'measured', estimated: 'estimated', held: 'last reading' }
 
-/** Hover and keyboard stops of a window chart: readings, now, then the projection to its end. Times in ms. */
-export function windowStops(window, nowMs, timeZone) {
+/** The projections a window draws: `key` is its CSS class and tooltip key, `name` its words. */
+function projectionsOf(window, g) {
+	const weekly = window.windowMinutes === 10080
+	const out = []
+	if (g.projection.length === 2) out.push({ key: 'projection', name: weekly ? '24 h pace' : '60 min pace', line: g.projection, exhaustsAt: window.exhaustsAt })
+	if (g.average.length === 2) out.push({ key: 'projection avg', name: 'window average', line: g.average, exhaustsAt: window.averageExhaustsAt })
+	return out
+}
+
+/** Run-outs within this much of each other read as one. */
+const SAME_RUN_OUT_MS = HOUR_MS
+
+const winDay = (ms, timeZone) => fmt(timeZone, 'us-weekday', { weekday: 'short' }).format(new Date(ms))
+const winClock = (ms, timeZone) => fmt(timeZone, 'gb-time', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms))
+
+/** Tooltip rows of one 5 h window: when it ran, and what it cost the weekly window. */
+export function fiveHourWindowRows(w, timeZone) {
+	const sameDay = dayKey(w.startsAt, timeZone) === dayKey(w.endsAt, timeZone)
+	const when = `5 h window ${winDay(w.startsAt, timeZone)} ${winClock(w.startsAt, timeZone)} – ${sameDay ? '' : `${winDay(w.endsAt, timeZone)} `}${winClock(w.endsAt, timeZone)}${w.open ? ' · open' : ''}`
+	const approx = w.basis === 'exact' ? '' : '~'
+	const weekly =
+		w.weeklyUsedPercent === null ? 'weekly use n/a' : w.weeklyUsedPercent > 0 && w.weeklyUsedPercent < 0.5 ? `<1% of weekly` : `${approx}${Math.round(w.weeklyUsedPercent)}% of weekly`
+	const parts = [weekly, ...(w.peakFiveHourPercent === null ? [] : [`5 h peak ${Math.round(w.peakFiveHourPercent)}%`]), w.basis]
+	const key = ['win', ...(w.basis === 'exact' ? [] : ['est']), ...(w.open ? ['open'] : [])].join(' ')
+	return [
+		[key, when],
+		[key, parts.join(' · ')],
+	]
+}
+
+/**
+ * Hover and keyboard stops of a window chart: readings, now, then each projection to its end, every 30 min (5 h) or 6 h
+ * (weekly) plus each run-out. A stop inside a 5 h window carries that window's rows; a window no stop falls in gets one
+ * of its own at its midpoint. Times in ms; `win` is the 5 h window a stop falls in.
+ */
+export function windowStops(window, nowMs, timeZone, fiveHourWindows = []) {
 	const g = burndownGeometry(window)
 	if (g === null) return []
 	const even = (at) => Math.max(0, Math.min(100, 100 - ((at - g.x0) / (g.x1 - g.x0)) * 100))
 	const evenRow = (at) => ['ideal', `${Math.round(even(at))}% even pace`]
-	const header = (at) => (window.windowMinutes === 300 ? clock(at, nowMs, timeZone) : `${fmt(timeZone, 'us-weekday', { weekday: 'short' }).format(new Date(at))} ${clock(at, at, timeZone)}`)
+	const header = (at) => (window.windowMinutes === 300 ? clock(at, nowMs, timeZone) : `${winDay(at, timeZone)} ${winClock(at, timeZone)}`)
 	const stops = []
 	const past = [...g.measured.filter((p) => p.at < window.current.at), window.current]
 	for (const p of past) {
 		const basis = p.basis ?? 'exact'
 		stops.push({ at: p.at, value: 100 - p.usedPercent, header: header(p.at), rows: [[basis === 'exact' ? 'measured' : 'estimated', `${basis === 'exact' ? '' : '~'}${pct(100 - p.usedPercent)} left · ${BASIS_WORD[basis]}`], evenRow(p.at)] })
 	}
-	if (g.projection.length === 2) {
-		const [from, to] = g.projection
+	const projections = projectionsOf(window, g)
+	if (projections.length > 0) {
+		const from = window.current.at
+		const until = Math.max(...projections.map((p) => p.line[1].at))
 		const every = window.windowMinutes === 300 ? 30 * MINUTE_MS : 6 * HOUR_MS
-		const usedAt = (at) => from.usedPercent + ((to.usedPercent - from.usedPercent) * (at - from.at)) / Math.max(1, to.at - from.at)
-		const times = []
-		for (let at = Math.ceil((from.at + 1) / every) * every; at < to.at; at += every) times.push(at)
-		times.push(to.at)
-		for (const at of times) {
-			const out = window.exhaustsAt !== null && at === to.at
-			const used = usedAt(at)
-			const rows = [['projection', `~${pct(100 - used)} left · at current pace`], evenRow(at)]
-			if (out) rows.push(['critical', '⚠ Out'])
-			stops.push({ at, value: 100 - used, header: header(at), rows })
+		const times = new Set()
+		for (let at = Math.ceil((from + 1) / every) * every; at < until; at += every) times.add(at)
+		for (const p of projections) times.add(p.line[1].at)
+		const named = projections.length > 1
+		for (const at of [...times].sort((a, b) => a - b)) {
+			const rows = []
+			let value = null
+			for (const p of projections) {
+				const [a, b] = p.line
+				if (at <= b.at) {
+					const used = a.usedPercent + ((b.usedPercent - a.usedPercent) * (at - a.at)) / Math.max(1, b.at - a.at)
+					rows.push([p.key, `~${pct(100 - used)} left · ${p.name}`])
+					// The hover dot follows the first projection until it runs out, then the next.
+					if (value === null) value = 100 - used
+				} else rows.push([p.key, `Out · ${p.name}`])
+			}
+			rows.push(evenRow(at))
+			for (const p of projections) if (p.exhaustsAt !== null && p.line[1].at === at) rows.push(['critical', named ? `⚠ Out · ${p.name}` : '⚠ Out'])
+			stops.push({ at, value: value ?? 0, header: header(at), rows })
 		}
 	}
-	return stops
+	if (fiveHourWindows.length === 0) return stops
+	// Remaining % on the drawn line at a past instant, for a window's own stop.
+	const lineAt = (at) => {
+		let prev = past[0]
+		for (const p of past) {
+			if (p.at >= at) {
+				const t = p.at === prev.at ? 0 : (at - prev.at) / (p.at - prev.at)
+				return 100 - (prev.usedPercent + t * (p.usedPercent - prev.usedPercent))
+			}
+			prev = p
+		}
+		return 100 - prev.usedPercent
+	}
+	const inside = (w, at) => w.startsAt <= at && at < w.endsAt
+	for (const w of fiveHourWindows) {
+		const last = Math.min(w.endsAt, nowMs)
+		if (!stops.some((s) => s.at >= w.startsAt && s.at <= last)) {
+			const at = Math.round((Math.max(w.startsAt, g.x0) + last) / 2)
+			stops.push({ at, value: lineAt(at), header: header(at), rows: [] })
+		}
+	}
+	stops.sort((a, b) => a.at - b.at)
+	return stops.map((s) => {
+		const w = fiveHourWindows.find((f) => inside(f, s.at)) ?? (s.rows.length === 0 ? fiveHourWindows.find((f) => s.at >= f.startsAt && s.at <= f.endsAt) : undefined)
+		return w === undefined ? s : { ...s, rows: [...s.rows, ...fiveHourWindowRows(w, timeZone)], win: w }
+	})
 }
 
 /** End of day `day` of the budget month: the next local midnight, so 23 h and 25 h days end right. */
@@ -293,52 +369,111 @@ function xLabels(f, ticks, x) {
 }
 
 /**
- * Burndown of one window: remaining % from the window start to the reset, at `width` pixels.
+ * Burndown of one window: remaining % from the window start to the reset, at `width` pixels. The weekly window adds its
+ * window-average projection and the strip of 5 h windows under its baseline.
  * @param {any} window
- * @param {{ nowMs: number, timeZone: string, title: string, width?: number, id?: string }} options
+ * @param {{ nowMs: number, timeZone: string, title: string, width?: number, id?: string, fiveHourWindows?: any[] }} options
  */
-export function renderBurndownSvg(window, { nowMs, timeZone, title, width, id = 'window' }) {
+export function renderBurndownSvg(window, { nowMs, timeZone, title, width, id = 'window', fiveHourWindows = [] }) {
 	const g = burndownGeometry(window)
 	if (g === null) return ''
-	const f = frame('window', width)
+	const weekly = window.windowMinutes === 10080
+	const f = frame(weekly ? 'weekly' : 'window', width)
 	const x = scale([g.x0, g.x1], [f.plotLeft, f.plotRight])
 	const y = scale([0, 100], [f.plotBottom, f.plotTop])
 	const remaining = (p) => ({ at: p.at, value: 100 - p.usedPercent })
 	const yTicks = [0, 25, 50, 75, 100].map((v) => ({ value: v, label: v === 100 ? '100%' : String(v) }))
-	const ticks = timeTicks(g.x0, g.x1, f.plotRight - f.plotLeft, timeZone, window.windowMinutes === 300 ? 'hours' : 'days')
+	const ticks = timeTicks(g.x0, g.x1, f.plotRight - f.plotLeft, timeZone, weekly ? 'days' : 'hours')
 	const cur = window.current
 	const nowX = x(Math.min(Math.max(cur.at, g.x0), g.x1))
 	const curY = y(100 - cur.usedPercent)
 	const line = [...g.measured.map(remaining), ...(g.estimated.length === 2 ? [remaining(cur)] : [])]
-	const exX = window.exhaustsAt === null ? null : x(window.exhaustsAt)
-	const parts = [
-		gradient(`area-${id}`),
-		yGrid(f, yTicks, y),
-		xLabels(f, ticks, x),
+	const projections = projectionsOf(window, g)
+	const named = projections.length > 1
+
+	// Run-out markers: one per projection that runs out, merged when they land within the hour.
+	const outs = projections.filter((p) => p.exhaustsAt !== null).map((p) => ({ at: p.exhaustsAt, name: p.name === '24 h pace' ? '24 h' : p.name === 'window average' ? 'avg' : null })).sort((a, b) => a.at - b.at)
+	const markers = []
+	for (const o of outs) {
+		const prev = markers.at(-1)
+		if (prev !== undefined && o.at - prev.at <= SAME_RUN_OUT_MS) prev.merged = true
+		else markers.push({ ...o, merged: false })
+	}
+	for (const [i, m] of markers.entries()) {
+		m.x = x(m.at)
+		// A second label closer than 120 px would collide: the later run-out keeps its rule and dot only.
+		m.labelled = i === 0 || m.x - markers[0].x >= 120
+		m.label = `⚠ ${clock(m.at, nowMs, timeZone)}${named && !m.merged && m.name !== null ? ` · ${m.name}` : ''}`
+	}
+
+	const parts = [gradient(`area-${id}`), yGrid(f, yTicks, y), xLabels(f, ticks, x)]
+	const openWin = fiveHourWindows.find((w) => w.open)
+	if (weekly && fiveHourWindows.length > 0) {
+		if (openWin !== undefined) {
+			const left = Math.max(f.plotLeft, x(openWin.startsAt))
+			parts.push(`<rect class="win-col" x="${f1(left)}" y="${f.plotTop}" width="${f1(Math.max(1, Math.min(f.plotRight, x(Math.min(openWin.endsAt, g.x1))) - left))}" height="${f.plotBottom - f.plotTop}"/>`)
+		}
+		parts.push(`<rect class="band" visibility="hidden" x="0" y="${f.plotTop}" width="0" height="${f.plotBottom - f.plotTop}"/>`)
+	}
+	parts.push(
 		`<path class="area" fill="url(#area-${id})" d="${path(line, x, y)} L${f1(nowX)},${f1(f.plotBottom)} L${f1(x(g.x0))},${f1(f.plotBottom)} Z"/>`,
 		`<path class="ideal" d="${path(g.ideal.map(remaining), x, y)}"/>`,
 		`<line class="now" x1="${f1(nowX)}" x2="${f1(nowX)}" y1="${f.plotTop}" y2="${f.plotBottom}"/>`,
-	]
-	if (exX === null || Math.abs(exX - nowX) > 64) parts.push(`<text class="axis now-label" x="${f1(nowX)}" y="${f.plotTop - 5}" text-anchor="middle">now</text>`)
+	)
+	if (!markers.some((m) => m.labelled && Math.abs(m.x - nowX) <= 64)) parts.push(`<text class="axis now-label" x="${f1(nowX)}" y="${f.plotTop - 5}" text-anchor="middle">now</text>`)
 	parts.push(`<path class="measured" d="${path(g.measured.map(remaining), x, y)}"/>`)
 	if (g.estimated.length === 2) parts.push(`<path class="estimated" d="${path(g.estimated.map(remaining), x, y)}"/>`)
-	if (g.projection.length === 2) parts.push(`<path class="projection" d="${path(g.projection.map(remaining), x, y)}"/>`)
+	for (const p of projections) parts.push(`<path class="${p.key}" d="${path(p.line.map(remaining), x, y)}"/>`)
+	// End labels name the two projections where they stop short of a run-out; omitted when the ends nearly touch.
+	if (named) {
+		const ends = projections.map((p) => ({ p, ex: x(p.line[1].at), ey: y(100 - p.line[1].usedPercent) }))
+		if (Math.abs(ends[0].ey - ends[1].ey) >= 12)
+			for (const e of ends) if (e.p.exhaustsAt === null) parts.push(`<text class="axis proj-label" x="${f1(e.ex)}" y="${f1(e.ey - 4)}" text-anchor="end">${e.p.name === '24 h pace' ? '24 h' : 'avg'}</text>`)
+	}
 	// Markers only on a sparse line: a week of hourly readings would turn the line into beads.
 	if (g.measured.length <= MAX_MARKERS) for (const p of g.measured.slice(1)) if (p.at < cur.at) parts.push(`<circle class="dot" cx="${f1(x(p.at))}" cy="${f1(y(100 - p.usedPercent))}" r="3"/>`)
-	if (exX !== null) {
-		parts.push(`<line class="critical-rule" x1="${f1(exX)}" x2="${f1(exX)}" y1="${f.plotTop}" y2="${f.plotBottom}"/>`)
-		parts.push(`<circle class="critical" cx="${f1(exX)}" cy="${f1(y(0))}" r="4.5"/>`)
-		const anchor = exX > f.plotRight - 40 ? 'end' : exX < f.plotLeft + 40 ? 'start' : 'middle'
-		parts.push(`<text class="critical-label" x="${f1(exX)}" y="${f.plotTop - 5}" text-anchor="${anchor}">${escapeHtml(`⚠ ${clock(window.exhaustsAt, nowMs, timeZone)}`)}</text>`)
+	for (const m of markers) {
+		parts.push(`<line class="critical-rule" x1="${f1(m.x)}" x2="${f1(m.x)}" y1="${f.plotTop}" y2="${f.plotBottom}"/>`)
+		parts.push(`<circle class="critical" cx="${f1(m.x)}" cy="${f1(y(0))}" r="4.5"/>`)
+		if (m.labelled) {
+			const anchor = m.x > f.plotRight - 60 ? 'end' : m.x < f.plotLeft + 40 ? 'start' : 'middle'
+			parts.push(`<text class="critical-label" x="${f1(m.x)}" y="${f.plotTop - 5}" text-anchor="${anchor}">${escapeHtml(m.label)}</text>`)
+		}
 	}
 	parts.push(`<circle class="${cur.basis === 'exact' ? 'dot current' : 'dot current hollow'}" cx="${f1(nowX)}" cy="${f1(curY)}" r="4.5"/>`)
 	const curLabel = `${Math.round(100 - cur.usedPercent)}% left${cur.basis === 'exact' ? '' : ' est.'}`
-	const flip = nowX > f.plotRight - 96 || (exX !== null && exX > nowX && exX - nowX < 96)
+	const firstRule = markers[0]?.x ?? null
+	const flip = nowX > f.plotRight - 96 || (firstRule !== null && firstRule > nowX && firstRule - nowX < 96)
 	const labelY = Math.min(f.plotBottom - 4, Math.max(f.plotTop + 10, curY - 9))
 	parts.push(`<text class="label" x="${f1(nowX + (flip ? -9 : 9))}" y="${f1(labelY)}" text-anchor="${flip ? 'end' : 'start'}">${escapeHtml(curLabel)}</text>`)
+	if (weekly) parts.push(fiveHourStrip(fiveHourWindows, f, x))
 	parts.push(hoverLayer(f))
-	const stops = windowStops(window, nowMs, timeZone).map((s) => ({ x: +f1(x(s.at)), y: +f1(y(s.value)), h: s.header, r: s.rows }))
+	const stops = windowStops(window, nowMs, timeZone, weekly ? fiveHourWindows : []).map((s) => {
+		const stop = { x: +f1(x(s.at)), y: +f1(y(s.value)), h: s.header, r: s.rows }
+		if (s.win === undefined) return stop
+		const left = Math.max(f.plotLeft, x(s.win.startsAt))
+		return { ...stop, band: +f1(left), bw: +f1(Math.max(1, Math.min(f.plotRight, x(Math.min(s.win.endsAt, g.x1))) - left)) }
+	})
 	return `${svgOpen('window', f, title, stops)}${parts.join('')}</svg>`
+}
+
+/** One mark per 5 h window under the weekly baseline: solid when a sample named it, dotted when estimated, stronger when open. */
+function fiveHourStrip(windows, f, x) {
+	return windows
+		.map((w) => {
+			const left = Math.max(f.plotLeft, x(w.startsAt))
+			const right = Math.min(f.plotRight, x(w.endsAt))
+			const width = Math.max(3, right - left - 1)
+			const data = `data-start="${w.startsAt}" data-end="${w.endsAt}" data-basis="${w.basis}" data-open="${w.open}"`
+			const cls = `win${w.basis === 'exact' ? '' : ' est'}${w.open ? ' open' : ''}`
+			if (w.basis === 'exact') {
+				const top = f.plotBottom + (w.open ? 6 : 7)
+				return `<rect class="${cls}" x="${f1(left)}" y="${top}" width="${f1(width)}" height="${w.open ? 7 : 5}" rx="1" ${data}/>`
+			}
+			const mid = f.plotBottom + 9.5
+			return `<line class="${cls}" x1="${f1(left + 1)}" x2="${f1(left + width - 1)}" y1="${mid}" y2="${mid}" ${data}/>`
+		})
+		.join('')
 }
 
 /**
@@ -453,12 +588,32 @@ function plot(id, height, label, svg) {
 
 const BASIS_TEXT = { exact: 'Measured', estimated: 'Estimated', held: 'Last reading' }
 
-function statusLine(window, nowMs, timeZone) {
+/**
+ * The card's status. The weekly window has two projections: both running out is critical, one is a warning that names
+ * its pace, and on track reports the lower of the two at the reset.
+ */
+export function statusLine(window, nowMs, timeZone) {
 	if (window.status === 'exhausted') return { tone: 'critical', text: `⚠ Out · resets ${clock(window.resetsAt, nowMs, timeZone)}` }
-	if (window.status === 'runs_out') return { tone: 'critical', text: `⚠ Out ~${clock(window.exhaustsAt, nowMs, timeZone)} · ${duration(window.resetsAt - window.exhaustsAt)} before reset` }
+	const two = window.windowMinutes === 10080 && window.averageProjectedAtResetPercent !== null && window.projectedAtResetPercent !== null
+	const out = (at) => `~${clock(at, nowMs, timeZone)}`
+	if (two) {
+		const cur = window.exhaustsAt
+		const avg = window.averageExhaustsAt
+		if (cur !== null && avg !== null) {
+			if (Math.abs(cur - avg) <= SAME_RUN_OUT_MS) {
+				const at = Math.min(cur, avg)
+				return { tone: 'critical', text: `⚠ Out ${out(at)} · ${duration(window.resetsAt - at)} before reset` }
+			}
+			return { tone: 'critical', text: `⚠ Out ${out(cur)} (24 h) · ${out(avg)} (avg)` }
+		}
+		if (cur !== null) return { tone: 'warn', text: `⚠ Out ${out(cur)} (24 h) · on track (avg)` }
+		if (avg !== null) return { tone: 'warn', text: `⚠ Out ${out(avg)} (avg) · on track (24 h)` }
+	}
+	if (window.status === 'runs_out') return { tone: 'critical', text: `⚠ Out ${out(window.exhaustsAt)} · ${duration(window.resetsAt - window.exhaustsAt)} before reset` }
 	if (window.status === 'warming_up') return { tone: 'muted', text: 'Too early to project' }
 	if (window.status === 'uncalibrated') return { tone: 'muted', text: 'No rate yet: showing the last reading' }
-	return { tone: 'ok', text: `On track · ~${pct(Math.max(0, 100 - window.projectedAtResetPercent))} left at reset` }
+	const atReset = two ? Math.max(window.projectedAtResetPercent, window.averageProjectedAtResetPercent) : window.projectedAtResetPercent
+	return { tone: 'ok', text: `On track · ~${pct(Math.max(0, 100 - atReset))} left at reset` }
 }
 
 function header(title, status) {
@@ -467,9 +622,16 @@ function header(title, status) {
 
 /**
  * @param {any} window
- * @param {{ nowMs: number, timeZone: string, provider: string, allowance?: any, width?: number }} options
+ * @param {{ nowMs: number, timeZone: string, provider: string, allowance?: any, width?: number, fiveHourWindows?: any[] }} options
  */
-export function renderWindowCard(window, { nowMs, timeZone, allowance, provider, width }) {
+/** The window-average meta line: dollars per hour, and how the average compares with the sustainable pace. */
+function averageSub(window) {
+	const dollars = window.pace.averageUsdPerHour === null ? null : `${usd(window.pace.averageUsdPerHour)}/h`
+	const delta = window.windowMinutes === 10080 ? paceDelta(window.pace.averagePctPerHour, window.pace.sustainablePctPerHour) : null
+	return [dollars, delta === null ? null : delta.text.replace(/^[▲▼] /, '')].filter(Boolean).join(' · ')
+}
+
+export function renderWindowCard(window, { nowMs, timeZone, allowance, provider, width, fiveHourWindows = [] }) {
 	const name = window.windowMinutes === 300 ? '5 h window' : 'Weekly window'
 	const id = window.windowMinutes === 300 ? 'five' : 'weekly'
 	if (window.current === null) {
@@ -484,16 +646,34 @@ export function renderWindowCard(window, { nowMs, timeZone, allowance, provider,
 	const metas = [
 		meta('Resets', resetLabel, `in ${duration(window.resetsAt - nowMs)}`),
 		meta(window.windowMinutes === 300 ? 'Pace (60 min)' : 'Pace (24 h)', rate(window.pace.currentPctPerHour, '%/h'), window.pace.currentUsdPerHour === null ? '' : `${usd(window.pace.currentUsdPerHour)}/h`),
-		meta('Window average', rate(window.pace.averagePctPerHour, '%/h'), window.pace.averageUsdPerHour === null ? '' : `${usd(window.pace.averageUsdPerHour)}/h`),
+		meta('Window average', rate(window.pace.averagePctPerHour, '%/h'), averageSub(window)),
 		meta('Sustainable', rate(window.pace.sustainablePctPerHour, '%/h'), 'lands on 100% at reset'),
 	]
 	if (allowance) {
 		const afford = allowance.byWeeklyBudget === null ? 'n/a' : `≈${allowance.byWeeklyBudget.toFixed(1)}`
 		metas.push(meta('5 h windows left', `${allowance.byTime} fit · ${afford} affordable`, allowance.weeklyPercentPerFiveHour === null ? 'affordable needs a calibrated rate' : `a full 5 h window spends ≈${allowance.weeklyPercentPerFiveHour.toFixed(0)}% weekly`))
 	}
+	const weekly = window.windowMinutes === 10080
+	const windows = weekly ? fiveHourWindows : []
 	const title = `${provider === 'codex' ? 'Codex' : 'Claude'} ${name} burndown`
-	const svg = renderBurndownSvg(window, { nowMs, timeZone, title, width, id })
-	const summary = `${title}. ${approx}${pct(left)} left, ${BASIS_WORD[cur.basis]}. Resets ${resetLabel}. ${statusLine(window, nowMs, timeZone).text}. Arrow keys read values.`
+	const svg = renderBurndownSvg(window, { nowMs, timeZone, title, width, id, fiveHourWindows: windows })
+	const summary = `${title}. ${approx}${pct(left)} left, ${BASIS_WORD[cur.basis]}. Resets ${resetLabel}. ${statusLine(window, nowMs, timeZone).text}.${windows.length > 0 ? ` ${windows.length} 5 h windows.` : ''} Arrow keys read values.`
+	const legendItems = [
+		['measured', 'Measured'],
+		['estimated', 'Estimated'],
+		['projection', weekly ? 'At 24 h pace' : 'At 60 min pace'],
+		...(weekly && window.averageProjectedAtResetPercent !== null ? [['projection avg', 'At window average']] : []),
+		['ideal', 'Even pace'],
+		...(windows.length > 0 ? [['win', '5 h window']] : []),
+		...(windows.some((w) => w.basis !== 'exact') ? [['win est', '5 h window (est.)']] : []),
+	]
+	const winRows = windows
+		.map(
+			(w) =>
+				`<tr><td>${escapeHtml(clock(w.startsAt, nowMs, timeZone))}</td><td>${escapeHtml(clock(w.endsAt, nowMs, timeZone))}${w.open ? ' (open)' : ''}</td><td>${w.weeklyUsedPercent === null ? 'n/a' : `${w.basis === 'exact' ? '' : '~'}${w.weeklyUsedPercent.toFixed(1)}%`}</td><td>${w.peakFiveHourPercent === null ? 'n/a' : pct(w.peakFiveHourPercent)}</td><td>${escapeHtml(w.basis === 'exact' ? 'Exact' : 'Estimated')}</td></tr>`,
+		)
+		.join('')
+	const winTable = windows.length === 0 ? '' : `\n<details><summary>5 h windows</summary><table><thead><tr><th>Start</th><th>End</th><th>Weekly used</th><th>5 h peak</th><th>Basis</th></tr></thead><tbody>${winRows}</tbody></table></details>`
 	const rows = window.points
 		.map((p) => `<tr><td>${escapeHtml(clock(p.at, nowMs, timeZone))}</td><td>${pct(100 - p.usedPercent)}</td><td>${escapeHtml(BASIS_TEXT[p.basis])}</td></tr>`)
 		.join('')
@@ -501,9 +681,9 @@ export function renderWindowCard(window, { nowMs, timeZone, allowance, provider,
 ${header(name, statusLine(window, nowMs, timeZone))}
 ${hero('Left', `${approx}${pct(left)} left`, paceDelta(window.pace.currentPctPerHour, window.pace.sustainablePctPerHour), `${pct(cur.usedPercent)} used · ${BASIS_TEXT[cur.basis]}${sampleAge}`)}
 <div class="metas">${metas.join('')}</div>
-${plot(id, CHART.window.height, summary, svg)}
-${legend([['measured', 'Measured'], ['estimated', 'Estimated'], ['projection', 'At current pace'], ['ideal', 'Even pace']])}
-<details><summary>Readings</summary><table><thead><tr><th>Time</th><th>Left</th><th>Basis</th></tr></thead><tbody>${rows}</tbody></table></details>
+${plot(id, (weekly ? CHART.weekly : CHART.window).height, summary, svg)}
+${legend(legendItems)}
+<details><summary>Readings</summary><table><thead><tr><th>Time</th><th>Left</th><th>Basis</th></tr></thead><tbody>${rows}</tbody></table></details>${winTable}
 </section>`
 }
 
@@ -567,7 +747,7 @@ export function renderPlan(response, { provider, nowMs, widths = {}, capNotice =
 	const windows =
 		view === null
 			? `<p class="empty">${provider === 'codex' ? 'No Codex rate_limits in the cache yet.' : 'No CodexBar history found, so there are no Claude window readings.'}</p>`
-			: `<div class="windows">${renderWindowCard(view.fiveHour, { nowMs, timeZone, provider, width: widths.five })}${renderWindowCard(view.weekly, { nowMs, timeZone, allowance: view.fiveHourAllowance, provider, width: widths.weekly })}</div>`
+			: `<div class="windows">${renderWindowCard(view.fiveHour, { nowMs, timeZone, provider, width: widths.five })}${renderWindowCard(view.weekly, { nowMs, timeZone, allowance: view.fiveHourAllowance, provider, width: widths.weekly, fiveHourWindows: view.fiveHourWindows ?? [] })}</div>`
 	return `${failed}${sourceErrors.join('')}${windows}${renderBudgetCard(plan.budget, { nowMs, timeZone, widths, capNotice })}`
 }
 

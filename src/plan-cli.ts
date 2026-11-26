@@ -129,7 +129,7 @@ function formatWindow(w: WindowBurndown): string {
 	return [
 		`${label(w)} status=${w.status} used=${used} basis=${w.current?.basis ?? 'null'} resets_at=${iso(w.resetsAt)}${w.resetsAt !== null && !w.resetKnown ? ' reset=estimated' : ''}`,
 		`  pace_now=${num(w.pace.currentPctPerHour, 2)}%/h pace_avg=${num(w.pace.averagePctPerHour, 2)}%/h sustainable=${num(w.pace.sustainablePctPerHour, 2)}%/h usd_now=${num(w.pace.currentUsdPerHour, 2)}/h usd_avg=${num(w.pace.averageUsdPerHour, 2)}/h`,
-		`  exhausts_at=${iso(w.exhaustsAt)} projected_at_reset=${num(w.projectedAtResetPercent)}% rate=${num(w.pctPerUsd, 3)}%/$ last_sample_at=${iso(w.lastSampleAt)}`,
+		`  exhausts_at=${iso(w.exhaustsAt)} projected_at_reset=${num(w.projectedAtResetPercent)}% avg_exhausts_at=${iso(w.averageExhaustsAt)} avg_projected_at_reset=${num(w.averageProjectedAtResetPercent)}% rate=${num(w.pctPerUsd, 3)}%/$ last_sample_at=${iso(w.lastSampleAt)}`,
 	].join('\n')
 }
 
@@ -144,9 +144,16 @@ export function formatPlanView(view: PlanView | null, provider: 'claude' | 'code
 		allowance === null
 			? 'five_hour_windows_left: null'
 			: `five_hour_windows_left by_time=${allowance.byTime} by_weekly_budget=${num(allowance.byWeeklyBudget)} weekly_pct_per_full_5h=${num(allowance.weeklyPercentPerFiveHour)}`,
+		`five_hour_windows count=${view.fiveHourWindows.length}`,
+		...view.fiveHourWindows.map(
+			(f) => `  ${iso(f.startsAt)} .. ${iso(f.endsAt)} basis=${f.basis}${f.open ? ' open' : ''} weekly_used=${num(f.weeklyUsedPercent)}% peak_5h=${f.peakFiveHourPercent === null ? 'null' : `${num(f.peakFiveHourPercent)}%`}`,
+		),
 		`calibration intervals_5h=${view.calibrationIntervals.fiveHour} intervals_weekly=${view.calibrationIntervals.weekly} outside_use_share=${view.outsideUseShare === null ? 'null' : `${(view.outsideUseShare * 100).toFixed(1)}%`}`,
 	]
-	if (format === 'text') lines.push('basis: exact = provider reading; estimated = last reading + local $ x rate; held = last reading, no rate yet')
+	if (format === 'text') {
+		lines.push('basis: exact = provider reading; estimated = last reading + local $ x rate; held = last reading, no rate yet')
+		lines.push('projections: exhausts_at at the current pace (60 min for 5h, 24 h for weekly); avg_* at the average pace since the window opened')
+	}
 	return lines.join('\n')
 }
 

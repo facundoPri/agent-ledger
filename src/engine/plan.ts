@@ -115,6 +115,10 @@ export interface WindowBurndown {
 	readonly exhaustsAt: number | null
 	/** Used percentage at the reset at the current pace, uncapped so overshoot stays visible. */
 	readonly projectedAtResetPercent: number | null
+	/** When the window reaches 100% at its average pace since it opened, if that comes before the reset. */
+	readonly averageExhaustsAt: number | null
+	/** Used percentage at the reset at the average pace, uncapped. */
+	readonly averageProjectedAtResetPercent: number | null
 	/** Calibrated window percentage per API-equivalent dollar; null without enough intervals. */
 	readonly pctPerUsd: number | null
 }
@@ -137,6 +141,25 @@ export interface PlanView {
 	/** Share of calibration intervals whose rise exceeds 1.5 times rate times local spend: use this machine cannot see. */
 	readonly outsideUseShare: number | null
 	readonly calibrationIntervals: { readonly fiveHour: number; readonly weekly: number }
+	/** The 5 h windows inside the open weekly window, oldest first; empty when the weekly window is idle. */
+	readonly fiveHourWindows: readonly FiveHourWindow[]
+}
+
+/**
+ * One 5 h window inside the weekly window. A 5 h window opens with the first use after the previous one expired, so its
+ * start is not on a fixed clock. `exact`: a CodexBar sample named its reset (start = reset - 5 h). `estimated`: no sample
+ * did, so it starts at the first local use after the previous window ended. Time without use has no window.
+ */
+export interface FiveHourWindow {
+	readonly startsAt: number
+	readonly endsAt: number
+	readonly basis: 'exact' | 'estimated'
+	/** Still running at `nowMs`. */
+	readonly open: boolean
+	/** Weekly percentage this window consumed: local spend times the weekly rate, else the weekly readings across it. */
+	readonly weeklyUsedPercent: number | null
+	/** Highest 5 h reading a sample reported for this window; null without a sample. */
+	readonly peakFiveHourPercent: number | null
 }
 
 const MINUTE_MS = 60_000
@@ -198,6 +221,7 @@ export function buildPlanView(input: BuildPlanInput): PlanView {
 		fiveHourAllowance: buildAllowance(fiveHour, weekly, fiveCal.pctPerUsd, weekCal.pctPerUsd, input.nowMs),
 		outsideUseShare: rated.length === 0 ? null : outside / rated.length,
 		calibrationIntervals: { fiveHour: fiveCal.intervals.length, weekly: weekCal.intervals.length },
+		fiveHourWindows: deriveFiveHourWindows(fiveSamples, spend, weekly, input.nowMs),
 	}
 }
 
@@ -282,6 +306,8 @@ export function buildWindowBurndown(
 			pace: { currentPctPerHour: null, averagePctPerHour: null, sustainablePctPerHour: null, currentUsdPerHour: null, averageUsdPerHour: null },
 			exhaustsAt: null,
 			projectedAtResetPercent: null,
+			averageExhaustsAt: null,
+			averageProjectedAtResetPercent: null,
 			pctPerUsd,
 		}
 	}
@@ -341,6 +367,16 @@ export function buildWindowBurndown(
 		}
 		status = exhaustsAt === null ? 'on_track' : 'runs_out'
 	}
+	// The second projection: the same reading carried forward at the window's average pace.
+	let averageExhaustsAt: number | null = null
+	let averageProjectedAtResetPercent: number | null = null
+	if (current.usedPercent < 100 && current.basis !== 'held' && averagePctPerHour !== null) {
+		averageProjectedAtResetPercent = current.usedPercent + Math.max(0, averagePctPerHour) * hoursLeft
+		if (averagePctPerHour > 0) {
+			const at = nowMs + ((100 - current.usedPercent) / averagePctPerHour) * HOUR_MS
+			if (at < open.resetsAt) averageExhaustsAt = at
+		}
+	}
 
 	return {
 		windowMinutes: minutes,
@@ -354,8 +390,58 @@ export function buildWindowBurndown(
 		pace,
 		exhaustsAt,
 		projectedAtResetPercent,
+		averageExhaustsAt,
+		averageProjectedAtResetPercent,
 		pctPerUsd,
 	}
+}
+
+const FIVE_HOUR_MS = 300 * MINUTE_MS
+
+/**
+ * The 5 h windows inside the open weekly window. Windows a sample names come first; the time between them is walked with
+ * local spend, opening an estimated window at each first use after the previous one ended. An estimated window stops
+ * where the next sampled one starts.
+ */
+export function deriveFiveHourWindows(fiveSamples: readonly WindowSample[], spend: SpendIndex, weekly: WindowBurndown, nowMs: number): FiveHourWindow[] {
+	if (weekly.startsAt === null || weekly.resetsAt === null) return []
+	const from = weekly.startsAt
+	const sampled: { startsAt: number; endsAt: number; peak: number }[] = []
+	for (const s of fiveSamples) {
+		if (isRollingZero(s) || s.at > nowMs) continue
+		const startsAt = s.resetsAt - FIVE_HOUR_MS
+		if (s.resetsAt <= from || startsAt > nowMs || startsAt >= weekly.resetsAt) continue
+		const same = sampled.find((w) => sameReset(w.endsAt, s.resetsAt))
+		if (same !== undefined) same.peak = Math.max(same.peak, s.usedPercent)
+		else sampled.push({ startsAt, endsAt: s.resetsAt, peak: s.usedPercent })
+	}
+	sampled.sort((a, b) => a.startsAt - b.startsAt)
+
+	const spans: { startsAt: number; endsAt: number; basis: 'exact' | 'estimated'; peak: number | null }[] = []
+	const fill = (gapFrom: number, gapTo: number) => {
+		let t = gapFrom
+		for (;;) {
+			const first = firstSpendAtOrAfter(spend, t)
+			if (first === null || first >= gapTo || first > nowMs) return
+			spans.push({ startsAt: first, endsAt: Math.min(first + FIVE_HOUR_MS, gapTo), basis: 'estimated', peak: null })
+			t = first + FIVE_HOUR_MS
+		}
+	}
+	let cursor = from
+	for (const w of sampled) {
+		fill(cursor, w.startsAt)
+		spans.push({ startsAt: w.startsAt, endsAt: w.endsAt, basis: 'exact', peak: w.peak })
+		cursor = Math.max(cursor, w.endsAt)
+	}
+	fill(cursor, weekly.resetsAt)
+
+	return spans.map((w) => {
+		const until = Math.min(w.endsAt, nowMs)
+		let weeklyUsedPercent: number | null = null
+		if (weekly.pctPerUsd !== null) weeklyUsedPercent = spendBetween(spend, w.startsAt, until, true) * weekly.pctPerUsd
+		else if (weekly.points.length > 1) weeklyUsedPercent = Math.max(0, usedAt(weekly.points, until) - usedAt(weekly.points, Math.max(w.startsAt, from)))
+		return { startsAt: w.startsAt, endsAt: w.endsAt, basis: w.basis, open: w.startsAt <= nowMs && nowMs < w.endsAt, weeklyUsedPercent, peakFiveHourPercent: w.peak }
+	})
 }
 
 function buildAllowance(

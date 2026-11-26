@@ -25,6 +25,9 @@
 				--pill-neutral-bg: #efeee9;
 				--pill-neutral-fg: #52514e;
 				--tip-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 6px 16px rgba(0, 0, 0, 0.1);
+				--win: #8f8d87;
+				--warn-fg: #8a5a00;
+				--warn-bg: rgba(138, 90, 0, 0.14);
 				--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 			}
 			:root.dark {
@@ -47,6 +50,9 @@
 				--pill-neutral-bg: #2e2e2b;
 				--pill-neutral-fg: #c3c2b7;
 				--tip-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 16px rgba(0, 0, 0, 0.35);
+				--win: #7d7b74;
+				--warn-fg: #e0a83a;
+				--warn-bg: rgba(224, 168, 58, 0.18);
 			}
 			* {
 				box-sizing: border-box;
@@ -158,6 +164,11 @@
 			.status.critical {
 				color: var(--pill-bad-fg);
 				background: var(--pill-bad-bg);
+				font-weight: 600;
+			}
+			.status.warn {
+				color: var(--warn-fg);
+				background: var(--warn-bg);
 				font-weight: 600;
 			}
 			.status.ok::before {
@@ -309,6 +320,35 @@
 				stroke-width: 1.5;
 				stroke-dasharray: 5 4;
 			}
+			.projection.avg {
+				stroke-dasharray: 10 3 2 3;
+				stroke-linecap: butt;
+			}
+			.proj-label {
+				paint-order: stroke;
+				stroke: var(--card);
+				stroke-width: 3px;
+			}
+			.win {
+				fill: var(--win);
+			}
+			line.win {
+				stroke: var(--win);
+				stroke-width: 2.5;
+				stroke-dasharray: 0.1 4;
+				stroke-linecap: round;
+			}
+			.win.open {
+				fill: var(--text);
+			}
+			line.win.open {
+				stroke: var(--text);
+				stroke-width: 3.5;
+			}
+			.win-col {
+				fill: var(--text);
+				opacity: 0.04;
+			}
 			.now {
 				stroke: var(--text-2);
 				stroke-width: 1;
@@ -400,6 +440,31 @@
 				border: 0;
 				border-radius: 2px 2px 0 0;
 				background: var(--series);
+			}
+			.key.projection.avg {
+				width: 20px;
+				height: 2px;
+				border: 0;
+				background: repeating-linear-gradient(90deg, var(--series) 0 10px, transparent 10px 13px, var(--series) 13px 15px, transparent 15px 18px);
+			}
+			.key.win {
+				width: 10px;
+				height: 5px;
+				border: 0;
+				border-radius: 1px;
+				background: var(--win);
+			}
+			.key.win.est {
+				height: 0;
+				border-top: 2px dotted var(--win);
+				background: none;
+			}
+			.key.win.open {
+				background: var(--text);
+			}
+			.key.win.est.open {
+				background: none;
+				border-top-color: var(--text);
 			}
 			.key.cap {
 				border-top: 1px solid var(--text);
@@ -696,9 +761,13 @@
 				}
 				hover.setAttribute('visibility', 'visible')
 				const band = svg.querySelector('.band')
-				if (band !== null && stop.band !== undefined) {
-					band.setAttribute('x', stop.band)
-					band.setAttribute('visibility', 'visible')
+				if (band !== null) {
+					if (stop.band === undefined) band.setAttribute('visibility', 'hidden')
+					else {
+						band.setAttribute('x', stop.band)
+						if (stop.bw !== undefined) band.setAttribute('width', stop.bw)
+						band.setAttribute('visibility', 'visible')
+					}
 				}
 				const tip = plot.querySelector('.tooltip')
 				tipContent(tip, stop)

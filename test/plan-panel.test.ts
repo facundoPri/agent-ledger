@@ -9,6 +9,7 @@ import {
 	createLoadQueue,
 	cumulativeStops,
 	dollarTicks,
+	fiveHourWindowRows,
 	localMidnight,
 	monthTicks,
 	paceDelta,
@@ -16,6 +17,7 @@ import {
 	renderCumulativeSvg,
 	renderDailySvg,
 	renderPlan,
+	statusLine,
 	timeTicks,
 	windowStops,
 } from '../src/plugin/plan-chart.js'
@@ -43,6 +45,8 @@ function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
 		pace: { currentPctPerHour: 10, averagePctPerHour: 20, sustainablePctPerHour: 20, currentUsdPerHour: 45, averageUsdPerHour: 90 },
 		exhaustsAt: null,
 		projectedAtResetPercent: 70,
+		averageExhaustsAt: null,
+		averageProjectedAtResetPercent: null,
 		pctPerUsd: 0.22,
 		...overrides,
 	}
@@ -57,6 +61,7 @@ function planOf(fiveHour: WindowBurndown, weekly: WindowBurndown = windowOf({ wi
 		fiveHourAllowance: { byTime: 15, byWeeklyBudget: 3.5, weeklyPercentPerFiveHour: 20 },
 		outsideUseShare: null,
 		calibrationIntervals: { fiveHour: 10, weekly: 10 },
+		fiveHourWindows: [],
 	}
 }
 
@@ -363,4 +368,136 @@ test('the load queue runs requests in order, coalesces queued reloads, and survi
 	assert.equal(errors.length, 1)
 	await queue.load()
 	assert.equal(seen.length, 4, 'a failure does not jam later loads')
+})
+
+// ---------- weekly: two projections and the 5 h windows ----------
+
+const WEEK_START = NOW - 4 * 24 * HOUR
+const WEEK_RESET = NOW + 3 * 24 * HOUR
+function weekOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
+	return windowOf({
+		windowMinutes: 10080,
+		startsAt: WEEK_START,
+		resetsAt: WEEK_RESET,
+		current: { at: NOW, usedPercent: 50, basis: 'exact' },
+		points: [
+			{ at: WEEK_START, usedPercent: 0, basis: 'exact' },
+			{ at: NOW - 24 * HOUR, usedPercent: 10, basis: 'exact' },
+			{ at: NOW, usedPercent: 50, basis: 'exact' },
+		],
+		pace: { currentPctPerHour: 50 / 30, averagePctPerHour: 50 / 96, sustainablePctPerHour: 50 / 72, currentUsdPerHour: null, averageUsdPerHour: null },
+		status: 'runs_out',
+		exhaustsAt: NOW + 30 * HOUR,
+		projectedAtResetPercent: 170,
+		averageExhaustsAt: null,
+		averageProjectedAtResetPercent: 87.5,
+		...overrides,
+	})
+}
+
+type Win = PlanView['fiveHourWindows'][number]
+const win = (start: number, hours: number, overrides: Partial<Win> = {}): Win => ({ startsAt: start, endsAt: start + hours * HOUR, basis: 'exact', open: false, weeklyUsedPercent: 4, peakFiveHourPercent: 60, ...overrides })
+const WINDOWS: Win[] = [
+	win(NOW - 30 * HOUR, 5),
+	win(NOW - 25 * HOUR + 10 * MIN, 5, { basis: 'estimated', peakFiveHourPercent: null }),
+	win(NOW - 2 * HOUR, 5, { open: true, weeklyUsedPercent: 0.3 }),
+]
+
+const weeklySvg = (w: WindowBurndown, windows: Win[] = WINDOWS, width = 600) => renderBurndownSvg(w, { nowMs: NOW, timeZone: TZ, title: 't', width, fiveHourWindows: windows })
+const stopsOf = (svg: string) => JSON.parse(svg.match(/data-stops="([^"]*)"/)![1]!.replaceAll('&quot;', '"').replaceAll('&amp;', '&').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&#39;', "'"))
+
+test('the weekly chart draws one strip mark per 5 h window: solid when sampled, dotted when estimated, the open one to its reset', () => {
+	for (const width of [286, 600, 1054]) {
+		const svg = weeklySvg(weekOf(), WINDOWS, width)
+		assert.match(svg, new RegExp(`width="${width}" height="194"`))
+		const marks = [...svg.matchAll(/<(rect|line) class="(win[^"]*)" ([^>]*)data-start="(\d+)" data-end="(\d+)" data-basis="(\w+)" data-open="(\w+)"/g)]
+		assert.deepEqual(marks.map((m) => [m[1], m[2], Number(m[4]), m[6], m[7]]), [
+			['rect', 'win', WINDOWS[0]!.startsAt, 'exact', 'false'],
+			['line', 'win est', WINDOWS[1]!.startsAt, 'estimated', 'false'],
+			['rect', 'win open', WINDOWS[2]!.startsAt, 'exact', 'true'],
+		])
+		const box = (m: RegExpMatchArray) => (m[1] === 'rect' ? [Number(m[3]!.match(/x="([\d.]+)"/)![1]), Number(m[3]!.match(/width="([\d.]+)"/)![1])] : [Number(m[3]!.match(/x1="([\d.]+)"/)![1]) - 1, Number(m[3]!.match(/x2="([\d.]+)"/)![1]) - Number(m[3]!.match(/x1="([\d.]+)"/)![1]) + 2])
+		const boxes = marks.map(box)
+		for (let i = 1; i < boxes.length; i += 1) assert.ok(boxes[i - 1]![0]! + boxes[i - 1]![1]! + 1 <= boxes[i]![0]! + 0.05, `gap at ${width}px`)
+		assert.ok(boxes.every(([, w]) => w! >= 2.95))
+		const nowX = Number(svg.match(/<line class="now" x1="([\d.]+)"/)![1])
+		assert.ok(boxes[2]![0]! + boxes[2]![1]! > nowX, 'the open window runs past now')
+		assert.equal((svg.match(/class="win-col"/g) ?? []).length, 1)
+	}
+	assert.doesNotMatch(renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't', fiveHourWindows: WINDOWS }), /class="win/, 'the 5 h chart has no strip')
+	const none = weeklySvg(weekOf(), [])
+	assert.doesNotMatch(none, /class="win|class="band"/)
+})
+
+test('every 5 h window is reachable by a stop that carries its rows; stops outside a window carry none', () => {
+	const stops = stopsOf(weeklySvg(weekOf()))
+	for (const w of WINDOWS) {
+		const hit = stops.filter((s: { r: string[][] }) => s.r.some((r) => r[1]!.startsWith('5 h window') && r[0]!.startsWith('win')))
+		assert.ok(hit.some((s: { band?: number }) => s.band !== undefined), 'some stop names each window')
+		void w
+	}
+	const named = stops.filter((s: { r: string[][] }) => s.r.some((r) => r[0]!.startsWith('win')))
+	assert.ok(named.length >= WINDOWS.length)
+	assert.ok(stops.filter((s: { band?: number }) => s.band === undefined).every((s: { r: string[][] }) => !s.r.some((r) => r[0]!.startsWith('win'))))
+	const xs = stops.map((s: { x: number }) => s.x)
+	assert.deepEqual(xs, [...xs].sort((a: number, b: number) => a - b), 'stops stay in time order')
+})
+
+test('5 h window rows name the span, the weekly share, the peak and the basis', () => {
+	const at = Date.UTC(2026, 10, 26, 14, 5)
+	assert.deepEqual(fiveHourWindowRows(win(at, 5, { weeklyUsedPercent: 12, peakFiveHourPercent: 87 }), TZ), [
+		['win', '5 h window Thu 14:05 – 19:05'],
+		['win', '12% of weekly · 5 h peak 87% · exact'],
+	])
+	assert.deepEqual(fiveHourWindowRows(win(Date.UTC(2026, 10, 26, 22, 10), 5, { basis: 'estimated', peakFiveHourPercent: null, weeklyUsedPercent: 12, open: true }), TZ), [
+		['win est open', '5 h window Thu 22:10 – Fri 03:10 · open'],
+		['win est open', '~12% of weekly · estimated'],
+	])
+	assert.equal(fiveHourWindowRows(win(at, 5, { weeklyUsedPercent: 0.3 }), TZ)[1]![1], '<1% of weekly · 5 h peak 60% · exact')
+	assert.equal(fiveHourWindowRows(win(at, 5, { weeklyUsedPercent: null, peakFiveHourPercent: null }), TZ)[1]![1], 'weekly use n/a · exact')
+})
+
+test('weekly projections: two dashed lines, and run-out rules by case', () => {
+	const rules = (svg: string) => (svg.match(/class="critical-rule"/g) ?? []).length
+	const only24 = weeklySvg(weekOf())
+	assert.match(only24, /<path class="projection" /)
+	assert.match(only24, /<path class="projection avg" /)
+	assert.equal(rules(only24), 1)
+	assert.match(only24, /class="critical-label"[^>]*>⚠ Fri 21:00 · 24 h</)
+	assert.match(only24, /class="axis proj-label"[^>]*>avg</, 'the line that lasts to the reset is named at its end')
+	const neither = weeklySvg(weekOf({ status: 'on_track', exhaustsAt: null, projectedAtResetPercent: 80 }))
+	assert.equal(rules(neither), 0)
+	const bothNear = weeklySvg(weekOf({ averageExhaustsAt: NOW + 60 * HOUR }))
+	assert.equal(rules(bothNear), 2)
+	assert.equal((bothNear.match(/class="critical-label"/g) ?? []).length, 1, 'under 120 px apart only the earlier is labelled')
+	const bothFar = weeklySvg(weekOf({ averageExhaustsAt: NOW + 60 * HOUR }), WINDOWS, 1054)
+	assert.match(bothFar, />⚠ Fri 21:00 · 24 h</)
+	assert.match(bothFar, />⚠ Sun 03:00 · avg</)
+	const bothClose = weeklySvg(weekOf({ averageExhaustsAt: NOW + 30 * HOUR + 40 * MIN }))
+	assert.equal(rules(bothClose), 1, 'run-outs within the hour merge')
+	assert.match(bothClose, /class="critical-label"[^>]*>⚠ Fri 21:00</)
+	assert.doesNotMatch(renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't' }), /projection avg/, 'the 5 h window keeps one projection')
+	const future = stopsOf(only24).filter((s: { r: string[][] }) => s.r[0]![0] === 'projection')
+	assert.deepEqual(future[0].r.slice(0, 2).map((r: string[]) => r[1]!.replace(/^~\d+% left · /, '')), ['24 h pace', 'window average'])
+	assert.ok(future.some((s: { r: string[][] }) => s.r.some((r) => r[1] === '⚠ Out · 24 h pace')))
+	assert.ok(future.some((s: { r: string[][] }) => s.r[0]![1] === 'Out · 24 h pace'), 'after the 24 h line runs out its row says so')
+})
+
+test('weekly status wording: both, one, or neither projection running out', () => {
+	assert.deepEqual(statusLine(weekOf(), NOW, TZ), { tone: 'warn', text: '⚠ Out ~Fri 21:00 (24 h) · on track (avg)' })
+	assert.deepEqual(statusLine(weekOf({ status: 'on_track', exhaustsAt: null, projectedAtResetPercent: 80, averageExhaustsAt: NOW + 60 * HOUR, averageProjectedAtResetPercent: 120 }), NOW, TZ), {
+		tone: 'warn',
+		text: '⚠ Out ~Sun 03:00 (avg) · on track (24 h)',
+	})
+	assert.deepEqual(statusLine(weekOf({ averageExhaustsAt: NOW + 60 * HOUR }), NOW, TZ), { tone: 'critical', text: '⚠ Out ~Fri 21:00 (24 h) · ~Sun 03:00 (avg)' })
+	assert.deepEqual(statusLine(weekOf({ averageExhaustsAt: NOW + 30 * HOUR + 20 * MIN }), NOW, TZ), { tone: 'critical', text: '⚠ Out ~Fri 21:00 · 42h 00m before reset' })
+	assert.deepEqual(statusLine(weekOf({ status: 'on_track', exhaustsAt: null, projectedAtResetPercent: 80 }), NOW, TZ), { tone: 'ok', text: 'On track · ~13% left at reset' }, 'the lower of the two at the reset')
+	const html = renderPlan({ status: 'ready', plan: { claude: { ...planOf(windowOf(), weekOf()), fiveHourWindows: WINDOWS }, codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
+	assert.match(html, /class="status warn"/)
+	assert.match(html, /<summary>5 h windows<\/summary>/)
+	assert.match(html, /3 5 h windows\. Arrow keys/)
+	assert.match(html, /<span class="key win est"><\/span>5 h window \(est\.\)/)
+	assert.match(html, /At 60 min pace/)
+	const plain = renderPlan({ status: 'ready', plan: { claude: planOf(windowOf(), weekOf()), codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
+	assert.doesNotMatch(plain, /5 h windows<\/summary>|key win/)
 })

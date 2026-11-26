@@ -465,7 +465,7 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 | `skills [--unused]` | Work $, body carry $, tax $, dead weight |
 | `work [REF]` | Cost per ticket, PR, or item with the evidence chain |
 | `orca [--run ID]` | Orchestration tax per run and per bot |
-| `windows [--provider claude\|codex]` | Burndown of the 5 h and weekly windows: used %, basis, current and average pace, sustainable pace, exhaustion time, 5 h windows left before the weekly reset, window rate, outside-use share |
+| `windows [--provider claude\|codex]` | Burndown of the 5 h and weekly windows: used %, basis, current and average pace, sustainable pace, exhaustion time and used % at reset at each pace, the 5 h windows inside the weekly window, 5 h windows left before the weekly reset, window rate, outside-use share |
 | `budget`, `budget set <usd>`, `budget clear` | Monthly API-equivalent spend against `budget.monthlyUsd` in `config.json`: daily spend, average and 7-day cadence, projected month end, when spend reaches the cap |
 | `explain <break\|ref\|thread> <id>` | The evidence behind one number |
 

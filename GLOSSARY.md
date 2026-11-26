@@ -42,6 +42,14 @@ _Avoid_: Quota snapshot, usage reading
 The remaining percentage of one open plan window from its start to its reset, with the pace that projects when it reaches 100%. Between two window samples the current reading is `estimated` from local API-equivalent cost times the window rate, or `held` when no rate is calibrated yet.
 _Avoid_: Quota graph, usage chart
 
+**Weekly projections**:
+The weekly window projects at two paces from now: the last 24 hours and the window average since it opened. Each can run out before the reset or not. The status names the pace when only one runs out. The 5 h window keeps one projection, at its 60-minute pace.
+_Avoid_: Forecast, ETA
+
+**5 h window list**:
+The 5 h windows inside the open weekly window. A 5 h window starts with the first use after the previous one expired, not on a fixed clock. It is `exact` when a CodexBar sample names its reset, and `estimated` when it starts at the first local use after the previous window ended. Time without use has no window.
+_Avoid_: Session, block
+
 **Monthly cap**:
 `budget.monthlyUsd` in `config.json`: the API-equivalent dollars the owner allows in one calendar month of the local time zone.
 _Avoid_: Budget limit, spend limit
