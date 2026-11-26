@@ -301,3 +301,12 @@ test('a sampled window never runs past the weekly reset', () => {
 	const [w] = deriveFiveHourWindows([sample(300, NOW - HOUR, 40, NOW + 3 * HOUR)], indexSpend([]), weekly, NOW)
 	assert.deepEqual([w!.startsAt, w!.endsAt, w!.open], [NOW - 2 * HOUR, weekReset, true])
 })
+
+test('a chain of early resets with readings that contradict each other leaves no overlap', () => {
+	const h = (x: number) => WEEK_START + Math.round(x * HOUR)
+	const five = [sample(300, h(91.83), 40, h(92.75)), sample(300, h(91.04), 30, h(93.17)), sample(300, h(91.5), 20, h(93.48))]
+	const windows = derive(five, [])
+	assert.ok(windows.length > 0)
+	for (const w of windows) assert.ok(w.endsAt > w.startsAt, 'no empty or negative window')
+	for (let i = 1; i < windows.length; i += 1) assert.ok(windows[i]!.startsAt >= windows[i - 1]!.endsAt, 'windows do not overlap')
+})

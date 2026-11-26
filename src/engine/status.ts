@@ -84,7 +84,7 @@ function describeWindow(w: WindowBurndown, nowMs: number, timeZone: string): str
 	if (w.windowMinutes === 10080) {
 		const parts = [
 			projection('24 h pace', w.pace.currentPctPerHour, w.exhaustsAt, w.projectedAtResetPercent),
-			// The engine projects the average only for a calibrated, live reading.
+			// The engine projects the average only for a live (not held) reading.
 			w.averageExhaustsAt === null && w.averageProjectedAtResetPercent === null
 				? null
 				: projection('avg', w.pace.averagePctPerHour, w.averageExhaustsAt, w.averageProjectedAtResetPercent),

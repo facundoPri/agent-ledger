@@ -428,13 +428,14 @@ export function deriveFiveHourWindows(fiveSamples: readonly WindowSample[], spen
 	sampled.sort((a, b) => a.startsAt - b.startsAt)
 	// A window can reset early: when the next sampled window starts before this one's reset, this one ended between its
 	// last reading and the next window's start. The boundary is the later of the two.
-	for (let i = 1; i < sampled.length; i += 1) {
-		const prev = sampled[i - 1]!
-		const next = sampled[i]!
-		if (next.startsAt >= prev.endsAt) continue
-		const boundary = Math.min(prev.endsAt, Math.max(next.startsAt, prev.lastAt))
-		prev.endsAt = boundary
-		next.startsAt = Math.max(next.startsAt, boundary)
+	// Readings that contradict each other can chain several early resets; each window starts after every earlier end.
+	let floor = -Infinity
+	for (let i = 0; i < sampled.length; i += 1) {
+		const w = sampled[i]!
+		w.startsAt = Math.max(w.startsAt, floor)
+		const next = sampled[i + 1]
+		if (next !== undefined && next.startsAt < w.endsAt) w.endsAt = Math.max(w.startsAt, Math.min(w.endsAt, Math.max(next.startsAt, w.lastAt)))
+		floor = Math.max(floor, w.endsAt)
 	}
 
 	const spans: { startsAt: number; endsAt: number; basis: 'exact' | 'estimated'; peak: number | null }[] = []

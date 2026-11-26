@@ -205,7 +205,7 @@ export function burndownGeometry(window) {
 		return [window.current, { at: endAt, usedPercent: endUsed }]
 	}
 	const projection = project(window.pace.currentPctPerHour)
-	// The engine projects the average only for a calibrated, live reading; draw it only when it did.
+	// The engine projects the average only for a live (not held) reading; draw it only when it did.
 	const averaged = window.averageExhaustsAt != null || window.averageProjectedAtResetPercent != null
 	const average = window.windowMinutes === 10080 && averaged ? project(window.pace.averagePctPerHour) : []
 	return { x0, x1, measured, estimated, projection, average, ideal: [{ at: x0, usedPercent: 0 }, { at: x1, usedPercent: 100 }] }
