@@ -818,6 +818,20 @@ async function acquireLock(
 	}
 }
 
+/** Runs `fn` while holding the exclusive lock file at `lockPath`, with the journal's acquisition and stale-lock rules. */
+export async function withFileLock<T>(
+	lockPath: string,
+	fn: () => T | Promise<T>,
+	options?: { readonly lockTimeoutMs?: number; readonly staleLockMs?: number },
+): Promise<T> {
+	const lock = await acquireLock(lockPath, options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS, options?.staleLockMs ?? DEFAULT_STALE_LOCK_MS)
+	try {
+		return await fn()
+	} finally {
+		await releaseLock(lock)
+	}
+}
+
 async function verifyLockOwnership(lock: AcquiredLock): Promise<void> {
 	try {
 		const [info, current] = await Promise.all([stat(lock.lockPath), readFile(lock.lockPath, 'utf8')])
@@ -3187,6 +3201,18 @@ export class CacheStore {
 
 	loadEvidence(): readonly Evidence[] {
 		return this.withReadSnapshot((db) => queryDeduplicatedEvidenceFromDb(db))
+	}
+
+	/** Usage-limit rejections of one provider's threads that carry a reset time. */
+	loadQuotaRejections(provider: Provider): readonly { readonly at: number; readonly resetsAt: number }[] {
+		return this.withReadSnapshot((db) => {
+			const rows = db
+				.prepare(
+					"SELECT at, resets_at_ms FROM error_event WHERE kind = 'quota_rejected' AND resets_at_ms IS NOT NULL AND thread IN (SELECT id FROM thread WHERE provider = ?) ORDER BY at ASC",
+				)
+				.all(provider) as Record<string, unknown>[]
+			return rows.map((row) => ({ at: row.at as number, resetsAt: row.resets_at_ms as number }))
+		})
 	}
 
 	loadWindowSamples(): readonly WindowSample[] {

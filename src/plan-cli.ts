@@ -1,0 +1,165 @@
+import { readCodexbarHistory, type CodexbarOptions } from './adapters/codexbar.ts'
+import { readMonthlyCap } from './budget-config.ts'
+import type { Provider, Request, Thread, WindowSample } from './domain.ts'
+import { buildBudgetView, type BudgetView } from './engine/budget.ts'
+import { priceRequest, type PriceSnapshot } from './engine/cost.ts'
+import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type SpendIndex, type SpendPoint, type WindowBurndown } from './engine/plan.ts'
+import { CacheStore, resolveLedgerHome } from './store.ts'
+import { loadClaudeFromCache, type LoadClaudeFromCacheOptions, type SyncAllOptions } from './sync.ts'
+
+export interface PlanCliOptions extends SyncAllOptions, CodexbarOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
+	readonly timeZone?: string
+}
+
+export interface PlanData {
+	readonly claude: PlanView | null
+	readonly codex: PlanView | null
+	readonly budget: BudgetView
+	readonly errors: PlanErrors
+}
+
+/** Priced local spend, replays dropped: per provider for the windows, and all of it for the monthly cap. */
+export interface PlanSpend {
+	readonly byProvider: ReadonlyMap<Provider, SpendIndex>
+	readonly all: readonly SpendPoint[]
+}
+
+/** The inputs that change outside the transcripts: CodexBar history, Codex window samples, rejections, and the cap. */
+export interface PlanSources {
+	readonly claudeSamples: readonly WindowSample[] | null
+	readonly codexSamples: readonly WindowSample[]
+	readonly claudeRejections: readonly QuotaRejection[]
+	readonly capUsd: number | null
+	/** A source that failed to read: the other views still build. */
+	readonly errors: PlanErrors
+}
+
+export interface PlanErrors {
+	readonly codexbar: string | null
+	readonly cap: string | null
+}
+
+export function planSpend(threads: readonly Thread[], requests: readonly Request[], snapshots: readonly PriceSnapshot[]): PlanSpend {
+	const providerOf = new Map(threads.map((t) => [t.id, t.provider]))
+	const points = new Map<Provider, SpendPoint[]>()
+	const all: SpendPoint[] = []
+	for (const request of requests) {
+		if (request.replayOf !== null) continue
+		const priced = priceRequest(snapshots, request)
+		if (priced.costUsd === null || priced.costUsd <= 0) continue
+		const provider = providerOf.get(request.thread) ?? 'claude'
+		const point = { at: request.at, costUsd: priced.costUsd }
+		let list = points.get(provider)
+		if (list === undefined) points.set(provider, (list = []))
+		list.push(point)
+		all.push(point)
+	}
+	return { byProvider: new Map([...points].map(([provider, list]) => [provider, indexSpend(list)])), all }
+}
+
+export function readPlanSources(store: CacheStore, options: PlanCliOptions | undefined): PlanSources {
+	const attempt = <T>(read: () => T): { value: T | null; error: string | null } => {
+		try {
+			return { value: read(), error: null }
+		} catch (error) {
+			return { value: null, error: error instanceof Error ? error.message : String(error) }
+		}
+	}
+	const claude = attempt(() => readCodexbarHistory('claude', options)?.samples ?? null)
+	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
+	return {
+		claudeSamples: claude.value,
+		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
+		claudeRejections: store.loadQuotaRejections('claude'),
+		capUsd: cap.value,
+		errors: { codexbar: claude.error, cap: cap.error },
+	}
+}
+
+const EMPTY_SPEND = indexSpend([])
+
+export function buildPlanData(spend: PlanSpend, sources: PlanSources, nowMs: number, timeZone: string): PlanData {
+	const claude =
+		sources.claudeSamples === null
+			? null
+			: buildPlanView({ provider: 'claude', samples: sources.claudeSamples, spend: spend.byProvider.get('claude') ?? EMPTY_SPEND, rejections: sources.claudeRejections, nowMs })
+	const codex =
+		sources.codexSamples.length === 0
+			? null
+			: buildPlanView({ provider: 'codex', samples: sources.codexSamples, spend: spend.byProvider.get('codex') ?? EMPTY_SPEND, nowMs })
+	const budget = buildBudgetView({ spend: spend.all, capUsd: sources.capUsd, nowMs, timeZone })
+	return { claude, codex, budget, errors: sources.errors }
+}
+
+export function localTimeZone(): string {
+	return Intl.DateTimeFormat().resolvedOptions().timeZone
+}
+
+export async function loadPlanData(options: PlanCliOptions | undefined, nowMs: number): Promise<PlanData> {
+	const synced = await loadClaudeFromCache({
+		...options,
+		includeCodex: true,
+		includeAdditions: false,
+		includeCatalogs: false,
+		includePrefixMutations: false,
+		includeSkillInvocations: false,
+		includeCostStates: false,
+		includeParseErrors: false,
+		includeEvidence: false,
+		includeDispatches: false,
+	})
+	const store = new CacheStore(options)
+	let sources: PlanSources
+	try {
+		sources = readPlanSources(store, options)
+	} finally {
+		store.close()
+	}
+	return buildPlanData(planSpend(synced.threads, synced.requests, synced.snapshots), sources, nowMs, options?.timeZone ?? localTimeZone())
+}
+
+// ---------- formatting ----------
+
+const label = (w: WindowBurndown) => (w.windowMinutes === 300 ? '5h' : 'weekly')
+const iso = (ms: number | null) => (ms === null ? 'null' : new Date(ms).toISOString())
+const num = (v: number | null, digits = 1) => (v === null ? 'null' : v.toFixed(digits))
+
+function formatWindow(w: WindowBurndown): string {
+	const used = w.current === null ? 'null' : `${num(w.current.usedPercent)}%`
+	return [
+		`${label(w)} status=${w.status} used=${used} basis=${w.current?.basis ?? 'null'} resets_at=${iso(w.resetsAt)}${w.resetsAt !== null && !w.resetKnown ? ' reset=estimated' : ''}`,
+		`  pace_now=${num(w.pace.currentPctPerHour, 2)}%/h pace_avg=${num(w.pace.averagePctPerHour, 2)}%/h sustainable=${num(w.pace.sustainablePctPerHour, 2)}%/h usd_now=${num(w.pace.currentUsdPerHour, 2)}/h usd_avg=${num(w.pace.averageUsdPerHour, 2)}/h`,
+		`  exhausts_at=${iso(w.exhaustsAt)} projected_at_reset=${num(w.projectedAtResetPercent)}% rate=${num(w.pctPerUsd, 3)}%/$ last_sample_at=${iso(w.lastSampleAt)}`,
+	].join('\n')
+}
+
+export function formatPlanView(view: PlanView | null, provider: 'claude' | 'codex', format: 'text' | 'json' | 'summary'): string {
+	if (format === 'json') return JSON.stringify(view, null, 2)
+	if (view === null) return `windows provider=${provider}: no samples (${provider === 'claude' ? 'CodexBar history not found' : 'no Codex rate_limits in the cache'})`
+	const allowance = view.fiveHourAllowance
+	const lines = [
+		`windows provider=${view.provider} generated_at=${iso(view.generatedAt)}`,
+		formatWindow(view.fiveHour),
+		formatWindow(view.weekly),
+		allowance === null
+			? 'five_hour_windows_left: null'
+			: `five_hour_windows_left by_time=${allowance.byTime} by_weekly_budget=${num(allowance.byWeeklyBudget)} weekly_pct_per_full_5h=${num(allowance.weeklyPercentPerFiveHour)}`,
+		`calibration intervals_5h=${view.calibrationIntervals.fiveHour} intervals_weekly=${view.calibrationIntervals.weekly} outside_use_share=${view.outsideUseShare === null ? 'null' : `${(view.outsideUseShare * 100).toFixed(1)}%`}`,
+	]
+	if (format === 'text') lines.push('basis: exact = provider reading; estimated = last reading + local $ x rate; held = last reading, no rate yet')
+	return lines.join('\n')
+}
+
+export function formatBudgetView(view: BudgetView, format: 'text' | 'json' | 'summary'): string {
+	if (format === 'json') return JSON.stringify(view, null, 2)
+	const lines = [
+		`budget month=${view.month} tz=${view.timeZone} status=${view.status} cap_usd=${num(view.capUsd, 2)} spent_usd=${num(view.spentUsd, 2)} remaining_usd=${num(view.remainingUsd, 2)}`,
+		`  avg_usd_per_day=${num(view.averageUsdPerDay, 2)} cadence_usd_per_day=${num(view.cadenceUsdPerDay, 2)} sustainable_usd_per_day=${num(view.sustainableUsdPerDay, 2)} projected_month_end_usd=${num(view.projectedMonthEndUsd, 2)}`,
+		`  cap_reached_at=${iso(view.capReachedAt)}${view.capReachedProjected ? ' (projected)' : ''}`,
+	]
+	if (format === 'text') {
+		for (const day of view.days) lines.push(`  ${day.date} spent=${day.spentUsd.toFixed(2)} cumulative=${day.cumulativeUsd.toFixed(2)}`)
+		lines.push('costs are API-equivalent USD from local transcripts; set the cap with `agent-ledger budget set <usd>`')
+	}
+	return lines.join('\n')
+}

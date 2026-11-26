@@ -24,7 +24,9 @@ import { loadAntigravityDoctor } from './antigravity-doctor.ts'
 import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
-import { CacheStore } from './store.ts'
+import { isValidCap, writeMonthlyCap } from './budget-config.ts'
+import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
+import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import {
@@ -135,6 +137,9 @@ export type CliCommand =
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
 	| Exclude<GithubCliCommand, { readonly kind: 'error' }>
 	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
+	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
+	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
+	| { readonly kind: 'budget-set'; readonly capUsd: number | null }
 	| {
 			readonly kind: 'sessions'
 			readonly project: string | null
@@ -348,6 +353,46 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'codex', nowMs })
 		if (!parsed.ok) return { kind: 'error', message: parsed.message }
 		return { kind: 'codex', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
+	}
+
+	if (command === 'windows') {
+		let provider: 'claude' | 'codex' = 'claude'
+		let format: CliOutputFormat | null = null
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!
+			const parsedFormat = parseFormatFlag(token, format)
+			if (parsedFormat.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (parsedFormat.matched) {
+				format = parsedFormat.format
+				continue
+			}
+			if (token === '--provider') {
+				const value = rest[i + 1]
+				if (value !== 'claude' && value !== 'codex') return { kind: 'error', message: 'windows --provider takes claude or codex' }
+				provider = value
+				i += 1
+				continue
+			}
+			return { kind: 'error', message: `Unknown option for windows: ${token}` }
+		}
+		return { kind: 'windows', provider, format: format ?? 'text' }
+	}
+
+	if (command === 'budget') {
+		if (rest[0] === 'set' || rest[0] === 'clear') {
+			if (rest[0] === 'clear') return rest.length === 1 ? { kind: 'budget-set', capUsd: null } : { kind: 'error', message: 'budget clear takes no arguments' }
+			const value = rest.length === 2 ? Number(rest[1]) : NaN
+			if (!isValidCap(value)) return { kind: 'error', message: 'budget set takes one positive USD amount, for example `budget set 400`' }
+			return { kind: 'budget-set', capUsd: value }
+		}
+		let format: CliOutputFormat | null = null
+		for (const token of rest) {
+			const parsedFormat = parseFormatFlag(token, format)
+			if (parsedFormat.conflict) return { kind: 'error', message: 'Cannot combine --json and --summary' }
+			if (!parsedFormat.matched) return { kind: 'error', message: `Unknown option for budget: ${token}` }
+			format = parsedFormat.format
+		}
+		return { kind: 'budget', format: format ?? 'text' }
 	}
 
 	if (command === 'cache') {
@@ -1426,6 +1471,9 @@ const USAGE = [
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
 	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
 	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
+	'  agent-ledger windows [--provider claude|codex] [--json|--summary]',
+	'  agent-ledger budget [--json|--summary]',
+	'  agent-ledger budget set <usd> | budget clear',
 	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1443,7 +1491,7 @@ const USAGE = [
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
 
-export interface RunCliOptions extends SyncAllOptions {
+export interface RunCliOptions extends SyncAllOptions, PlanCliOptions {
 	readonly nowMs?: number
 }
 
@@ -1774,6 +1822,29 @@ export async function runCli(
 			} finally {
 				store.close()
 			}
+			return 0
+		}
+		case 'windows': {
+			const data = await loadPlanData(syncOptions, nowMs)
+			if (command.provider === 'claude' && data.errors.codexbar !== null) {
+				io.stderr(data.errors.codexbar)
+				return 1
+			}
+			io.stdout(formatPlanView(command.provider === 'claude' ? data.claude : data.codex, command.provider, command.format))
+			return 0
+		}
+		case 'budget': {
+			const data = await loadPlanData(syncOptions, nowMs)
+			if (data.errors.cap !== null) {
+				io.stderr(data.errors.cap)
+				return 1
+			}
+			io.stdout(formatBudgetView(data.budget, command.format))
+			return 0
+		}
+		case 'budget-set': {
+			await writeMonthlyCap(resolveLedgerHome(syncOptions), command.capUsd)
+			io.stdout(command.capUsd === null ? 'budget: monthly cap cleared' : `budget: monthly cap set to ${command.capUsd} USD`)
 			return 0
 		}
 		case 'sessions': {
