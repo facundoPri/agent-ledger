@@ -211,3 +211,32 @@ test('only one weekly projection running out stays a warning even in its last 30
 	assert.equal(pick.pace, 'avg')
 	assert.equal(formatStatusBarPresentation({ synced: true, today, urgentWindow: pick, nowMs: NOW, timeZone: TZ }).tone, 'warning')
 })
+
+test('a window that resets early ends where the next sampled one starts, never before its own last reading', () => {
+	// 100% at 03:03 with reset 04:50, then 32% at 03:57 with reset 07:59: the first window ended between the two readings.
+	const day = NOW - 30 * HOUR
+	const r1 = day + 4 * HOUR + 50 * MIN
+	const r2 = day + 8 * HOUR
+	const lastOfFirst = day + 3 * HOUR + 3 * MIN
+	const five = [sample(300, day + HOUR, 20, r1), sample(300, lastOfFirst, 100, r1), sample(300, day + 3 * HOUR + 57 * MIN, 32, r2)]
+	const windows = derive(five, [])
+	assert.deepEqual(
+		windows.map((w) => [w.startsAt, w.endsAt, w.peakFiveHourPercent]),
+		[
+			[r1 - 5 * HOUR, lastOfFirst, 100],
+			[lastOfFirst, r2, 32],
+		],
+	)
+	// When the next window's nominal start falls after the earlier window's last reading, the boundary is that start.
+	const r3 = day + 10 * HOUR
+	const late = derive([sample(300, day + HOUR, 20, r1), sample(300, day + 6 * HOUR, 40, r3)], [])
+	assert.deepEqual(late.map((w) => [w.startsAt, w.endsAt]), [
+		[r1 - 5 * HOUR, r1],
+		[r3 - 5 * HOUR, r3],
+	])
+	const cut = derive([sample(300, day + HOUR, 20, r1), sample(300, day + 2 * HOUR, 30, r1), sample(300, day + 4 * HOUR, 5, day + 8 * HOUR + 30 * MIN)], [])
+	assert.deepEqual(cut.map((w) => [w.startsAt, w.endsAt]), [
+		[r1 - 5 * HOUR, day + 3 * HOUR + 30 * MIN],
+		[day + 3 * HOUR + 30 * MIN, day + 8 * HOUR + 30 * MIN],
+	])
+})

@@ -401,21 +401,34 @@ const FIVE_HOUR_MS = 300 * MINUTE_MS
 /**
  * The 5 h windows inside the open weekly window. Windows a sample names come first; the time between them is walked with
  * local spend, opening an estimated window at each first use after the previous one ended. An estimated window stops
- * where the next sampled one starts.
+ * where the next sampled one starts. A sampled window that resets early (the next one's start comes before its reset)
+ * ends at the next one's start, or at its own last reading when that comes later.
  */
 export function deriveFiveHourWindows(fiveSamples: readonly WindowSample[], spend: SpendIndex, weekly: WindowBurndown, nowMs: number): FiveHourWindow[] {
 	if (weekly.startsAt === null || weekly.resetsAt === null) return []
 	const from = weekly.startsAt
-	const sampled: { startsAt: number; endsAt: number; peak: number }[] = []
+	const sampled: { startsAt: number; endsAt: number; peak: number; lastAt: number }[] = []
 	for (const s of fiveSamples) {
 		if (isRollingZero(s) || s.at > nowMs) continue
 		const startsAt = s.resetsAt - FIVE_HOUR_MS
 		if (s.resetsAt <= from || startsAt > nowMs || startsAt >= weekly.resetsAt) continue
 		const same = sampled.find((w) => sameReset(w.endsAt, s.resetsAt))
-		if (same !== undefined) same.peak = Math.max(same.peak, s.usedPercent)
-		else sampled.push({ startsAt, endsAt: s.resetsAt, peak: s.usedPercent })
+		if (same !== undefined) {
+			same.peak = Math.max(same.peak, s.usedPercent)
+			same.lastAt = Math.max(same.lastAt, s.at)
+		} else sampled.push({ startsAt, endsAt: s.resetsAt, peak: s.usedPercent, lastAt: s.at })
 	}
 	sampled.sort((a, b) => a.startsAt - b.startsAt)
+	// A window can reset early: when the next sampled window starts before this one's reset, this one ended between its
+	// last reading and the next window's start. The boundary is the later of the two.
+	for (let i = 1; i < sampled.length; i += 1) {
+		const prev = sampled[i - 1]!
+		const next = sampled[i]!
+		if (next.startsAt >= prev.endsAt) continue
+		const boundary = Math.min(prev.endsAt, Math.max(next.startsAt, prev.lastAt))
+		prev.endsAt = boundary
+		next.startsAt = Math.max(next.startsAt, boundary)
+	}
 
 	const spans: { startsAt: number; endsAt: number; basis: 'exact' | 'estimated'; peak: number | null }[] = []
 	const fill = (gapFrom: number, gapTo: number) => {
