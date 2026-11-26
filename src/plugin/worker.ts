@@ -10,6 +10,7 @@ import {
 import {
 	computeTodaySpend,
 	formatStatusBarPresentation,
+	pickUrgentWindow,
 	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
 	type WaitingSummary,
@@ -24,7 +25,9 @@ import {
 	type WorkspaceOption,
 } from '../engine/workspace.ts'
 import { probe } from '../runtime.ts'
-import { CacheStore } from '../store.ts'
+import { isValidCap, writeMonthlyCap } from '../budget-config.ts'
+import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanCliOptions, type PlanData, type PlanSpend } from '../plan-cli.ts'
+import { CacheStore, resolveLedgerHome } from '../store.ts'
 import { loadWaitingFacts } from '../waiting.ts'
 import {
 	loadClaudeFromCache,
@@ -60,6 +63,7 @@ import {
 	type LedgerView,
 	type ViewName,
 	type ViewRequestInput,
+	type PlanResponse,
 	type ViewResponse,
 } from './protocol.ts'
 
@@ -103,6 +107,10 @@ interface WorkerRuntime {
 	lastTools: Readonly<Record<ToolsGroupBy, ToolsView>> | null
 	lastSkills: { readonly all: SkillsView; readonly unused: SkillsView } | null
 	lastWork: WorkView | null
+	/** Priced spend of `lastSynced`, kept so the per-tick plan rebuild skips pricing. */
+	planSpend: PlanSpend | null
+	lastPlan: PlanData | null
+	planErrorName: string | null
 	rangeViewCache: Map<string, LedgerView>
 	workspacesLoaded: boolean
 	workspacesLoadedAt: number
@@ -143,7 +151,7 @@ function statusBarsEqual(
 	b: StatusBarPresentation | null,
 ): boolean {
 	if (a === null || b === null) return a === b
-	return a.text === b.text && a.tone === b.tone && a.tooltip === b.tooltip
+	return a.text === b.text && a.tone === b.tone && a.icon === b.icon && a.tooltip === b.tooltip
 }
 
 async function pushStatusBarUpdate(
@@ -164,7 +172,7 @@ async function pushStatusBarUpdate(
 		await orca.host.call('statusBar.update', {
 			id: STATUS_BAR_ITEM_ID,
 			text: presentation.text,
-			icon: 'gauge',
+			icon: presentation.icon,
 			tone: presentation.tone,
 			tooltip: presentation.tooltip,
 		})
@@ -199,7 +207,37 @@ function computeStatusBarForRuntime(
 		today,
 		errorName: runtime.claudeErrorName,
 		waiting: runtime.waiting,
+		urgentWindow: pickUrgentWindow(runtime.lastPlan?.claude ?? null, nowMs, localTimeZone()),
+		nowMs,
 	})
+}
+
+/** Rebuilds the plan views against the clock. CodexBar and the cap change outside the transcripts, so they are re-read each time. */
+function refreshPlan(runtime: WorkerRuntime, orca: OrcaWorkerApi, nowMs: number, syncOptions?: PlanCliOptions): void {
+	if (runtime.planSpend === null) return
+	try {
+		runtime.lastPlan = buildPlanData(runtime.planSpend, readPlanSources(runtime.cacheStore, syncOptions), nowMs, localTimeZone())
+		runtime.planErrorName = null
+	} catch (error) {
+		runtime.planErrorName = toErrorName(error)
+		orca.log(`plan refresh failed (${runtime.planErrorName})`)
+	}
+}
+
+async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, input: unknown): Promise<PlanResponse> {
+	if (isRecord(input) && Object.hasOwn(input, 'capUsd')) {
+		const cap = input.capUsd
+		if (cap !== null && !isValidCap(cap)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
+		await writeMonthlyCap(resolveLedgerHome(), cap)
+	}
+	if (runtime.planSpend === null) return { status: 'syncing', plan: null, timeZone: localTimeZone() }
+	refreshPlan(runtime, orca, Date.now())
+	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan: runtime.lastPlan, timeZone: localTimeZone() }
+	return { status: 'ready', plan: runtime.lastPlan!, timeZone: localTimeZone() }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /** P5: reload the facts when a sync changed them, and re-evaluate against the clock on every tick. */
@@ -408,6 +446,7 @@ function runBackgroundClaudeSync(
 				}
 				await refreshWaiting(runtime, orca, false, nowMs, syncOptions)
 				if (runtime.disposed || controller.signal.aborted) return
+				refreshPlan(runtime, orca, nowMs, syncOptions)
 				const presentation = computeStatusBarForRuntime(runtime, nowMs)
 				const statusChanged = !statusBarsEqual(runtime.lastPushedStatusBar, presentation)
 				if (statusChanged || reason === 'event' || reason === 'refresh') {
@@ -555,6 +594,7 @@ function runBackgroundClaudeSync(
 				})
 
 				runtime.lastSynced = synced
+				runtime.planSpend = planSpend(synced.threads, synced.requests, synced.snapshots)
 				runtime.lastSyncedAt = generatedAt
 				runtime.lastWaste = waste
 				runtime.lastSummary = summary
@@ -570,6 +610,7 @@ function runBackgroundClaudeSync(
 
 				await refreshWaiting(runtime, orca, true, generatedAt, syncOptions)
 				if (runtime.disposed || controller.signal.aborted) return
+				refreshPlan(runtime, orca, generatedAt, syncOptions)
 				const presentation = computeStatusBarForRuntime(runtime, generatedAt)
 				await pushStatusBarUpdate(runtime, orca, presentation, true)
 
@@ -598,6 +639,10 @@ function runBackgroundClaudeSync(
 		// Notify after clearing claudeInFlight so panel refetch immediately observes the settled state.
 		if (shouldNotify && !runtime.disposed) {
 			orca.panels.post('ledger.changed', { updatedAt })
+		}
+		// Every tick moves the plan's estimated reading, so the chart panel hears each one; the table panel does not.
+		if (runtime.lastPlan !== null && !runtime.disposed) {
+			orca.panels.post('plan.changed', { updatedAt: runtime.lastPlan.budget.generatedAt })
 		}
 
 		if (!runtime.disposed && runtime.pendingClaudeSync) {
@@ -946,6 +991,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastTools: null,
 		lastSkills: null,
 		lastWork: null,
+		planSpend: null,
+		lastPlan: null,
+		planErrorName: null,
 		rangeViewCache: new Map(),
 		workspacesLoaded: false,
 		workspacesLoadedAt: 0,
@@ -970,6 +1018,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 	runtime.disposables = [
 		orca.panels.handle('ledger.ping', () => probe()),
 		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
+		orca.panels.handle('plan', (input) => handlePlanRequest(runtime, orca, input)),
 		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => runtime.lastStatusBar.text),
 		orca.events.on('agent.status.changed', (payload) => {
 			if (payload.state === 'done') {

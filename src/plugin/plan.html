@@ -1,0 +1,409 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Plan Burndown</title>
+		<style>
+			:root {
+				--surface: #fcfcfb;
+				--card: #ffffff;
+				--text: #0b0b0b;
+				--text-2: #52514e;
+				--muted: #898781;
+				--grid: #e1e0d9;
+				--series: #2a78d6;
+				--area: rgba(42, 120, 214, 0.1);
+				--critical: #d03b3b;
+				--ok: #2f7d4f;
+				--border: #e1e0d9;
+			}
+			:root.dark {
+				--surface: #1a1a19;
+				--card: #222220;
+				--text: #f0efec;
+				--text-2: #c3c2b7;
+				--muted: #898781;
+				--grid: #2c2c2a;
+				--series: #3987e5;
+				--area: rgba(57, 135, 229, 0.14);
+				--critical: #e05252;
+				--ok: #5bb37f;
+				--border: #33332f;
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				padding: 10px;
+				font: 12px/1.4 system-ui, -apple-system, sans-serif;
+				color: var(--orca-foreground, var(--text));
+				background: var(--orca-background, var(--surface));
+			}
+			.toolbar {
+				display: flex;
+				gap: 6px;
+				align-items: center;
+				margin-bottom: 8px;
+			}
+			.toolbar .spacer {
+				flex: 1;
+			}
+			.seg button,
+			button {
+				font: inherit;
+				color: var(--text);
+				background: transparent;
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 3px 8px;
+				cursor: pointer;
+			}
+			.seg button[aria-pressed='true'] {
+				background: var(--series);
+				border-color: var(--series);
+				color: #fff;
+			}
+			.card {
+				background: var(--card);
+				border: 1px solid var(--border);
+				border-radius: 8px;
+				padding: 10px;
+				margin-bottom: 10px;
+			}
+			.card header {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px;
+				align-items: baseline;
+				justify-content: space-between;
+			}
+			h2 {
+				margin: 0;
+				font-size: 13px;
+			}
+			.badge {
+				font-size: 11px;
+				color: var(--text-2);
+			}
+			.badge.critical {
+				color: var(--critical);
+				font-weight: 600;
+			}
+			.badge.ok::before {
+				content: '● ';
+				color: var(--ok);
+			}
+			.tiles {
+				display: grid;
+				grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+				gap: 6px;
+				margin: 8px 0;
+			}
+			.tile-label {
+				color: var(--text-2);
+				font-size: 10.5px;
+			}
+			.tile-value {
+				font-size: 14px;
+				font-weight: 600;
+			}
+			.tile-sub,
+			.note {
+				color: var(--muted);
+				font-size: 10.5px;
+			}
+			.note {
+				margin: 4px 0 0;
+			}
+			.plot {
+				position: relative;
+			}
+			svg.chart {
+				width: 100%;
+				height: auto;
+				display: block;
+				overflow: visible;
+			}
+			.grid {
+				stroke: var(--grid);
+				stroke-width: 1;
+			}
+			.axis {
+				fill: var(--muted);
+				font-size: 9px;
+			}
+			.label {
+				fill: var(--text);
+				font-size: 10px;
+				font-weight: 600;
+			}
+			.ideal {
+				fill: none;
+				stroke: var(--muted);
+				stroke-width: 1;
+			}
+			.measured {
+				fill: none;
+				stroke: var(--series);
+				stroke-width: 2;
+				stroke-linejoin: round;
+			}
+			.estimated {
+				fill: none;
+				stroke: var(--series);
+				stroke-width: 2;
+				stroke-dasharray: 1 3;
+				stroke-linecap: round;
+			}
+			.projection {
+				fill: none;
+				stroke: var(--series);
+				stroke-width: 1.5;
+				stroke-dasharray: 6 4;
+				opacity: 0.85;
+			}
+			.area {
+				fill: var(--area);
+				stroke: none;
+			}
+			.now {
+				stroke: var(--text-2);
+				stroke-width: 1;
+				opacity: 0.4;
+			}
+			.cap {
+				stroke: var(--text);
+				stroke-width: 1;
+			}
+			.avg {
+				stroke: var(--text-2);
+				stroke-width: 1;
+				stroke-dasharray: 2 2;
+			}
+			.dot {
+				fill: var(--series);
+				stroke: var(--card);
+				stroke-width: 2;
+			}
+			.dot.hollow {
+				fill: var(--card);
+				stroke: var(--series);
+			}
+			.critical {
+				fill: var(--critical);
+				stroke: var(--card);
+				stroke-width: 2;
+			}
+			.critical-rule {
+				stroke: var(--critical);
+				stroke-width: 1;
+				stroke-dasharray: 2 2;
+			}
+			.bar {
+				fill: var(--series);
+			}
+			.bar.today {
+				opacity: 0.55;
+			}
+			.legend {
+				color: var(--text-2);
+				font-size: 10.5px;
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px 10px;
+				align-items: center;
+				margin-top: 4px;
+			}
+			.legend .item {
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+				white-space: nowrap;
+			}
+			.key {
+				display: inline-block;
+				width: 16px;
+				height: 0;
+				border-top: 2px solid var(--series);
+			}
+			.key.estimated {
+				border-top-style: dotted;
+			}
+			.key.projection {
+				border-top-style: dashed;
+			}
+			.key.ideal {
+				border-top: 1px solid var(--muted);
+			}
+			.key.avg {
+				border-top: 1px dashed var(--text-2);
+			}
+			.tooltip {
+				position: absolute;
+				pointer-events: none;
+				background: var(--card);
+				color: var(--text);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 4px 6px;
+				font-size: 11px;
+				white-space: nowrap;
+				box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+			}
+			.crosshair {
+				stroke: var(--text-2);
+				stroke-width: 1;
+			}
+			details {
+				margin-top: 6px;
+				color: var(--text-2);
+			}
+			table {
+				width: 100%;
+				border-collapse: collapse;
+				font-variant-numeric: tabular-nums;
+			}
+			th,
+			td {
+				text-align: left;
+				padding: 2px 4px;
+				border-bottom: 1px solid var(--grid);
+			}
+			.cap-form {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px;
+				align-items: center;
+				margin-top: 8px;
+			}
+			.cap-form input {
+				width: 90px;
+				font: inherit;
+				color: var(--text);
+				background: transparent;
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 3px 6px;
+			}
+			.empty,
+			.error {
+				color: var(--text-2);
+			}
+			.error {
+				color: var(--critical);
+			}
+		</style>
+	</head>
+	<body>
+		<div class="toolbar">
+			<div class="seg" role="group" aria-label="Provider">
+				<button type="button" data-provider="claude" aria-pressed="true">Claude</button>
+				<button type="button" data-provider="codex" aria-pressed="false">Codex</button>
+			</div>
+			<span class="spacer"></span>
+			<button type="button" data-action="refresh">Refresh</button>
+		</div>
+		<main id="root"><p class="empty">Loading…</p></main>
+		<script type="module">
+			const chart = await import('./plan-chart.js')
+			const root = document.getElementById('root')
+			let provider = 'claude'
+			let last = null
+			let inFlight = null
+
+			function render() {
+				const openDetails = [...root.querySelectorAll('details')].map((d) => d.open)
+				root.innerHTML = chart.renderPlan(last, { provider, nowMs: Date.now() })
+				root.querySelectorAll('details').forEach((d, i) => (d.open = openDetails[i] ?? false))
+				for (const b of document.querySelectorAll('[data-provider]')) b.setAttribute('aria-pressed', String(b.dataset.provider === provider))
+			}
+
+			async function load(input) {
+				if (inFlight !== null && input === undefined) return inFlight
+				const run = (async () => {
+					try {
+						last = await orca.plugin.request('plan', input ?? {})
+					} catch (error) {
+						last = { status: 'error', errorName: error?.code ?? 'Error', plan: last?.plan ?? null, timeZone: last?.timeZone ?? 'UTC' }
+					}
+					render()
+				})()
+				inFlight = run
+				try {
+					await run
+				} finally {
+					if (inFlight === run) inFlight = null
+				}
+			}
+
+			document.addEventListener('click', (event) => {
+				const target = event.target.closest('button')
+				if (target === null) return
+				if (target.dataset.provider) {
+					provider = target.dataset.provider
+					render()
+				} else if (target.dataset.action === 'refresh') void load()
+				else if (target.dataset.action === 'clear-cap') void load({ capUsd: null })
+			})
+			document.addEventListener('submit', (event) => {
+				event.preventDefault()
+				const value = Number(new FormData(event.target).get('cap'))
+				if (Number.isFinite(value) && value > 0) void load({ capUsd: value })
+			})
+
+			function nearest(points, at) {
+				let best = null
+				for (const p of points) if (best === null || Math.abs(p.at - at) < Math.abs(best.at - at)) best = p
+				return best
+			}
+
+			root.addEventListener('pointermove', (event) => {
+				const svg = event.target.closest('svg.chart[data-points]')
+				for (const tip of root.querySelectorAll('.tooltip')) if (svg === null || tip.parentElement !== svg.parentElement) tip.hidden = true
+				root.querySelectorAll('.crosshair').forEach((c) => c.remove())
+				if (svg === null) return
+				const box = svg.getBoundingClientRect()
+				const { width, left, right } = chart.CHART
+				const fx = ((event.clientX - box.left) / box.width) * width
+				const x0 = Number(svg.dataset.x0)
+				const x1 = Number(svg.dataset.x1)
+				const at = x0 + ((fx - left) / (width - left - right)) * (x1 - x0)
+				const points = svg.dataset.points.split(';').filter(Boolean).map((row) => {
+					const [t, a, b, c] = row.split('|')
+					return { at: Number(t), a, b, c }
+				})
+				const p = nearest(points, at)
+				if (p === null) return
+				const px = left + ((p.at - x0) / (x1 - x0)) * (width - left - right)
+				const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
+				line.setAttribute('class', 'crosshair')
+				line.setAttribute('x1', px)
+				line.setAttribute('x2', px)
+				line.setAttribute('y1', chart.CHART.top)
+				line.setAttribute('y2', chart.CHART.height - chart.CHART.bottom)
+				svg.appendChild(line)
+				const tz = last?.timeZone ?? 'UTC'
+				const text =
+					svg.dataset.kind === 'budget'
+						? `${p.c} · $${p.a} that day · $${p.b} total`
+						: `${chart.clock(p.at, Date.now(), tz)} · ${Math.round(Number(p.a))}% left · ${p.b === 'exact' ? 'measured' : p.b === 'held' ? 'last reading' : 'estimated'}`
+				const tip = svg.parentElement.querySelector('.tooltip')
+				tip.textContent = text
+				tip.hidden = false
+				const tipX = (px / width) * box.width
+				tip.style.left = `${Math.min(Math.max(0, tipX - 60), box.width - tip.offsetWidth)}px`
+				tip.style.top = '-4px'
+			})
+			root.addEventListener('pointerleave', () => {
+				root.querySelectorAll('.tooltip').forEach((t) => (t.hidden = true))
+				root.querySelectorAll('.crosshair').forEach((c) => c.remove())
+			})
+
+			orca.plugin.on('plan.changed', () => void load())
+			orca.on('theme', () => render())
+			void load()
+		</script>
+	</body>
+</html>

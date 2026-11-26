@@ -23,6 +23,12 @@
 				"icon": "gauge",
 				"entry": "plugin/panel.tsx",
 				"ui": "components"
+			},
+			{
+				"id": "plan",
+				"title": "Plan",
+				"icon": "activity",
+				"entry": "plugin/plan.html"
 			}
 		],
 		"statusBarItems": [

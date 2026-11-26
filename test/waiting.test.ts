@@ -336,7 +336,7 @@ test('the status bar counts owner waits, warns, and keeps the other counts in th
 	const danger = formatStatusBarPresentation({
 		synced: true,
 		today,
-		urgentWindow: { label: '5h', usedPercent: 95 },
+		urgentWindow: { label: '5h', usedPercent: 95, estimated: false, state: 'ok', exhaustsAt: null, resetsAt: null, detail: '5h 95% used (exact)' },
 		waiting: { owner: 1, coordinator: 0, unknown: 0 },
 	})
 	assert.equal(danger.tone, 'danger')
