@@ -738,7 +738,9 @@ ${capForm}
  * @param {{ provider: string, nowMs: number, widths?: Record<string, number>, capNotice?: string | null }} options
  */
 export function renderPlan(response, { provider, nowMs, widths = {}, capNotice = null }) {
-	if (response === null || response.status === 'syncing') return '<p class="empty">Syncing local transcripts…</p>'
+	// Before the first answer the panel is only loading; "Syncing" is what the worker says while its first sync runs.
+	if (response === null) return '<p class="empty">Loading…</p>'
+	if (response.status === 'syncing') return '<p class="empty">Syncing local transcripts…</p>'
 	const failed = response.status === 'error' ? `<p class="error">Plan refresh failed (${escapeHtml(response.errorName)}).${response.plan === null ? ' Refresh to retry.' : ' Showing the last result.'}</p>` : ''
 	if (response.plan === null) return failed || '<p class="empty">Syncing local transcripts…</p>'
 	const { plan, timeZone } = response

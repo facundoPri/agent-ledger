@@ -306,6 +306,7 @@ test('every chart is focusable with a summary, and gradient ids do not collide',
 
 test('the panel explains missing data instead of drawing empty charts, and escapes text', () => {
 	assert.match(renderPlan({ status: 'syncing', plan: null, timeZone: TZ }, { provider: 'claude', nowMs: NOW }), /Syncing/)
+	assert.match(renderPlan(null, { provider: 'claude', nowMs: NOW }), /Loading…/, 'no answer yet is loading, not syncing')
 	const failedFirst = renderPlan({ status: 'error', errorName: 'unavailable', plan: null, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
 	assert.match(failedFirst, /Plan refresh failed \(unavailable\)\. Refresh to retry\./, 'an error before the first plan is shown, not hidden behind "Syncing"')
 	assert.match(renderPlan({ status: 'ready', plan: { claude: null, codex: null, budget: budgetOf({ capUsd: 100 }), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW, capNotice: 'Cap not saved: <busy>' }), /role="alert">Cap not saved: &lt;busy&gt;</)

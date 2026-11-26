@@ -4,6 +4,7 @@ import type { WindowSample } from '../src/domain.ts'
 import { buildPlanView, buildWindowBurndown, deriveFiveHourWindows, indexSpend, type SpendPoint } from '../src/engine/plan.ts'
 import { formatStatusBarPresentation, pickUrgentWindow, type TodaySpendSummary } from '../src/engine/status.ts'
 import type { PlanView } from '../src/engine/plan.ts'
+import { formatPlanView } from '../src/plan-cli.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -239,4 +240,18 @@ test('a window that resets early ends where the next sampled one starts, never b
 		[r1 - 5 * HOUR, day + 3 * HOUR + 30 * MIN],
 		[day + 3 * HOUR + 30 * MIN, day + 8 * HOUR + 30 * MIN],
 	])
+})
+
+test('the windows CLI prints both projections and the 5 h windows', () => {
+	const reset = NOW + 2 * HOUR
+	const view = buildPlanView({
+		provider: 'claude',
+		samples: [sample(300, NOW - HOUR, 40, reset), sample(10080, NOW - DAY, 10, WEEK_RESET), sample(10080, NOW - HOUR, 50, WEEK_RESET)],
+		spend: indexSpend([{ at: NOW - 2 * HOUR, costUsd: 1 }]),
+		nowMs: NOW,
+	})
+	const text = formatPlanView(view, 'claude', 'text')
+	assert.match(text, /weekly status=runs_out[^]*exhausts_at=2026-[^ ]+ projected_at_reset=[\d.]+% avg_exhausts_at=null avg_projected_at_reset=[\d.]+%/)
+	assert.match(text, /five_hour_windows count=1\n {2}2026-11-26T09:00:00\.000Z \.\. 2026-11-26T14:00:00\.000Z basis=exact open weekly_used=[\d.]+% peak_5h=40\.0%/)
+	assert.match(formatPlanView(view, 'claude', 'json'), /"averageExhaustsAt"/)
 })
