@@ -1,21 +1,69 @@
 // Pure rendering for the Plan panel: view data in, HTML and SVG strings out. No DOM access, so Node tests import it.
+// Charts render at the plot's real pixel width (viewBox = width x height), so text and strokes never scale.
 
-const HOUR_MS = 3_600_000
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 
 export const MAX_MARKERS = 12
+export const MIN_WIDTH = 220
+export const DEFAULT_WIDTH = 320
 
-export const CHART = { width: 320, height: 168, left: 34, right: 10, top: 12, bottom: 22 }
+/** Height and padding per chart kind, in CSS pixels. */
+export const CHART = {
+	window: { height: 184, top: 16, right: 12, bottom: 24, left: 34 },
+	cumulative: { height: 184, top: 16, right: 12, bottom: 24, left: 46 },
+	daily: { height: 132, top: 10, right: 12, bottom: 24, left: 46 },
+}
+
+const MAX_BAR_WIDTH = 24
+const MIN_BAR_HEIGHT = 2
 
 export function escapeHtml(text) {
 	return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 }
 
+// ---------- time zone ----------
+
+const FORMATS = new Map()
+function fmt(timeZone, key, options) {
+	const id = `${timeZone}|${key}`
+	let f = FORMATS.get(id)
+	if (f === undefined) FORMATS.set(id, (f = new Intl.DateTimeFormat(key.startsWith('gb') ? 'en-GB' : 'en-US', { timeZone, ...options })))
+	return f
+}
+
+const partsFmt = (tz) => fmt(tz, 'us-parts', { hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+
+function zonedParts(ms, timeZone) {
+	const out = {}
+	for (const part of partsFmt(timeZone).formatToParts(new Date(ms))) if (part.type !== 'literal') out[part.type] = Number(part.value)
+	return out
+}
+
+/** Local wall-clock minus UTC at instant `ms`. */
+export function offsetAt(ms, timeZone) {
+	const p = zonedParts(ms, timeZone)
+	return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000
+}
+
+/** The instant of local midnight starting `year-month-day` (month 1-12; day may overflow, Date.UTC normalizes). */
+export function localMidnight(year, month, day, timeZone) {
+	const wall = Date.UTC(year, month - 1, day)
+	return wall - offsetAt(wall - offsetAt(wall, timeZone), timeZone)
+}
+
+const dayKey = (ms, timeZone) => fmt(timeZone, 'ca-day', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
+
 export function clock(ms, nowMs, timeZone) {
-	const day = (t) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t))
-	const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms))
-	if (day(ms) === day(nowMs)) return time
-	return `${new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date(ms))} ${time}`
+	const time = fmt(timeZone, 'gb-time', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms))
+	if (dayKey(ms, timeZone) === dayKey(nowMs, timeZone)) return time
+	return `${fmt(timeZone, 'us-weekday', { weekday: 'short' }).format(new Date(ms))} ${time}`
+}
+
+/** `Thu, Nov 26`. */
+export function dayLabel(ms, timeZone) {
+	return fmt(timeZone, 'us-day', { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(ms))
 }
 
 export function duration(ms) {
@@ -26,9 +74,94 @@ export function duration(ms) {
 	return `${Math.floor(hours / 24)}d ${hours % 24}h`
 }
 
+// ---------- numbers ----------
+
 const pct = (v) => (v === null || v === undefined ? 'n/a' : `${Math.round(v)}%`)
 const rate = (v, unit) => (v === null || v === undefined ? 'n/a' : `${v < 10 ? v.toFixed(1) : Math.round(v)}${unit}`)
-const usd = (v) => (v === null || v === undefined ? 'n/a' : v < 100 ? `$${v.toFixed(2)}` : `$${Math.round(v).toLocaleString('en-US')}`)
+export const usd = (v) => (v === null || v === undefined ? 'n/a' : v < 100 ? `$${v.toFixed(2)}` : `$${Math.round(v).toLocaleString('en-US')}`)
+const cents = (v) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+/** The smallest step from {1, 2, 2.5, 5} x 10^n at or above `raw`. */
+export function niceStep(raw) {
+	if (!(raw > 0)) return 1
+	const p = 10 ** Math.floor(Math.log10(raw))
+	for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw - 1e-9) return m * p
+	return 10 * p
+}
+
+/** Dollar ticks from $0 in about three nice steps; one label format for the whole axis. */
+export function dollarTicks(max) {
+	const step = niceStep(Math.max(max, 1) / 3)
+	const top = Math.ceil(Math.max(max, 1) / step - 1e-9) * step
+	const ticks = []
+	for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v)
+	const label = step % 1000 === 0 ? (v) => (v === 0 ? '$0' : `$${v / 1000}k`) : step < 1 ? (v) => `$${v.toFixed(2)}` : (v) => `$${Math.round(v).toLocaleString('en-US')}`
+	return ticks.map((v) => ({ value: v, label: label(v) }))
+}
+
+// ---------- geometry ----------
+
+function scale(domain, range) {
+	const [d0, d1] = domain
+	const [r0, r1] = range
+	return (v) => (d1 === d0 ? r0 : r0 + ((v - d0) / (d1 - d0)) * (r1 - r0))
+}
+
+const f1 = (v) => v.toFixed(1)
+
+function path(points, x, y) {
+	return points.map((p, i) => `${i === 0 ? 'M' : 'L'}${f1(x(p.at))},${f1(y(p.value))}`).join(' ')
+}
+
+function frame(kind, width) {
+	const box = CHART[kind]
+	const w = Math.max(MIN_WIDTH, Math.round(width ?? DEFAULT_WIDTH))
+	return { ...box, width: w, plotLeft: box.left, plotRight: w - box.right, plotTop: box.top, plotBottom: box.height - box.bottom }
+}
+
+/**
+ * Local-time x ticks: the smallest step from `steps` whose labels sit at least `minPx` apart. Hour steps align to local
+ * hours (half-hour zones included), day steps to local midnight.
+ */
+export function timeTicks(x0, x1, plotWidth, timeZone, kind) {
+	const span = x1 - x0
+	if (!(span > 0)) return []
+	const options = kind === 'hours' ? { steps: [1, 2, 3, 6], unit: HOUR_MS, minPx: 44 } : { steps: [1, 2, 3, 7], unit: DAY_MS, minPx: 40 }
+	const stepN = options.steps.find((s) => (plotWidth * s * options.unit) / span >= options.minPx) ?? options.steps.at(-1)
+	const ticks = []
+	if (kind === 'hours') {
+		const step = stepN * HOUR_MS
+		// Align in local wall time, then map back to the instant.
+		let wall = Math.ceil((x0 + offsetAt(x0, timeZone)) / step) * step
+		for (let guard = 0; guard < 200; guard += 1, wall += step) {
+			const at = wall - offsetAt(wall - offsetAt(x0, timeZone), timeZone)
+			if (at > x1) break
+			if (at >= x0) ticks.push({ at, label: fmt(timeZone, 'gb-hour', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(at)) })
+		}
+		return ticks
+	}
+	const start = zonedParts(x0, timeZone)
+	for (let i = 0, n = 0; n < 400; n += 1) {
+		const at = localMidnight(start.year, start.month, start.day + n, timeZone)
+		if (at > x1) break
+		if (at < x0) continue
+		if (i % stepN === 0) ticks.push({ at, label: fmt(timeZone, 'us-weekday', { weekday: 'short' }).format(new Date(at)) })
+		i += 1
+	}
+	return ticks
+}
+
+/** Day-of-month ticks for a month axis: step 1, 2, 5 or 7 days; the first label names the month. */
+export function monthTicks(daysInMonth, plotWidth, monthLabel) {
+	const slot = plotWidth / daysInMonth
+	const step = [1, 2, 5, 7].find((s) => slot * s >= 28) ?? 7
+	const days = []
+	if (step === 5) {
+		days.push(1)
+		for (let d = 5; d <= daysInMonth; d += 5) days.push(d)
+	} else for (let d = 1; d <= daysInMonth; d += step) days.push(d)
+	return days.map((day) => ({ day, label: day === 1 ? `${monthLabel} 1` : String(day) }))
+}
 
 /** The remaining-percent line the burndown plots, with the projection from now at the current pace. */
 export function burndownGeometry(window) {
@@ -49,135 +182,248 @@ export function burndownGeometry(window) {
 	return { x0, x1, measured, estimated, projection, ideal: [{ at: x0, usedPercent: 0 }, { at: x1, usedPercent: 100 }] }
 }
 
-function scale(domain, range) {
-	const [d0, d1] = domain
-	const [r0, r1] = range
-	return (v) => (d1 === d0 ? r0 : r0 + ((v - d0) / (d1 - d0)) * (r1 - r0))
+const BASIS_WORD = { exact: 'measured', estimated: 'estimated', held: 'last reading' }
+
+/** Hover and keyboard stops of a window chart: readings, now, then the projection to its end. Times in ms. */
+export function windowStops(window, nowMs, timeZone) {
+	const g = burndownGeometry(window)
+	if (g === null) return []
+	const even = (at) => Math.max(0, Math.min(100, 100 - ((at - g.x0) / (g.x1 - g.x0)) * 100))
+	const evenRow = (at) => ['ideal', `${Math.round(even(at))}% even pace`]
+	const header = (at) => (window.windowMinutes === 300 ? clock(at, nowMs, timeZone) : `${fmt(timeZone, 'us-weekday', { weekday: 'short' }).format(new Date(at))} ${clock(at, at, timeZone)}`)
+	const stops = []
+	const past = [...g.measured.filter((p) => p.at < window.current.at), window.current]
+	for (const p of past) {
+		const basis = p.basis ?? 'exact'
+		stops.push({ at: p.at, value: 100 - p.usedPercent, header: header(p.at), rows: [[basis === 'exact' ? 'measured' : 'estimated', `${basis === 'exact' ? '' : '~'}${pct(100 - p.usedPercent)} left · ${BASIS_WORD[basis]}`], evenRow(p.at)] })
+	}
+	if (g.projection.length === 2) {
+		const [from, to] = g.projection
+		const every = window.windowMinutes === 300 ? 30 * MINUTE_MS : 6 * HOUR_MS
+		const usedAt = (at) => from.usedPercent + ((to.usedPercent - from.usedPercent) * (at - from.at)) / Math.max(1, to.at - from.at)
+		const times = []
+		for (let at = Math.ceil((from.at + 1) / every) * every; at < to.at; at += every) times.push(at)
+		times.push(to.at)
+		for (const at of times) {
+			const out = window.exhaustsAt !== null && at === to.at
+			const used = usedAt(at)
+			const rows = [['projection', `~${pct(100 - used)} left · at current pace`], evenRow(at)]
+			if (out) rows.push(['critical', '⚠ Out'])
+			stops.push({ at, value: 100 - used, header: header(at), rows })
+		}
+	}
+	return stops
 }
 
-function path(points, x, y) {
-	return points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.at).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')
+/** Stops of the cumulative chart: one per day of the month; days after today carry the cadence projection. */
+export function cumulativeStops(budget, nowMs, timeZone) {
+	const stops = []
+	const capRow = budget.capUsd === null ? [] : [['cap', `Cap ${usd(budget.capUsd)}`]]
+	for (const d of budget.days) {
+		const at = Math.min(d.startsAt + DAY_MS, nowMs)
+		stops.push({ at, value: d.cumulativeUsd, header: dayLabel(d.startsAt, timeZone), rows: [['measured', `${usd(d.cumulativeUsd)} total`], ['bar', `${cents(d.spentUsd)} that day`], ...capRow] })
+	}
+	const [y, m] = budget.month.split('-').map(Number)
+	for (let day = budget.days.length + 1; day <= budget.daysInMonth; day += 1) {
+		const startsAt = localMidnight(y, m, day, timeZone)
+		const at = day === budget.daysInMonth ? budget.monthEndsAt : localMidnight(y, m, day + 1, timeZone)
+		const value = budget.spentUsd + budget.cadenceUsdPerDay * ((at - nowMs) / DAY_MS)
+		stops.push({ at, value, header: dayLabel(startsAt, timeZone), rows: [['projection', `~${usd(value)} projected`], ...capRow] })
+	}
+	return stops
 }
 
-function timeTicks(x0, x1, nowMs, timeZone) {
-	const span = x1 - x0
-	const step = span <= 6 * HOUR_MS ? HOUR_MS : DAY_MS
-	const fmt = step === HOUR_MS
-		? new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' })
-		: new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' })
-	const ticks = []
-	const first = Math.ceil(x0 / step) * step
-	for (let t = first; t <= x1; t += step) ticks.push({ at: t, label: fmt.format(new Date(t)) })
-	return ticks.length > 8 ? ticks.filter((_, i) => i % 2 === 0) : ticks
+// ---------- SVG parts ----------
+
+function svgOpen(kind, f, label, stops, extra = '') {
+	const data = escapeHtml(JSON.stringify(stops))
+	return `<svg class="chart" width="${f.width}" height="${f.height}" viewBox="0 0 ${f.width} ${f.height}" role="img" aria-label="${escapeHtml(label)}" data-kind="${kind}" data-stops="${data}"${extra}>`
 }
 
-/** Burndown of one window: remaining % from the window start to the reset. */
-export function renderBurndownSvg(window, { nowMs, timeZone, title }) {
+function hoverLayer(f, withLine = true) {
+	return `<g class="hover" visibility="hidden">${withLine ? `<line class="crosshair" x1="0" x2="0" y1="${f.plotTop}" y2="${f.plotBottom}"/>` : ''}<circle class="hover-dot" r="4" cx="0" cy="0"/></g>`
+}
+
+function gradient(id) {
+	return `<defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1"><stop class="area-top" offset="0"/><stop class="area-bottom" offset="1"/></linearGradient></defs>`
+}
+
+function yGrid(f, ticks, y) {
+	return ticks
+		.map((t) => `<line class="grid" x1="${f.plotLeft}" x2="${f.plotRight}" y1="${f1(y(t.value))}" y2="${f1(y(t.value))}"/><text class="axis" x="${f.plotLeft - 6}" y="${f1(y(t.value) + 3.5)}" text-anchor="end">${escapeHtml(t.label)}</text>`)
+		.join('')
+}
+
+function xLabels(f, ticks, x) {
+	return ticks
+		.map((t, i) => {
+			const px = x(t.at)
+			const anchor = i === 0 && px - f.plotLeft < 16 ? 'start' : px > f.plotRight - 16 ? 'end' : 'middle'
+			return `<text class="axis" x="${f1(px)}" y="${f.height - 7}" text-anchor="${anchor}">${escapeHtml(t.label)}</text>`
+		})
+		.join('')
+}
+
+/**
+ * Burndown of one window: remaining % from the window start to the reset, at `width` pixels.
+ * @param {any} window
+ * @param {{ nowMs: number, timeZone: string, title: string, width?: number, id?: string }} options
+ */
+export function renderBurndownSvg(window, { nowMs, timeZone, title, width, id = 'window' }) {
 	const g = burndownGeometry(window)
 	if (g === null) return ''
-	const { width, height, left, right, top, bottom } = CHART
-	const x = scale([g.x0, g.x1], [left, width - right])
-	const y = scale([0, 100], [height - bottom, top])
+	const f = frame('window', width)
+	const x = scale([g.x0, g.x1], [f.plotLeft, f.plotRight])
+	const y = scale([0, 100], [f.plotBottom, f.plotTop])
 	const remaining = (p) => ({ at: p.at, value: 100 - p.usedPercent })
-	const grid = [0, 25, 50, 75, 100]
-		.map((v) => `<line class="grid" x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${left - 6}" y="${y(v) + 3}" text-anchor="end">${v}</text>`)
-		.join('')
-	const ticks = timeTicks(g.x0, g.x1, nowMs, timeZone)
-		.map((t) => `<text class="axis" x="${x(t.at)}" y="${height - 6}" text-anchor="middle">${escapeHtml(t.label)}</text>`)
-		.join('')
-	const nowX = x(Math.min(Math.max(window.current.at, g.x0), g.x1))
+	const yTicks = [0, 25, 50, 75, 100].map((v) => ({ value: v, label: v === 100 ? '100%' : String(v) }))
+	const ticks = timeTicks(g.x0, g.x1, f.plotRight - f.plotLeft, timeZone, window.windowMinutes === 300 ? 'hours' : 'days')
+	const cur = window.current
+	const nowX = x(Math.min(Math.max(cur.at, g.x0), g.x1))
+	const curY = y(100 - cur.usedPercent)
+	const line = [...g.measured.map(remaining), ...(g.estimated.length === 2 ? [remaining(cur)] : [])]
+	const exX = window.exhaustsAt === null ? null : x(window.exhaustsAt)
 	const parts = [
-		grid,
-		ticks,
+		gradient(`area-${id}`),
+		yGrid(f, yTicks, y),
+		xLabels(f, ticks, x),
+		`<path class="area" fill="url(#area-${id})" d="${path(line, x, y)} L${f1(nowX)},${f1(f.plotBottom)} L${f1(x(g.x0))},${f1(f.plotBottom)} Z"/>`,
 		`<path class="ideal" d="${path(g.ideal.map(remaining), x, y)}"/>`,
-		`<line class="now" x1="${nowX}" x2="${nowX}" y1="${top}" y2="${height - bottom}"/>`,
-		`<path class="measured" d="${path(g.measured.map(remaining), x, y)}"/>`,
+		`<line class="now" x1="${f1(nowX)}" x2="${f1(nowX)}" y1="${f.plotTop}" y2="${f.plotBottom}"/>`,
 	]
+	if (exX === null || Math.abs(exX - nowX) > 64) parts.push(`<text class="axis now-label" x="${f1(nowX)}" y="${f.plotTop - 5}" text-anchor="middle">now</text>`)
+	parts.push(`<path class="measured" d="${path(g.measured.map(remaining), x, y)}"/>`)
 	if (g.estimated.length === 2) parts.push(`<path class="estimated" d="${path(g.estimated.map(remaining), x, y)}"/>`)
 	if (g.projection.length === 2) parts.push(`<path class="projection" d="${path(g.projection.map(remaining), x, y)}"/>`)
 	// Markers only on a sparse line: a week of hourly readings would turn the line into beads.
-	if (g.measured.length <= MAX_MARKERS) for (const p of g.measured.slice(1)) parts.push(`<circle class="dot" cx="${x(p.at)}" cy="${y(100 - p.usedPercent)}" r="3.5"/>`)
-	const cur = window.current
-	parts.push(`<circle class="${cur.basis === 'exact' ? 'dot' : 'dot hollow'}" cx="${nowX}" cy="${y(100 - cur.usedPercent)}" r="4"/>`)
-	const curLabel = `${Math.round(100 - cur.usedPercent)}% left${cur.basis === 'exact' ? '' : ' est.'}`
-	const labelRight = nowX > width - 90
-	parts.push(`<text class="label" x="${nowX + (labelRight ? -8 : 8)}" y="${Math.max(top + 10, y(100 - cur.usedPercent) - 8)}" text-anchor="${labelRight ? 'end' : 'start'}">${escapeHtml(curLabel)}</text>`)
-	if (window.exhaustsAt !== null) {
-		const ex = x(window.exhaustsAt)
-		parts.push(`<line class="critical-rule" x1="${ex}" x2="${ex}" y1="${top}" y2="${height - bottom}"/>`)
-		parts.push(`<circle class="critical" cx="${ex}" cy="${y(0)}" r="4.5"/>`)
+	if (g.measured.length <= MAX_MARKERS) for (const p of g.measured.slice(1)) if (p.at < cur.at) parts.push(`<circle class="dot" cx="${f1(x(p.at))}" cy="${f1(y(100 - p.usedPercent))}" r="3"/>`)
+	if (exX !== null) {
+		parts.push(`<line class="critical-rule" x1="${f1(exX)}" x2="${f1(exX)}" y1="${f.plotTop}" y2="${f.plotBottom}"/>`)
+		parts.push(`<circle class="critical" cx="${f1(exX)}" cy="${f1(y(0))}" r="4.5"/>`)
+		const anchor = exX > f.plotRight - 40 ? 'end' : exX < f.plotLeft + 40 ? 'start' : 'middle'
+		parts.push(`<text class="critical-label" x="${f1(exX)}" y="${f.plotTop - 5}" text-anchor="${anchor}">${escapeHtml(`⚠ ${clock(window.exhaustsAt, nowMs, timeZone)}`)}</text>`)
 	}
-	const hover = [...g.measured, ...(cur.basis === 'exact' ? [] : [cur])]
-		.map((p) => `${p.at}|${(100 - p.usedPercent).toFixed(1)}|${p.basis ?? 'exact'}`)
-		.join(';')
-	return `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(title)}" data-x0="${g.x0}" data-x1="${g.x1}" data-points="${hover}" data-kind="window">${parts.join('')}</svg>`
+	parts.push(`<circle class="${cur.basis === 'exact' ? 'dot current' : 'dot current hollow'}" cx="${f1(nowX)}" cy="${f1(curY)}" r="4.5"/>`)
+	const curLabel = `${Math.round(100 - cur.usedPercent)}% left${cur.basis === 'exact' ? '' : ' est.'}`
+	const flip = nowX > f.plotRight - 96 || (exX !== null && exX > nowX && exX - nowX < 96)
+	const labelY = Math.min(f.plotBottom - 4, Math.max(f.plotTop + 10, curY - 9))
+	parts.push(`<text class="label" x="${f1(nowX + (flip ? -9 : 9))}" y="${f1(labelY)}" text-anchor="${flip ? 'end' : 'start'}">${escapeHtml(curLabel)}</text>`)
+	parts.push(hoverLayer(f))
+	const stops = windowStops(window, nowMs, timeZone).map((s) => ({ x: +f1(x(s.at)), y: +f1(y(s.value)), h: s.header, r: s.rows }))
+	return `${svgOpen('window', f, title, stops)}${parts.join('')}</svg>`
 }
 
-/** Cumulative month spend against the cap, with the cadence projection to the month end. */
-export function renderBudgetSvg(budget, { nowMs }) {
-	const { width, height, left, right, top, bottom } = CHART
+/**
+ * Cumulative month spend against the cap, with the cadence projection to the month end.
+ * @param {any} budget
+ * @param {{ nowMs: number, timeZone: string, width?: number }} options
+ */
+export function renderCumulativeSvg(budget, { nowMs, timeZone, width }) {
+	const f = frame('cumulative', width)
 	const x0 = budget.monthStartsAt
 	const x1 = budget.monthEndsAt
-	const projectedEnd = budget.projectedMonthEndUsd ?? budget.spentUsd
-	const yMax = niceMax(Math.max(budget.capUsd ?? 0, projectedEnd, budget.spentUsd, 1) * 1.08)
-	const x = scale([x0, x1], [left, width - right])
-	const y = scale([0, yMax], [height - bottom, top])
-	const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * yMax)
-	const parts = yTicks.map(
-		(v) => `<line class="grid" x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${left - 6}" y="${y(v) + 3}" text-anchor="end">${escapeHtml(shortUsd(v))}</text>`,
-	)
-	const dayTicks = budget.days.filter((_, i) => i % 7 === 0)
-	for (const d of dayTicks) parts.push(`<text class="axis" x="${x(d.startsAt)}" y="${height - 6}" text-anchor="middle">${escapeHtml(d.date.slice(8))}</text>`)
-	const line = [{ at: x0, value: 0 }]
-	for (const d of budget.days) line.push({ at: Math.min(d.startsAt + DAY_MS, nowMs), value: d.cumulativeUsd })
-	const nowX = x(nowMs)
+	const ticks = dollarTicks(Math.max(budget.capUsd ?? 0, budget.projectedMonthEndUsd, budget.spentUsd) * 1.04)
+	const yMax = ticks.at(-1).value
+	const x = scale([x0, x1], [f.plotLeft, f.plotRight])
+	const y = scale([0, yMax], [f.plotBottom, f.plotTop])
+	const monthName = fmt(timeZone, 'us-month', { month: 'short' }).format(new Date(x0 + DAY_MS / 2))
+	const [yy, mm] = budget.month.split('-').map(Number)
+	const xTicks = monthTicks(budget.daysInMonth, f.plotRight - f.plotLeft, monthName).map((t) => ({ at: localMidnight(yy, mm, t.day, timeZone), label: t.label }))
+	const line = [{ at: x0, value: 0 }, ...budget.days.map((d) => ({ at: Math.min(d.startsAt + DAY_MS, nowMs), value: d.cumulativeUsd }))]
+	const nowX = x(Math.min(nowMs, x1))
+	const parts = [gradient('area-cumulative'), yGrid(f, ticks, y), xLabels(f, xTicks, x)]
 	if (budget.capUsd !== null) {
 		parts.push(`<path class="ideal" d="${path([{ at: x0, value: 0 }, { at: x1, value: budget.capUsd }], x, y)}"/>`)
-		parts.push(`<line class="cap" x1="${left}" x2="${width - right}" y1="${y(budget.capUsd)}" y2="${y(budget.capUsd)}"/>`)
-		parts.push(`<text class="label" x="${left + 4}" y="${y(budget.capUsd) - 5}">${escapeHtml(`Cap ${usd(budget.capUsd)}`)}</text>`)
+		parts.push(`<line class="cap" x1="${f.plotLeft}" x2="${f.plotRight}" y1="${f1(y(budget.capUsd))}" y2="${f1(y(budget.capUsd))}"/>`)
+		parts.push(`<text class="label" x="${f.plotLeft + 4}" y="${f1(y(budget.capUsd) - 5)}">${escapeHtml(`Cap ${usd(budget.capUsd)}`)}</text>`)
 	}
-	parts.push(`<path class="area" d="${path(line, x, y)} L${nowX.toFixed(1)},${y(0)} L${x(x0)},${y(0)} Z"/>`)
+	parts.push(`<path class="area" fill="url(#area-cumulative)" d="${path(line, x, y)} L${f1(nowX)},${f1(f.plotBottom)} L${f1(x(x0))},${f1(f.plotBottom)} Z"/>`)
 	parts.push(`<path class="measured" d="${path(line, x, y)}"/>`)
-	if (budget.projectedMonthEndUsd !== null) parts.push(`<path class="projection" d="${path([{ at: nowMs, value: budget.spentUsd }, { at: x1, value: budget.projectedMonthEndUsd }], x, y)}"/>`)
-	parts.push(`<line class="now" x1="${nowX}" x2="${nowX}" y1="${top}" y2="${height - bottom}"/>`)
-	if (budget.capReachedAt !== null && budget.capUsd !== null) parts.push(`<circle class="critical" cx="${x(budget.capReachedAt)}" cy="${y(budget.capUsd)}" r="4.5"/>`)
-	const hover = budget.days.map((d) => `${d.startsAt + DAY_MS / 2}|${d.spentUsd.toFixed(2)}|${d.cumulativeUsd.toFixed(2)}|${d.date}`).join(';')
-	const cumulative = `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Cumulative spend this month" data-x0="${x0}" data-x1="${x1}" data-points="${hover}" data-kind="budget">${parts.join('')}</svg>`
+	parts.push(`<path class="projection" d="${path([{ at: nowMs, value: budget.spentUsd }, { at: x1, value: budget.projectedMonthEndUsd }], x, y)}"/>`)
+	parts.push(`<line class="now" x1="${f1(nowX)}" x2="${f1(nowX)}" y1="${f.plotTop}" y2="${f.plotBottom}"/>`)
+	parts.push(`<circle class="dot current" cx="${f1(nowX)}" cy="${f1(y(budget.spentUsd))}" r="4.5"/>`)
+	if (budget.capReachedAt !== null && budget.capUsd !== null) parts.push(`<circle class="critical" cx="${f1(x(budget.capReachedAt))}" cy="${f1(y(budget.capUsd))}" r="4.5"/>`)
+	parts.push(hoverLayer(f))
+	const stops = cumulativeStops(budget, nowMs, timeZone).map((s) => ({ x: +f1(x(s.at)), y: +f1(y(s.value)), h: s.header, r: s.rows }))
+	return `${svgOpen('cumulative', f, 'Cumulative spend this month', stops)}${parts.join('')}</svg>`
+}
 
-	const barsHeight = 64
-	const maxDay = Math.max(...budget.days.map((d) => d.spentUsd), 1)
-	const by = scale([0, maxDay], [barsHeight - 4, 6])
-	const slot = (width - left - right) / budget.daysInMonth
-	const bars = budget.days.map((d, i) => {
-		const h = Math.max(0, barsHeight - 4 - by(d.spentUsd))
-		const today = i === budget.days.length - 1
-		return `<rect class="${today ? 'bar today' : 'bar'}" x="${(left + i * slot + 1).toFixed(1)}" y="${by(d.spentUsd).toFixed(1)}" width="${Math.max(1, slot - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${escapeHtml(`${d.date}: ${usd(d.spentUsd)}`)}</title></rect>`
+/**
+ * Spend per day: one bar per elapsed day, with the month-to-date average.
+ * @param {any} budget
+ * @param {{ nowMs: number, timeZone: string, width?: number }} options
+ */
+export function renderDailySvg(budget, { nowMs, timeZone, width }) {
+	const f = frame('daily', width)
+	const maxDay = Math.max(...budget.days.map((d) => d.spentUsd), budget.averageUsdPerDay ?? 0, 1)
+	const ticks = dollarTicks(maxDay)
+	const y = scale([0, ticks.at(-1).value], [f.plotBottom, f.plotTop])
+	const slot = (f.plotRight - f.plotLeft) / budget.daysInMonth
+	const barW = Math.max(1, Math.min(MAX_BAR_WIDTH, slot - 2))
+	const center = (i) => f.plotLeft + (i + 0.5) * slot
+	const monthName = fmt(timeZone, 'us-month', { month: 'short' }).format(new Date(budget.monthStartsAt + DAY_MS / 2))
+	const xTicks = monthTicks(budget.daysInMonth, f.plotRight - f.plotLeft, monthName)
+	const parts = [yGrid(f, ticks, y)]
+	parts.push(xTicks.map((t) => `<text class="axis" x="${f1(center(t.day - 1))}" y="${f.height - 7}" text-anchor="middle">${escapeHtml(t.label)}</text>`).join(''))
+	parts.push(`<rect class="band" visibility="hidden" x="0" y="${f.plotTop}" width="${f1(slot)}" height="${f.plotBottom - f.plotTop}" rx="3"/>`)
+	const stops = []
+	budget.days.forEach((d, i) => {
+		const today = i === budget.days.length - 1 && nowMs < d.startsAt + DAY_MS
+		if (d.spentUsd > 0) {
+			const h = Math.max(MIN_BAR_HEIGHT, f.plotBottom - y(d.spentUsd))
+			const left = center(i) - barW / 2
+			const top = f.plotBottom - h
+			const r = Math.min(3, barW / 2, h)
+			// Rounded data end, square baseline.
+			parts.push(
+				`<path class="${today ? 'bar today' : 'bar'}" d="M${f1(left)},${f1(f.plotBottom)} V${f1(top + r)} Q${f1(left)},${f1(top)} ${f1(left + r)},${f1(top)} H${f1(left + barW - r)} Q${f1(left + barW)},${f1(top)} ${f1(left + barW)},${f1(top + r)} V${f1(f.plotBottom)} Z"/>`,
+			)
+		}
+		stops.push({ x: +f1(center(i)), y: +f1(y(d.spentUsd)), h: dayLabel(d.startsAt, timeZone), r: [['bar', `${cents(d.spentUsd)}${today ? ' so far' : ''}`]], band: +f1(f.plotLeft + i * slot) })
 	})
 	const avg = budget.averageUsdPerDay
-	if (avg !== null) bars.push(`<line class="avg" x1="${left}" x2="${width - right}" y1="${by(Math.min(avg, maxDay))}" y2="${by(Math.min(avg, maxDay))}"/>`)
-	const daily = `<svg class="chart bars" viewBox="0 0 ${width} ${barsHeight}" role="img" aria-label="Spend per day">${bars.join('')}<text class="axis" x="${left - 6}" y="12" text-anchor="end">${escapeHtml(shortUsd(maxDay))}</text></svg>`
-	return { cumulative, daily }
+	if (avg !== null) {
+		const ay = f1(y(avg))
+		parts.push(`<line class="avg" x1="${f.plotLeft}" x2="${f.plotRight}" y1="${ay}" y2="${ay}"/>`)
+		parts.push(`<text class="avg-label" x="${f.plotRight}" y="${f1(y(avg) - 4)}" text-anchor="end">${escapeHtml(`avg ${usd(avg)}`)}</text>`)
+	}
+	parts.push(hoverLayer(f, false))
+	return `${svgOpen('daily', f, 'Spend per day this month', stops)}${parts.join('')}</svg>`
 }
 
-function niceMax(v) {
-	const p = 10 ** Math.floor(Math.log10(v))
-	for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p
-	return 10 * p
-}
-
-function shortUsd(v) {
-	return v >= 1000 ? `$${(v / 1000).toFixed(v >= 10_000 ? 0 : 1)}k` : `$${Math.round(v)}`
-}
+// ---------- cards ----------
 
 function legend(items) {
-	return items.map(([key, label]) => `<span class="item"><span class="key ${key}"></span>${escapeHtml(label)}</span>`).join('')
+	return `<div class="legend">${items.map(([key, label]) => `<span class="item"><span class="key ${key}"></span>${escapeHtml(label)}</span>`).join('')}</div>`
+}
+
+function meta(label, value, sub) {
+	return `<div class="meta"><div class="meta-label">${escapeHtml(label)}</div><div class="meta-value">${escapeHtml(value)}</div>${sub ? `<div class="meta-sub">${escapeHtml(sub)}</div>` : ''}</div>`
+}
+
+/** A delta pill: `tone` is good, bad or neutral; null hides it. */
+function pill(delta) {
+	if (delta === null) return ''
+	return `<span class="pill ${delta.tone}">${escapeHtml(delta.text)}</span>`
+}
+
+/** Current pace against the sustainable pace: over is bad, under is good, within 5% neutral. */
+export function paceDelta(current, sustainable, unit = 'sustainable') {
+	if (current === null || current === undefined || sustainable === null || sustainable === undefined || !(sustainable > 0)) return null
+	const ratio = current / sustainable - 1
+	if (Math.abs(ratio) <= 0.05) return { tone: 'neutral', text: `≈ ${unit} pace` }
+	return ratio > 0 ? { tone: 'bad', text: `▲ ${Math.round(ratio * 100)}% over ${unit}` } : { tone: 'good', text: `▼ ${Math.round(-ratio * 100)}% under ${unit}` }
+}
+
+function hero(label, value, delta, sub) {
+	return `<div class="hero"><div class="hero-label">${escapeHtml(label)}</div><div class="hero-row"><span class="hero-value">${escapeHtml(value)}</span>${pill(delta)}</div><div class="hero-sub">${escapeHtml(sub)}</div></div>`
+}
+
+function plot(id, height, label, svg) {
+	return `<div class="plot" data-chart="${id}" style="height:${height}px" tabindex="0" role="group" aria-roledescription="chart" aria-label="${escapeHtml(label)}">${svg}<div class="tooltip" role="presentation"></div></div>`
 }
 
 const BASIS_TEXT = { exact: 'Measured', estimated: 'Estimated', held: 'Last reading' }
-
-function tile(label, value, sub) {
-	return `<div class="tile"><div class="tile-label">${escapeHtml(label)}</div><div class="tile-value">${escapeHtml(value)}</div>${sub ? `<div class="tile-sub">${escapeHtml(sub)}</div>` : ''}</div>`
-}
 
 function statusLine(window, nowMs, timeZone) {
 	if (window.status === 'exhausted') return { tone: 'critical', text: `⚠ Out · resets ${clock(window.resetsAt, nowMs, timeZone)}` }
@@ -187,81 +433,112 @@ function statusLine(window, nowMs, timeZone) {
 	return { tone: 'ok', text: `On track · ~${pct(Math.max(0, 100 - window.projectedAtResetPercent))} left at reset` }
 }
 
-export function renderWindowCard(window, { nowMs, timeZone, allowance, provider }) {
+function header(title, status) {
+	return `<header><h2>${escapeHtml(title)}</h2><span class="status ${status.tone}">${escapeHtml(status.text)}</span></header>`
+}
+
+/**
+ * @param {any} window
+ * @param {{ nowMs: number, timeZone: string, provider: string, allowance?: any, width?: number }} options
+ */
+export function renderWindowCard(window, { nowMs, timeZone, allowance, provider, width }) {
 	const name = window.windowMinutes === 300 ? '5 h window' : 'Weekly window'
+	const id = window.windowMinutes === 300 ? 'five' : 'weekly'
 	if (window.current === null) {
 		const hint = window.windowMinutes === 300 ? 'Starts with your next message.' : 'No reading yet.'
-		return `<section class="card"><h2>${name}</h2><p class="empty">No active window. ${hint}</p></section>`
+		return `<section class="card"><header><h2>${name}</h2></header><p class="empty">No active window. ${hint}</p></section>`
 	}
 	const cur = window.current
-	const status = statusLine(window, nowMs, timeZone)
-	const sampleAge = window.lastSampleAt === null ? '' : `reading ${duration(nowMs - window.lastSampleAt)} ago`
+	const left = 100 - cur.usedPercent
+	const approx = cur.basis === 'exact' ? '' : '~'
+	const sampleAge = window.lastSampleAt === null ? '' : ` · reading ${duration(nowMs - window.lastSampleAt)} ago`
 	const resetLabel = `${clock(window.resetsAt, nowMs, timeZone)}${window.resetKnown ? '' : ' (est.)'}`
-	const tiles = [
-		tile('Used', `${cur.basis === 'exact' ? '' : '~'}${pct(cur.usedPercent)}`, `${BASIS_TEXT[cur.basis]}${sampleAge ? ` · ${sampleAge}` : ''}`),
-		tile('Resets', resetLabel, `in ${duration(window.resetsAt - nowMs)}`),
-		tile(window.windowMinutes === 300 ? 'Pace (60 min)' : 'Pace (24 h)', rate(window.pace.currentPctPerHour, '%/h'), window.pace.currentUsdPerHour === null ? '' : `${usd(window.pace.currentUsdPerHour)}/h`),
-		tile('Window average', rate(window.pace.averagePctPerHour, '%/h'), window.pace.averageUsdPerHour === null ? '' : `${usd(window.pace.averageUsdPerHour)}/h`),
-		tile('Sustainable', rate(window.pace.sustainablePctPerHour, '%/h'), 'lands on 100% at reset'),
+	const metas = [
+		meta('Resets', resetLabel, `in ${duration(window.resetsAt - nowMs)}`),
+		meta(window.windowMinutes === 300 ? 'Pace (60 min)' : 'Pace (24 h)', rate(window.pace.currentPctPerHour, '%/h'), window.pace.currentUsdPerHour === null ? '' : `${usd(window.pace.currentUsdPerHour)}/h`),
+		meta('Window average', rate(window.pace.averagePctPerHour, '%/h'), window.pace.averageUsdPerHour === null ? '' : `${usd(window.pace.averageUsdPerHour)}/h`),
+		meta('Sustainable', rate(window.pace.sustainablePctPerHour, '%/h'), 'lands on 100% at reset'),
 	]
 	if (allowance) {
 		const afford = allowance.byWeeklyBudget === null ? 'n/a' : `≈${allowance.byWeeklyBudget.toFixed(1)}`
-		tiles.push(tile('5 h windows left', `${allowance.byTime} fit · ${afford} affordable`, allowance.weeklyPercentPerFiveHour === null ? 'affordable needs a calibrated rate' : `a full 5 h window spends ≈${allowance.weeklyPercentPerFiveHour.toFixed(0)}% weekly`))
+		metas.push(meta('5 h windows left', `${allowance.byTime} fit · ${afford} affordable`, allowance.weeklyPercentPerFiveHour === null ? 'affordable needs a calibrated rate' : `a full 5 h window spends ≈${allowance.weeklyPercentPerFiveHour.toFixed(0)}% weekly`))
 	}
-	const svg = renderBurndownSvg(window, { nowMs, timeZone, title: `${provider} ${name} burndown` })
+	const title = `${provider === 'codex' ? 'Codex' : 'Claude'} ${name} burndown`
+	const svg = renderBurndownSvg(window, { nowMs, timeZone, title, width, id })
+	const summary = `${title}. ${approx}${pct(left)} left, ${BASIS_WORD[cur.basis]}. Resets ${resetLabel}. ${statusLine(window, nowMs, timeZone).text}. Arrow keys read values.`
 	const rows = window.points
 		.map((p) => `<tr><td>${escapeHtml(clock(p.at, nowMs, timeZone))}</td><td>${pct(100 - p.usedPercent)}</td><td>${escapeHtml(BASIS_TEXT[p.basis])}</td></tr>`)
 		.join('')
 	return `<section class="card">
-<header><h2>${name}</h2><span class="badge ${status.tone}">${escapeHtml(status.text)}</span></header>
-<div class="tiles">${tiles.join('')}</div>
-<div class="plot">${svg}<div class="tooltip" hidden></div></div>
-<div class="legend">${legend([["measured", "Measured"], ["estimated", "Estimated"], ["projection", "At current pace"], ["ideal", "Even pace"]])}</div>
+${header(name, statusLine(window, nowMs, timeZone))}
+${hero('Left', `${approx}${pct(left)} left`, paceDelta(window.pace.currentPctPerHour, window.pace.sustainablePctPerHour), `${pct(cur.usedPercent)} used · ${BASIS_TEXT[cur.basis]}${sampleAge}`)}
+<div class="metas">${metas.join('')}</div>
+${plot(id, CHART.window.height, summary, svg)}
+${legend([['measured', 'Measured'], ['estimated', 'Estimated'], ['projection', 'At current pace'], ['ideal', 'Even pace']])}
 <details><summary>Readings</summary><table><thead><tr><th>Time</th><th>Left</th><th>Basis</th></tr></thead><tbody>${rows}</tbody></table></details>
 </section>`
 }
 
-export function renderBudgetCard(budget, { nowMs, timeZone }) {
-	const capForm = `<form class="cap-form"><label>Monthly cap (USD) <input name="cap" type="number" min="1" step="1" value="${budget.capUsd ?? ''}" placeholder="e.g. 400"/></label><button type="submit">Save</button>${budget.capUsd === null ? '' : '<button type="button" data-action="clear-cap">Clear</button>'}</form>`
-	let badge
-	if (budget.status === 'over') badge = { tone: 'critical', text: `⚠ Cap reached ${clock(budget.capReachedAt, nowMs, timeZone)}` }
-	else if (budget.status === 'crosses') badge = { tone: 'critical', text: `⚠ Crosses cap ~${new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric' }).format(new Date(budget.capReachedAt))}` }
-	else if (budget.status === 'under') badge = { tone: 'ok', text: 'Under cap at current cadence' }
-	else badge = { tone: 'muted', text: 'No cap set' }
-	const tiles = [
-		tile('Spent', usd(budget.spentUsd), budget.month),
-		tile('Cap', budget.capUsd === null ? 'none' : usd(budget.capUsd), budget.remainingUsd === null ? '' : `${usd(Math.max(0, budget.remainingUsd))} left`),
-		tile('Daily average', budget.averageUsdPerDay === null ? 'n/a' : `${usd(budget.averageUsdPerDay)}/day`, 'month to date'),
-		tile('Cadence (7 d)', budget.cadenceUsdPerDay === null ? 'n/a' : `${usd(budget.cadenceUsdPerDay)}/day`, 'drives the projection'),
-		tile('Sustainable', budget.sustainableUsdPerDay === null ? 'n/a' : `${usd(budget.sustainableUsdPerDay)}/day`, 'lands on the cap'),
-		tile('Month end', usd(budget.projectedMonthEndUsd), 'projected'),
+/**
+ * @param {any} budget
+ * @param {{ nowMs: number, timeZone: string, widths?: Record<string, number>, capNotice?: string | null }} options
+ */
+export function renderBudgetCard(budget, { nowMs, timeZone, widths = {}, capNotice = null }) {
+	let status
+	if (budget.status === 'over') status = { tone: 'critical', text: `⚠ Cap reached ${clock(budget.capReachedAt, nowMs, timeZone)}` }
+	else if (budget.status === 'crosses') status = { tone: 'critical', text: `⚠ Crosses cap ~${fmt(timeZone, 'us-md', { month: 'short', day: 'numeric' }).format(new Date(budget.capReachedAt))}` }
+	else if (budget.status === 'under') status = { tone: 'ok', text: 'Under cap at current cadence' }
+	else status = { tone: 'muted', text: 'No cap set' }
+	const capped = budget.capUsd !== null
+	let delta = null
+	if (capped) delta = paceDelta(budget.cadenceUsdPerDay, budget.sustainableUsdPerDay)
+	else if (budget.averageUsdPerDay !== null && budget.averageUsdPerDay > 0) {
+		const ratio = budget.cadenceUsdPerDay / budget.averageUsdPerDay - 1
+		delta = { tone: 'neutral', text: `${ratio >= 0 ? '▲' : '▼'} ${Math.round(Math.abs(ratio) * 100)}% vs month avg` }
+	}
+	const sub = `${budget.month} · API-equivalent USD, not a bill${capped ? ` · ${usd(Math.max(0, budget.remainingUsd))} left of ${usd(budget.capUsd)}` : ''}`
+	const metas = [
+		meta('Daily average', budget.averageUsdPerDay === null ? 'n/a' : `${usd(budget.averageUsdPerDay)}/day`, 'month to date'),
+		meta('Cadence (7 d)', `${usd(budget.cadenceUsdPerDay)}/day`, 'drives the projection'),
+		...(capped ? [meta('Sustainable', budget.sustainableUsdPerDay === null ? 'n/a' : `${usd(budget.sustainableUsdPerDay)}/day`, 'lands on the cap')] : []),
+		meta('Month end', usd(budget.projectedMonthEndUsd), 'projected'),
 	]
-	const { cumulative, daily } = renderBudgetSvg(budget, { nowMs })
+	const cumulative = renderCumulativeSvg(budget, { nowMs, timeZone, width: widths.cumulative })
+	const daily = renderDailySvg(budget, { nowMs, timeZone, width: widths.daily })
+	const capForm = `<form class="cap-form"><label for="cap-input">Monthly cap (USD)</label><input id="cap-input" name="cap" type="text" inputmode="decimal" autocomplete="off" value="${budget.capUsd ?? ''}" placeholder="e.g. 400"/><button type="submit">Save</button>${capped ? '<button type="button" data-action="clear-cap">Clear</button>' : ''}${capNotice === null ? '' : `<p class="error" role="alert">${escapeHtml(capNotice)}</p>`}</form>`
 	const rows = budget.days.map((d) => `<tr><td>${escapeHtml(d.date)}</td><td>${usd(d.spentUsd)}</td><td>${usd(d.cumulativeUsd)}</td></tr>`).join('')
+	const cumulativeLabel = `Cumulative spend this month: ${usd(budget.spentUsd)}${capped ? ` of a ${usd(budget.capUsd)} cap` : ''}, ${usd(budget.projectedMonthEndUsd)} projected at month end. Arrow keys read values.`
 	return `<section class="card">
-<header><h2>Monthly cost</h2><span class="badge ${badge.tone}">${escapeHtml(badge.text)}</span></header>
-<p class="note">API-equivalent USD from local transcripts, not a bill.</p>
-<div class="tiles">${tiles.join('')}</div>
-<div class="plot">${cumulative}<div class="tooltip" hidden></div></div>
-<div class="plot">${daily}</div>
-<div class="legend">${legend([["measured", "Spent"], ["projection", "At 7-day cadence"], ["ideal", "Even pace to cap"], ["avg", "Daily average"]])}</div>
+${header('Monthly cost', status)}
+${hero('Spent this month', usd(budget.spentUsd), delta, sub)}
+<div class="metas">${metas.join('')}</div>
+<div class="budget-plots">
+<div class="sub-plot"><h3>Cumulative</h3>${plot('cumulative', CHART.cumulative.height, cumulativeLabel, cumulative)}
+${legend([['measured', 'Spent'], ['projection', 'At 7-day cadence'], ...(capped ? [['ideal', 'Even pace to cap']] : [])])}</div>
+<div class="sub-plot"><h3>Per day</h3>${plot('daily', CHART.daily.height, 'Spend per day this month. Arrow keys read each day.', daily)}
+${legend([['bar', 'Spent that day'], ['avg', 'Daily average']])}</div>
+</div>
 ${capForm}
 <details><summary>Days</summary><table><thead><tr><th>Day</th><th>Spent</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table></details>
 </section>`
 }
 
-export function renderPlan(response, { provider, nowMs }) {
-	if (response === null || response.status === 'syncing' || response.plan === null) return '<p class="empty">Syncing local transcripts…</p>'
+/**
+ * The whole panel. `widths` holds each plot's measured pixel width (`five`, `weekly`, `cumulative`, `daily`); a missing one
+ * renders at the default and the page re-renders once it has measured.
+ * @param {any} response
+ * @param {{ provider: string, nowMs: number, widths?: Record<string, number>, capNotice?: string | null }} options
+ */
+export function renderPlan(response, { provider, nowMs, widths = {}, capNotice = null }) {
+	if (response === null || response.status === 'syncing') return '<p class="empty">Syncing local transcripts…</p>'
+	const failed = response.status === 'error' ? `<p class="error">Plan refresh failed (${escapeHtml(response.errorName)}).${response.plan === null ? ' Refresh to retry.' : ' Showing the last result.'}</p>` : ''
+	if (response.plan === null) return failed || '<p class="empty">Syncing local transcripts…</p>'
 	const { plan, timeZone } = response
 	const view = provider === 'codex' ? plan.codex : plan.claude
 	const sourceErrors = [plan.errors?.codexbar, plan.errors?.cap].filter(Boolean).map((e) => `<p class="error">${escapeHtml(e)}</p>`)
-	const error = (response.status === 'error' ? `<p class="error">Plan refresh failed (${escapeHtml(response.errorName)}). Showing the last result.</p>` : '') + sourceErrors.join('')
 	const windows =
 		view === null
 			? `<p class="empty">${provider === 'codex' ? 'No Codex rate_limits in the cache yet.' : 'No CodexBar history found, so there are no Claude window readings.'}</p>`
-			: [
-					renderWindowCard(view.fiveHour, { nowMs, timeZone, provider }),
-					renderWindowCard(view.weekly, { nowMs, timeZone, allowance: view.fiveHourAllowance, provider }),
-				].join('')
-	return `${error}${windows}${renderBudgetCard(plan.budget, { nowMs, timeZone })}`
+			: `<div class="windows">${renderWindowCard(view.fiveHour, { nowMs, timeZone, provider, width: widths.five })}${renderWindowCard(view.weekly, { nowMs, timeZone, allowance: view.fiveHourAllowance, provider, width: widths.weekly })}</div>`
+	return `${failed}${sourceErrors.join('')}${windows}${renderBudgetCard(plan.budget, { nowMs, timeZone, widths, capNotice })}`
 }

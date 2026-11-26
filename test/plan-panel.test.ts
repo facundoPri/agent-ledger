@@ -3,7 +3,20 @@ import { test } from 'node:test'
 import type { BudgetView } from '../src/engine/budget.ts'
 import type { PlanView, WindowBurndown } from '../src/engine/plan.ts'
 import { formatStatusBarPresentation, pickUrgentWindow, type TodaySpendSummary } from '../src/engine/status.ts'
-import { burndownGeometry, renderBudgetSvg, renderBurndownSvg, renderPlan } from '../src/plugin/plan-chart.js'
+import { readFileSync } from 'node:fs'
+import {
+	burndownGeometry,
+	cumulativeStops,
+	dollarTicks,
+	monthTicks,
+	paceDelta,
+	renderBurndownSvg,
+	renderCumulativeSvg,
+	renderDailySvg,
+	renderPlan,
+	timeTicks,
+	windowStops,
+} from '../src/plugin/plan-chart.js'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -131,18 +144,60 @@ test('the projection runs from now at the current pace and stops at 100% used or
 test('estimated readings draw their own dotted segment; exact ones do not', () => {
 	const estimated = renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't' })
 	assert.match(estimated, /class="estimated"/)
+	assert.match(estimated, /class="dot current hollow"/)
 	assert.match(estimated, /60% left est\./)
 	const exact = renderBurndownSvg(windowOf({ current: { at: NOW, usedPercent: 40, basis: 'exact' } }), { nowMs: NOW, timeZone: TZ, title: 't' })
 	assert.doesNotMatch(exact, /class="estimated"/)
 	assert.match(exact, /60% left</)
 })
 
-test('a run-out draws the critical marker and the badge names the time', () => {
+test('a run-out draws the critical marker with its time, and the status names it', () => {
 	const w = windowOf({ status: 'runs_out', exhaustsAt: NOW + 2 * HOUR })
-	assert.match(renderBurndownSvg(w, { nowMs: NOW, timeZone: TZ, title: 't' }), /class="critical"/)
+	const svg = renderBurndownSvg(w, { nowMs: NOW, timeZone: TZ, title: 't' })
+	assert.match(svg, /class="critical"/)
+	assert.match(svg, /class="critical-label"[^>]*>⚠ 17:00</)
+	assert.doesNotMatch(renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't' }), /critical/)
 	const html = renderPlan({ status: 'ready', plan: { claude: planOf(w), codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
 	assert.match(html, /⚠ Out ~17:00 · 1h 00m before reset/)
 	assert.match(html, /15 fit · ≈3\.5 affordable/)
+})
+
+test('charts render at the measured pixel width, so text never scales with the panel', () => {
+	for (const width of [220, 320, 1100]) {
+		const svg = renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't', width })
+		assert.match(svg, new RegExp(`width="${width}" height="184" viewBox="0 0 ${width} 184"`))
+	}
+	assert.match(renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't', width: 90 }), /width="220"/, 'clamped to the minimum')
+	assert.match(renderDailySvg(budgetOf(), { nowMs: NOW, timeZone: TZ, width: 700 }), /width="700" height="132" viewBox="0 0 700 132"/)
+	const html = readFileSync(new URL('../src/plugin/plan.html', import.meta.url), 'utf8')
+	const svgRule = html.match(/svg\.chart \{[^}]*\}/)![0]
+	assert.doesNotMatch(svgRule, /width: 100%|height: auto/)
+	assert.match(html.match(/\.axis \{[^}]*\}/)![0], /font-size: 10px/)
+})
+
+test('x ticks sit on local hours and local midnight, and never crowd', () => {
+	const at = Date.UTC(2026, 10, 26, 13, 10)
+	const kolkata = timeTicks(at - 2 * HOUR, at + 3 * HOUR, 286, 'Asia/Kolkata', 'hours')
+	assert.ok(kolkata.length > 0 && kolkata.every((t) => /^\d\d:00$/.test(t.label)))
+	assert.equal(new Date(kolkata[0].at).getUTCMinutes(), 30, 'a +05:30 zone puts the hour on :30 UTC')
+	const la = timeTicks(at - 4 * 24 * HOUR, at + 3 * 24 * HOUR, 286, 'America/Los_Angeles', 'days')
+	assert.ok(la.every((t) => new Date(t.at).getUTCHours() === 8), 'Los Angeles midnight is 08:00 UTC in November')
+	assert.equal(la[0].label, 'Mon')
+	for (const plotWidth of [186, 274, 1054]) {
+		const hours = timeTicks(at - 2 * HOUR, at + 3 * HOUR, plotWidth, TZ, 'hours')
+		assert.ok(hours.length <= Math.floor(plotWidth / 44) + 1, `${hours.length} hour labels in ${plotWidth}px`)
+		const days = timeTicks(at - 4 * 24 * HOUR, at + 3 * 24 * HOUR, plotWidth, TZ, 'days')
+		assert.ok(days.length <= Math.floor(plotWidth / 40) + 1, `${days.length} day labels in ${plotWidth}px`)
+		const month = monthTicks(30, plotWidth, 'Nov')
+		assert.ok(month.length <= Math.floor(plotWidth / 28) + 1)
+		assert.equal(month[0].label, 'Nov 1')
+	}
+})
+
+test('dollar axes count from $0 in nice steps with one format', () => {
+	assert.deepEqual(dollarTicks(674).map((t) => t.label), ['$0', '$250', '$500', '$750'])
+	assert.deepEqual(dollarTicks(4200).map((t) => t.label), ['$0', '$2k', '$4k', '$6k'])
+	assert.deepEqual(dollarTicks(0).map((t) => t.label), ['$0.00', '$0.50', '$1.00'])
 })
 
 function budgetOf(overrides: Partial<BudgetView> = {}): BudgetView {
@@ -173,17 +228,80 @@ function budgetOf(overrides: Partial<BudgetView> = {}): BudgetView {
 }
 
 test('the budget chart draws the cap line only when a cap is set, and marks the crossing', () => {
-	assert.doesNotMatch(renderBudgetSvg(budgetOf(), { nowMs: NOW }).cumulative, /class="cap"/)
-	const capped = renderBudgetSvg(budgetOf({ capUsd: 100, status: 'crosses', capReachedAt: NOW + 5 * 24 * HOUR, capReachedProjected: true }), { nowMs: NOW }).cumulative
+	assert.doesNotMatch(renderCumulativeSvg(budgetOf(), { nowMs: NOW, timeZone: TZ }), /class="cap"/)
+	const capped = renderCumulativeSvg(budgetOf({ capUsd: 100, status: 'crosses', capReachedAt: NOW + 5 * 24 * HOUR, capReachedProjected: true }), { nowMs: NOW, timeZone: TZ })
 	assert.match(capped, /class="cap"/)
 	assert.match(capped, /Cap \$100</)
 	assert.match(capped, /class="critical"/)
-	const daily = renderBudgetSvg(budgetOf(), { nowMs: NOW }).daily
-	assert.equal((daily.match(/<rect/g) ?? []).length, 2)
+})
+
+test('daily bars: one per spending day, at most 24px wide, never thinner than 2px tall', () => {
+	const tiny = budgetOf({ days: [...budgetOf().days, { date: '2026-11-03', startsAt: Date.UTC(2026, 10, 3), spentUsd: 0.01, cumulativeUsd: 15.01 }, { date: '2026-11-04', startsAt: Date.UTC(2026, 10, 4), spentUsd: 0, cumulativeUsd: 15.01 }] })
+	const svg = renderDailySvg(tiny, { nowMs: NOW, timeZone: TZ, width: 1100 })
+	const bars = [...svg.matchAll(/<path class="bar[^"]*" d="M([\d.]+),([\d.]+) V[\d.]+ Q[\d.]+,([\d.]+) [^"]*H([\d.]+) /g)]
+	assert.equal(bars.length, 3, 'the zero day draws no bar')
+	for (const [, left, , , rightInner] of bars) assert.ok(Number(rightInner) - Number(left) <= 24.05)
+	const heights = bars.map(([, , base, top]) => Number(base) - Number(top))
+	assert.ok(Math.min(...heights) >= 1.95, `heights ${heights.join(',')}`)
+	const yLabels = [...svg.matchAll(/text-anchor="end">(\$[^<]+)</g)].map((m) => m[1])
+	assert.ok(yLabels.length >= 3 && yLabels[0] === '$0', yLabels.join(','))
+	const stops = JSON.parse(svg.match(/data-stops="([^"]*)"/)![1].replaceAll('&quot;', '"'))
+	assert.equal(stops.length, 4)
+	assert.deepEqual(stops[0].r, [['bar', '$10.00']])
+	assert.equal(stops[0].h, 'Sun, Nov 1')
+})
+
+test('hover stops: readings, then the projection to the run-out; budget days carry the cadence after today', () => {
+	const w = windowOf({ status: 'runs_out', pace: { ...windowOf().pace, currentPctPerHour: 30 }, exhaustsAt: NOW + 2 * HOUR })
+	const stops = windowStops(w, NOW, TZ)
+	const nowIndex = stops.findIndex((s) => s.at === NOW)
+	assert.deepEqual(stops[nowIndex].rows[0], ['estimated', '~60% left · estimated'])
+	assert.equal(stops[0].rows[0][1], '100% left · measured')
+	assert.equal(stops[1].rows[0][1], '65% left · measured')
+	assert.deepEqual(stops[1].rows[1], ['ideal', '67% even pace'])
+	const future = stops.slice(nowIndex + 1)
+	assert.ok(future.length > 0 && future.every((s) => s.rows[0][0] === 'projection'))
+	assert.equal(future.at(-1)!.at, NOW + 2 * HOUR)
+	assert.deepEqual(future.at(-1)!.rows.at(-1), ['critical', '⚠ Out'])
+	assert.equal(future[0].header, '15:30')
+	const slow = windowStops(windowOf(), NOW, TZ)
+	assert.equal(slow.at(-1)!.at, NOW + 3 * HOUR, 'without a run-out the projection ends at the reset')
+	assert.ok(!slow.some((s) => s.rows.some((r) => r[0] === 'critical')))
+
+	const budget = budgetOf({ capUsd: 300 })
+	const days = cumulativeStops(budget, NOW, TZ)
+	assert.equal(days.length, 30)
+	assert.deepEqual(days[1].rows, [['measured', '$15.00 total'], ['bar', '$5.00 that day'], ['cap', 'Cap $300']])
+	assert.equal(days[1].header, 'Mon, Nov 2')
+	assert.equal(days.at(-1)!.rows[0][1], '~$47.81 projected', '15 + 4.375 days x 7.50, in cents under 100 USD')
+})
+
+test('pace pills: red only over the sustainable pace, green under, neutral close to it', () => {
+	assert.deepEqual(paceDelta(40, 20), { tone: 'bad', text: '▲ 100% over sustainable' })
+	assert.deepEqual(paceDelta(16, 20), { tone: 'good', text: '▼ 20% under sustainable' })
+	assert.equal(paceDelta(20.5, 20)!.tone, 'neutral')
+	assert.equal(paceDelta(null, 20), null)
+	assert.equal(paceDelta(10, 0), null)
+	const noCap = renderPlan({ status: 'ready', plan: { claude: null, codex: null, budget: budgetOf({ cadenceUsdPerDay: 15 }), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
+	assert.match(noCap, /class="pill neutral">▲ 100% vs month avg</)
+})
+
+test('every chart is focusable with a summary, and gradient ids do not collide', () => {
+	const html = renderPlan({ status: 'ready', plan: { claude: planOf(windowOf()), codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW, widths: { five: 400 } })
+	const plots = [...html.matchAll(/<div class="plot" data-chart="(\w+)"[^>]*tabindex="0"[^>]*aria-label="([^"]+)"/g)]
+	assert.deepEqual(plots.map((m) => m[1]), ['five', 'weekly', 'cumulative', 'daily'])
+	assert.match(plots[0][2], /Claude 5 h window burndown\. ~60% left, estimated\. Resets 18:00\./)
+	const ids = [...html.matchAll(/linearGradient id="([^"]+)"/g)].map((m) => m[1])
+	assert.equal(new Set(ids).size, ids.length)
+	assert.match(html, /data-chart="five"[^>]*>[^]*?width="400"/)
+	assert.ok([...html.matchAll(/data-stops="([^"]*)"/g)].every((m) => m[1].length > 2))
 })
 
 test('the panel explains missing data instead of drawing empty charts, and escapes text', () => {
 	assert.match(renderPlan({ status: 'syncing', plan: null, timeZone: TZ }, { provider: 'claude', nowMs: NOW }), /Syncing/)
+	const failedFirst = renderPlan({ status: 'error', errorName: 'unavailable', plan: null, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
+	assert.match(failedFirst, /Plan refresh failed \(unavailable\)\. Refresh to retry\./, 'an error before the first plan is shown, not hidden behind "Syncing"')
+	assert.match(renderPlan({ status: 'ready', plan: { claude: null, codex: null, budget: budgetOf({ capUsd: 100 }), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW, capNotice: 'Cap not saved: <busy>' }), /role="alert">Cap not saved: &lt;busy&gt;</)
 	const noCodexbar = renderPlan({ status: 'ready', plan: { claude: null, codex: null, budget: budgetOf(), errors: NO_ERRORS }, timeZone: TZ }, { provider: 'claude', nowMs: NOW })
 	assert.match(noCodexbar, /No CodexBar history found/)
 	assert.match(noCodexbar, /Monthly cost/)
