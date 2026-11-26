@@ -5,9 +5,9 @@ import { buildBudgetView, type BudgetView } from './engine/budget.ts'
 import { priceRequest, type PriceSnapshot } from './engine/cost.ts'
 import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type SpendIndex, type SpendPoint, type WindowBurndown } from './engine/plan.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
-import { loadClaudeFromCache, type SyncAllOptions } from './sync.ts'
+import { loadClaudeFromCache, type LoadClaudeFromCacheOptions, type SyncAllOptions } from './sync.ts'
 
-export interface PlanCliOptions extends SyncAllOptions, CodexbarOptions {
+export interface PlanCliOptions extends SyncAllOptions, CodexbarOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
 	readonly timeZone?: string
 }
 

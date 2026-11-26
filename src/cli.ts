@@ -25,7 +25,7 @@ import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigr
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { isValidCap, writeMonthlyCap } from './budget-config.ts'
-import { formatBudgetView, formatPlanView, loadPlanData } from './plan-cli.ts'
+import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -1491,7 +1491,7 @@ const USAGE = [
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
 
-export interface RunCliOptions extends SyncAllOptions {
+export interface RunCliOptions extends SyncAllOptions, PlanCliOptions {
 	readonly nowMs?: number
 }
 

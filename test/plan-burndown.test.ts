@@ -7,7 +7,7 @@ import { parseCodexbarHistory, resolveCodexbarDir } from '../src/adapters/codexb
 import { readMonthlyCap, writeMonthlyCap } from '../src/budget-config.ts'
 import { readPlanSources } from '../src/plan-cli.ts'
 import { CacheStore } from '../src/store.ts'
-import { parseArgs } from '../src/cli.ts'
+import { parseArgs, runCli } from '../src/cli.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { buildBudgetView, zonedMidnight } from '../src/engine/budget.ts'
 import { buildPlanView, buildWindowBurndown as burndownOf, calibrate as calibrateOn, indexSpend, type SpendPoint, type WindowMinutes } from '../src/engine/plan.ts'
@@ -217,6 +217,18 @@ test('5 h windows left counts windows by time and by the weekly percentage a ful
 	assert.equal(view.fiveHourAllowance?.byTime, 1 + Math.ceil(17 / 5))
 })
 
+test('the outside-use share counts only intervals that have a rate', () => {
+	const now = T0 + 6 * HOUR
+	const reset5 = now + HOUR
+	const resetWk = now + 3 * DAY
+	const five = [0, 1].map((h) => sample(300, T0 + h * HOUR, h, reset5))
+	const week = [0, 1, 2, 3].map((h) => sample(10080, T0 + h * HOUR, h === 3 ? 30 : h, resetWk))
+	const spend = [1, 2, 3].map((h) => ({ at: T0 + h * HOUR - MIN, costUsd: 1 }))
+	const view = buildPlanView({ provider: 'claude', samples: [...five, ...week], spend: indexSpend(spend), nowMs: now })
+	assert.equal(view.calibrationIntervals.fiveHour, 1)
+	assert.equal(view.outsideUseShare, 1 / 3)
+})
+
 // ---------- monthly budget ----------
 
 const TZ = 'America/Buenos_Aires'
@@ -235,7 +247,7 @@ test('daily spend buckets follow the time zone; last month stays out of the spen
 	assert.equal(view.status, 'no_cap')
 	assert.equal(view.remainingUsd, null)
 	assert.equal(view.spentUsd, 8)
-	assert.equal(view.cadenceUsdPerDay, 15 / 7)
+	assert.ok(Math.abs(view.cadenceUsdPerDay! - 15 / ((now - Date.UTC(2026, 10, 1, 2)) / DAY)) < 1e-9, 'the history is shorter than 7 days')
 })
 
 test('a cap already passed reports the moment spend crossed it', () => {
@@ -264,7 +276,7 @@ test('the trailing 7-day cadence projects the cap crossing', () => {
 
 test('a projected crossing that lands on or after the month end is under', () => {
 	const now = Date.UTC(2026, 10, 15, 3)
-	const view = buildBudgetView({ spend: spendEvery(now - 7 * DAY, now, DAY, 1), capUsd: 7 + 16, nowMs: now, timeZone: TZ })
+	const view = buildBudgetView({ spend: [{ at: now - 20 * DAY, costUsd: 0.01 }, ...spendEvery(now - 7 * DAY, now, DAY, 1)], capUsd: 7 + 16, nowMs: now, timeZone: TZ })
 	assert.equal(view.status, 'under')
 	assert.equal(view.capReachedAt, null)
 })
@@ -272,7 +284,7 @@ test('a projected crossing that lands on or after the month end is under', () =>
 test('spend at the very start of the month counts toward the cadence, and cents summing to the cap reach it', () => {
 	const start = Date.UTC(2026, 10, 1, 3)
 	const view = buildBudgetView({ spend: [{ at: start, costUsd: 10 }], capUsd: 50, nowMs: start + DAY, timeZone: TZ })
-	assert.equal(view.cadenceUsdPerDay, 10 / 7)
+	assert.equal(view.cadenceUsdPerDay, 10)
 	const cents = buildBudgetView({ spend: [{ at: start + HOUR, costUsd: 0.09 }, { at: start + 2 * HOUR, costUsd: 0.01 }], capUsd: 0.1, nowMs: start + 20 * DAY, timeZone: TZ })
 	assert.equal(cents.status, 'over')
 	assert.equal(cents.capReachedAt, start + 2 * HOUR)
@@ -284,10 +296,12 @@ test('a new month starts from zero spend; December rolls into January; the caden
 	assert.equal(view.month, '2027-01')
 	assert.equal(view.spentUsd, 0)
 	assert.equal(view.averageUsdPerDay, null, 'no month average in the first day')
-	assert.equal(view.cadenceUsdPerDay, 10)
+	assert.equal(view.cadenceUsdPerDay, 70, 'under a day of history divides by one day')
 	assert.equal(view.status, 'crosses')
-	assert.equal(view.capReachedAt, now + 10 * DAY)
-	const burst = buildBudgetView({ spend: [{ at: now - 30 * MIN, costUsd: 20 }], capUsd: 400, nowMs: now, timeZone: TZ })
+	assert.equal(view.capReachedAt, now + (100 / 70) * DAY)
+	const fresh = buildBudgetView({ spend: [{ at: now - 2 * DAY, costUsd: 20 }, { at: now - HOUR, costUsd: 20 }], capUsd: null, nowMs: now, timeZone: TZ })
+	assert.equal(fresh.cadenceUsdPerDay, 20, 'two days of history divide by two days, not seven')
+	const burst = buildBudgetView({ spend: [{ at: now - 3 * DAY, costUsd: 0.01 }, { at: now - 30 * MIN, costUsd: 20 }], capUsd: 400, nowMs: now, timeZone: TZ })
 	assert.equal(burst.status, 'under', 'one burst after midnight on the 1st does not project a blown cap')
 	const dec = buildBudgetView({ spend: [], capUsd: 100, nowMs: Date.UTC(2026, 11, 20), timeZone: TZ })
 	assert.equal(dec.monthEndsAt, Date.UTC(2027, 0, 1, 3))
@@ -353,6 +367,28 @@ test('a torn CodexBar file fails only the windows read, without quoting the file
 		assert.equal(badCap.errors.codexbar, null)
 	} finally {
 		store.close()
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test('windows fails on a torn CodexBar file while budget still answers, and budget fails on a bad cap', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-plan-cli-'))
+	try {
+		for (const dir of ['claude', 'codex', 'cb', 'home', 'orca']) mkdirSync(join(root, dir))
+		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts":{"k":[')
+		const options = { ledgerHome: join(root, 'home'), claudeDir: join(root, 'claude'), orcaDir: join(root, 'orca'), codexHome: join(root, 'codex'), codexbarDir: join(root, 'cb'), nowMs: T0 }
+		const out: string[] = []
+		const err: string[] = []
+		const io = { stdout: (line: string) => out.push(line), stderr: (line: string) => err.push(line) }
+		assert.equal(await runCli(['windows'], io, options), 1)
+		assert.match(err.join('\n'), /claude\.json is not valid JSON/)
+		assert.equal(await runCli(['budget', '--summary'], io, options), 0)
+		assert.match(out.join('\n'), /budget month=2026-11 /)
+		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: 0 } }))
+		err.length = 0
+		assert.equal(await runCli(['budget'], io, options), 1)
+		assert.match(err.join('\n'), /positive number/)
+	} finally {
 		rmSync(root, { recursive: true, force: true })
 	}
 })

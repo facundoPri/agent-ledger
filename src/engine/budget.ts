@@ -27,10 +27,10 @@ export interface BudgetView {
 	/** Month-to-date spend per elapsed day. */
 	readonly averageUsdPerDay: number | null
 	/** Spend over the trailing 7 days per day, reaching into last month, so the first hours of a month do not swing it. */
-	readonly cadenceUsdPerDay: number | null
+	readonly cadenceUsdPerDay: number
 	/** Remaining cap per day left, the pace that lands exactly on the cap. */
 	readonly sustainableUsdPerDay: number | null
-	readonly projectedMonthEndUsd: number | null
+	readonly projectedMonthEndUsd: number
 	readonly status: BudgetStatus
 	/** When cumulative spend reaches the cap: the day it did, or when the cadence projects it. */
 	readonly capReachedAt: number | null
@@ -80,8 +80,12 @@ export function buildBudgetView(input: BuildBudgetInput): BudgetView {
 	const left = monthEndsAt - nowMs
 	const averageUsdPerDay = elapsed < MIN_AVERAGE_ELAPSED_MS ? null : (spentUsd / elapsed) * DAY_MS
 	const cadenceFrom = nowMs - CADENCE_DAYS * DAY_MS
-	const cadenceUsdPerDay = (sum(input.spend.filter((p) => p.at > cadenceFrom && p.at <= nowMs)) / (CADENCE_DAYS * DAY_MS)) * DAY_MS
-	const projectedMonthEndUsd = cadenceUsdPerDay === null ? null : spentUsd + cadenceUsdPerDay * (left / DAY_MS)
+	// A history shorter than the 7 days (a fresh cache) divides by the span it has, so the cadence is not diluted.
+	let firstAt = Infinity
+	for (const p of input.spend) if (p.at < firstAt) firstAt = p.at
+	const cadenceSpan = Math.min(CADENCE_DAYS * DAY_MS, Math.max(MIN_AVERAGE_ELAPSED_MS, nowMs - firstAt))
+	const cadenceUsdPerDay = (sum(input.spend.filter((p) => p.at > cadenceFrom && p.at <= nowMs)) / cadenceSpan) * DAY_MS
+	const projectedMonthEndUsd = spentUsd + cadenceUsdPerDay * (left / DAY_MS)
 
 	const cap = input.capUsd
 	let status: BudgetStatus = 'no_cap'
@@ -89,7 +93,7 @@ export function buildBudgetView(input: BuildBudgetInput): BudgetView {
 	if (cap !== null) {
 		if (capReachedAt !== null) status = 'over'
 		else {
-			const at = cadenceUsdPerDay !== null && cadenceUsdPerDay > 0 ? nowMs + ((cap - spentUsd) / cadenceUsdPerDay) * DAY_MS : null
+			const at = cadenceUsdPerDay > 0 ? nowMs + ((cap - spentUsd) / cadenceUsdPerDay) * DAY_MS : null
 			if (at !== null && at < monthEndsAt) {
 				status = 'crosses'
 				capReachedAt = at

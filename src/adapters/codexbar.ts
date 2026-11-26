@@ -38,9 +38,10 @@ export function readCodexbarHistory(provider: 'claude' | 'codex', options?: Code
 	const { dir } = resolveCodexbarDir(options)
 	const path = join(dir, FILES[provider])
 	if (!existsSync(path)) return null
+	const text = readFileSync(path, 'utf8')
 	let raw: unknown
 	try {
-		raw = JSON.parse(readFileSync(path, 'utf8'))
+		raw = JSON.parse(text)
 	} catch {
 		// The parser's message can quote the file, which holds the account key; say only which file failed.
 		const error = new Error(`CodexBar history ${FILES[provider]} is not valid JSON (CodexBar may be writing it; retry)`)
