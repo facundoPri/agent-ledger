@@ -1,4 +1,4 @@
-import { Bar, BarChart, Cell, LabelList, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, Cell, XAxis, YAxis } from 'recharts'
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@/components/ui/chart'
 
 export interface BarSeries {
@@ -50,20 +50,19 @@ export function RankedBars({ label, rows, series, mode = 'stack', format }: Prop
 		raw: r.values,
 		...Object.fromEntries(series.map((s) => [s.key, Math.max(0, r.values[s.key] ?? 0)])),
 	}))
-	const last = series[series.length - 1]
+	const byId = new Map(data.map((d) => [d.id, d]))
 	return (
 		<figure className="min-w-0" aria-label={label}>
 			<ChartContainer config={config} className="aspect-auto w-full" style={{ height: rows.length * ROW_HEIGHT + 4 }}>
 				<BarChart data={data} layout="vertical" margin={{ top: 14, right: 0, bottom: 0, left: 0 }} barCategoryGap={ROW_HEIGHT - BAR} barGap={mode === 'overlay' ? -BAR : 0} accessibilityLayer>
 					<XAxis type="number" hide domain={[0, 'dataMax']} />
-					<YAxis type="category" dataKey="id" hide />
+					{/* Names and values ride the category axes, so a row whose bars are zero still shows both. */}
+					<YAxis type="category" dataKey="id" yAxisId="name" width={1} axisLine={false} tickLine={false} tickSize={0} tickMargin={0} interval={0} tick={<NameTick byId={byId} />} />
+					<YAxis type="category" dataKey="id" yAxisId="value" orientation="right" width={1} axisLine={false} tickLine={false} tickSize={0} tickMargin={0} interval={0} tick={<ValueTick byId={byId} />} />
 					<ChartTooltip cursor={{ fill: 'var(--muted)', opacity: 0.5 }} content={<BarTooltip series={series} format={format} />} />
 					{series.map((s, i) => (
-						<Bar key={s.key} dataKey={s.key} stackId={mode === 'stack' ? 'a' : undefined} fill={s.color} barSize={BAR} radius={mode === 'stack' && series.length > 1 ? 0 : 2} isAnimationActive={false}>
-							{i === 0 &&
-								data.map((d) => <Cell key={d.id} fill={d.highlight ? 'var(--warning)' : s.color} />)}
-							{i === 0 && <LabelList dataKey="label" content={<RowLabel />} />}
-							{s === last && <LabelList dataKey="valueText" content={<RowValue />} />}
+						<Bar key={s.key} yAxisId="name" dataKey={s.key} stackId={mode === 'stack' ? 'a' : undefined} fill={s.color} barSize={BAR} radius={mode === 'stack' && series.length > 1 ? 0 : 2} isAnimationActive={false}>
+							{i === 0 && data.map((d) => <Cell key={d.id} fill={d.highlight ? 'var(--warning)' : s.color} />)}
 						</Bar>
 					))}
 				</BarChart>
@@ -82,27 +81,27 @@ export function RankedBars({ label, rows, series, mode = 'stack', format }: Prop
 	)
 }
 
-interface LabelProps {
+interface TickProps {
 	x?: number | string
 	y?: number | string
-	width?: number | string
-	value?: unknown
-	viewBox?: { width?: number }
+	payload?: { value?: unknown }
+	byId: ReadonlyMap<string, Datum>
 }
 
-function RowLabel({ x, y, value }: LabelProps) {
+function NameTick({ y, payload, byId }: TickProps) {
+	const datum = byId.get(String(payload?.value))
 	return (
-		<text x={Number(x ?? 0)} y={Number(y ?? 0) - 4} className="fill-foreground text-[11px]">
-			{truncate(String(value ?? ''), 44)}
+		<text x={1} y={Number(y ?? 0) - BAR / 2 - 4} textAnchor="start" className="fill-foreground text-[11px]">
+			{truncate(datum?.label ?? '', 44)}
 		</text>
 	)
 }
 
-function RowValue(props: LabelProps & { parentViewBox?: { width?: number } }) {
-	const right = (props.parentViewBox?.width ?? 0) - 2
+function ValueTick({ x, y, payload, byId }: TickProps) {
+	const datum = byId.get(String(payload?.value))
 	return (
-		<text x={right} y={Number(props.y ?? 0) - 4} textAnchor="end" className="num fill-muted-foreground text-[11px]">
-			{String(props.value ?? '')}
+		<text x={Number(x ?? 0)} y={Number(y ?? 0) - BAR / 2 - 4} textAnchor="end" className="num fill-muted-foreground text-[11px]">
+			{datum?.valueText ?? ''}
 		</text>
 	)
 }

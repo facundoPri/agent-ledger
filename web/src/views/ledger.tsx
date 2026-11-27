@@ -50,6 +50,7 @@ function Shell<V extends LedgerView>({
 }
 
 const share = (value: number | null, max: number) => (value === null || max <= 0 ? null : value / max)
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const maxOf = <R,>(rows: readonly R[], f: (r: R) => number | null) => Math.max(0, ...rows.map((r) => f(r) ?? 0))
 
 // ---------- waste ----------
@@ -98,9 +99,9 @@ export function WastePanel({ state, onRetry, onLoadMore }: { state: ViewState } 
 							/>
 						)}
 						<StatGrid>
-							<Stat label="Top driver net / week" value={top === null ? 'n/a' : usdPerWeek(top.netPerWeekUsd)} basis={top?.basis} tone={top === null ? 'ok' : 'warn'} sub={top === null ? '0 drivers' : `${top.sourceView} · ${t.driverCount} drivers`} />
+							<Stat label="Top driver net / week" value={top === null ? 'n/a' : usdPerWeek(top.netPerWeekUsd)} basis={top?.basis} tone={top === null ? 'ok' : 'warn'} sub={top === null ? '0 drivers' : `${top.sourceView} · ${plural(t.driverCount, 'driver')}`} />
 							<Stat label={`Driver net sum${t.driversMayOverlap ? ' (non-additive)' : ''}`} value={usd(t.totalNetUsd)} basis={t.basis} sub={`gross ${usd(t.totalGrossUsd)} − premium ${usd(t.totalPremiumUsd)}`} />
-							<Stat label="Spend in range" value={usd(t.totalApiEquivalentUsd)} basis={t.totalApiEquivalentBasis} sub={`${t.requestsInRange} reqs · ${t.threadsInRange} threads`} />
+							<Stat label="Spend in range" value={usd(t.totalApiEquivalentUsd)} basis={t.totalApiEquivalentBasis} sub={`${plural(t.requestsInRange, 'req')} · ${plural(t.threadsInRange, 'thread')}`} />
 							<Stat label="Range / span" value={waste.range.label} sub={`${span} · TTL switches: ${t.ttlSwitchesRecommended}`} />
 						</StatGrid>
 						{bars.length > 0 && (
@@ -167,7 +168,7 @@ export function SummaryPanel({ state, onRetry, onLoadMore }: { state: ViewState 
 				const models = [...summary.byModel].sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1))
 				const notes = [
 					t.unpricedRequests > 0 ? `${t.unpricedRequests} unpriced requests (omitted from subtotal, shown as unpriced)` : null,
-					t.derivedPriceRequests > 0 ? `${t.derivedPriceRequests} requests using derived cache prices` : null,
+					t.derivedPriceRequests > 0 ? `${plural(t.derivedPriceRequests, 'request')} using derived cache prices` : null,
 				].filter((n): n is string => n !== null)
 				return (
 					<>
@@ -181,7 +182,7 @@ export function SummaryPanel({ state, onRetry, onLoadMore }: { state: ViewState 
 						<Section title="Spend by model">
 							<RankedBars
 								label="API-equivalent spend by model"
-								rows={models.slice(0, TOP_N).map((m) => ({ id: m.model, label: m.model, values: { cost: m.costUsd }, valueText: usd(m.costUsd), notes: [`${m.requests} requests · ${m.costBasis}`] }))}
+								rows={models.slice(0, TOP_N).map((m) => ({ id: m.model, label: m.model, values: { cost: m.costUsd }, valueText: usd(m.costUsd), notes: [`${plural(m.requests, 'request')} · ${m.costBasis}`] }))}
 								series={[{ key: 'cost', label: 'API-equiv $', color: 'var(--chart-1)' }]}
 								format={usd}
 							/>
@@ -189,7 +190,7 @@ export function SummaryPanel({ state, onRetry, onLoadMore }: { state: ViewState 
 						<Section title="By thread class">
 							<div className="grid grid-cols-2 gap-2 @2xl:grid-cols-4">
 								{summary.byThreadClass.map((c) => (
-									<Stat key={c.threadClass} label={c.threadClass} value={usd(c.costUsd)} basis={c.costBasis} sub={`${c.requests} requests`} />
+									<Stat key={c.threadClass} label={c.threadClass} value={usd(c.costUsd)} basis={c.costBasis} sub={`${plural(c.requests, 'request')}`} />
 								))}
 							</div>
 						</Section>
@@ -279,13 +280,13 @@ export function CachePanel({ state, onRetry, onLoadMore }: { state: ViewState } 
 						<StatGrid>
 							<Stat label="Break waste $" value={usd(t.wasteUsd)} basis={t.wasteBasis} sub={`partial ${pct(t.partialWasteShare)} of waste`} />
 							<Stat label="Cache breaks" value={t.breaks} basis={t.countsBasis} sub={`${t.partialBreaks} partial (${pct(t.partialCountShare)}) · ${t.fullBreaks} full`} />
-							<Stat label="Idle main resumes (>1h)" value={usd(idle.wasteUsd)} basis={idle.wasteBasis} sub={`${idle.breaks} breaks · ${idle.threads} thread(s)`} />
+							<Stat label="Idle main resumes (>1h)" value={usd(idle.wasteUsd)} basis={idle.wasteBasis} sub={`${plural(idle.breaks, 'break')} · ${plural(idle.threads, 'thread')}`} />
 							<Stat label="Write split" value={`rewrite ${pct(w.rewriteShare)}`} basis={w.basis} sub={`growth ${pct(w.growthShare)} · cold start ${pct(w.coldStartShare)}`} />
 						</StatGrid>
 						<Section title="Waste by cause">
 							<RankedBars
 								label="Cache break waste by cause"
-								rows={causes.slice(0, TOP_N).map((c) => ({ id: c.cause, label: c.cause, values: { waste: c.wasteUsd }, valueText: `${usd(c.wasteUsd)} · ${c.breaks}×`, notes: [`${c.breaks} breaks (${c.partialBreaks} partial)`, `share ${pct(c.wasteShare)}`] }))}
+								rows={causes.slice(0, TOP_N).map((c) => ({ id: c.cause, label: c.cause, values: { waste: c.wasteUsd }, valueText: `${usd(c.wasteUsd)} · ${c.breaks}×`, notes: [`${plural(c.breaks, 'break')} (${c.partialBreaks} partial)`, `share ${pct(c.wasteShare)}`] }))}
 								series={[{ key: 'waste', label: 'Waste $', color: 'var(--chart-1)' }]}
 								format={usd}
 							/>
@@ -293,7 +294,7 @@ export function CachePanel({ state, onRetry, onLoadMore }: { state: ViewState } 
 						<Section title="By thread class">
 							<div className="grid grid-cols-2 gap-2 @2xl:grid-cols-4">
 								{cache.byThreadClass.map((c) => (
-									<Stat key={c.threadClass} label={c.threadClass} value={usd(c.wasteUsd)} basis={c.wasteBasis} sub={`${c.breaks} breaks`} />
+									<Stat key={c.threadClass} label={c.threadClass} value={usd(c.wasteUsd)} basis={c.wasteBasis} sub={`${plural(c.breaks, 'break')}`} />
 								))}
 							</div>
 						</Section>
@@ -384,13 +385,13 @@ export function ToolsPanel({ state, onRetry, onLoadMore, by, onByChange }: { sta
 						<StatGrid>
 							<Stat label="Tool context share" value={pct(t.toolContextShare)} basis={t.carryCostBasis} sub={`${tokens(t.carriedTokens)} carried · ${amp(t.amplification)} amp`} />
 							<Stat label="Tool carry $" value={usd(t.carryCostUsd)} basis={t.carryCostBasis} sub={<>call <Num basis={t.callCostBasis}>{usd(t.callCostUsd)}</Num></>} />
-							<Stat label="Bash results" value={usd(t.bashCarryCostUsd)} basis={t.bashCarryBasis} sub={`${t.bashCalls} calls · ${pct(t.bashContextShare)} context · ${amp(t.bashAmplification)} amp`} />
+							<Stat label="Bash results" value={usd(t.bashCarryCostUsd)} basis={t.bashCarryBasis} sub={`${plural(t.bashCalls, 'call')} · ${pct(t.bashContextShare)} context · ${amp(t.bashAmplification)} amp`} />
 							<Stat label="Persisted outputs" value={tools.persisted.count} basis={tools.persisted.basis} sub={`${bytes(tools.persisted.fullBytes)} full on disk · ${usd(tools.persisted.carryCostUsd)}`} />
 						</StatGrid>
 						<Section title={`Carry vs call $ · ${GROUP_LABEL[by].toLowerCase()}`} aside={picker}>
 							<RankedBars
 								label="Tool carry and call cost"
-								rows={groups.slice(0, 8).map((g) => ({ id: g.key, label: g.key, values: { carry: g.carryCostUsd, call: g.callCostUsd }, valueText: `${usd(g.carryCostUsd)} · ${amp(g.amplification)}`, notes: [`${g.calls} calls · ${g.basis}`] }))}
+								rows={groups.slice(0, 8).map((g) => ({ id: g.key, label: g.key, values: { carry: g.carryCostUsd, call: g.callCostUsd }, valueText: `${usd(g.carryCostUsd)} · ${amp(g.amplification)}`, notes: [`${plural(g.calls, 'call')} · ${g.basis}`] }))}
 								series={[
 									{ key: 'carry', label: 'Carry $', color: 'var(--chart-1)' },
 									{ key: 'call', label: 'Call $', color: 'var(--chart-2)' },
@@ -479,7 +480,7 @@ export function SkillsPanel({ state, onRetry, onLoadMore, unusedOnly, onUnusedOn
 						<Section title="Context tax per skill" aside={picker}>
 							<RankedBars
 								label="Unused skill context tax per skill"
-								rows={ranked.slice(0, 8).map((s) => ({ id: s.name, label: s.name, values: { tax: s.taxCostUsd }, valueText: `${usd(s.taxCostUsd)} · ${s.invocations}×`, highlight: s.invocations === 0, notes: [`${skillStatus(s)} · ${s.mainThreads}/${s.subagentThreads} threads`] }))}
+								rows={ranked.slice(0, 8).map((s) => ({ id: s.name, label: s.name, values: { tax: s.taxCostUsd }, valueText: `${usd(s.taxCostUsd)} · ${s.invocations}×`, highlight: s.invocations === 0, notes: [`${skillStatus(s)} · ${s.mainThreads}/${plural(s.subagentThreads, 'thread')}`] }))}
 								series={[{ key: 'tax', label: 'Tax $ (amber: never invoked)', color: 'var(--chart-1)' }]}
 								format={usd}
 							/>
@@ -551,16 +552,16 @@ export function WorkPanel({ state, onRetry, onLoadMore }: { state: ViewState } &
 							total={total}
 						/>
 						<StatGrid>
-							<Stat label="Total" value={usd(t.totalCostUsd)} basis={t.totalCostBasis} sub={`${t.totalRefs} refs · cache waste ${usd(t.cacheWasteUsd)}`} />
-							<Stat label="Exact evidence" value={usd(t.exactCostUsd)} tone="ok" sub={`${pct(t.exactShare)} · ${t.exactRefs} refs · ${t.exactRequests} reqs`} />
-							<Stat label="Inferred evidence" value={usd(t.inferredCostUsd)} tone={t.inferredCostUsd > 0 ? 'warn' : 'neutral'} sub={`${pct(t.inferredShare)} · ${t.inferredRefs} inferred, ${t.mixedRefs} mixed · ${t.inferredRequests} reqs`} />
-							<Stat label="Unattributed / conflicts" value={usd(t.unattributedCostUsd)} tone={t.conflictRefs > 0 ? 'danger' : t.unattributedCostUsd > 0 ? 'warn' : 'ok'} sub={`${pct(t.unattributedShare)} · ${t.unattributedRequests} reqs · ${t.conflictRefs} conflicts`} />
+							<Stat label="Total" value={usd(t.totalCostUsd)} basis={t.totalCostBasis} sub={`${plural(t.totalRefs, 'ref')} · cache waste ${usd(t.cacheWasteUsd)}`} />
+							<Stat label="Exact evidence" value={usd(t.exactCostUsd)} tone="ok" sub={`${pct(t.exactShare)} · ${plural(t.exactRefs, 'ref')} · ${plural(t.exactRequests, 'req')}`} />
+							<Stat label="Inferred evidence" value={usd(t.inferredCostUsd)} tone={t.inferredCostUsd > 0 ? 'warn' : 'neutral'} sub={`${pct(t.inferredShare)} · ${t.inferredRefs} inferred, ${t.mixedRefs} mixed · ${plural(t.inferredRequests, 'req')}`} />
+							<Stat label="Unattributed / conflicts" value={usd(t.unattributedCostUsd)} tone={t.conflictRefs > 0 ? 'danger' : t.unattributedCostUsd > 0 ? 'warn' : 'ok'} sub={`${pct(t.unattributedShare)} · ${plural(t.unattributedRequests, 'req')} · ${t.conflictRefs} conflicts`} />
 						</StatGrid>
 						{refs.length > 0 && (
 							<Section title="Top refs by cost">
 								<RankedBars
 									label="Cost per ticket, PR, or item"
-									rows={refs.slice(0, 8).map((r) => ({ id: r.ref, label: r.ref, values: { exact: r.exactCostUsd, inferred: r.inferredCostUsd }, valueText: usd(r.totalCostUsd), notes: [`${r.threads} threads · ${r.sources.join(', ')}`, ...(r.conflict ? ['conflict'] : [])] }))}
+									rows={refs.slice(0, 8).map((r) => ({ id: r.ref, label: r.ref, values: { exact: r.exactCostUsd, inferred: r.inferredCostUsd }, valueText: usd(r.totalCostUsd), notes: [`${plural(r.threads, 'thread')} · ${r.sources.join(', ')}`, ...(r.conflict ? ['conflict'] : [])] }))}
 									series={[
 										{ key: 'exact', label: 'Exact', color: 'var(--chart-1)' },
 										{ key: 'inferred', label: 'Inferred', color: 'var(--chart-3)' },

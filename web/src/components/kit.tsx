@@ -23,7 +23,7 @@ export function Num({ children, basis, className }: { children: ReactNode; basis
 	return (
 		<Tooltip>
 			<TooltipTrigger asChild>
-				<span tabIndex={0} className={cn('num cursor-help underline decoration-dotted decoration-muted-foreground/70 underline-offset-[3px]', className)}>
+				<span className={cn('num cursor-help underline decoration-dotted decoration-muted-foreground/70 underline-offset-[3px]', className)}>
 					{basis === 'estimated' ? '~' : ''}
 					{children}
 				</span>
@@ -54,7 +54,7 @@ const TONE_TEXT: Record<Tone, string> = {
 export function Stat({ label, value, sub, basis, tone = 'neutral' }: { label: string; value: ReactNode; sub?: ReactNode; basis?: Basis | null; tone?: Tone }) {
 	return (
 		<div className="min-w-0 rounded-lg border bg-card px-3 py-2">
-			<div className="truncate text-[11px] text-muted-foreground">{label}</div>
+			<div className="text-[11px] leading-tight text-muted-foreground [overflow-wrap:anywhere]">{label}</div>
 			<div className={cn('truncate text-base font-semibold leading-tight', TONE_TEXT[tone])}>
 				<Num basis={basis}>{value}</Num>
 			</div>
@@ -214,7 +214,7 @@ export function DataList<R>(props: DataListProps<R>) {
 		return c
 	}
 	const shown = new Set([primary, metric, ...wide])
-	const detailColumns = (narrow: boolean) => columns.filter((c) => (narrow ? c.key !== primary && c.key !== metric : !shown.has(c.key)))
+	const detailColumns = (narrow: boolean) => columns.filter((c) => (narrow ? c.key !== metric : !shown.has(c.key) || c.key === primary))
 	const sortable = columns.filter((c) => c.sort !== undefined)
 	const flip = (key: string) => setSort((prev) => (prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'desc' }))
 
@@ -234,8 +234,8 @@ export function DataList<R>(props: DataListProps<R>) {
 	return (
 		<div className="min-w-0 space-y-1">
 			<div className="flex min-w-0 items-center justify-between gap-2">
-				<span className="truncate text-[11px] text-muted-foreground">
-					{props.total !== undefined && props.total > rows.length ? `${rows.length} of ${props.total} · sorting applies to loaded rows` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
+				<span className="min-w-0 text-[11px] text-muted-foreground">
+					{props.total !== undefined && props.total > rows.length ? `${rows.length} of ${props.total} loaded · sorted within loaded` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
 				</span>
 				<div className="flex shrink-0 items-center gap-1 @xl:hidden">
 					<Select value={sort.key} onValueChange={(key) => setSort((prev) => ({ key, dir: prev.dir }))}>
@@ -263,7 +263,7 @@ export function DataList<R>(props: DataListProps<R>) {
 					const share = props.share?.(row) ?? null
 					return (
 						<li key={key} className="min-w-0">
-							<button type="button" className="flex w-full min-w-0 items-start gap-2 px-2 py-1.5 text-left hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none" aria-expanded={expanded} onClick={() => toggle(key)}>
+							<button type="button" className="flex w-full min-w-0 items-start gap-2 px-2 py-1.5 text-left hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" aria-expanded={expanded} onClick={() => toggle(key)}>
 								<ChevronRightIcon className={cn('mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-90')} />
 								<div className="min-w-0 flex-1">
 									<div className="flex min-w-0 items-baseline gap-2">
