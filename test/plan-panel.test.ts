@@ -192,7 +192,7 @@ test('charts render at the measured pixel width, so text never scales with the p
 	}
 	assert.match(renderBurndownSvg(windowOf(), { nowMs: NOW, timeZone: TZ, title: 't', width: 90 }), /width="220"/, 'clamped to the minimum')
 	assert.match(renderDailySvg(budgetOf(), { nowMs: NOW, timeZone: TZ, width: 700 }), /width="700" height="132" viewBox="0 0 700 132"/)
-	const html = readFileSync(new URL('../src/plugin/plan.html', import.meta.url), 'utf8')
+	const html = readFileSync(new URL('../web/src/plan.css', import.meta.url), 'utf8')
 	const svgRule = html.match(/svg\.chart \{[^}]*\}/)![0]
 	assert.doesNotMatch(svgRule, /width: 100%|height: auto/)
 	assert.match(html.match(/\.axis \{[^}]*\}/)![0], /font-size: 10px/)

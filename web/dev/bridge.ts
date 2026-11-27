@@ -1,0 +1,124 @@
+// Runs the plugin worker in Node for `npm run dev`, so the browser app talks to the same handlers Orca calls.
+// Mode `real` reads this machine's agent data (nothing is written to the repo); `fixtures` points every source at a
+// temporary directory seeded with the synthetic test fixtures.
+import { mkdirSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+export type BridgeMode = 'real' | 'fixtures'
+
+type Handler = (input: unknown) => unknown
+type Listener = (event: string, payload: unknown) => void
+
+interface Bridge {
+	request(name: string, input: unknown): Promise<unknown>
+	subscribe(listener: Listener): () => void
+}
+
+async function seedFixtures(): Promise<void> {
+	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-web-'))
+	const dirs = {
+		AGENT_LEDGER_HOME: join(root, 'ledger'),
+		AGENT_LEDGER_ORCA_DIR: join(root, 'orca'),
+		AGENT_LEDGER_CLAUDE_DIR: join(root, 'claude'),
+		AGENT_LEDGER_CODEXBAR_DIR: join(root, 'codexbar'),
+		AGENT_LEDGER_CODEX_HOME: join(root, 'codex'),
+		AGENT_LEDGER_GEMINI_DIR: join(root, 'gemini'),
+	}
+	for (const [key, dir] of Object.entries(dirs)) {
+		mkdirSync(dir, { recursive: true })
+		process.env[key] = dir
+	}
+	const fixtures = await import(new URL('../../test/fixtures/make.ts', import.meta.url).href)
+	fixtures.createClaudeFixture(dirs.AGENT_LEDGER_CLAUDE_DIR)
+	fixtures.createCacheBreakFixture(dirs.AGENT_LEDGER_CLAUDE_DIR)
+	fixtures.createOrcaFixture(dirs.AGENT_LEDGER_ORCA_DIR)
+}
+
+export async function startBridge(mode: BridgeMode): Promise<Bridge> {
+	if (mode === 'fixtures') await seedFixtures()
+	const handlers = new Map<string, Handler>()
+	const listeners = new Set<Listener>()
+	const disposable = { dispose() {} }
+	const store = new Map<string, unknown>()
+	const fakeOrca = {
+		panels: {
+			handle(name: string, handler: Handler) {
+				handlers.set(name, handler)
+				return { dispose: () => handlers.delete(name) }
+			},
+			post(event: string, payload: unknown) {
+				for (const listener of listeners) listener(event, payload)
+			},
+		},
+		commands: { register: () => disposable },
+		events: { on: () => disposable },
+		host: {
+			has: () => false,
+			call: async (method: string) => {
+				throw Object.assign(new Error(`${method} is not available in the dev bridge`), { code: 'not_permitted' })
+			},
+		},
+		storage: {
+			get: async (key: string) => store.get(key) ?? null,
+			set: async (key: string, value: unknown) => void store.set(key, value),
+			delete: async (key: string) => void store.delete(key),
+			keys: async () => [...store.keys()],
+			onDidChange: () => disposable,
+		},
+		log: (message: string) => console.log(`[worker] ${message}`),
+	}
+	const worker = await import(new URL('../../src/plugin/worker.ts', import.meta.url).href)
+	worker.default(fakeOrca)
+	return {
+		async request(name, input) {
+			const handler = handlers.get(name)
+			if (handler === undefined) throw Object.assign(new Error(`no handler ${name}`), { code: 'unknown_method' })
+			return await handler(input)
+		},
+		subscribe(listener) {
+			listeners.add(listener)
+			return () => listeners.delete(listener)
+		},
+	}
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+	return new Promise((resolve, reject) => {
+		let body = ''
+		req.setEncoding('utf8')
+		req.on('data', (chunk: string) => (body += chunk))
+		req.on('end', () => resolve(body))
+		req.on('error', reject)
+	})
+}
+
+/** Connect-style middleware: `POST /__ledger/request` and `GET /__ledger/events` (server-sent events). */
+export function bridgeMiddleware(bridge: Promise<Bridge>) {
+	return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+		if (req.url === '/__ledger/events') {
+			res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+			res.write(': connected\n\n')
+			const unsubscribe = (await bridge).subscribe((event, payload) => {
+				res.write(`data: ${JSON.stringify({ event, payload })}\n\n`)
+			})
+			req.on('close', unsubscribe)
+			return
+		}
+		if (req.url === '/__ledger/request' && req.method === 'POST') {
+			try {
+				const { name, input } = JSON.parse(await readBody(req)) as { name: string; input?: unknown }
+				const output = await (await bridge).request(name, input)
+				res.writeHead(200, { 'content-type': 'application/json' })
+				res.end(JSON.stringify({ ok: true, output }))
+			} catch (error) {
+				const err = error as { code?: string; message?: string }
+				res.writeHead(200, { 'content-type': 'application/json' })
+				res.end(JSON.stringify({ ok: false, code: err.code ?? 'Error', message: err.message ?? String(error) }))
+			}
+			return
+		}
+		next()
+	}
+}

@@ -19,16 +19,9 @@
 		"panels": [
 			{
 				"id": "ledger",
-				"title": "Ledger",
+				"title": "Agent Ledger",
 				"icon": "gauge",
-				"entry": "plugin/panel.tsx",
-				"ui": "components"
-			},
-			{
-				"id": "plan",
-				"title": "Plan",
-				"icon": "activity",
-				"entry": "plugin/plan.html"
+				"entry": "plugin/app/index.html"
 			}
 		],
 		"statusBarItems": [

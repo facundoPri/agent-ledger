@@ -1,0 +1,145 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Orca sets the --orca-* variables on the panel frame and toggles `light`/`dark` on <html>.
+ * The fallbacks are what the same app uses in a plain browser (npm run dev).
+ */
+:root {
+	--fb-background: oklch(0.985 0 0);
+	--fb-foreground: oklch(0.205 0 0);
+	--fb-card: oklch(1 0 0);
+	--fb-card-foreground: oklch(0.205 0 0);
+	--fb-popover: oklch(1 0 0);
+	--fb-popover-foreground: oklch(0.205 0 0);
+	--fb-primary: oklch(0.55 0.17 255);
+	--fb-primary-foreground: oklch(0.985 0 0);
+	--fb-secondary: oklch(0.955 0 0);
+	--fb-secondary-foreground: oklch(0.205 0 0);
+	--fb-muted: oklch(0.955 0 0);
+	--fb-muted-foreground: oklch(0.5 0 0);
+	--fb-accent: oklch(0.94 0 0);
+	--fb-accent-foreground: oklch(0.205 0 0);
+	--fb-destructive: oklch(0.577 0.215 27);
+	--fb-destructive-foreground: oklch(0.985 0 0);
+	--fb-border: oklch(0.91 0 0);
+	--fb-input: oklch(0.91 0 0);
+	--fb-ring: oklch(0.6 0.15 255);
+	--fb-warning: oklch(0.62 0.14 70);
+	--fb-success: oklch(0.55 0.13 150);
+}
+
+:root.dark {
+	--fb-background: oklch(0.17 0 0);
+	--fb-foreground: oklch(0.94 0 0);
+	--fb-card: oklch(0.205 0 0);
+	--fb-card-foreground: oklch(0.94 0 0);
+	--fb-popover: oklch(0.23 0 0);
+	--fb-popover-foreground: oklch(0.94 0 0);
+	--fb-primary: oklch(0.66 0.15 255);
+	--fb-primary-foreground: oklch(0.15 0 0);
+	--fb-secondary: oklch(0.27 0 0);
+	--fb-secondary-foreground: oklch(0.94 0 0);
+	--fb-muted: oklch(0.25 0 0);
+	--fb-muted-foreground: oklch(0.68 0 0);
+	--fb-accent: oklch(0.28 0 0);
+	--fb-accent-foreground: oklch(0.94 0 0);
+	--fb-destructive: oklch(0.66 0.19 25);
+	--fb-destructive-foreground: oklch(0.985 0 0);
+	--fb-border: oklch(0.3 0 0);
+	--fb-input: oklch(0.32 0 0);
+	--fb-ring: oklch(0.66 0.15 255);
+	--fb-warning: oklch(0.78 0.13 75);
+	--fb-success: oklch(0.72 0.13 150);
+}
+
+:root {
+	--background: var(--orca-background, var(--fb-background));
+	--foreground: var(--orca-foreground, var(--fb-foreground));
+	--card: var(--orca-card, var(--fb-card));
+	--card-foreground: var(--orca-card-foreground, var(--fb-card-foreground));
+	--popover: var(--orca-popover, var(--fb-popover));
+	--popover-foreground: var(--orca-popover-foreground, var(--fb-popover-foreground));
+	--primary: var(--orca-primary, var(--fb-primary));
+	--primary-foreground: var(--orca-primary-foreground, var(--fb-primary-foreground));
+	--secondary: var(--orca-secondary, var(--fb-secondary));
+	--secondary-foreground: var(--orca-secondary-foreground, var(--fb-secondary-foreground));
+	--muted: var(--orca-muted, var(--fb-muted));
+	--muted-foreground: var(--orca-muted-foreground, var(--fb-muted-foreground));
+	--accent: var(--orca-accent, var(--fb-accent));
+	--accent-foreground: var(--orca-accent-foreground, var(--fb-accent-foreground));
+	--destructive: var(--orca-destructive, var(--fb-destructive));
+	--destructive-foreground: var(--orca-destructive-foreground, var(--fb-destructive-foreground));
+	--border: var(--orca-border, var(--fb-border));
+	--input: var(--orca-input, var(--fb-input));
+	--ring: var(--orca-ring, var(--fb-ring));
+	--radius: var(--orca-radius, 0.5rem);
+	--font-sans-stack: var(--orca-font-sans, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif);
+	--font-mono-stack: var(--orca-font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
+	/* Orca has no warning or success token: fixed hues that hold in both modes. */
+	--warning: var(--fb-warning);
+	--success: var(--fb-success);
+	/* Two hues per chart at most: the primary series, a tint of it, and a neutral. */
+	--chart-1: var(--primary);
+	--chart-2: color-mix(in oklab, var(--foreground) 28%, var(--background));
+	--chart-3: color-mix(in oklab, var(--primary) 55%, var(--background));
+	--chart-4: color-mix(in oklab, var(--primary) 30%, var(--background));
+	--chart-5: var(--warning);
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-warning: var(--warning);
+	--color-success: var(--success);
+	--color-chart-1: var(--chart-1);
+	--color-chart-2: var(--chart-2);
+	--color-chart-3: var(--chart-3);
+	--color-chart-4: var(--chart-4);
+	--color-chart-5: var(--chart-5);
+	--radius-sm: calc(var(--radius) - 4px);
+	--radius-md: calc(var(--radius) - 2px);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) + 4px);
+	--font-sans: var(--font-sans-stack);
+	--font-mono: var(--font-mono-stack);
+}
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+	html,
+	body {
+		background: var(--background);
+		color: var(--foreground);
+		font-family: var(--font-sans-stack);
+		font-size: 13px;
+		-webkit-font-smoothing: antialiased;
+	}
+	body {
+		margin: 0;
+		overflow-x: hidden;
+	}
+	.num {
+		font-variant-numeric: tabular-nums;
+	}
+}
