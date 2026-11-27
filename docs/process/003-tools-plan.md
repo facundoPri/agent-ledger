@@ -333,11 +333,11 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Scope.**
 
-- `src/plugin/panel.tsx`: three tabs that call `plugin.request('view', { name, range })` for `sessions`, `flow`, and `projects`. Render with `Table`, `KeyValue`, `Badge` (basis), and `Progress` (flow efficiency). The session detail is a `KeyValue` and a `Table` of Slices. No chart. Check `orca skills get orca-plugin-authoring` for any host method, prop, or component beyond those the roadmap already names.
+- `web/src/views/`: three views in the panel web app (FAC-413 replaced the components panel) that call `plugin.request('view', { name, range })` for `sessions`, `flow`, and `projects`. Reuse `DataList`, `Stat`, `Num` (basis) and `RankedBars` from `web/src/components/`, then rebuild `src/plugin/app/` with `npm run build:panel`.
 - `src/plugin/worker.ts` and `src/plugin/protocol.ts`: answer the three views, paged under 1 MiB. The waiting count (P5) shows in the status bar if roadmap PR 9 has merged.
-- `src/plugin/panel.check.ts`: empty, loading, and populated scenarios per tab.
+- `web/src/views/*.test.tsx`: empty, loading, and populated renders per view.
 
-**Tests.** `mount` the panel with a mock host for each scenario. The worker returns the same JSON as the CLI for the same range.
+**Tests.** Render each view in each state (see `web/src/views/ledger.test.tsx`). The worker returns the same JSON as the CLI for the same range.
 
 **Real check.** `orca plugin validate`, `check`, and `test` on `src` exit 0. The panel's totals equal `agent-ledger sessions --json`, `flow --json`, and `projects --json` for the same range. Read a light and a dark `orca plugin shot` PNG.
 

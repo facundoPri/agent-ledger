@@ -653,7 +653,7 @@ function runBackgroundClaudeSync(
 		if (shouldNotify && !runtime.disposed) {
 			orca.panels.post('ledger.changed', { updatedAt })
 		}
-		// Every tick moves the plan's estimated reading, so the chart panel hears each one; the table panel does not.
+		// Every tick moves the plan's estimated reading, so the panel's Plan section hears each one; the Ledger views wait for ledger.changed.
 		if (runtime.lastPlan !== null && !runtime.disposed) {
 			orca.panels.post('plan.changed', { updatedAt: runtime.lastPlan.budget.generatedAt })
 		}

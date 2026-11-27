@@ -109,7 +109,7 @@ These measurements were run by the debaters on the full local corpus. They decid
 
 ### 3.1 Shape
 
-One TypeScript package. No build step and no runtime npm dependencies. The `src/` folder is the Orca plugin root. The CLI and the plugin worker import the same modules by relative `.ts` path.
+One TypeScript package. The CLI and the worker have no build step and no runtime npm dependencies. The panel is the one exception since FAC-413: a React app in `web/` that Vite bundles into `src/plugin/app/`, committed so the plugin still loads from `src/` with no build. The `src/` folder is the Orca plugin root. The CLI and the plugin worker import the same modules by relative `.ts` path.
 
 ```text
 agent-ledger/
@@ -132,9 +132,9 @@ agent-ledger/
 		cli.ts                argv -> views -> text or --json
 		plugin/protocol.ts    PluginRequests and PluginPanelEvents declarations
 		plugin/worker.ts      activate(orca): sync loop, panels.handle, statusBar.update
-		plugin/panel.tsx      one components panel with Tabs
-		plugin/panel.check.ts scenarios for orca plugin check
-		plugin/*.test.ts(x)   worker and panel tests that import `orca/testing`, run by `orca plugin test src`
+		plugin/app/           the one HTML panel, built from web/ by `npm run build:panel` and committed
+		plugin/plan-chart.js  Plan cards and burndown SVGs as strings, used by the panel
+		plugin/*.test.ts      worker tests that import `orca/testing`, run by `orca plugin test src`
 ```
 
 Plugin tests live next to the plugin. `orca plugin test src` fails when `src/` holds no test file, and a test under `test/` cannot import `orca` under plain `node --test` [M]. Engine and adapter tests stay in `test/` and import nothing from Orca.
@@ -145,7 +145,9 @@ The CLI runs from a checkout. `npm link` installs `agent-ledger` as a link whose
 
 Why `src/` is the plugin root. A plugin may hold at most 2,000 files, and `node_modules/` and test fixtures count toward the limit even when gitignored. Only dot-folders are skipped [M]. A panel or worker import that leaves the plugin root fails `orca plugin check` with "outside the plugin" [M]. Keeping `package.json`, `node_modules/`, and `test/` outside `src/` avoids both limits with no bundler.
 
-Two lint tests guard rules that `orca plugin check` does not enforce. No import under `src/` may leave `src/`. The import graph of `plugin/panel.tsx` must not reach any `node:*` module, because `check` runs unsandboxed and accepts it [M].
+Two lint tests guard rules that `orca plugin check` does not enforce. No import under `src/` may leave `src/`. The runtime import graph of the panel app (`web/src/main.tsx`) must not reach any `node:*` module, because the panel runs in a browser frame.
+
+The panel is a React app in `web/` that Vite bundles into `src/plugin/app/` (one HTML page, one script, one stylesheet). Orca shows HTML panels in an isolated frame with no network, so everything is bundled, and the frame cannot import bare packages such as `react`. The build output is committed so the plugin still loads from `src/` without a build step; `npm run check:panel` (also in CI) rebuilds it and fails on any difference. `npm run dev` serves the same app in a browser with the worker running in Node behind it.
 
 ### 3.2 Runtime
 
@@ -185,7 +187,7 @@ The CLI is the primary surface and the reference for every number. The plugin re
 The plugin is one `trusted-worker` plugin:
 
 - `main: plugin/worker.ts`. The worker owns sync and queries. It answers `orca.panels.handle('view', ...)` with view models of 1 MiB or less.
-- One panel, `ui: "components"`, with `Tabs`. No HTML panel in v1. Every view is a ranked table with an action, and `Progress` covers window bars.
+- One panel. v1 was a components panel with `Tabs`; FAC-413 replaced it with one HTML panel (the `web/` app, see 6.2) that also holds the Plan cards. Every view leads with an action, then a ranked chart and list.
 - One `statusBarItems` entry, updated with `statusBar.update`. A plugin with `main` and a status bar item keeps its worker running while enabled, so the worker can sync on a timer. No host method opens a plugin panel from the worker, so pressing the item runs `ledger.summary`, which returns a one-line text summary.
 - Sync never runs on a request's path. A cold sync takes 10-30 s and `plugin.request` times out after 30 s by default. The worker runs sync in a `node:worker_threads` thread, or yields between files, and answers requests from the last completed sync.
 - `contributes.events: [{ "on": "agent.status.changed" }]`. When an agent reaches `done`, the worker syncs and posts `ledger.changed` to open panels.
@@ -473,7 +475,7 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 
 ### 6.2 Orca panel
 
-One components panel, `id: "ledger"`, `icon: "gauge"`. The panel calls `plugin.request('view', { name, range })` and renders with `Tabs`, `Callout` (the recommendation), `KeyValue` (headline numbers), `Table` (with `onSortChange`, `onRowAction`, `hasMore` and `onLoadMore` paging), `Badge` (basis: `success` exact, `accent` allocated, `warning` estimated), `Progress`, `Select` (range and workspace), and `RelativeTime`. `files.saveAs` exports the current view's JSON on a button press. `shell.openExternal` opens a PR or Linear URL on a row action.
+One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/` (shadcn/ui, Recharts). Before FAC-413 this was a components panel with `Tabs`, `KeyValue` and `Table`, plus a separate Plan HTML panel. A view switcher picks Plan or one of the views below. Plan keeps the `plan-chart.js` cards. Each ledger view calls `plugin.request('view', { name, range, workspaceId })` and shows the recommendation, four stat tiles, one ranked bar chart, and lists that page with `hasMore`. Narrow widths get expandable list rows and wide widths get tables. Basis shows on each number: a dotted underline means allocated, and a `~` prefix adds estimated. Colors come from Orca's `--orca-*` theme variables. `files.saveAs` exports the current view's JSON from the panel menu.
 
 | Tab | Question | Data | What to change |
 |---|---|---|---|
@@ -506,5 +508,5 @@ The panel defaults to all workspaces. A `Select` filters to one workspace. `work
 | Per-family regression or a p25 envelope for Claude windows | Holdout R² 0.59 and 0.83 against 0.88 for one dollar rate. The envelope attributes only 71% of burn [M] |
 | Statusline tee in v1 | The owner already runs a custom `statusLine` and `subagentStatusLine`. Wrapping them risks the prompt line for data that CodexBar mostly covers. It stays an option in the roadmap |
 | Hooks and `agent.listSessions` as sources | Hooks see only Orca terminals and duplicate transcripts. `listSessions` has no tiers, requests, or subagents |
-| One panel per view, or an HTML chart panel | Seven activity-bar icons, a vendored chart library, and no question that a ranked table cannot answer |
+| One panel per view | Seven activity-bar icons. (An HTML chart panel was ruled out for v1 and adopted in FAC-413, when the components panel overflowed and could not draw charts.) |
 | Scanning `SKILL.md` folders for the skill tax | Overstates the loaded catalog by about 10x. The transcript listing is what was paid for |

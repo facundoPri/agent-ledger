@@ -2,6 +2,8 @@
 
 Status: accepted (2026-11-25, owner approved all 10 arena defaults, dev plugin loaded for Orca journal capture, and private GitHub repo for PRs). This plan implements [001-design.md](001-design.md). Read the design first. Its sections are cited below as "design 5.3". Owner decisions are recorded in [001-arena-process.md](001-arena-process.md).
 
+> FAC-413 replaced `src/plugin/panel.tsx` and `panel.check.ts` (components UI) with one HTML panel built from the React app in `web/`. References to them below describe the history of each PR; new UI work goes in `web/` (see design 3.1).
+
 ## Who this plan is for
 
 Gemini 4 Neon implements every PR below, working in `poteto-mode` (`.agents/skills/poteto-mode/SKILL.md`). Each PR is small, ends in a check that runs against real artifacts, and leaves `main` working. Open each PR only after the previous one is merged. Never merge a PR without the owner's approval (`AGENTS.md`).

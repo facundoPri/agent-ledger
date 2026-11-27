@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url'
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SRC_ROOT = resolve(REPO_ROOT, 'src')
 const ENGINE_ROOT = resolve(SRC_ROOT, 'engine')
-const PANEL_ENTRY = resolve(SRC_ROOT, 'plugin/panel.tsx')
+const WEB_ROOT = resolve(REPO_ROOT, 'web/src')
+const PANEL_ENTRY = resolve(WEB_ROOT, 'main.tsx')
 
 interface ParsedImport {
 	readonly specifier: string
@@ -386,7 +387,16 @@ test('no import under src/ leaves src/ or uses third-party npm packages', () => 
 	assert.deepEqual(violations, [])
 })
 
-test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules', () => {
+/** Resolves a web app import to a file: `@/` is web/src, and the extension may be left out. */
+function resolveWebImport(from: string, specifier: string): string | null {
+	const base = specifier.startsWith('@/') ? resolve(WEB_ROOT, specifier.slice(2)) : resolve(dirname(from), specifier)
+	for (const candidate of [base, `${base}.ts`, `${base}.tsx`, resolve(base, 'index.ts'), resolve(base, 'index.tsx')]) {
+		if (existsSync(candidate) && extname(candidate) !== '') return candidate
+	}
+	return null
+}
+
+test('runtime import graph of the panel web app (web/src/main.tsx) never reaches node:* modules', () => {
 	const visited = new Set<string>()
 	const queue = [PANEL_ENTRY]
 	const violations: string[] = []
@@ -395,6 +405,7 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 		const current = queue.shift()!
 		if (visited.has(current)) continue
 		visited.add(current)
+		if (current.endsWith('.css')) continue
 
 		const relCurrent = relative(REPO_ROOT, current)
 		const source = readFileSync(current, 'utf8')
@@ -406,10 +417,10 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 				continue
 			}
 
-			if (imp.specifier.startsWith('.') || imp.specifier.startsWith('/')) {
-				const target = resolve(dirname(current), imp.specifier)
-				if (!isInsideSrc(target)) {
-					violations.push(`${relCurrent} reaches outside src/: ${imp.specifier}`)
+			if (imp.specifier.startsWith('.') || imp.specifier.startsWith('/') || imp.specifier.startsWith('@/')) {
+				const target = resolveWebImport(current, imp.specifier)
+				if (target === null) {
+					violations.push(`${relCurrent} has an unresolved import: ${imp.specifier}`)
 					continue
 				}
 				queue.push(target)
@@ -417,7 +428,7 @@ test('runtime import graph of src/plugin/panel.tsx never reaches node:* modules'
 		}
 	}
 
-	assert.ok(visited.has(PANEL_ENTRY), 'expected panel entry to be traversed')
+	assert.ok(visited.has(resolve(SRC_ROOT, 'plugin/plan-chart.js')), 'expected the walk to reach plan-chart.js')
 	assert.deepEqual(violations, [])
 })
 
