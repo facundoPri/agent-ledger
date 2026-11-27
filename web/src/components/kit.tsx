@@ -303,7 +303,7 @@ export function DataList<R>(props: DataListProps<R>) {
 								const c = col(key)
 								const active = sort.key === key
 								return (
-									<th key={key} className={cn('px-2 py-1.5 font-medium', i === 0 ? 'w-[38%] text-left' : 'text-right')} aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+									<th key={key} className={cn('px-2 py-1.5 font-medium', i === 0 ? 'w-[38%] text-left' : c.align === 'end' ? 'text-right' : 'text-left')} aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
 										{c.sort === undefined ? (
 											c.label
 										) : (
@@ -330,7 +330,7 @@ export function DataList<R>(props: DataListProps<R>) {
 											</button>
 										</td>
 										{[primary, metric, ...wide].map((k, i) => (
-											<td key={k} className={cn('px-2 py-1.5', i === 0 ? 'truncate' : 'num text-right', i === 1 && 'font-medium')}>
+											<td key={k} className={cn('px-2 py-1.5', i === 0 ? 'truncate' : col(k).align === 'end' ? 'num text-right' : 'truncate', i === 1 && 'font-medium')}>
 												{col(k).cell(row)}
 											</td>
 										))}

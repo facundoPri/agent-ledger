@@ -172,7 +172,7 @@ export function SummaryPanel({ state, onRetry, onLoadMore }: { state: ViewState 
 				return (
 					<>
 						<StatGrid>
-							<Stat label="API-equivalent $ (Claude)" value={usd(t.claudeFamilyCostUsd)} basis={t.claudeFamilyCostBasis} sub={`all providers ${usd(t.costUsd)}`} />
+							<Stat label="API-equivalent $ (Claude)" value={usd(t.claudeFamilyCostUsd)} basis={t.claudeFamilyCostBasis} sub={<>all providers <Num basis={t.costBasis}>{usd(t.costUsd)}</Num></>} />
 							<Stat label="Requests" value={t.requests} basis={t.countsBasis} sub={`${t.claudeFamilyRequests} Claude · ${t.replays} replays`} />
 							<Stat label="Prompt tokens" value={tokens(t.tokens.prompt)} basis={t.tokens.basis} sub={`read ${tokens(t.tokens.cacheRead)} · write ${tokens(t.tokens.cacheWrite5m + t.tokens.cacheWrite1h)}`} />
 							<Stat label="Output tokens" value={tokens(t.tokens.output)} basis={t.tokens.basis} />

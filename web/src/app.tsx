@@ -9,7 +9,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useLedgerView } from '@/data/use-view'
-import { ALL_WORKSPACES, type ViewQuery } from '@/data/view-state'
+import { ALL_WORKSPACES, viewMatches, type ViewQuery } from '@/data/view-state'
+import { PanelErrorBoundary } from '@/components/error-boundary'
 import { applyBrowserTheme, host, readBrowserTheme, type BrowserTheme } from '@/orca'
 import { CachePanel, SkillsPanel, SummaryPanel, ToolsPanel, WastePanel, WorkPanel } from '@/views/ledger'
 import { PlanPanel, type PlanHandle } from '@/views/plan'
@@ -83,12 +84,16 @@ function Ledger({ initial }: { initial: Prefs }) {
 
 	const update = useCallback((patch: Partial<Prefs>) => {
 		setFeedback(null)
-		setPrefsState((prev) => {
-			const next = { ...prev, ...patch }
-			void host.storage.set(PREFS_KEY, next as never).catch(() => undefined)
-			return next
-		})
+		setPrefsState((prev) => ({ ...prev, ...patch }))
 	}, [])
+	const firstPrefs = useRef(true)
+	useEffect(() => {
+		if (firstPrefs.current) {
+			firstPrefs.current = false
+			return
+		}
+		void host.storage.set(PREFS_KEY, prefs as never).catch(() => undefined)
+	}, [prefs])
 
 	const screen = prefs.screen
 	const query: ViewQuery = { name: screen === 'plan' ? 'waste' : screen, range: prefs.range, workspaceId: prefs.workspaceId, by: prefs.by, unusedOnly: prefs.unusedOnly }
@@ -102,10 +107,13 @@ function Ledger({ initial }: { initial: Prefs }) {
 	const workspaceOptions = [{ value: ALL_WORKSPACES, label: 'All workspaces' }, ...workspaces.map((w) => ({ value: w.id, label: w.label }))]
 	if (!workspaceOptions.some((o) => o.value === prefs.workspaceId)) workspaceOptions.push({ value: prefs.workspaceId, label: prefs.workspaceId })
 
+	// Export only what is on screen: not a tools or skills view still showing the previous grouping.
+	const canExport = screen !== 'plan' && view.state.kind === 'ready' && viewMatches(query, view.state.data)
 	const refresh = () => (screen === 'plan' ? plan.current?.refresh() : view.refresh())
 	const exportJson = async () => {
-		if (view.state.kind !== 'ready' || screen === 'plan') return
-		const suggestedName = `agent-ledger-${screen}-${prefs.range}.json`
+		if (!canExport || view.state.kind !== 'ready') return
+		const variant = screen === 'tools' ? `-${prefs.by}` : screen === 'skills' && prefs.unusedOnly ? '-unused' : ''
+		const suggestedName = `agent-ledger-${screen}${variant}-${prefs.range}.json`
 		try {
 			const result = await host.saveAs({ suggestedName, mimeType: 'application/json', data: JSON.stringify(view.state.data, null, 2) })
 			setFeedback(result.status === 'saved' ? { tone: 'ok', text: `Exported ${suggestedName}` } : null)
@@ -150,7 +158,7 @@ function Ledger({ initial }: { initial: Prefs }) {
 					<Button variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Refresh" onClick={refresh}>
 						<RefreshCwIcon />
 					</Button>
-					<MoreMenu canExport={screen !== 'plan' && view.state.kind === 'ready'} onExport={() => void exportJson()} />
+					<MoreMenu canExport={canExport} onExport={() => void exportJson()} />
 				</div>
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					{screen === 'plan' ? (
@@ -188,6 +196,7 @@ function Ledger({ initial }: { initial: Prefs }) {
 				</div>
 			</header>
 
+			<PanelErrorBoundary resetKey={screen}>
 			<main className="mt-3 min-w-0 space-y-4">
 				<h2 className="text-sm font-semibold">{meta.title}</h2>
 				{feedback !== null && <p className={feedback.tone === 'ok' ? 'text-xs text-success' : feedback.tone === 'warn' ? 'text-xs text-warning' : 'text-xs text-destructive'}>{feedback.text}</p>}
@@ -199,6 +208,7 @@ function Ledger({ initial }: { initial: Prefs }) {
 				{screen === 'skills' && <SkillsPanel state={view.state} onRetry={view.refresh} onLoadMore={view.loadMore} unusedOnly={prefs.unusedOnly} onUnusedOnlyChange={(unusedOnly) => update({ unusedOnly })} />}
 				{screen === 'work' && <WorkPanel state={view.state} onRetry={view.refresh} onLoadMore={view.loadMore} />}
 			</main>
+			</PanelErrorBoundary>
 		</div>
 	)
 }

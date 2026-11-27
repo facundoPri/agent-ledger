@@ -240,7 +240,7 @@ export function mountPlan(root: HTMLElement, live: HTMLElement, initialProvider:
 		const stops = stopsOf(plot)
 		const at = active.get(plot.dataset.chart!) ?? 0
 		const moves: Record<string, number> = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: stops.length - 1 }
-		if (event.key in moves) {
+		if (Object.hasOwn(moves, event.key)) {
 			event.preventDefault()
 			setActive(plot, moves[event.key]!, { instant: true, announce: true })
 		} else if (event.key === 'Escape') clear(plot)
@@ -268,8 +268,6 @@ export function mountPlan(root: HTMLElement, live: HTMLElement, initialProvider:
 
 	const changed = host.on('plan.changed', () => void load())
 	const theme = host.onTheme(() => render())
-	// Status lines say "in 2h 10m": re-render each minute so they stay true without a new reading.
-	const tick = setInterval(() => render(), 60_000)
 	render()
 	void load()
 
@@ -283,7 +281,6 @@ export function mountPlan(root: HTMLElement, live: HTMLElement, initialProvider:
 		refresh: () => void load(),
 		dispose() {
 			disposed = true
-			clearInterval(tick)
 			cancelAnimationFrame(frame)
 			resize.disconnect()
 			changed.dispose()

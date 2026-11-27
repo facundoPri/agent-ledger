@@ -14,11 +14,12 @@
 		"pretypecheck": "orca plugin types src",
 		"typecheck": "tsc -p . && tsc -p web/tsconfig.json",
 		"test": "node --test \"test/**/*.test.ts\"",
-		"check": "npm run typecheck && npm test && npm run check:panel && orca plugin validate src && orca plugin check src && orca plugin test src",
+		"check": "npm run typecheck && npm test && npm run test:web && npm run check:panel && orca plugin validate src && orca plugin check src && orca plugin test src",
 		"dev": "vite --config web/vite.config.ts",
 		"dev:fixtures": "LEDGER_DATA=fixtures vite --config web/vite.config.ts --port 5198",
 		"build:panel": "vite build --config web/vite.config.ts",
-		"check:panel": "npm run build:panel && git diff --exit-code -- src/plugin/app && test -z \"$(git status --porcelain -- src/plugin/app)\""
+		"check:panel": "npm run build:panel && git diff --exit-code -- src/plugin/app && test -z \"$(git status --porcelain -- src/plugin/app)\"",
+		"test:web": "vitest run --config web/vite.config.ts"
 	},
 	"devDependencies": {
 		"@tailwindcss/vite": "^4.3.5",
@@ -36,6 +37,7 @@
 		"tailwind-merge": "^3.7.1",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^7.0.2",
-		"vite": "^8.4.0"
+		"vite": "^8.4.0",
+		"vitest": "^5.1.2"
 	}
 }

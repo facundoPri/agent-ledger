@@ -1,7 +1,7 @@
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin } from 'vitest/config'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 
@@ -11,6 +11,7 @@ function ledgerBridge(): Plugin {
 		name: 'agent-ledger-bridge',
 		apply: 'serve',
 		async configureServer(server) {
+			if (process.env.VITEST !== undefined) return
 			const mode = process.env.LEDGER_DATA === 'fixtures' ? 'fixtures' : 'real'
 			// A runtime path keeps the worker out of the config bundle: Node loads the .ts sources as they are.
 			const bridgeUrl = pathToFileURL(here('./dev/bridge.ts')).href
@@ -46,4 +47,5 @@ export default defineConfig({
 		rollupOptions: { output: { entryFileNames: 'assets/app.js', chunkFileNames: 'assets/[name].js', assetFileNames: 'assets/[name][extname]' } },
 	},
 	server: { port: 5199, host: '127.0.0.1' },
+	test: { include: ['src/**/*.test.{ts,tsx}'], environment: 'node', testTimeout: 60_000 },
 })

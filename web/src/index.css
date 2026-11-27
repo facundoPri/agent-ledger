@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('.');
 
 @custom-variant dark (&:is(.dark *));
 
@@ -137,7 +137,6 @@
 	}
 	body {
 		margin: 0;
-		overflow-x: hidden;
 	}
 	.num {
 		font-variant-numeric: tabular-nums;

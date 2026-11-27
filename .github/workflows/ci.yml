@@ -27,6 +27,8 @@ jobs:
       - run: npm test
       - name: Web app types
         run: npx tsc -p web/tsconfig.json
+      - name: Web app tests
+        run: npm run test:web
       - name: Committed panel build is current
         run: npm run check:panel
       - name: Private paths

@@ -29,10 +29,10 @@ interface Props {
 	readonly series: readonly BarSeries[]
 	/** `stack` adds the series end to end; `overlay` draws the later series over the first (e.g. net over gross). */
 	readonly mode?: 'stack' | 'overlay'
-	readonly format: (value: number) => string
+	readonly format: (value: number | null) => string
 }
 
-type Datum = { id: string; label: string; valueText: string; notes: readonly string[]; highlight: boolean } & Record<string, unknown>
+type Datum = { id: string; label: string; valueText: string; notes: readonly string[]; highlight: boolean; raw: Readonly<Record<string, number | null>> } & Record<string, unknown>
 
 /**
  * Ranked horizontal bars for a narrow sidebar: the category label sits above its bar instead of on a Y axis, and the
@@ -47,6 +47,7 @@ export function RankedBars({ label, rows, series, mode = 'stack', format }: Prop
 		valueText: r.valueText,
 		notes: r.notes ?? [],
 		highlight: r.highlight === true,
+		raw: r.values,
 		...Object.fromEntries(series.map((s) => [s.key, Math.max(0, r.values[s.key] ?? 0)])),
 	}))
 	const last = series[series.length - 1]
@@ -114,7 +115,7 @@ interface TooltipProps {
 	active?: boolean
 	payload?: readonly { payload?: Datum; dataKey?: unknown; value?: unknown }[]
 	series: readonly BarSeries[]
-	format: (value: number) => string
+	format: (value: number | null) => string
 }
 
 function BarTooltip({ active, payload, series, format }: TooltipProps) {
@@ -127,7 +128,7 @@ function BarTooltip({ active, payload, series, format }: TooltipProps) {
 				<div key={s.key} className="flex items-center gap-1.5">
 					<span className="size-2 rounded-[2px]" style={{ background: s.color }} />
 					<span className="text-muted-foreground">{s.label}</span>
-					<span className="num ml-auto pl-3 font-medium">{format(Number(datum[s.key] ?? 0))}</span>
+					<span className="num ml-auto pl-3 font-medium">{format(datum.raw[s.key] ?? null)}</span>
 				</div>
 			))}
 			{datum.notes.map((n) => (

@@ -1,6 +1,7 @@
 // Runs the plugin worker in Node for `npm run dev`, so the browser app talks to the same handlers Orca calls.
-// Mode `real` reads this machine's agent data (nothing is written to the repo); `fixtures` points every source at a
-// temporary directory seeded with the synthetic test fixtures.
+// Mode `real` reads this machine's agent data and writes what Orca's worker writes: the ledger cache and, from the cap
+// form, the monthly cap in ~/.agent-ledger. Mode `fixtures` points every source at a temporary directory seeded with
+// the synthetic test fixtures.
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -96,17 +97,41 @@ function readBody(req: IncomingMessage): Promise<string> {
 
 /** Connect-style middleware: `POST /__ledger/request` and `GET /__ledger/events` (server-sent events). */
 export function bridgeMiddleware(bridge: Promise<Bridge>) {
+	// A bridge that failed to start answers each request with its error instead of crashing the dev server.
+	bridge.catch((error: unknown) => console.error('[bridge] failed to start', error))
 	return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
 		if (req.url === '/__ledger/events') {
+			const site = req.headers['sec-fetch-site']
+			if (site !== undefined && site !== 'same-origin') {
+				res.writeHead(403, { 'content-type': 'text/plain' })
+				res.end('forbidden')
+				return
+			}
+			let ready: Bridge
+			try {
+				ready = await bridge
+			} catch {
+				res.writeHead(503, { 'content-type': 'text/plain' })
+				res.end('bridge failed to start')
+				return
+			}
 			res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
 			res.write(': connected\n\n')
-			const unsubscribe = (await bridge).subscribe((event, payload) => {
+			const unsubscribe = ready.subscribe((event, payload) => {
 				res.write(`data: ${JSON.stringify({ event, payload })}\n\n`)
 			})
 			req.on('close', unsubscribe)
 			return
 		}
 		if (req.url === '/__ledger/request' && req.method === 'POST') {
+			// Only this page may call: a JSON content type forces a CORS preflight that Vite refuses for other origins,
+			// and the fetch metadata check refuses simple cross-site POSTs outright.
+			const site = req.headers['sec-fetch-site']
+			if (req.headers['content-type'] !== 'application/json' || (site !== undefined && site !== 'same-origin')) {
+				res.writeHead(403, { 'content-type': 'text/plain' })
+				res.end('forbidden')
+				return
+			}
 			try {
 				const { name, input } = JSON.parse(await readBody(req)) as { name: string; input?: unknown }
 				const output = await (await bridge).request(name, input)
