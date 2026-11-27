@@ -127,7 +127,9 @@ export function bridgeMiddleware(bridge: Promise<Bridge>) {
 			// Only this page may call: a JSON content type forces a CORS preflight that Vite refuses for other origins,
 			// and the fetch metadata check refuses simple cross-site POSTs outright.
 			const site = req.headers['sec-fetch-site']
-			if (req.headers['content-type'] !== 'application/json' || (site !== undefined && site !== 'same-origin')) {
+			const origin = req.headers.origin
+			const sameOrigin = origin === undefined || origin === `http://${req.headers.host}`
+			if (req.headers['content-type'] !== 'application/json' || (site !== undefined && site !== 'same-origin') || !sameOrigin) {
 				res.writeHead(403, { 'content-type': 'text/plain' })
 				res.end('forbidden')
 				return

@@ -109,7 +109,7 @@ These measurements were run by the debaters on the full local corpus. They decid
 
 ### 3.1 Shape
 
-One TypeScript package. No build step and no runtime npm dependencies. The `src/` folder is the Orca plugin root. The CLI and the plugin worker import the same modules by relative `.ts` path.
+One TypeScript package. The CLI and the worker have no build step and no runtime npm dependencies. The panel is the one exception since FAC-413: a React app in `web/` that Vite bundles into `src/plugin/app/`, committed so the plugin still loads from `src/` with no build. The `src/` folder is the Orca plugin root. The CLI and the plugin worker import the same modules by relative `.ts` path.
 
 ```text
 agent-ledger/
@@ -187,7 +187,7 @@ The CLI is the primary surface and the reference for every number. The plugin re
 The plugin is one `trusted-worker` plugin:
 
 - `main: plugin/worker.ts`. The worker owns sync and queries. It answers `orca.panels.handle('view', ...)` with view models of 1 MiB or less.
-- One panel, `ui: "components"`, with `Tabs`. No HTML panel in v1. Every view is a ranked table with an action, and `Progress` covers window bars.
+- One panel. v1 was a components panel with `Tabs`; FAC-413 replaced it with one HTML panel (the `web/` app, see 6.2) that also holds the Plan cards. Every view leads with an action, then a ranked chart and list.
 - One `statusBarItems` entry, updated with `statusBar.update`. A plugin with `main` and a status bar item keeps its worker running while enabled, so the worker can sync on a timer. No host method opens a plugin panel from the worker, so pressing the item runs `ledger.summary`, which returns a one-line text summary.
 - Sync never runs on a request's path. A cold sync takes 10-30 s and `plugin.request` times out after 30 s by default. The worker runs sync in a `node:worker_threads` thread, or yields between files, and answers requests from the last completed sync.
 - `contributes.events: [{ "on": "agent.status.changed" }]`. When an agent reaches `done`, the worker syncs and posts `ledger.changed` to open panels.
@@ -475,7 +475,7 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 
 ### 6.2 Orca panel
 
-One components panel, `id: "ledger"`, `icon: "gauge"`. The panel calls `plugin.request('view', { name, range })` and renders with `Tabs`, `Callout` (the recommendation), `KeyValue` (headline numbers), `Table` (with `onSortChange`, `onRowAction`, `hasMore` and `onLoadMore` paging), `Badge` (basis: `success` exact, `accent` allocated, `warning` estimated), `Progress`, `Select` (range and workspace), and `RelativeTime`. `files.saveAs` exports the current view's JSON on a button press. `shell.openExternal` opens a PR or Linear URL on a row action.
+One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/` (shadcn/ui, Recharts). Before FAC-413 this was a components panel with `Tabs`, `KeyValue` and `Table`, plus a separate Plan HTML panel. A view switcher picks Plan or one of the views below. Plan keeps the `plan-chart.js` cards. Each ledger view calls `plugin.request('view', { name, range, workspaceId })` and shows the recommendation, four stat tiles, one ranked bar chart, and lists that page with `hasMore`. Narrow widths get expandable list rows and wide widths get tables. Basis shows on each number: a dotted underline means allocated, and a `~` prefix adds estimated. Colors come from Orca's `--orca-*` theme variables. `files.saveAs` exports the current view's JSON from the panel menu.
 
 | Tab | Question | Data | What to change |
 |---|---|---|---|
@@ -508,5 +508,5 @@ The panel defaults to all workspaces. A `Select` filters to one workspace. `work
 | Per-family regression or a p25 envelope for Claude windows | Holdout R² 0.59 and 0.83 against 0.88 for one dollar rate. The envelope attributes only 71% of burn [M] |
 | Statusline tee in v1 | The owner already runs a custom `statusLine` and `subagentStatusLine`. Wrapping them risks the prompt line for data that CodexBar mostly covers. It stays an option in the roadmap |
 | Hooks and `agent.listSessions` as sources | Hooks see only Orca terminals and duplicate transcripts. `listSessions` has no tiers, requests, or subagents |
-| One panel per view, or an HTML chart panel | Seven activity-bar icons, a vendored chart library, and no question that a ranked table cannot answer |
+| One panel per view | Seven activity-bar icons. (An HTML chart panel was ruled out for v1 and adopted in FAC-413, when the components panel overflowed and could not draw charts.) |
 | Scanning `SKILL.md` folders for the skill tax | Overstates the loaded catalog by about 10x. The transcript listing is what was paid for |

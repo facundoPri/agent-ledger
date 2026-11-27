@@ -50,15 +50,14 @@ export function RankedBars({ label, rows, series, mode = 'stack', format }: Prop
 		raw: r.values,
 		...Object.fromEntries(series.map((s) => [s.key, Math.max(0, r.values[s.key] ?? 0)])),
 	}))
-	const byId = new Map(data.map((d) => [d.id, d]))
 	return (
 		<figure className="min-w-0" aria-label={label}>
 			<ChartContainer config={config} className="aspect-auto w-full" style={{ height: rows.length * ROW_HEIGHT + 4 }}>
 				<BarChart data={data} layout="vertical" margin={{ top: 14, right: 0, bottom: 0, left: 0 }} barCategoryGap={ROW_HEIGHT - BAR} barGap={mode === 'overlay' ? -BAR : 0} accessibilityLayer>
 					<XAxis type="number" hide domain={[0, 'dataMax']} />
 					{/* Names and values ride the category axes, so a row whose bars are zero still shows both. */}
-					<YAxis type="category" dataKey="id" yAxisId="name" width={1} axisLine={false} tickLine={false} tickSize={0} tickMargin={0} interval={0} tick={<NameTick byId={byId} />} />
-					<YAxis type="category" dataKey="id" yAxisId="value" orientation="right" width={1} axisLine={false} tickLine={false} tickSize={0} tickMargin={0} interval={0} tick={<ValueTick byId={byId} />} />
+					<YAxis type="category" dataKey="id" yAxisId="name" width={1} axisLine={false} tickLine={false} tickSize={0} tickMargin={0} interval={0} tick={<NameTick rows={data} />} />
+					<YAxis type="category" dataKey="id" yAxisId="value" orientation="right" width={1} axisLine={false} tickLine={false} tickSize={0} tickMargin={0} interval={0} tick={<ValueTick rows={data} />} />
 					<ChartTooltip cursor={{ fill: 'var(--muted)', opacity: 0.5 }} content={<BarTooltip series={series} format={format} />} />
 					{series.map((s, i) => (
 						<Bar key={s.key} yAxisId="name" dataKey={s.key} stackId={mode === 'stack' ? 'a' : undefined} fill={s.color} barSize={BAR} radius={mode === 'stack' && series.length > 1 ? 0 : 2} isAnimationActive={false}>
@@ -84,12 +83,12 @@ export function RankedBars({ label, rows, series, mode = 'stack', format }: Prop
 interface TickProps {
 	x?: number | string
 	y?: number | string
-	payload?: { value?: unknown }
-	byId: ReadonlyMap<string, Datum>
+	index?: number
+	rows: readonly Datum[]
 }
 
-function NameTick({ y, payload, byId }: TickProps) {
-	const datum = byId.get(String(payload?.value))
+function NameTick({ y, index, rows }: TickProps) {
+	const datum = rows[index ?? -1]
 	return (
 		<text x={1} y={Number(y ?? 0) - BAR / 2 - 4} textAnchor="start" className="fill-foreground text-[11px]">
 			{truncate(datum?.label ?? '', 44)}
@@ -97,8 +96,8 @@ function NameTick({ y, payload, byId }: TickProps) {
 	)
 }
 
-function ValueTick({ x, y, payload, byId }: TickProps) {
-	const datum = byId.get(String(payload?.value))
+function ValueTick({ x, y, index, rows }: TickProps) {
+	const datum = rows[index ?? -1]
 	return (
 		<text x={Number(x ?? 0)} y={Number(y ?? 0) - BAR / 2 - 4} textAnchor="end" className="num fill-muted-foreground text-[11px]">
 			{datum?.valueText ?? ''}
