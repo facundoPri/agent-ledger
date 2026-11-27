@@ -157,6 +157,9 @@ export function EmptyBlock({ title, description }: { title: string; description:
 
 // ---------- lists ----------
 
+const INITIAL_ROWS = 10
+const MORE_ROWS = 20
+
 interface DataListProps<R> {
 	readonly label: string
 	readonly rows: readonly R[]
@@ -189,12 +192,15 @@ export function DataList<R>(props: DataListProps<R>) {
 	const { columns, rows, rowKey, primary, metric, facts = [], wide = [], defaultSort, tieBreak, pinLast } = props
 	const [sort, setSort] = useState<SortState>(defaultSort)
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
+	const [visible, setVisible] = useState(INITIAL_ROWS)
 	const byKey = useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns])
 	const sorted = useMemo(() => {
 		const all = sortRows(rows, columns, sort, tieBreak)
 		if (pinLast === undefined) return all
 		return [...all.filter((r) => !pinLast(r)), ...all.filter((r) => pinLast(r))]
 	}, [rows, columns, sort, tieBreak, pinLast])
+	const rowsShown = sorted.slice(0, visible)
+	const hiddenLoaded = sorted.length - rowsShown.length
 	const toggle = (key: string) =>
 		setOpen((prev) => {
 			const next = new Set(prev)
@@ -229,7 +235,7 @@ export function DataList<R>(props: DataListProps<R>) {
 		<div className="min-w-0 space-y-1">
 			<div className="flex min-w-0 items-center justify-between gap-2">
 				<span className="truncate text-[11px] text-muted-foreground">
-					{props.total !== undefined && props.total > rows.length ? `${rows.length} of ${props.total} · sorting applies to loaded rows` : `${rows.length} rows`}
+					{props.total !== undefined && props.total > rows.length ? `${rows.length} of ${props.total} · sorting applies to loaded rows` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}
 				</span>
 				<div className="flex shrink-0 items-center gap-1 @xl:hidden">
 					<Select value={sort.key} onValueChange={(key) => setSort((prev) => ({ key, dir: prev.dir }))}>
@@ -251,7 +257,7 @@ export function DataList<R>(props: DataListProps<R>) {
 			</div>
 
 			<ul className="divide-y rounded-lg border @xl:hidden" aria-label={props.label}>
-				{sorted.map((row) => {
+				{rowsShown.map((row) => {
 					const key = rowKey(row)
 					const expanded = open.has(key)
 					const share = props.share?.(row) ?? null
@@ -312,7 +318,7 @@ export function DataList<R>(props: DataListProps<R>) {
 						</tr>
 					</thead>
 					<tbody>
-						{sorted.map((row) => {
+						{rowsShown.map((row) => {
 							const key = rowKey(row)
 							const expanded = open.has(key)
 							return (
@@ -341,9 +347,13 @@ export function DataList<R>(props: DataListProps<R>) {
 				</table>
 			</div>
 
-			{props.hasMore === true && (
+			{hiddenLoaded > 0 ? (
+				<Button variant="ghost" size="sm" className="w-full text-xs" onClick={() => setVisible((v) => v + MORE_ROWS)}>
+					Show {Math.min(MORE_ROWS, hiddenLoaded)} more of {hiddenLoaded}
+				</Button>
+			) : props.hasMore === true && (
 				<Button variant="outline" size="sm" className="w-full" disabled={props.loadingMore === true} onClick={props.onLoadMore}>
-					{props.loadingMore === true ? 'Loading…' : 'Load more'}
+					{props.loadingMore === true ? 'Loading…' : 'Load more from the ledger'}
 				</Button>
 			)}
 		</div>

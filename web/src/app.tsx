@@ -95,6 +95,7 @@ function Ledger({ initial }: { initial: Prefs }) {
 	const view = useLedgerView(query, {
 		onWorkspaces: setWorkspaces,
 		onWorkspaceMissing: () => update({ workspaceId: ALL_WORKSPACES }),
+		enabled: screen !== 'plan',
 	})
 	const meta = SCREENS.find((s) => s.id === screen)!
 

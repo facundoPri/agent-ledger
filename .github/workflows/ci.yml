@@ -23,7 +23,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: npm ci
       - run: npm test
+      - name: Web app types
+        run: npx tsc -p web/tsconfig.json
+      - name: Committed panel build is current
+        run: npm run check:panel
       - name: Private paths
         if: github.event_name == 'pull_request'
         run: node scripts/check-private-paths.ts "origin/${{ github.base_ref }}...HEAD"

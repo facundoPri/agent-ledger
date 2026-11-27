@@ -15,6 +15,19 @@ npm test
 npm run check
 ```
 
+### Panel web app
+
+The plugin has one panel, **Agent Ledger**, with the Plan windows and every Ledger view. Its source is a React app in `web/` (shadcn/ui components, Recharts charts). `npm run build:panel` builds it into `src/plugin/app/`, and that output is committed, so Orca loads the plugin from `src/` with no build step. Rebuild and commit `src/plugin/app/` with every change under `web/`; CI fails when the committed build is out of date.
+
+Run the same app in a browser:
+
+```sh
+npm run dev            # http://127.0.0.1:5199, this machine's real agent data
+npm run dev:fixtures   # http://127.0.0.1:5198, synthetic test fixtures
+```
+
+The dev server runs the plugin worker (`src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. Outside Orca, `web/src/orca.ts` stands in for the frame API, and the theme follows the system or the menu's light and dark choice. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
+
 ## Workflow
 
 - **Architecture & design**: Opus + Fable Arena (`docs/architecture/`).

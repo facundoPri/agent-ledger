@@ -132,9 +132,9 @@ agent-ledger/
 		cli.ts                argv -> views -> text or --json
 		plugin/protocol.ts    PluginRequests and PluginPanelEvents declarations
 		plugin/worker.ts      activate(orca): sync loop, panels.handle, statusBar.update
-		plugin/panel.tsx      one components panel with Tabs
-		plugin/panel.check.ts scenarios for orca plugin check
-		plugin/*.test.ts(x)   worker and panel tests that import `orca/testing`, run by `orca plugin test src`
+		plugin/app/           the one HTML panel, built from web/ by `npm run build:panel` and committed
+		plugin/plan-chart.js  Plan cards and burndown SVGs as strings, used by the panel
+		plugin/*.test.ts      worker tests that import `orca/testing`, run by `orca plugin test src`
 ```
 
 Plugin tests live next to the plugin. `orca plugin test src` fails when `src/` holds no test file, and a test under `test/` cannot import `orca` under plain `node --test` [M]. Engine and adapter tests stay in `test/` and import nothing from Orca.
@@ -145,7 +145,9 @@ The CLI runs from a checkout. `npm link` installs `agent-ledger` as a link whose
 
 Why `src/` is the plugin root. A plugin may hold at most 2,000 files, and `node_modules/` and test fixtures count toward the limit even when gitignored. Only dot-folders are skipped [M]. A panel or worker import that leaves the plugin root fails `orca plugin check` with "outside the plugin" [M]. Keeping `package.json`, `node_modules/`, and `test/` outside `src/` avoids both limits with no bundler.
 
-Two lint tests guard rules that `orca plugin check` does not enforce. No import under `src/` may leave `src/`. The import graph of `plugin/panel.tsx` must not reach any `node:*` module, because `check` runs unsandboxed and accepts it [M].
+Two lint tests guard rules that `orca plugin check` does not enforce. No import under `src/` may leave `src/`. The runtime import graph of the panel app (`web/src/main.tsx`) must not reach any `node:*` module, because the panel runs in a browser frame.
+
+The panel is a React app in `web/` that Vite bundles into `src/plugin/app/` (one HTML page, one script, one stylesheet). Orca shows HTML panels in an isolated frame with no network, so everything is bundled, and the frame cannot import bare packages such as `react`. The build output is committed so the plugin still loads from `src/` without a build step; `npm run check:panel` (also in CI) rebuilds it and fails on any difference. `npm run dev` serves the same app in a browser with the worker running in Node behind it.
 
 ### 3.2 Runtime
 

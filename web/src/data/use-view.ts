@@ -6,10 +6,12 @@ import { buildRequestInput, errorCode, firstPageOutcome, nextPageOutcome, type V
 interface UseViewOptions {
 	readonly onWorkspaces: (options: readonly WorkspaceOption[]) => void
 	readonly onWorkspaceMissing: () => void
+	/** False while no ledger view is on screen (the Plan screen): nothing loads. */
+	readonly enabled: boolean
 }
 
 /** Loads one ledger view for `query`, reloads on `ledger.changed`, and pages with `loadMore`. */
-export function useLedgerView(query: ViewQuery, { onWorkspaces, onWorkspaceMissing }: UseViewOptions) {
+export function useLedgerView(query: ViewQuery, { onWorkspaces, onWorkspaceMissing, enabled }: UseViewOptions) {
 	const [state, setState] = useState<ViewState>({ kind: 'loading' })
 	const seq = useRef(0)
 	const stateRef = useRef(state)
@@ -38,13 +40,14 @@ export function useLedgerView(query: ViewQuery, { onWorkspaces, onWorkspaceMissi
 
 	useEffect(() => {
 		setState({ kind: 'loading' })
+		if (!enabled) return
 		void fetchFirst(false)
 		const sub = host.on('ledger.changed', () => void fetchFirst(false))
 		return () => {
 			seq.current += 1
 			sub.dispose()
 		}
-	}, [fetchFirst])
+	}, [fetchFirst, enabled])
 
 	const loadMore = useCallback(async () => {
 		const current = stateRef.current

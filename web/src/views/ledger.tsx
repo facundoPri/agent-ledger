@@ -78,7 +78,7 @@ export function WastePanel({ state, onRetry, onLoadMore }: { state: ViewState } 
 					id: d.id,
 					label: d.title,
 					values: { gross: d.grossUsd, net: d.netUsd },
-					valueText: usdPerWeek(d.netPerWeekUsd),
+					valueText: d.netPerWeekUsd === null ? `${usd(d.netUsd)} net` : usdPerWeek(d.netPerWeekUsd),
 					notes: [`${d.sourceView} · ${d.basis}`, `premium ${usd(d.premiumUsd)}`],
 				}))
 				return (
