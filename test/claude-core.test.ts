@@ -74,7 +74,7 @@ test('adapter collapses split content blocks to last usage, links subagent meta,
 		// gpt-family request is flagged with usageTrust: 'partial'
 		const gptReq = corpus.requests.find((r) => r.id === ('msg_gpt_001' as RequestId))
 		assert.ok(gptReq)
-		assert.equal(gptReq.model, 'gpt-5.6-sol')
+		assert.equal(gptReq.model, 'gpt-5.3-codex-spark')
 		assert.equal(gptReq.usageTrust, 'partial')
 
 		// Torn last line records only { file, line, errorName } and never leaks private content
@@ -310,7 +310,7 @@ test('views and CLI summary/doctor/sync produce exact totals, exclude replays, v
 		)
 
 		// Unpriced models show null cost (never 0)
-		const gptRow = summary.byModel.find((r) => r.model === 'gpt-5.6-sol')
+		const gptRow = summary.byModel.find((r) => r.model === 'gpt-5.3-codex-spark')
 		assert.ok(gptRow)
 		assert.equal(gptRow.costUsd, null)
 		assert.equal(gptRow.costBasis, 'estimated')

@@ -49,7 +49,7 @@ export function createClaudeFixture(
 	// 5) msg_wf_001 (claude-fable-5-2):
 	//    uncached=500 (8/M), cacheRead=10000 (0.2/M), cacheWrite5m=2000 (10/M), output=500 (40/M)
 	//    = (4000 + 2000 + 20000 + 20000) / 1e6 = 0.046
-	// 6) msg_gpt_001 (gpt-5.6-sol): partial usageTrust, unpriced (null)
+	// 6) msg_gpt_001 (gpt-5.3-codex-spark): partial usageTrust, unpriced (null)
 	// 7) msg_fork_unknown (claude-opus-4-6): exact usageTrust, unpriced (null)
 	// 8) msg_split_001 in sess-fork-002: replayOf msg_split_001 -> excluded from $
 	// 9) msg_synth_001 (<synthetic>): skipped by adapter
@@ -203,7 +203,7 @@ export function createClaudeFixture(
 				id: 'msg_gpt_001',
 				type: 'message',
 				role: 'assistant',
-				model: 'gpt-5.6-sol',
+				model: 'gpt-5.3-codex-spark',
 				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
 				usage: {
 					input_tokens: 500,

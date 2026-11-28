@@ -1,0 +1,60 @@
+{
+	"asOf": "2026-11-27",
+	"accessed": "2026-11-27",
+	"source": "https://developers.openai.com/api/docs/pricing",
+	"note": "OpenAI API Standard tier, global endpoint, USD per 1M tokens. The page shows no last-updated date, so asOf is the access date. Prompts over 272K input tokens are billed at the largePrompt rates; models without largePrompt have no long-context price listed. OpenAI lists no cache-write price, so cacheWrite stays null. Not on the page, so unpriced: gpt-5.3-codex-spark, codex-auto-review, Gemini, Gemma, big-pickle.",
+	"models": {
+		"gpt-6.2-astra": {
+			"input": 8, "output": 40, "cacheRead": 0.4, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 16, "output": 60, "cacheRead": 0.8, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-6.2-sol": {
+			"input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 4, "output": 15, "cacheRead": 0.2, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-6.1-sol": {
+			"input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 4, "output": 15, "cacheRead": 0.2, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-6.1-terra": {
+			"input": 1, "output": 5, "cacheRead": 0.05, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 2, "output": 7.5, "cacheRead": 0.1, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-6-astra": {
+			"input": 10, "output": 50, "cacheRead": 1, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 20, "output": 75, "cacheRead": 2, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-6-sol": {
+			"input": 2, "output": 10, "cacheRead": 0.2, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 4, "output": 15, "cacheRead": 0.4, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-6-luna": {
+			"input": 0.1, "output": 0.5, "cacheRead": 0.01, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 0.2, "output": 0.75, "cacheRead": 0.02, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-5.6-sol": {
+			"input": 4, "output": 20, "cacheRead": 0.4, "cacheWrite5m": null, "cacheWrite1h": null,
+			"promoUntil": "2026-11-30",
+			"note": "Promotional price until 2026-11-30. The page does not publish the list price after that date.",
+			"largePrompt": { "above": 272000, "input": 8, "output": 30, "cacheRead": 0.8, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-5.6-terra": {
+			"input": 2, "output": 12, "cacheRead": 0.2, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 4, "output": 18, "cacheRead": 0.4, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-5.6-luna": {
+			"input": 0.2, "output": 1.2, "cacheRead": 0.02, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 0.4, "output": 1.8, "cacheRead": 0.04, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-5.5": {
+			"input": 5, "output": 30, "cacheRead": 0.5, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 10, "output": 45, "cacheRead": 1, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-5.4": {
+			"input": 2.5, "output": 15, "cacheRead": 0.25, "cacheWrite5m": null, "cacheWrite1h": null,
+			"largePrompt": { "above": 272000, "input": 5, "output": 22.5, "cacheRead": 0.5, "cacheWrite5m": null, "cacheWrite1h": null }
+		},
+		"gpt-5.4-mini": { "input": 0.75, "output": 4.5, "cacheRead": 0.075, "cacheWrite5m": null, "cacheWrite1h": null },
+		"gpt-5.3-codex": { "input": 1.75, "output": 14, "cacheRead": 0.175, "cacheWrite5m": null, "cacheWrite1h": null }
+	}
+}

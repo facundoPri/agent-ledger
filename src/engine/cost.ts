@@ -17,12 +17,21 @@ export interface LargePromptPriceCard extends TierPrices {
 export interface ModelPriceCard extends TierPrices {
 	readonly derived: readonly PriceTier[]
 	readonly largePrompt: LargePromptPriceCard | null
+	/** Last day (YYYY-MM-DD, UTC) of a promotional price. After it the list price is unknown. */
+	readonly promoUntil?: string | null
+	readonly note?: string | null
+	/** Tiers whose price came from the user's `prices.local.json` instead of the table. */
+	readonly overridden?: readonly PriceTier[]
 }
 
 export interface PriceSnapshot {
 	readonly asOf: string
 	readonly asOfMs: number
+	/** The official pricing page, or a short description when there is none. */
 	readonly source: string
+	/** Date the source was read, when it shows no date of its own. */
+	readonly accessed?: string
+	readonly note?: string | null
 	readonly models: Readonly<Record<string, ModelPriceCard>>
 }
 
@@ -81,6 +90,8 @@ const PRICE_TIERS: readonly PriceTier[] = [
 ]
 const PRICE_TIER_SET: ReadonlySet<string> = new Set(PRICE_TIERS)
 
+const MS_PER_DAY = 86_400_000
+
 export const COST_STATE_RATIO_MIN = 0.99
 export const COST_STATE_RATIO_MAX = 1.01
 
@@ -114,6 +125,18 @@ function parseAsOfMs(asOf: string): number {
 		throw new Error(`Invalid calendar date in price snapshot asOf: "${asOf}"`)
 	}
 	return ms
+}
+
+function parseOptionalText(value: unknown, field: string): string | null {
+	if (value === undefined || value === null) return null
+	if (typeof value === 'string' && value.length > 0) return value
+	throw new Error(`Invalid price snapshot field "${field}": expected non-empty string`)
+}
+
+function parseOptionalDate(value: unknown, field: string): string | null {
+	const text = parseOptionalText(value, field)
+	if (text !== null) parseAsOfMs(text)
+	return text
 }
 
 function parseTierPrices(record: Record<string, unknown>, context: string): TierPrices {
@@ -174,6 +197,8 @@ export function parsePriceSnapshot(raw: unknown): PriceSnapshot {
 	}
 
 	const asOfMs = parseAsOfMs(asOf)
+	const accessed = parseOptionalDate(raw.accessed, 'accessed')
+	const note = parseOptionalText(raw.note, 'note')
 	const models: Record<string, ModelPriceCard> = Object.create(null) as Record<string, ModelPriceCard>
 
 	for (const [modelId, cardRaw] of Object.entries(modelsRaw)) {
@@ -184,10 +209,12 @@ export function parsePriceSnapshot(raw: unknown): PriceSnapshot {
 			...parseTierPrices(cardRaw, `models.${modelId}`),
 			derived: parseDerivedList(cardRaw.derived, `models.${modelId}`),
 			largePrompt: parseLargePromptCard(cardRaw.largePrompt, `models.${modelId}`),
+			promoUntil: parseOptionalDate(cardRaw.promoUntil, `models.${modelId}.promoUntil`),
+			note: parseOptionalText(cardRaw.note, `models.${modelId}.note`),
 		}
 	}
 
-	return { asOf, asOfMs, source, models }
+	return { asOf, asOfMs, source, ...(accessed === null ? {} : { accessed }), note, models }
 }
 
 export function promptTokens(tokens: TokenCounts): number {
@@ -216,6 +243,39 @@ export function selectPriceSnapshot(
 
 	// Historical transcripts predate the initial snapshot; apply the earliest known snapshot.
 	return bestAtOrBefore ?? earliest
+}
+
+/**
+ * The snapshot that prices `model` at `atMs`. A later snapshot may list only some models, so a model
+ * missing from the dated pick falls back to the newest earlier snapshot that has it, then to the oldest
+ * later one (the same rule that applies the earliest snapshot to transcripts that predate it).
+ */
+export function selectModelSnapshot(
+	snapshots: readonly PriceSnapshot[],
+	atMs: number,
+	model: ModelId,
+): PriceSnapshot | null {
+	const dated = selectPriceSnapshot(snapshots, atMs)
+	if (dated === null || Object.hasOwn(dated.models, model)) return dated
+
+	let before: PriceSnapshot | null = null
+	let oldest: PriceSnapshot | null = null
+	for (const snapshot of snapshots) {
+		if (!Object.hasOwn(snapshot.models, model)) continue
+		if (snapshot.asOfMs <= atMs && (before === null || snapshot.asOfMs > before.asOfMs)) {
+			before = snapshot
+		}
+		if (oldest === null || snapshot.asOfMs < oldest.asOfMs) {
+			oldest = snapshot
+		}
+	}
+	return before ?? oldest ?? dated
+}
+
+/** True once the day named by `promoUntil` has ended (UTC), so the table's price is no longer the list price. */
+export function isPromoExpired(card: Pick<ModelPriceCard, 'promoUntil'>, atMs: number): boolean {
+	if (card.promoUntil === undefined || card.promoUntil === null) return false
+	return atMs >= parseAsOfMs(card.promoUntil) + MS_PER_DAY
 }
 
 const TOKEN_TIER_BINDINGS: readonly {
@@ -317,7 +377,7 @@ export function resolveRequestTierPrices(
 	atMs: number,
 	tokens: TokenCounts,
 ): ResolvedTierPrices | null {
-	const snapshot = selectPriceSnapshot(snapshots, atMs)
+	const snapshot = selectModelSnapshot(snapshots, atMs, model)
 	if (!snapshot) {
 		return null
 	}
@@ -337,7 +397,7 @@ export function priceRequest(
 	snapshots: readonly PriceSnapshot[],
 	request: Request,
 ): RequestPriceResult {
-	const snapshot = selectPriceSnapshot(snapshots, request.at)
+	const snapshot = selectModelSnapshot(snapshots, request.at, request.model)
 	if (!snapshot) {
 		return {
 			kind: 'unpriced',
@@ -379,7 +439,7 @@ export function checkCostStatePrices(
 			continue
 		}
 
-		const snapshot = selectPriceSnapshot(snapshots, obs.at)
+		const snapshot = selectModelSnapshot(snapshots, obs.at, obs.model)
 		if (!snapshot || !Object.hasOwn(snapshot.models, obs.model)) {
 			unpricedObservations += 1
 			continue
