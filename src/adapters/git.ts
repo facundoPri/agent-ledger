@@ -212,13 +212,15 @@ export function readGitIdentity(cwd: string): GitIdentity | null {
 	const location = locateGit(from)
 	if (location === null) return null
 	const gone = from !== resolve(cwd)
+	// The repo root is a real path, so the missing tail is joined to the real path of the folder that exists.
+	const goneRoot = join(realpathSync(from), relative(from, resolve(cwd)))
 	// Only a hidden folder of the repo names a deleted worktree. Any other deleted path may sit under an unrelated repo
 	// further up, such as a dotfiles repo in the home folder.
-	if (gone && !/^\.[^/]/.test(relative(location.root, resolve(cwd)))) return null
+	if (gone && !/^\.(?!\.?(?:\/|$))[^/]/.test(relative(location.root, goneRoot))) return null
 	const remoteUrl = parseRemoteUrl(readTextOrNull(join(location.commonDir, 'config')) ?? '')
 	const commonRoot = basename(location.commonDir) === '.git' ? dirname(location.commonDir) : location.commonDir
 	return {
-		root: gone ? resolve(cwd) : location.root,
+		root: gone ? goneRoot : location.root,
 		commonRoot,
 		remoteUrl,
 		linked: gone || location.commonDir !== location.gitDir,

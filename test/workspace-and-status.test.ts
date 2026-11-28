@@ -459,6 +459,8 @@ test('readGitIdentity reads the common dir and remote of a checkout, a subfolder
 	assert.equal(deleted?.remoteUrl, 'git@github.com:owner/main-repo.git')
 	assert.equal(deleted?.linked, true, 'a deleted folder inside a repo reads as a deleted linked worktree')
 	assert.equal(deleted?.root, join(main, '.claude', 'worktrees', 'agent-gone'))
+	symlinkSync(main, join(parent, 'main-link'))
+	assert.equal(readGitIdentity(join(parent, 'main-link', '.claude', 'worktrees', 'agent-gone'))?.linked, true, 'a deleted worktree is still found through a symlinked path')
 	assert.equal(readGitIdentity(join(main, 'packages', 'app')), null, 'a deleted ordinary path may sit under an unrelated repo, so it is not read as this one')
 	symlinkSync(join(main, 'src', 'deep'), join(parent, 'shortcut'))
 	assert.equal(readGitIdentity(join(parent, 'shortcut'))?.root, direct?.root, 'a symlinked cwd is read through its target')
@@ -526,6 +528,9 @@ test('a deleted Orca worktree is not assigned to a repo that happens to hold the
 	writeFileSync(join(home, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/me/dotfiles.git\n')
 	mkdirSync(join(home, 'orca', 'workspaces', 'foo'), { recursive: true })
 	const resolve = createRepoResolver([])
+	const viaSymlink = join(tempDir('ledger-link-'), 'home-link')
+	symlinkSync(home, viaSymlink)
+	assert.deepEqual(resolve(join(viaSymlink, 'orca', 'workspaces', 'foo', 'wt1')), { key: 'foo', resolution: 'orca-path', worktree: 'wt1' }, 'a symlinked path to the repo does not skip the guard')
 	assert.deepEqual(resolve(join(home, 'orca', 'workspaces', 'foo', 'wt1', 'src')), { key: 'foo', resolution: 'orca-path', worktree: 'wt1' })
 })
 
