@@ -8,7 +8,7 @@ import {
 } from './adapters/claude.ts'
 import { syncCodexCache, type CodexSyncResult, type SyncCodexOptions } from './codex-sync.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
-import { openOpencode, opencodeEnabled, type DiscoveredOpencodeSession, type OpencodeAdapterOptions } from './adapters/opencode.ts'
+import { openOpencode, opencodeEnabled, type DiscoveredOpencodeSession, type OpencodeAdapterOptions, type ParsedOpencodeSession } from './adapters/opencode.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import {
 	collectGitTrailerEvidence,
@@ -1166,25 +1166,38 @@ export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOpt
 	let first: ReturnType<typeof opencodeChanged>
 	try {
 		reader = openOpencode(options)
-		if (reader === null) return SKIPPED_OPENCODE_SYNC
-		first = opencodeChanged(reader.discover(), store.getSourceFiles('opencode'))
 	} catch (error) {
 		if (error instanceof Error && error.name === 'OpencodeDirNotFoundError') throw error
 		return SKIPPED_OPENCODE_SYNC
 	}
+	if (reader === null) return SKIPPED_OPENCODE_SYNC
 	try {
+		try {
+			first = opencodeChanged(reader.discover(), store.getSourceFiles('opencode'))
+		} catch {
+			return SKIPPED_OPENCODE_SYNC
+		}
 		if (first.changed.length === 0 && first.removed.length === 0) return { skipped: false, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
 		let result: OpencodeSyncResult = SKIPPED_OPENCODE_SYNC
 		await store.withWriteLock(async (writer) => {
+			// Everything is read from opencode before the first write, so a database that turns busy or changes shape
+			// halfway skips the pass instead of failing the sync with some sessions rewritten.
+			let read: { discovered: number; removed: string[]; parsed: { session: DiscoveredOpencodeSession; parsed: ParsedOpencodeSession }[] }
+			try {
+				const discovered = reader.discover()
+				const { changed, removed } = opencodeChanged(discovered, writer.getSourceFiles('opencode'))
+				const parsed = changed.flatMap((session) => {
+					const one = reader.parse(session)
+					return one === null ? [] : [{ session, parsed: one }]
+				})
+				read = { discovered: discovered.length, removed, parsed }
+			} catch {
+				return
+			}
 			// The repo roots are read under the lock too, so a session is never filed under roots older than the write.
 			const resolveRepoOf = createSyncRepoResolver(options)
-			const discovered = reader.discover()
-			const { changed, removed } = opencodeChanged(discovered, writer.getSourceFiles('opencode'))
-			const filesRemoved = removed.length === 0 ? 0 : writer.removeSourceFiles(removed)
-			let filesChanged = 0
-			for (const session of changed) {
-				const parsed = reader.parse(session)
-				if (parsed === null) continue
+			const filesRemoved = read.removed.length === 0 ? 0 : writer.removeSourceFiles(read.removed)
+			for (const { session, parsed } of read.parsed) {
 				writer.replaceClaudeFile(
 					withRepo(
 						{
@@ -1207,9 +1220,8 @@ export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOpt
 						resolveRepoOf,
 					),
 				)
-				filesChanged += 1
 			}
-			result = { skipped: false, filesScanned: discovered.length, filesChanged, filesRemoved }
+			result = { skipped: false, filesScanned: read.discovered, filesChanged: read.parsed.length, filesRemoved }
 		})
 		return result
 	} finally {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -147,6 +147,28 @@ test('the cap belongs to one subscription: the active plan without windows that 
 	const subs = detect({ sources: sources({ claudeAccount: claudeAccount() }), requests: codexOnlyRequests, capUsd: 800 })
 	assert.deepEqual(subs.map((s) => [s.harness, s.kind]), [['claude', 'payg'], ['codex', 'monthly']])
 	assert.equal(subs.filter((s) => s.kind === 'monthly').length, 1)
+})
+
+test('a windowed plan gone stale never takes the cap, whether an old account or a side bucket', () => {
+	const subs = detect({
+		sources: sources({ claudeAccount: claudeAccount(), codexbarSamples: [sample('claude', 'old', 300, NOW - 20 * DAY), sample('claude', 'new', 300, NOW - HOUR)] }),
+		codex: [sample('codex', 'codex', 300, NOW - HOUR, { limitId: 'codex' }), sample('codex', 'codex', 10080, NOW - 20 * DAY, { limitId: 'codex_spark' })],
+		requests: [['claude', NOW - HOUR]],
+		capUsd: 1500,
+	})
+	assert.deepEqual(subs.map((s) => [s.harness, s.limitBucket, s.kind]), [
+		['claude', 'default', 'windows'],
+		['claude', 'default', 'payg'],
+		['codex', 'codex', 'windows'],
+		['codex', 'codex_spark', 'payg'],
+	])
+})
+
+test('a Codex subscription id does not depend on the Claude login', () => {
+	const requests: [Provider, number][] = [['codex', NOW - HOUR]]
+	const withLogin = detect({ sources: sources({ claudeAccount: claudeAccount() }), requests })
+	const without = detect({ requests })
+	assert.equal(withLogin.find((s) => s.harness === 'codex')?.id, without.find((s) => s.harness === 'codex')?.id)
 })
 
 test('an inactive plan never takes the cap', () => {
@@ -443,6 +465,48 @@ test('opencode sync is incremental, re-reads a changed session, drops a removed 
 			store.close()
 			db.close()
 		}
+	})
+})
+
+test('a locked or corrupt opencode.db skips the pass: the Claude sync succeeds and the cached opencode rows stay', async () => {
+	await withTempDir(async (root) => {
+		const dir = join(root, 'oc')
+		const ledger = join(root, 'ledger')
+		const claudeDir = join(root, 'claude')
+		mkdirSync(claudeDir)
+		makeOpencode(dir, [{ id: 'ses_a', parent: null, created: 1000, messages: [{ id: 'msg_a1', created: 1001, cost: 2, tokens: { input: 10, output: 2, reasoning: 0, read: 0, write: 0 } }] }]).close()
+		const store = new CacheStore({ ledgerHome: ledger })
+		try {
+			const options = { store, claudeDir, opencodeDir: dir, includeJournal: false, orcaDir: join(root, 'orca') }
+			await syncCache(options)
+			writeFileSync(join(dir, 'opencode.db'), 'this is not a database'.repeat(100))
+			await syncCache(options)
+			assert.equal((await syncOpencodeCache(store, { claudeDir, opencodeDir: dir })).skipped, true)
+			assert.deepEqual(cacheRows(ledger, "SELECT session_id FROM thread WHERE provider = 'opencode'"), [{ session_id: 'ses_a' }])
+			assert.deepEqual(cacheRows(ledger, "SELECT COUNT(*) AS n FROM source_file WHERE provider = 'opencode'"), [{ n: 1 }])
+		} finally {
+			store.close()
+		}
+	})
+})
+
+test('no prompt or title text reaches the cache', async () => {
+	await withTempDir(async (root) => {
+		const dir = join(root, 'oc')
+		const claudeDir = join(root, 'claude')
+		mkdirSync(claudeDir)
+		makeOpencode(dir, [
+			{ id: 'ses_a', parent: null, created: 1000, messages: [{ id: 'msg_u', created: 1000, role: 'user' }, { id: 'msg_a1', created: 1001, cost: 2, tokens: { input: 10, output: 2, reasoning: 0, read: 0, write: 0 } }] },
+		]).close()
+		const store = new CacheStore({ ledgerHome: join(root, 'ledger') })
+		try {
+			await syncCache({ store, claudeDir, opencodeDir: dir, includeJournal: false, orcaDir: join(root, 'orca') })
+		} finally {
+			store.close()
+		}
+		const bytes = readFileSync(join(root, 'ledger', 'cache.db')).toString('latin1')
+		assert.ok(bytes.includes('ses_a'), 'the session is cached')
+		assert.ok(!bytes.includes('PRIVATE'), 'no title or prompt text is cached')
 	})
 })
 

@@ -214,10 +214,12 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 			return fallback
 		}
 	}
-	const claudeAccount = attempt<ClaudeAccountFacts | null>(null, () => readClaudeAccount(options))
+	// A run that names its own CodexBar directory (a fixture) must not read the owner's real login or opencode database.
+	const synthetic = options?.codexbarDir !== undefined || process.env.AGENT_LEDGER_CODEXBAR_DIR !== undefined
+	const claudeAccount = attempt<ClaudeAccountFacts | null>(null, () => (synthetic && options?.claudeJsonPath === undefined ? null : readClaudeAccount(options)))
 	const codexbarSamples = attempt<readonly WindowSample[]>([], () => [...readCodexbarAccounts('claude', options), ...readCodexbarAccounts('gemini', options)])
 	const opencode = attempt<OpencodeSummary | null>(null, () => {
-		if (!opencodeEnabled(options ?? {})) return null
+		if (!opencodeEnabled(options ?? {}) || (synthetic && options?.opencodeDir === undefined)) return null
 		const reader = openOpencode(options)
 		if (reader === null) return null
 		try {
@@ -265,7 +267,7 @@ export function detectSubscriptions(input: SubscriptionInputs): readonly Subscri
 		const requestAt = input.lastRequestAt.get(harness) ?? null
 		if (own.length === 0 && requestAt === null && !(harness === 'claude' && sources.claudeAccount !== null)) continue
 		if (own.length === 0) {
-			drafts.push(draft({ harness, accountKey: sources.claudeAccount?.account ?? harness, limitBucket: 'default', samples: [] }, nowMs, requestAt, sources.claudeAccount))
+			drafts.push(draft({ harness, accountKey: harness === 'claude' ? (sources.claudeAccount?.account ?? harness) : harness, limitBucket: 'default', samples: [] }, nowMs, requestAt, sources.claudeAccount))
 			continue
 		}
 		for (const bucket of own) {
@@ -373,11 +375,11 @@ function opencodeDraft(summary: OpencodeSummary): Draft {
 	}
 }
 
-/** The one subscription that takes the cap, or null when there is no cap or no plan without windows is active. */
+/** The one subscription that takes the cap, or null when there is no cap or no plan without windows is active. A bucket that ever had a reading is a windowed plan gone stale, never a cap candidate. */
 function capOwner(drafts: readonly Draft[], nowMs: number, capUsd: number | null): Draft | null {
 	if (capUsd === null) return null
 	const candidates = drafts.filter(
-		(d) => d.windows.length === 0 && PLAN_HARNESSES.includes(d.harness) && d.lastActivityAt !== null && nowMs - d.lastActivityAt <= INACTIVE_AFTER_MS,
+		(d) => d.windows.length === 0 && d.lastWindowAt === null && PLAN_HARNESSES.includes(d.harness) && d.lastActivityAt !== null && nowMs - d.lastActivityAt <= INACTIVE_AFTER_MS,
 	)
 	candidates.sort((a, b) => b.lastActivityAt! - a.lastActivityAt! || HARNESS_ORDER.indexOf(a.harness) - HARNESS_ORDER.indexOf(b.harness))
 	return candidates[0] ?? null
