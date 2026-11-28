@@ -117,7 +117,9 @@ export function applyPriceChange(overrides: PriceOverrides, snapshots: readonly 
 	const card = tableCard(snapshots, model)?.card ?? null
 	const current: ModelPriceOverride = Object.hasOwn(next, model) ? next[model]! : { tiers: {}, largePrompt: null }
 	const tableRate = long ? (card?.largePrompt?.[tier] ?? null) : (card?.[tier] ?? null)
-	const entry = usdPerMTok === null || usdPerMTok === tableRate ? null : { usdPerMTok, setAt }
+	const held = long ? current.largePrompt?.tiers[tier] : current.tiers[tier]
+	// The same rate again keeps its date: "edited Nov 27" stays the day the owner set it.
+	const entry = usdPerMTok === null || usdPerMTok === tableRate ? null : held?.usdPerMTok === usdPerMTok ? held : { usdPerMTok, setAt }
 
 	let updated: ModelPriceOverride
 	if (long) {
@@ -244,7 +246,7 @@ export function registerPricesHandler(orca: OrcaWorkerApi, deps: PricesHandlerDe
 		}
 	}
 
-	return orca.panels.handle('prices', (input: PricesRequestInput) => {
+	return orca.panels.handle('prices', async (input: PricesRequestInput) => {
 		const change = parsePricesInput(input)
 		const answer = queue.then(() => run(change))
 		queue = answer.catch(() => undefined)
