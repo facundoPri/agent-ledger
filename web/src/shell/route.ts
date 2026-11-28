@@ -12,6 +12,8 @@ export type ScreenId = (typeof SCREENS)[number]['id']
 
 export type Route =
 	| { readonly kind: 'screen'; readonly screen: ScreenId }
+	/** Sessions filtered to the sessions linked to one PR, keyed `repo#number`. */
+	| { readonly kind: 'screen'; readonly screen: 'sessions'; readonly pr: string }
 	| { readonly kind: 'session'; readonly id: string }
 	| { readonly kind: 'request'; readonly id: string; readonly idx: number }
 	| { readonly kind: 'call'; readonly id: string; readonly spanId: string }
@@ -21,9 +23,22 @@ export const DEFAULT_ROUTE: Route = { kind: 'screen', screen: 'plan' }
 
 const isScreen = (value: string): value is ScreenId => SCREENS.some((s) => s.id === value)
 
-/** Reads `#<screen>`, `#sessions/<id>`, `#sessions/<id>/req/<idx>`, `#sessions/<id>/call/<spanId>` and `#settings`. Anything else is Plan. */
+/**
+ * Reads `#<screen>`, `#sessions?pr=<repo%23number>`, `#sessions/<id>`, `#sessions/<id>/req/<idx>`,
+ * `#sessions/<id>/call/<spanId>` and `#settings`. Anything else is Plan.
+ */
 export function parseHash(hash: string): Route {
-	const parts = hash.replace(/^#\/?/, '').split('/').map((p) => {
+	const [path = '', query, ...extra] = hash.replace(/^#\/?/, '').split('?')
+	if (query !== undefined) {
+		const match = /^pr=([^&=]+)$/.exec(query)
+		if (path !== 'sessions' || extra.length > 0 || match === null) return DEFAULT_ROUTE
+		try {
+			return { kind: 'screen', screen: 'sessions', pr: decodeURIComponent(match[1]!) }
+		} catch {
+			return DEFAULT_ROUTE
+		}
+	}
+	const parts = path.split('/').map((p) => {
 		try {
 			return decodeURIComponent(p)
 		} catch {
@@ -46,7 +61,7 @@ export function routeHref(route: Route): string {
 	const enc = encodeURIComponent
 	switch (route.kind) {
 		case 'screen':
-			return `#${route.screen}`
+			return 'pr' in route ? `#sessions?pr=${enc(route.pr)}` : `#${route.screen}`
 		case 'session':
 			return `#sessions/${enc(route.id)}`
 		case 'request':
