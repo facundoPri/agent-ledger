@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { XIcon } from 'lucide-react'
-import { BackLink, type ScreenProps } from '@/shell/screen'
+import { BackLink, ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { routeHref, type Route } from '@/shell/route'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
 import { CallDrill, GroupDrill, RequestDrill } from './sessions/drill'
 import { Ranking, SkillsTable, TopTenRan } from './sessions/list'
-import { decodeSessions, filterSessions, processesOf, rankSessions, skillRows, topRan } from './sessions/list-model'
+import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, topRan } from './sessions/list-model'
 import { paletteFromCore } from './sessions/palette'
 import { Note, Pending } from './sessions/ui'
 import { answerOf, useSessionAnswer } from './sessions/use-session'
@@ -73,6 +73,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 
 	const list = (
 		<div className="flex min-w-0 flex-col gap-7">
+			<ScreenTitle>Sessions</ScreenTitle>
 			{pr !== undefined && (
 				<div className="flex items-center gap-2 text-xs">
 					<span className="rounded-full bg-muted px-2 py-0.5">PR {pr}</span>
@@ -99,7 +100,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 
 	const detailPane =
 		shownId === null ? null : detail !== null ? (
-			<SessionDetailView key={shownId} detail={detail} row={row} unit={filters.unit} palette={palette} openRequest={openRequest} openCall={openCall} openGroup={openGroup} />
+			<SessionDetailView key={shownId} detail={detail} row={row} unit={filters.unit} palette={palette} openRequest={openRequest} openCall={openCall} openGroup={openGroup} heading={wide ? 'h2' : 'h1'} />
 		) : detailState.kind === 'not_found' ? (
 			<Note>This session is not in the data any more.</Note>
 		) : detailState.kind === 'error' ? (
@@ -122,6 +123,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 		) : (
 			<div className="min-w-0">
 				<BackLink href="#sessions">Sessions</BackLink>
+				{detail === null && <ScreenTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</ScreenTitle>}
 				{detailPane}
 				{drills}
 			</div>

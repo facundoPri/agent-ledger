@@ -36,9 +36,11 @@ export interface DetailProps {
 	readonly openRequest: (requestId: string) => void
 	readonly openCall: (spanId: string) => void
 	readonly openGroup: (mark: number) => void
+	/** `h1` when the detail is the page (narrow), `h2` beside the list. */
+	readonly heading: 'h1' | 'h2'
 }
 
-export function SessionDetailView({ detail: d, row, unit, palette, openRequest, openCall, openGroup }: DetailProps) {
+export function SessionDetailView({ detail: d, row, unit, palette, openRequest, openCall, openGroup, heading: Heading }: DetailProps) {
 	const views = useMemo(() => threadViews(d), [d])
 	const subagents = useMemo(() => subagentRows(d, views), [d, views])
 	const t = d.totals
@@ -58,7 +60,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 	return (
 		<article className="flex min-w-0 flex-col gap-6" aria-label="Session">
 			<header className="min-w-0">
-				<h1 className="truncate text-[15px] font-semibold tracking-[-0.005em]">{row !== null ? sessionLabel(row) : d.id}</h1>
+				<Heading className="truncate text-[15px] font-semibold tracking-[-0.005em]">{row !== null ? sessionLabel(row) : d.id}</Heading>
 				<div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
 					<Swatch color={harnessColor(d.harness)} />
 					<span className="capitalize">{d.harness}</span>
