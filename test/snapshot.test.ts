@@ -284,6 +284,44 @@ test('repos and sessions: PR from pr-link evidence first, else the branch; cache
 	assert.equal(sum(repos.prDaily.requests), 4)
 })
 
+test('sessions: active time, repo resolution, classes with at least 10 % of tool time, and skills run', () => {
+	const threads = [thread('a', { repoKey: 'owner/demo', repoResolution: 'orca-path' }), thread('b')]
+	const requests = [
+		request('a', 0, T0 + MIN),
+		request('a', 1, T0 + 5 * MIN, { skill: 'tdd' }),
+		// A GPT model inside a Claude session has no Claude price: its tokens stay apart.
+		request('a', 2, T0 + 5 * MIN, { model: 'gpt-unpriced' as ModelId, tokens: tokens({ uncached: 700, output: 30 }) }),
+		request('b', 0, T0),
+	]
+	const spans = [
+		span('a', 'x1', T0 + MIN, 90_000, { cls: 'test' }),
+		span('a', 'x2', T0 + 3 * MIN, 12_000, { cls: 'git' }),
+		span('a', 'x3', T0 + 4 * MIN, 1_000, { cls: 'grep' }),
+	]
+	const wakes: Wake[] = [{ thread: 'a' as ThreadId, at: T0, source: 'human', detail: 'user:human' }]
+	const skillInvocations = [{ thread: 'a' as ThreadId, seq: 0, name: 'browser', toolUseId: 'k1' }]
+	const { sessions } = buildSnapshot(input({ threads, requests, skillInvocations, timeline: { toolSpans: spans, wakes, compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const s = sessions.sessions
+	const a = s.id.indexOf('a')
+	assert.equal(s.activeMs[a], 5 * MIN)
+	assert.equal(sessions.dims.repoResolution[s.repoResolution[a]!], 'orca-path')
+	assert.equal(sessions.dims.repoResolution[s.repoResolution[s.id.indexOf('b')]!], null)
+	assert.deepEqual(
+		s.classes[a]!.map((c) => sessions.dims.cls[c]),
+		['test', 'git'],
+		'grep took 1 % of the tool time',
+	)
+	assert.deepEqual(
+		s.skills[a]!.map((k) => sessions.dims.skill[k]),
+		['browser', 'tdd'],
+	)
+	assert.deepEqual(s.skills[s.id.indexOf('b')], [])
+	assert.equal(s.unpricedTokens[a], 730)
+	assert.equal(s.unpriced[a], 1)
+	assert.ok((s.usd[a] ?? 0) > 0, 'the priced requests keep their dollars')
+	assert.equal(s.unpricedTokens[s.id.indexOf('b')], 0)
+})
+
 test('each part stays under 1 MiB on a corpus the size of this Mac (synthetic)', () => {
 	const threads: Thread[] = []
 	const requests: Request[] = []
