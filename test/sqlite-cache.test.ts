@@ -1004,6 +1004,14 @@ function syntheticFile(path: string, thread: ThreadId, v2: boolean): CacheClaude
 	}
 }
 
+const CLAUDE_FILLED_COLUMNS: ReadonlySet<string> = new Set([
+	'request.effort',
+	'tool_span.cls',
+	'tool_span.chain',
+	'tool_span.shape',
+	'skill_invocation.via',
+])
+
 test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter sets it', async () => {
 	await withTempDir(async (root) => {
 		const claudeDir = join(root, 'claude')
@@ -1020,6 +1028,8 @@ test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter s
 					assert.ok(present.includes(column), `${table}.${column} exists`)
 					// FAC-439: every thread gets a resolution, `none` for a session outside any repo.
 					if (table === 'thread' && column === 'repo_resolution') continue
+					// FAC-436: the Claude adapter fills these; test/claude-core.test.ts covers them.
+					if (CLAUDE_FILLED_COLUMNS.has(`${table}.${column}`)) continue
 					const filled = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IS NOT NULL`).get() as { n: number }
 					assert.equal(filled.n, 0, `${table}.${column} is NULL after a rebuild`)
 				}

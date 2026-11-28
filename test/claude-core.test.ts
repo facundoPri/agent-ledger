@@ -713,6 +713,7 @@ test('the cache stores the v2 Claude facts and nothing from the command text', a
 			const span = data.timeline.toolSpans.find((s) => s.toolUseId === 'toolu_v2_chain')
 			assert.equal(span?.cls, classifyCommand(V2_FIXTURE_COMMANDS.chained).cls)
 			assert.equal(span?.chain, true)
+			assert.equal(span?.shape, 'git diff --stat')
 			assert.equal(JSON.stringify(data).includes(SENTINEL_PRIVATE), false)
 		} finally {
 			store.close()
