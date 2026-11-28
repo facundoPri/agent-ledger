@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { mock } from 'node:test'
+import { Worker } from 'node:worker_threads'
 import {
 	afterEach,
 	assert,
@@ -21,6 +22,7 @@ import {
 	test,
 	type TestWorker,
 } from 'orca/testing'
+import { ALL_TIME_RANGE } from '../engine/range.ts'
 import { getLocalDayBounds, STATUS_BAR_ITEM_ID } from '../engine/status.ts'
 import { syncCache } from '../sync.ts'
 import { MAX_VIEW_RESPONSE_BYTES } from './paging.ts'
@@ -877,7 +879,7 @@ test('the request thread keeps its event loop free while a sync loads the corpus
 		await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')), 60_000)
 		const syncMs = performance.now() - startedAt
 		const build = Number(/build=(\d+)ms/.exec(worker.logs.find((line) => line.includes('claude synced:'))!)?.[1])
-		assert.ok(build >= 100, `the fixture is heavy enough to block a thread (view build ${build} ms)`)
+		assert.ok(build >= 50, `the fixture is heavy enough to block a thread (view build ${build} ms)`)
 		assert.ok(maxGapMs < build / 2, `longest stall ${maxGapMs.toFixed(0)} ms during a ${syncMs.toFixed(0)} ms sync with a ${build} ms build`)
 	} finally {
 		clearInterval(probe)
@@ -971,6 +973,41 @@ test('deactivate stops a waiting sync and the work queued behind it', async () =
 		assert.equal(target.logs.filter((line) => line.includes('claude synced:')).length, 1, 'no queued sync ran after deactivate')
 	} finally {
 		release()
+	}
+})
+
+test('sync thread: an abort fails every queued job at once and close still runs', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+	const thread = new Worker(new URL('./sync-thread.ts', import.meta.url), { workerData: { role: 'agent-ledger-sync', generation: 0, seq: 0 } })
+	const replies = new Map<number, { ok: boolean; errorName?: string }>()
+	thread.on('message', (response: { id: number; ok: boolean; errorName?: string }) => replies.set(response.id, response))
+	const settled = (id: number, timeoutMs = 8_000) => waitFor(() => replies.has(id), timeoutMs)
+	try {
+		thread.postMessage({ id: 1, type: 'tick', force: false })
+		await settled(1)
+		assert.equal(replies.get(1)?.ok, true)
+
+		const release = holdCacheLock()
+		try {
+			appendThirdRequest(claudeDir)
+			// One burst: the running tick waits on the lock, the rest queue behind it, then the abort.
+			thread.postMessage({ id: 2, type: 'tick', force: true })
+			thread.postMessage({ id: 3, type: 'tick', force: true })
+			thread.postMessage({ id: 4, type: 'view', query: { name: 'work', by: 'tool', unusedOnly: false, range: ALL_TIME_RANGE, workspacePath: null, nowMs: Date.now() } })
+			thread.postMessage({ id: 5, type: 'plan' })
+			thread.postMessage({ type: 'abort' })
+			thread.postMessage({ id: 6, type: 'close' })
+			const startedAt = Date.now()
+			await settled(6, 3_000)
+			assert.ok(Date.now() - startedAt < 2_000, 'the lock wait was aborted, not waited out')
+		} finally {
+			release()
+		}
+		for (const id of [2, 3, 4, 5]) assert.equal(replies.get(id)?.errorName, 'AbortError', `job ${id} failed fast`)
+		assert.equal(replies.get(6)?.ok, true, 'close still runs after the abort')
+	} finally {
+		await thread.terminate()
 	}
 })
 

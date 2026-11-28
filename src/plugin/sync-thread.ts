@@ -2,8 +2,8 @@
 import { isMainThread, parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import type { TimeRange } from '../domain.ts'
 import { analyzeLedger } from '../engine/ledger.ts'
-import { ALL_TIME_RANGE } from '../engine/range.ts'
-import { computeTodaySpend, type TodaySpendSummary, type WaitingSummary } from '../engine/status.ts'
+import { ALL_TIME_RANGE, resolveTimeRange } from '../engine/range.ts'
+import { computeTodaySpend, getLocalDayBounds, type TodaySpendSummary, type WaitingSummary } from '../engine/status.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { filterCorpusByWorkspace, type WorkspaceCorpus } from '../engine/workspace.ts'
@@ -77,7 +77,13 @@ export interface TickReply {
 export type ThreadReply =
 	| TickReply
 	| { readonly type: 'orca'; readonly logs: readonly string[] }
-	| { readonly type: 'view'; readonly generation: number; readonly view: LedgerView | null }
+	| {
+			readonly type: 'view'
+			readonly generation: number
+			/** The query as built: a rolling range resolved against the thread's anchor. */
+			readonly query: ViewQuery
+			readonly view: LedgerView | null
+	  }
 	| { readonly type: 'plan'; readonly outcome: PlanOutcome | null }
 	| { readonly type: 'close' }
 
@@ -311,6 +317,23 @@ async function runOrca(state: ThreadState): Promise<readonly string[]> {
 	}
 }
 
+/**
+ * The clock rolling ranges resolve against: the later of the last data change and the start of the local day.
+ * The request thread resolves a preset against its own copy of this anchor; a sync that lands while the job waits
+ * moves the anchor, so the thread resolves it again against the corpus it builds from.
+ */
+export function rangeAnchor(dataAt: number | null, nowMs: number): number {
+	if (dataAt === null) return nowMs
+	return Math.max(dataAt, getLocalDayBounds(nowMs).startMs)
+}
+
+function anchorQuery(state: ThreadState, query: ViewQuery): ViewQuery {
+	if (query.range.kind !== 'preset') return query
+	const nowMs = rangeAnchor(state.dataAt, Date.now())
+	const resolved = resolveTimeRange({ since: query.range.preset }, nowMs)
+	return resolved.ok ? { ...query, range: resolved.range, nowMs } : query
+}
+
 function abortError(): Error {
 	const error = new Error('the request thread is shutting down')
 	error.name = 'AbortError'
@@ -324,12 +347,10 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 			return runTick(state, job.force)
 		case 'orca':
 			return { type: 'orca', logs: await runOrca(state) }
-		case 'view':
-			return {
-				type: 'view',
-				generation: state.generation,
-				view: state.corpus === null ? null : buildView(state.corpus, job.query),
-			}
+		case 'view': {
+			const query = anchorQuery(state, job.query)
+			return { type: 'view', generation: state.generation, query, view: state.corpus === null ? null : buildView(state.corpus, query) }
+		}
 		case 'plan':
 			return { type: 'plan', outcome: refreshPlan(state, Date.now(), []) }
 		case 'close':
@@ -363,7 +384,8 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 			return
 		}
 		const { id, ...job } = message
-		chain = chain.then(async () => {
+		// Yield first, so an abort already in the port is seen before the job starts.
+		chain = chain.then(() => new Promise<void>((resolve) => setImmediate(resolve))).then(async () => {
 			let response: ThreadResponse
 			try {
 				response = { id, seq: ++seq, ok: true, reply: await runJob(state, job as ThreadJob) }
@@ -374,6 +396,8 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 				port.postMessage(response)
 			} catch (error) {
 				// A reply that cannot be cloned must still settle its call, or the thread dies on every tick.
+				// A lost tick reply leaves the request thread a corpus behind, so the next tick must reload and resend.
+				if (job.type === 'tick') state.lastTickFailed = true
 				port.postMessage({ id, seq: response.seq, ok: false, errorName: toErrorName(error) } satisfies ThreadResponse)
 			}
 		})

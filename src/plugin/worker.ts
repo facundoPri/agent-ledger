@@ -9,7 +9,6 @@ import {
 } from '../engine/range.ts'
 import {
 	formatStatusBarPresentation,
-	getLocalDayBounds,
 	pickUrgentWindow,
 	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
@@ -42,6 +41,7 @@ import {
 } from './protocol.ts'
 import {
 	SYNC_THREAD_ROLE,
+	rangeAnchor,
 	type DefaultViews,
 	type SyncThreadData,
 	type PlanOutcome,
@@ -657,14 +657,6 @@ function viewCacheKeys(query: ViewQuery): { readonly key: string; readonly stale
 	}
 }
 
-/**
- * The clock rolling ranges resolve against. It moves only when the data changes or a new local day starts,
- * so a tick that changed nothing keeps every cached view, and a 7d window is never more than a day behind.
- */
-function rangeAnchor(runtime: WorkerRuntime, nowMs: number): number {
-	if (runtime.dataAt === null) return nowMs
-	return Math.max(runtime.dataAt, getLocalDayBounds(nowMs).startMs)
-}
 
 function staleView(runtime: WorkerRuntime, staleKey: string): LedgerView | null {
 	let found: LedgerView | null = null
@@ -702,7 +694,8 @@ function buildView(
 	query: ViewQuery,
 	keys: { readonly key: string; readonly staleKey: string },
 ): Promise<LedgerView | null> {
-	const buildKey = `${runtime.ticksSent}|${keys.key}`
+	// A rolling range is keyed without its bounds: the thread resolves them against the corpus it builds from.
+	const buildKey = `${runtime.ticksSent}|${keys.staleKey}`
 	const existing = runtime.viewBuilds.get(buildKey)
 	if (existing !== undefined) return existing
 	const build = callThread(runtime, orca, { type: 'view', query })
@@ -710,12 +703,16 @@ function buildView(
 			({ reply }) => {
 				// A tick that loaded a newer corpus while this view was built makes it stale: keep it out of the cache.
 				if (!runtime.disposed && reply.view !== null && reply.generation === runtime.generation) {
-					rememberView(runtime, keys.key, { generation: reply.generation, staleKey: keys.staleKey, view: reply.view })
+					rememberView(runtime, viewCacheKeys(reply.query).key, { generation: reply.generation, staleKey: keys.staleKey, view: reply.view })
 				}
 				return reply.view
 			},
 			(error: unknown) => {
-				if (!runtime.disposed && buildKey.startsWith(`${runtime.ticksSent}|`)) runtime.viewErrors.set(buildKey, toErrorName(error))
+				const errorName = toErrorName(error)
+				// A thread that exited is respawned on the next job, so its exit is not this view's error to remember.
+				if (!runtime.disposed && errorName !== 'SyncThreadExit' && buildKey.startsWith(`${runtime.ticksSent}|`)) {
+					runtime.viewErrors.set(buildKey, errorName)
+				}
 				throw error
 			},
 		)
@@ -750,7 +747,8 @@ async function handleViewRequest(
 	const workspaceId = parseWorkspaceIdParam(raw.workspaceId)
 	const { offset, limit } = parsePageParams(raw)
 	const nowMs = Date.now()
-	const anchorMs = rangeAnchor(runtime, nowMs)
+	// Moves only when the data changes or a new local day starts, so a tick that changed nothing keeps every cached view.
+	const anchorMs = rangeAnchor(runtime.dataAt, nowMs)
 	const range = parseViewRangeParam(raw.range, anchorMs)
 
 	const shouldRefreshWorkspaces =
@@ -778,7 +776,7 @@ async function handleViewRequest(
 	let view = currentView(runtime, query, key)
 	// A view from an older generation or anchor, shown while the current one is built.
 	const stale = () => view ?? staleView(runtime, keys.staleKey)
-	let buildErrorName = runtime.viewErrors.get(`${runtime.ticksSent}|${key}`) ?? null
+	let buildErrorName = runtime.viewErrors.get(`${runtime.ticksSent}|${keys.staleKey}`) ?? null
 
 	if (input.refresh === true && !runtime.disposed) {
 		runtime.claudeErrorName = null
@@ -800,7 +798,7 @@ async function handleViewRequest(
 			}
 			void buildView(runtime, orca, query, keys).then(
 				(built) => {
-					if (built !== null && runtime.viewCache.get(key)?.generation === runtime.generation) notify()
+					if (built !== null) notify()
 				},
 				notify,
 			)
@@ -871,9 +869,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 		orca.panels.handle('ledger.ping', () => {
 			const pending = (runtime.probe ??= probe())
 			// Keep only a passing probe: a first one that failed, say on a cold-start timeout, runs again next time.
+			// A Node too old never passes, so it keeps its first answer instead of spawning a probe thread per ping.
+			const forget = () => {
+				if (runtime.probe === pending) runtime.probe = null
+			}
 			void pending.then((result) => {
-				if (!result.ok && runtime.probe === pending) runtime.probe = null
-			})
+				if (!result.ok && result.nodeSupported) forget()
+			}, forget)
 			return pending
 		}),
 		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
