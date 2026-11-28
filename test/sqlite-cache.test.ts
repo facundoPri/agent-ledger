@@ -990,6 +990,7 @@ function syntheticFile(path: string, thread: ThreadId, v2: boolean): CacheClaude
 				v2
 					? { ...span, cls: 'vcs', mcpTool: 'save_issue', chain: false, shape: 'git status --short', permissionSource: 'human', permissionWaitMs: 4_200 }
 					: span,
+				...(v2 ? [{ ...span, toolUseId: `tu2-${path}`, chain: true }] : []),
 			],
 			wakes: [],
 			compactions: [],
@@ -1083,6 +1084,7 @@ test('the store writes the v2 fields an adapter sets and reads them back; unset 
 			assert.equal(span.cls, 'vcs')
 			assert.equal(span.mcpTool, 'save_issue')
 			assert.equal(span.chain, false)
+			assert.equal(byThread(data.timeline.toolSpans, 'thread-v2')[1]!.chain, true)
 			assert.equal(span.shape, 'git status --short')
 			assert.equal(span.permissionSource, 'human')
 			assert.equal(span.permissionWaitMs, 4_200)
