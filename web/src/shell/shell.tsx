@@ -1,3 +1,4 @@
+import type { CorePart } from '../../../src/engine/snapshot.ts'
 import { PanelErrorBoundary } from '@/components/error-boundary'
 import { ModelsScreen } from '@/screens/models'
 import { PlanScreen } from '@/screens/plan'
@@ -20,6 +21,7 @@ interface ShellProps {
 	/** The reader's local day, from the clock: "This month" follows it even when the data is older. */
 	readonly today: IsoDay
 	readonly snapshot: ShellSnapshot
+	readonly core: CorePart
 	readonly onFilters: (patch: Partial<Filters>) => void
 }
 
@@ -47,7 +49,7 @@ function Screen(props: ScreenProps) {
 	}
 }
 
-export function Shell({ route, filters, today, snapshot, onFilters }: ShellProps) {
+export function Shell({ route, filters, today, snapshot, core, onFilters }: ShellProps) {
 	const resolved = resolveFilters(snapshot, filters, today)
 	const fields = { snapshot, today, filters, resolved, onChange: onFilters }
 	const unit = <UnitToggle saved={filters.unit} priced={resolved.priced} onChange={(u) => onFilters({ unit: u })} />
@@ -68,7 +70,7 @@ export function Shell({ route, filters, today, snapshot, onFilters }: ShellProps
 			</header>
 			<main className="mt-3 min-w-0 flex-1">
 				<PanelErrorBoundary resetKey={routeHref(route)}>
-					<Screen route={route} filters={resolved} snapshot={snapshot} today={today} />
+					<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
 				</PanelErrorBoundary>
 			</main>
 			<Footer asOf={snapshot.asOf} onSettings={route.kind === 'settings'} />
