@@ -1,0 +1,416 @@
+// The sync thread: owns the cache, the loaded corpus, and every view build, so the request thread never runs them.
+import { isMainThread, parentPort, workerData, type MessagePort } from 'node:worker_threads'
+import type { TimeRange } from '../domain.ts'
+import { analyzeLedger } from '../engine/ledger.ts'
+import { ALL_TIME_RANGE, resolveTimeRange } from '../engine/range.ts'
+import { computeTodaySpend, getLocalDayBounds, type TodaySpendSummary, type WaitingSummary } from '../engine/status.ts'
+import type { ToolsGroupBy } from '../engine/tools.ts'
+import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
+import { filterCorpusByWorkspace, type WorkspaceCorpus } from '../engine/workspace.ts'
+import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanData, type PlanSpend } from '../plan-cli.ts'
+import { CacheStore } from '../store.ts'
+import { loadClaudeFromCache, syncCache, syncOrca, type ClaudeSyncResult } from '../sync.ts'
+import {
+	buildCacheView,
+	buildSkillsView,
+	buildSummaryView,
+	buildToolsView,
+	buildWasteView,
+	buildWorkView,
+	type SkillsView,
+	type SummaryView,
+	type ToolsView,
+} from '../views.ts'
+import { loadWaitingFacts } from '../waiting.ts'
+import type { LedgerView, ViewName } from './protocol.ts'
+
+export const SYNC_THREAD_ROLE = 'agent-ledger-sync'
+
+/** The all-time, all-workspace views the panel opens on, built once per data generation. */
+export interface DefaultViews {
+	readonly summary: SummaryView
+	readonly tools: Readonly<Record<ToolsGroupBy, ToolsView>>
+	readonly skills: { readonly all: SkillsView; readonly unused: SkillsView }
+}
+
+export interface ViewQuery {
+	readonly name: ViewName
+	readonly by: ToolsGroupBy
+	readonly unusedOnly: boolean
+	readonly range: TimeRange
+	/** `null` is every workspace; `missing` is a workspace id the host does not list, which matches nothing. */
+	readonly workspacePath: string | null | 'missing'
+	/** The clock the view is built against: the same anchor the range was resolved with. */
+	readonly nowMs: number
+}
+
+export interface PlanOutcome {
+	readonly plan: PlanData | null
+	readonly errorName: string | null
+}
+
+export type ThreadJob =
+	| { readonly type: 'tick'; readonly force: boolean }
+	| { readonly type: 'orca' }
+	| { readonly type: 'view'; readonly query: ViewQuery }
+	| { readonly type: 'plan' }
+	| { readonly type: 'close' }
+
+export type ThreadMessage = ({ readonly id: number } & ThreadJob) | { readonly type: 'abort' }
+
+export interface TickReply {
+	readonly type: 'tick'
+	/** Bumps when a tick loads a new corpus. Every view carries the generation it was built from. */
+	readonly generation: number
+	readonly changed: boolean
+	/** When the current corpus was loaded: the anchor for rolling ranges and each view's `generatedAt`. */
+	readonly dataAt: number | null
+	readonly defaults: DefaultViews | null
+	readonly planReady: boolean
+	readonly plan: PlanOutcome | null
+	readonly waiting: WaitingSummary | null
+	readonly today: TodaySpendSummary | null
+	readonly errorName: string | null
+	readonly logs: readonly string[]
+}
+
+export type ThreadReply =
+	| TickReply
+	| { readonly type: 'orca'; readonly logs: readonly string[] }
+	| {
+			readonly type: 'view'
+			readonly generation: number
+			/** The query as built: a rolling range resolved against the thread's anchor. */
+			readonly query: ViewQuery
+			readonly view: LedgerView | null
+	  }
+	| { readonly type: 'plan'; readonly outcome: PlanOutcome | null }
+	| { readonly type: 'close' }
+
+/** Every reply carries `seq`, the order the thread finished jobs in, so the request thread can drop an older write. */
+export type ThreadResponse =
+	| { readonly id: number; readonly seq: number; readonly ok: true; readonly reply: ThreadReply }
+	| { readonly id: number; readonly seq: number; readonly ok: false; readonly errorName: string }
+
+const EMPTY_WORKSPACE_CORPUS: WorkspaceCorpus = {
+	threads: [],
+	requests: [],
+	additions: [],
+	catalogs: [],
+	skillInvocations: [],
+	prefixMutations: [],
+	evidence: [],
+	dispatches: [],
+}
+
+function toErrorName(error: unknown): string {
+	return error instanceof Error && error.name.length > 0 ? error.name : 'Error'
+}
+
+function formatCacheIdentity(store: CacheStore): string | null {
+	const id = store.getHandleIdentity()
+	if (!id) return null
+	return `${id.dev}:${id.ino}:${id.dataVersion}:${id.writeGeneration}:${id.schemaVersion}`
+}
+
+interface ThreadState {
+	readonly store: CacheStore
+	corpus: ClaudeSyncResult | null
+	spend: PlanSpend | null
+	generation: number
+	dataAt: number | null
+	cacheIdentity: string | null
+	lastTickFailed: boolean
+	waitingFacts: WaitingFacts | null
+	waitingFactsStale: boolean
+	abort: AbortController | null
+	/** Set by the first abort: the request thread is shutting down, so queued syncs and builds must not start. */
+	closing: boolean
+}
+
+function buildDefaults(corpus: ClaudeSyncResult, generatedAt: number): DefaultViews {
+	const base = { threads: corpus.threads, requests: corpus.requests, snapshots: corpus.snapshots, range: ALL_TIME_RANGE, generatedAt }
+	const ledger = analyzeLedger({ ...base, additions: corpus.additions, nowMs: generatedAt })
+	const tools = (by: ToolsGroupBy) =>
+		buildToolsView({ ...base, additions: corpus.additions, by, ledger, nowMs: generatedAt, maxRows: Number.POSITIVE_INFINITY })
+	const skills = (unusedOnly: boolean) =>
+		buildSkillsView({
+			...base,
+			additions: corpus.additions,
+			catalogs: corpus.catalogs,
+			invocations: corpus.skillInvocations,
+			unusedOnly,
+			ledger,
+			nowMs: generatedAt,
+			maxRows: Number.POSITIVE_INFINITY,
+		})
+	return {
+		summary: buildSummaryView(base),
+		tools: { tool: tools('tool'), program: tools('program'), mcp: tools('mcp') },
+		skills: { all: skills(false), unused: skills(true) },
+	}
+}
+
+export function buildView(corpus: ClaudeSyncResult, query: ViewQuery): LedgerView {
+	const { range, workspacePath, nowMs: generatedAt } = query
+	const scoped: WorkspaceCorpus =
+		workspacePath === null ? corpus : workspacePath === 'missing' ? EMPTY_WORKSPACE_CORPUS : filterCorpusByWorkspace(corpus, workspacePath)
+	const common = { threads: scoped.threads, requests: scoped.requests, snapshots: corpus.snapshots, range, generatedAt }
+	switch (query.name) {
+		case 'waste':
+			return buildWasteView({
+				...common,
+				additions: scoped.additions,
+				catalogs: scoped.catalogs,
+				invocations: scoped.skillInvocations,
+				prefixMutations: scoped.prefixMutations,
+				nowMs: generatedAt,
+			})
+		case 'summary':
+			return buildSummaryView(common)
+		case 'cache':
+			return buildCacheView({ ...common, prefixMutations: scoped.prefixMutations, nowMs: generatedAt, maxWorstBreaks: Number.POSITIVE_INFINITY })
+		case 'tools':
+			return buildToolsView({ ...common, additions: scoped.additions, by: query.by, nowMs: generatedAt, maxRows: Number.POSITIVE_INFINITY })
+		case 'skills':
+			return buildSkillsView({
+				...common,
+				additions: scoped.additions,
+				catalogs: scoped.catalogs,
+				invocations: scoped.skillInvocations,
+				unusedOnly: query.unusedOnly,
+				nowMs: generatedAt,
+				maxRows: Number.POSITIVE_INFINITY,
+			})
+		case 'work':
+			// The full corpus with scopeThreadIds, so children in this workspace still inherit parent evidence.
+			return buildWorkView({
+				threads: corpus.threads,
+				requests: corpus.requests,
+				additions: corpus.additions,
+				evidence: corpus.evidence,
+				dispatches: corpus.dispatches,
+				prefixMutations: corpus.prefixMutations,
+				snapshots: corpus.snapshots,
+				scopeThreadIds: workspacePath === null ? null : new Set(scoped.threads.map((thread) => thread.id)),
+				range,
+				nowMs: generatedAt,
+				generatedAt,
+				maxRows: Number.POSITIVE_INFINITY,
+			})
+	}
+}
+
+function refreshPlan(state: ThreadState, nowMs: number, logs: string[]): PlanOutcome | null {
+	if (state.spend === null) return null
+	try {
+		return { plan: buildPlanData(state.spend, readPlanSources(state.store, undefined), nowMs, localTimeZone()), errorName: null }
+	} catch (error) {
+		const errorName = toErrorName(error)
+		logs.push(`plan refresh failed (${errorName})`)
+		return { plan: null, errorName }
+	}
+}
+
+/** P5: reload the facts when a sync changed them, and re-evaluate against the clock on every tick. */
+async function refreshWaiting(state: ThreadState, reload: boolean, nowMs: number, logs: string[]): Promise<WaitingSummary | null> {
+	try {
+		if (reload || state.waitingFacts === null || state.waitingFactsStale) {
+			state.waitingFactsStale = false
+			state.waitingFacts = await loadWaitingFacts({ store: state.store })
+		}
+		const { rows } = waitingNow(state.waitingFacts, nowMs)
+		const count = (waitingFor: string) => rows.filter((row) => row.waitingFor === waitingFor).length
+		return { owner: count('owner'), coordinator: count('coordinator'), unknown: count('unknown') }
+	} catch (error) {
+		state.waitingFactsStale = true
+		logs.push(`waiting refresh failed (${toErrorName(error)})`)
+		return null
+	}
+}
+
+async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
+	const logs: string[] = []
+	const controller = new AbortController()
+	state.abort = controller
+	try {
+		const cacheSync = await syncCache({ store: state.store, signal: controller.signal, includeJournal: true })
+		const nextIdentity = formatCacheIdentity(state.store)
+		const unchanged =
+			!force &&
+			state.corpus !== null &&
+			!state.lastTickFailed &&
+			cacheSync.mode === 'incremental' &&
+			cacheSync.filesChanged === 0 &&
+			cacheSync.filesRemoved === 0 &&
+			nextIdentity !== null &&
+			nextIdentity === state.cacheIdentity
+
+		let defaults: DefaultViews | null = null
+		if (!unchanged) {
+			const corpus = await loadClaudeFromCache({
+				store: state.store,
+				skipSync: true,
+				signal: controller.signal,
+				includeCostStates: false,
+				includeParseErrors: false,
+				includeEvidence: true,
+				includeDispatches: true,
+			})
+			const generatedAt = Date.now()
+			defaults = buildDefaults(corpus, generatedAt)
+			state.corpus = corpus
+			state.spend = planSpend(corpus.threads, corpus.requests, corpus.snapshots)
+			state.generation += 1
+			state.dataAt = generatedAt
+			state.cacheIdentity = nextIdentity
+			logs.push(
+				`claude synced: ${defaults.summary.totals.threads} threads, ${defaults.summary.totals.requests} requests, ${defaults.summary.totals.replays} replays, ${defaults.tools.tool.totals.calls} tool results, ${defaults.skills.all.totals.distinctCatalogs} catalogs (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms, build=${Date.now() - generatedAt}ms)`,
+			)
+		}
+		state.lastTickFailed = false
+		const nowMs = Date.now()
+		const waiting = await refreshWaiting(state, !unchanged, nowMs, logs)
+		return {
+			type: 'tick',
+			generation: state.generation,
+			changed: !unchanged,
+			dataAt: state.dataAt,
+			defaults,
+			planReady: state.spend !== null,
+			plan: refreshPlan(state, nowMs, logs),
+			waiting,
+			today: state.corpus === null ? null : computeTodaySpend(state.corpus.requests, state.corpus.snapshots, nowMs),
+			errorName: null,
+			logs,
+		}
+	} catch (error) {
+		state.lastTickFailed = true
+		const errorName = toErrorName(error)
+		logs.push(`claude sync failed (${errorName})`)
+		const nowMs = Date.now()
+		return {
+			type: 'tick',
+			generation: state.generation,
+			changed: false,
+			dataAt: state.dataAt,
+			defaults: null,
+			planReady: state.spend !== null,
+			plan: null,
+			waiting: null,
+			today: state.corpus === null ? null : computeTodaySpend(state.corpus.requests, state.corpus.snapshots, nowMs),
+			errorName,
+			logs,
+		}
+	} finally {
+		if (state.abort === controller) state.abort = null
+	}
+}
+
+async function runOrca(state: ThreadState): Promise<readonly string[]> {
+	try {
+		const result = await syncOrca()
+		state.waitingFactsStale = true
+		return [`orca journal synced: ${result.appended} appended, ${result.stats.dispatches} dispatches (${result.stats.dispatchesJoined} joined)`]
+	} catch (error) {
+		return [`orca journal sync failed (${toErrorName(error)})`]
+	}
+}
+
+/**
+ * The clock rolling ranges resolve against: the later of the last data change and the start of the local day.
+ * The request thread resolves a preset against its own copy of this anchor; a sync that lands while the job waits
+ * moves the anchor, so the thread resolves it again against the corpus it builds from.
+ */
+export function rangeAnchor(dataAt: number | null, nowMs: number): number {
+	if (dataAt === null) return nowMs
+	return Math.max(dataAt, getLocalDayBounds(nowMs).startMs)
+}
+
+function anchorQuery(state: ThreadState, query: ViewQuery): ViewQuery {
+	const nowMs = rangeAnchor(state.dataAt, Date.now())
+	if (query.range.kind !== 'preset') return { ...query, nowMs }
+	const resolved = resolveTimeRange({ since: query.range.preset }, nowMs)
+	return resolved.ok ? { ...query, range: resolved.range, nowMs } : { ...query, nowMs }
+}
+
+function abortError(): Error {
+	const error = new Error('the request thread is shutting down')
+	error.name = 'AbortError'
+	return error
+}
+
+async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> {
+	if (state.closing && job.type !== 'close') throw abortError()
+	switch (job.type) {
+		case 'tick':
+			return runTick(state, job.force)
+		case 'orca':
+			return { type: 'orca', logs: await runOrca(state) }
+		case 'view': {
+			const query = anchorQuery(state, job.query)
+			return { type: 'view', generation: state.generation, query, view: state.corpus === null ? null : buildView(state.corpus, query) }
+		}
+		case 'plan':
+			return { type: 'plan', outcome: refreshPlan(state, Date.now(), []) }
+		case 'close':
+			state.store.close()
+			return { type: 'close' }
+	}
+}
+
+function serve(port: MessagePort, start: { readonly generation: number; readonly seq: number }): void {
+	const state: ThreadState = {
+		store: new CacheStore(),
+		corpus: null,
+		spend: null,
+		// A respawned thread continues the request thread's counters, so an old view or plan never looks current.
+		generation: start.generation,
+		dataAt: null,
+		cacheIdentity: null,
+		lastTickFailed: false,
+		waitingFacts: null,
+		waitingFactsStale: true,
+		abort: null,
+		closing: false,
+	}
+	let seq = start.seq
+	let chain: Promise<void> = Promise.resolve()
+	port.on('message', (message: ThreadMessage) => {
+		// Abort skips the queue: it must reach the sync that is running now.
+		if (message.type === 'abort') {
+			state.closing = true
+			state.abort?.abort()
+			return
+		}
+		const { id, ...job } = message
+		// Yield first, so an abort already in the port is seen before the job starts.
+		chain = chain.then(() => new Promise<void>((resolve) => setImmediate(resolve))).then(async () => {
+			let response: ThreadResponse
+			try {
+				response = { id, seq: ++seq, ok: true, reply: await runJob(state, job as ThreadJob) }
+			} catch (error) {
+				response = { id, seq: ++seq, ok: false, errorName: toErrorName(error) }
+			}
+			try {
+				port.postMessage(response)
+			} catch (error) {
+				// A reply that cannot be cloned must still settle its call, or the thread dies on every tick.
+				// A lost tick reply leaves the request thread a corpus behind, so the next tick must reload and resend.
+				if (job.type === 'tick') state.lastTickFailed = true
+				port.postMessage({ id, seq: response.seq, ok: false, errorName: toErrorName(error) } satisfies ThreadResponse)
+			}
+		})
+	})
+}
+
+export interface SyncThreadData {
+	readonly role: typeof SYNC_THREAD_ROLE
+	readonly generation: number
+	readonly seq: number
+}
+
+const data = workerData as Partial<SyncThreadData> | null
+if (!isMainThread && parentPort !== null && data?.role === SYNC_THREAD_ROLE) {
+	serve(parentPort, { generation: data.generation ?? 0, seq: data.seq ?? 0 })
+}

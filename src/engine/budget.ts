@@ -87,40 +87,66 @@ export function buildBudgetView(input: BuildBudgetInput): BudgetView {
 	const cadenceUsdPerDay = (sum(input.spend.filter((p) => p.at > cadenceFrom && p.at <= nowMs)) / cadenceSpan) * DAY_MS
 	const projectedMonthEndUsd = spentUsd + cadenceUsdPerDay * (left / DAY_MS)
 
-	const cap = input.capUsd
+	return withCap(
+		{
+			generatedAt: nowMs,
+			timeZone,
+			month: `${today.year}-${pad(today.month)}`,
+			monthStartsAt,
+			monthEndsAt,
+			daysInMonth,
+			days,
+			spentUsd,
+			averageUsdPerDay,
+			cadenceUsdPerDay,
+			projectedMonthEndUsd,
+		},
+		input.capUsd,
+		capReachedAt,
+	)
+}
+
+type UncappedBudget = Omit<BudgetView, 'capUsd' | 'remainingUsd' | 'sustainableUsdPerDay' | 'status' | 'capReachedAt' | 'capReachedProjected'>
+
+/** The cap-dependent fields, from the spend and cadence the view already holds. `reachedAt` is when spend reached the cap, if it did. */
+function withCap(base: UncappedBudget, cap: number | null, reachedAt: number | null): BudgetView {
+	const nowMs = base.generatedAt
+	const left = base.monthEndsAt - nowMs
 	let status: BudgetStatus = 'no_cap'
+	let capReachedAt: number | null = null
 	let capReachedProjected = false
 	if (cap !== null) {
-		if (capReachedAt !== null) status = 'over'
-		else {
-			const at = cadenceUsdPerDay > 0 ? nowMs + ((cap - spentUsd) / cadenceUsdPerDay) * DAY_MS : null
-			if (at !== null && at < monthEndsAt) {
+		if (reachedAt !== null) {
+			status = 'over'
+			capReachedAt = reachedAt
+		} else {
+			const at = base.cadenceUsdPerDay > 0 ? nowMs + ((cap - base.spentUsd) / base.cadenceUsdPerDay) * DAY_MS : null
+			if (at !== null && at < base.monthEndsAt) {
 				status = 'crosses'
 				capReachedAt = at
 				capReachedProjected = true
 			} else status = 'under'
 		}
 	}
-
 	return {
-		generatedAt: nowMs,
-		timeZone,
-		month: `${today.year}-${pad(today.month)}`,
-		monthStartsAt,
-		monthEndsAt,
-		daysInMonth,
-		days,
+		...base,
 		capUsd: cap,
-		spentUsd,
-		remainingUsd: cap === null ? null : cap - spentUsd,
-		averageUsdPerDay,
-		cadenceUsdPerDay,
-		sustainableUsdPerDay: cap === null || left <= 0 ? null : Math.max(0, cap - spentUsd) / (left / DAY_MS),
-		projectedMonthEndUsd,
+		remainingUsd: cap === null ? null : cap - base.spentUsd,
+		sustainableUsdPerDay: cap === null || left <= 0 ? null : Math.max(0, cap - base.spentUsd) / (left / DAY_MS),
 		status,
 		capReachedAt,
 		capReachedProjected,
 	}
+}
+
+/**
+ * The same view under another cap, without the spend points: for answering at once after the cap changes.
+ * A cap already reached resolves to the start of the day spend crossed it, not the request that did.
+ */
+export function applyCap(view: BudgetView, cap: number | null): BudgetView {
+	// Spend reaches a cap only through a priced request, so a day with no spend yet never does, however small the cap.
+	const day = cap === null ? undefined : view.days.find((d) => d.cumulativeUsd > 0 && d.cumulativeUsd >= cap - USD_EPSILON)
+	return withCap(view, cap, day === undefined ? null : day.startsAt)
 }
 
 // ---------- time zone ----------
