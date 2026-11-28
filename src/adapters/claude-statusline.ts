@@ -55,6 +55,46 @@ export function statuslineFile(ledgerHome: string): string {
 	return join(ledgerHome, STATUSLINE_FILENAME)
 }
 
+/** One statusline run that stored nothing: why, and the shape of what it got. Never a value from the document. */
+export interface StatuslineDiagnostic {
+	/** Epoch ms of the run. */
+	readonly at: number
+	/** A `NoReadingReason` from the record, or `error` when the record itself failed. */
+	readonly reason: string
+	readonly shape?: unknown
+	readonly message?: string
+}
+
+export const STATUSLINE_DIAGNOSTICS_FILENAME = 'statusline-diagnostics.jsonl'
+
+export function statuslineDiagnosticsFile(ledgerHome: string): string {
+	return join(ledgerHome, STATUSLINE_DIAGNOSTICS_FILENAME)
+}
+
+/** The newest diagnostic, or `null` with none. Reads only the tail of the file. */
+export function lastStatuslineDiagnostic(ledgerHome: string): StatuslineDiagnostic | null {
+	const path = statuslineDiagnosticsFile(ledgerHome)
+	if (!existsSync(path)) return null
+	const fd = openSync(path, 'r')
+	try {
+		const size = statSync(path).size
+		const length = Math.min(size, TAIL_BYTES)
+		const buffer = Buffer.alloc(length)
+		readSync(fd, buffer, 0, length, size - length)
+		for (const row of buffer.toString('utf8').split('\n').reverse()) {
+			try {
+				const raw: unknown = JSON.parse(row)
+				if (isRecord(raw) && finite(raw.at) && typeof raw.reason === 'string') return raw as unknown as StatuslineDiagnostic
+			} catch {
+				// A torn or cut row: try the one before it.
+			}
+		}
+		return null
+	} finally {
+		closeSync(fd)
+	}
+}
+
 const IDENTIFIER = /^[A-Za-z0-9_.:\-\[\]]{1,128}$/
 
 function identifier(value: unknown): string | null {
@@ -238,6 +278,8 @@ export interface StatuslineDoctor {
 	readonly lastReadingAt: number | null
 	readonly ageMs: number | null
 	readonly fresh: boolean
+	/** The newest run that stored nothing, so a statusline that runs without a reading is told from one that never runs. */
+	readonly lastSkip: { readonly at: number; readonly reason: string } | null
 }
 
 export function readStatuslineDoctor(ledgerHome: string, nowMs: number): StatuslineDoctor {
@@ -250,7 +292,8 @@ export function readStatuslineDoctor(ledgerHome: string, nowMs: number): Statusl
 		lastReadingAt = all.at(-1)?.at ?? null
 	}
 	const ageMs = lastReadingAt === null ? null : Math.max(0, nowMs - lastReadingAt)
-	return { lines, lastReadingAt, ageMs, fresh: ageMs !== null && ageMs < STATUSLINE_FRESH_MS }
+	const skip = lastStatuslineDiagnostic(ledgerHome)
+	return { lines, lastReadingAt, ageMs, fresh: ageMs !== null && ageMs < STATUSLINE_FRESH_MS, lastSkip: skip === null ? null : { at: skip.at, reason: skip.reason } }
 }
 
 export function formatAge(ms: number): string {
@@ -262,6 +305,10 @@ export function formatAge(ms: number): string {
 
 export function withStatuslineDoctor(output: string, format: 'text' | 'json' | 'summary', stats: StatuslineDoctor): string {
 	if (format === 'json') return JSON.stringify({ ...(JSON.parse(output) as object), statusline: stats }, null, 2)
-	if (stats.lastReadingAt === null) return `${output}\nstatusline: no readings (run \`agent-ledger statusline install\`)`
-	return `${output}\nstatusline: last_reading=${new Date(stats.lastReadingAt).toISOString()} age=${formatAge(stats.ageMs!)} ${stats.fresh ? 'fresh' : 'stale'} lines=${stats.lines}`
+	const skip = stats.lastSkip === null ? '' : ` last_skip=${new Date(stats.lastSkip.at).toISOString()} reason=${stats.lastSkip.reason}`
+	if (stats.lastReadingAt === null)
+		return stats.lastSkip === null
+			? `${output}\nstatusline: no readings (run \`agent-ledger statusline install\`, then open an interactive claude session: Orca and SDK sessions do not run the statusline)`
+			: `${output}\nstatusline: no readings${skip} (see ${STATUSLINE_DIAGNOSTICS_FILENAME} in the ledger home)`
+	return `${output}\nstatusline: last_reading=${new Date(stats.lastReadingAt).toISOString()} age=${formatAge(stats.ageMs!)} ${stats.fresh ? 'fresh' : 'stale'} lines=${stats.lines}${skip}`
 }

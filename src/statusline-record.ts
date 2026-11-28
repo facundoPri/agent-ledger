@@ -5,7 +5,9 @@ import {
 	recentStatuslineLines,
 	parseStatuslineLine,
 	sanitizeRateLimits,
+	statuslineDiagnosticsFile,
 	statuslineFile,
+	type StatuslineDiagnostic,
 	STATUSLINE_RETENTION_MS,
 	type StatuslineLine,
 } from './adapters/claude-statusline.ts'
@@ -26,24 +28,58 @@ const STDIN_LIMIT_BYTES = 1_000_000
 const STDIN_TIMEOUT_MS = 2_000
 const LOCK_TIMEOUT_MS = 1_000
 
+/** Why a statusline document gave no reading. Each one is written to the diagnostics file, so a silent exit leaves a trace. */
+export type NoReadingReason = 'empty' | 'not_json' | 'not_object' | 'no_rate_limits' | 'unreadable_rate_limits'
+
 /**
- * The line to store for one statusline document, or `null` when it holds no reading (an API-key user, or before the first
- * response). Only the session id, the model id and `rate_limits` are copied: no cwd, no transcript path, no prompt text.
+ * What one statusline document holds: the line to store, or why there is none. `shape` names the fields that were there,
+ * key names and value types only, so a changed format can be read from the diagnostics without storing any value.
  */
-export function buildRecordLine(stdin: string, nowMs: number): StatuslineLine | null {
+export type RecordInput =
+	| { readonly kind: 'reading'; readonly line: StatuslineLine }
+	| { readonly kind: 'no_reading'; readonly reason: NoReadingReason; readonly shape: Shape | null }
+
+export type Shape = { readonly [key: string]: string | Shape }
+
+const SHAPE_KEY = /^[A-Za-z0-9_]{1,64}$/
+const SHAPE_KEYS = 40
+
+/** Key names and value types, two levels deep. A key that is not a plain name is left out. */
+function shapeOf(value: Record<string, unknown>, depth = 2): Shape {
+	const out: Record<string, string | Shape> = {}
+	for (const key of Object.keys(value).filter((k) => SHAPE_KEY.test(k)).slice(0, SHAPE_KEYS)) {
+		const v = value[key]
+		out[key] = depth > 1 && isRecord(v) ? shapeOf(v, depth - 1) : v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v
+	}
+	return out
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Reads one statusline document. The line keeps only the session id, the model id and `rate_limits`: no cwd, no
+ * transcript path, no prompt text. Claude Code leaves `rate_limits` out before a session's first response and for an
+ * API-key login.
+ */
+export function parseRecordInput(stdin: string, nowMs: number): RecordInput {
+	const none = (reason: NoReadingReason, shape: Shape | null = null): RecordInput => ({ kind: 'no_reading', reason, shape })
+	if (stdin.trim() === '') return none('empty')
 	let raw: unknown
 	try {
 		raw = JSON.parse(stdin)
 	} catch {
-		return null
+		return none('not_json')
 	}
-	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
-	const doc = raw as Record<string, unknown>
-	const rateLimits = sanitizeRateLimits(doc.rate_limits)
-	if (rateLimits === null) return null
-	const model = typeof doc.model === 'object' && doc.model !== null && !Array.isArray(doc.model) ? (doc.model as Record<string, unknown>).id : null
+	if (!isRecord(raw)) return none('not_object')
+	if (raw.rate_limits === undefined) return none('no_rate_limits', shapeOf(raw, 1))
+	const rateLimits = sanitizeRateLimits(raw.rate_limits)
+	if (rateLimits === null) return none('unreadable_rate_limits', isRecord(raw.rate_limits) ? shapeOf(raw.rate_limits) : { rate_limits: raw.rate_limits === null ? 'null' : typeof raw.rate_limits })
+	const model = isRecord(raw.model) ? raw.model.id : null
 	// Stored through the reader's own parser so a line that is written is always a line that can be read.
-	return parseStatuslineLine(JSON.stringify({ at: nowMs, session: doc.session_id ?? null, model, rate_limits: rateLimits }))
+	const line = parseStatuslineLine(JSON.stringify({ at: nowMs, session: raw.session_id ?? null, model, rate_limits: rateLimits }))
+	return line === null ? none('unreadable_rate_limits', shapeOf(raw.rate_limits as Record<string, unknown>)) : { kind: 'reading', line }
 }
 
 function sameReading(a: StatuslineLine, b: StatuslineLine): boolean {
@@ -84,7 +120,7 @@ function endsWithNewline(path: string): boolean {
 	}
 }
 
-export type StatuslineRecordResult = 'recorded' | 'unchanged' | 'stale' | 'no-reading'
+export type StatuslineRecordResult = 'recorded' | 'unchanged' | 'stale' | Extract<RecordInput, { kind: 'no_reading' }>
 
 /**
  * Appends the reading unless it equals the newest stored one and that one is under two minutes old. The check and the
@@ -92,8 +128,9 @@ export type StatuslineRecordResult = 'recorded' | 'unchanged' | 'stale' | 'no-re
  */
 export async function recordStatusline(stdin: string, options: StatuslineRecordOptions = {}): Promise<StatuslineRecordResult> {
 	const nowMs = options.nowMs ?? Date.now()
-	const line = buildRecordLine(stdin, nowMs)
-	if (line === null) return 'no-reading'
+	const input = parseRecordInput(stdin, nowMs)
+	if (input.kind === 'no_reading') return input
+	const line = input.line
 	const home = resolveLedgerHome(options)
 	mkdirSync(home, { recursive: true, mode: 0o700 })
 	const path = statuslineFile(home)
@@ -143,14 +180,34 @@ function readStdin(): Promise<string> {
 	})
 }
 
-/** The `statusline record` command. Always returns 0 and prints nothing. */
+/**
+ * The `statusline record` command. Always returns 0 and prints nothing: a document with no reading, or a record that
+ * fails, is written to the diagnostics file instead, which `doctor` reports.
+ */
 export async function runStatuslineRecord(options: StatuslineRecordOptions = {}, stdin: () => Promise<string> = readStdin): Promise<number> {
+	const nowMs = options.nowMs ?? Date.now()
 	try {
-		await recordStatusline(await stdin(), options)
-	} catch {
-		// A broken record must never reach the prompt line.
+		const result = await recordStatusline(await stdin(), { ...options, nowMs })
+		if (typeof result === 'object') writeDiagnostic(options, { at: nowMs, reason: result.reason, ...(result.shape === null ? {} : { shape: result.shape }) })
+	} catch (error) {
+		writeDiagnostic(options, { at: nowMs, reason: 'error', message: (error instanceof Error ? error.message : String(error)).slice(0, 300) })
 	}
 	return 0
+}
+
+/** Past this size the diagnostics file is moved to `.1`, so a statusline that never carries a reading cannot grow it without end. */
+export const DIAGNOSTICS_LIMIT_BYTES = 256 * 1024
+
+function writeDiagnostic(options: StatuslineRecordOptions, entry: StatuslineDiagnostic): void {
+	try {
+		const home = resolveLedgerHome(options)
+		mkdirSync(home, { recursive: true, mode: 0o700 })
+		const path = statuslineDiagnosticsFile(home)
+		if (existsSync(path) && statSync(path).size > DIAGNOSTICS_LIMIT_BYTES) renameSync(path, `${path}.1`)
+		appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 })
+	} catch {
+		// A home that cannot be written takes no diagnostics either; the prompt line is still never touched.
+	}
 }
 
 /**
