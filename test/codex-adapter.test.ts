@@ -8,6 +8,7 @@ import { syncCodexCache } from '../src/codex-sync.ts'
 import type { ErrorEvent, Request, Thread, ThreadId, ToolSpan } from '../src/domain.ts'
 import { buildCodexView } from '../src/engine/codex-runs.ts'
 import { linkCodexLauncher, type LaunchCandidate } from '../src/engine/join.ts'
+import { branchKey } from '../src/engine/project.ts'
 import { resolveTimeRange } from '../src/engine/range.ts'
 import { CacheStore } from '../src/store.ts'
 import { syncCache } from '../src/sync.ts'
@@ -711,4 +712,35 @@ test('limit id and plan type are short identifiers; text in those fields is not 
 	const { windowSamples } = fold(b)
 	assert.equal(windowSamples.length, 2)
 	assert.ok(windowSamples.every((sample) => sample.limitId === undefined && sample.planType === undefined))
+})
+
+test('requests and thread facts keep the branch key and never the raw branch, in the parse and in the cache', async () => {
+	await withTempDir(async (root) => {
+		const rawBranch = `feature/${SENTINEL_PRIVATE}-branch`
+		const sessions = join(root, 'sessions')
+		const b = new RolloutBuilder(UUID_A).meta(0, { git: { branch: rawBranch } }).turn(1)
+		b.request(2, { input: 10, cached: 0, output: 1 })
+		const folded = fold(b)
+		assert.equal(folded.requests.length, 1)
+		for (const request of folded.requests) assert.equal(request.branch, branchKey(rawBranch))
+		assert.equal(folded.codex.branch, branchKey(rawBranch))
+		assert.match(branchKey(rawBranch), /^b:[0-9a-f]{16}$/)
+		assert.ok(!JSON.stringify(folded).includes(rawBranch))
+
+		writeRollout(sessions, UUID_A, b.text())
+		const home = join(root, 'ledger')
+		const store = new CacheStore({ ledgerHome: home })
+		try {
+			const claudeDir = join(root, 'claude')
+			mkdirSync(claudeDir)
+			await syncCache({ store, claudeDir, includeJournal: false })
+			await syncCodexCache(store, { roots: [{ label: 'sessions', dir: sessions }] })
+		} finally {
+			store.close()
+		}
+		const stored = readFileSync(join(home, 'cache.db')).toString('latin1')
+		assert.ok(!stored.includes(rawBranch))
+		assert.ok(!stored.toLowerCase().includes(SENTINEL_PRIVATE.toLowerCase()))
+		assert.ok(stored.includes(branchKey(rawBranch)))
+	})
 })
