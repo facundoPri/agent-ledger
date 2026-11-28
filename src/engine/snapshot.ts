@@ -7,6 +7,7 @@ import type {
 	Evidence,
 	PrefixMutationEvent,
 	PullRequest,
+	RepoResolution,
 	Request,
 	SkillInvocation,
 	Thread,
@@ -18,6 +19,7 @@ import { analyzeCacheBreaks, type CacheBreakEvent } from './breaks.ts'
 import { priceRequest, resolveRequestTierPrices, type PriceSnapshot } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { linkSessionToPrs, type PrCandidate, type SessionPrLink } from './project.ts'
+import { buildSlices, timeSplit } from './slices.ts'
 
 export const SNAPSHOT_PARTS = ['core', 'hourly', 'tools', 'skills', 'repos', 'sessions'] as const
 export type SnapshotPartName = (typeof SNAPSHOT_PARTS)[number]
@@ -28,6 +30,8 @@ export const HOURLY_DAYS = 90
 /** The slowest calls kept: the 20 of each day, and the 5 of each class and calendar month. */
 export const SLOWEST_PER_DAY = 20
 export const SLOWEST_PER_CLASS_MONTH = 5
+/** A tool class counts as run by a session when it took at least this share of the session's tool time. */
+export const SESSION_CLASS_MIN_SHARE = 0.1
 
 /** 16 log-2 buckets of call or run duration. Bucket `i < 15` holds durations under `DURATION_BUCKET_UPPER_MS[i]`. */
 export const DURATION_BUCKETS = 16
@@ -496,6 +500,9 @@ export interface SessionsPart extends PartBase<'sessions'> {
 		readonly model: string[]
 		readonly cls: (string | null)[]
 		readonly pr: (string | null)[]
+		readonly skill: string[]
+		/** `null`: the repo chain did not record how it matched. */
+		readonly repoResolution: (RepoResolution | null)[]
 	}
 	readonly sessions: TokenColumns & {
 		readonly id: string[]
@@ -514,6 +521,14 @@ export interface SessionsPart extends PartBase<'sessions'> {
 		/** The class with the most tool time. */
 		readonly topClass: number[]
 		readonly pr: number[]
+		/** How the main thread's repo matched. */
+		readonly repoResolution: number[]
+		/** Wall-clock time the model or a tool ran, threads in parallel counted once. Estimated from slices. */
+		readonly activeMs: number[]
+		/** `cls` ids of the classes with at least `SESSION_CLASS_MIN_SHARE` of the session's tool time. */
+		readonly classes: number[][]
+		/** `skill` ids of the skills the session ran (a request attributed to it, or an invocation). */
+		readonly skills: number[][]
 	}
 }
 
@@ -1033,7 +1048,17 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 	rDims.pr.id(null)
 	prs[0] = null
 	const prDailyCells = new Map<string, { day: number; repo: number; worktree: number; pr: number; acc: TokenAcc }>()
-	const ssDims = { harness: new Dict<string>(), repo: new Dict<string | null>(), worktree: new Dict<string | null>(), model: new Dict<string>(), cls: new Dict<string | null>(), pr: new Dict<string | null>() }
+	const ssDims = {
+		harness: new Dict<string>(),
+		repo: new Dict<string | null>(),
+		worktree: new Dict<string | null>(),
+		model: new Dict<string>(),
+		cls: new Dict<string | null>(),
+		pr: new Dict<string | null>(),
+		skill: new Dict<string>(),
+		repoResolution: new Dict<RepoResolution | null>(),
+	}
+	const invocationsByThread = groupBy(input.skillInvocations, (invocation) => invocation.thread)
 	ssDims.pr.id(null)
 	const sessionCols: SessionsPart['sessions'] = {
 		id: [],
@@ -1050,6 +1075,10 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		topModel: [],
 		topClass: [],
 		pr: [],
+		repoResolution: [],
+		activeMs: [],
+		classes: [],
+		skills: [],
 		...emptyTokenColumns(),
 	}
 	for (const [sessionId, members] of sessionThreads) {
@@ -1109,6 +1138,27 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		sessionCols.topModel.push(ssDims.model.id(topModel))
 		sessionCols.topClass.push(ssDims.cls.id(topCls === null ? null : tDims.cls.values[topCls]!))
 		sessionCols.pr.push(ssDims.pr.id(first === undefined ? null : prKey(first)))
+		sessionCols.repoResolution.push(ssDims.repoResolution.id(main.thread.repoResolution ?? null))
+		const memberIds = members.map((ti) => ti.thread.id)
+		const slices = buildSlices(
+			requests,
+			memberIds.flatMap((id) => spansByThread.get(id) ?? []),
+			memberIds.flatMap((id) => wakesByThread.get(id) ?? []),
+		)
+		sessionCols.activeMs.push(timeSplit(slices, new Set(members.filter((ti) => ti.role === 'main').map((ti) => ti.thread.id))).activeMs)
+		const toolTotal = toolMs === undefined ? 0 : [...toolMs.values()].reduce((acc, ms) => acc + ms, 0)
+		sessionCols.classes.push(
+			toolMs === undefined || toolTotal === 0
+				? []
+				: [...toolMs]
+						.filter(([, ms]) => ms / toolTotal >= SESSION_CLASS_MIN_SHARE)
+						.sort((a, b) => b[1] - a[1])
+						.map(([cls]) => ssDims.cls.id(tDims.cls.values[cls]!)),
+		)
+		const skillNames = new Set<string>()
+		for (const request of requests) if (request.skill !== null) skillNames.add(request.skill)
+		for (const id of memberIds) for (const invocation of invocationsByThread.get(id) ?? []) skillNames.add(invocation.name)
+		sessionCols.skills.push([...skillNames].sort().map((name) => ssDims.skill.id(name)))
 		pushTokens(sessionCols, acc)
 	}
 	const prDaily: ReposPart['prDaily'] = { day: [], repo: [], worktree: [], pr: [], ...emptyTokenColumns() }
@@ -1136,6 +1186,8 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			model: ssDims.model.values,
 			cls: ssDims.cls.values,
 			pr: ssDims.pr.values,
+			skill: ssDims.skill.values,
+			repoResolution: ssDims.repoResolution.values,
 		},
 		sessions: sessionCols,
 	}

@@ -97,3 +97,52 @@ export function buildSlices(
 	}
 	return slices
 }
+
+/** A `wait_input` longer than this is idle between turns, not waiting on you. */
+export const IDLE_AFTER_MS = 30 * 60_000
+
+/** Wall-clock time of one session. Parallel threads count once: `tool` wins over `model`, and either over a wait. */
+export interface TimeSplit {
+	/** `modelMs + toolMs`. */
+	readonly activeMs: number
+	readonly modelMs: number
+	readonly toolMs: number
+	/** Main-thread waits up to `IDLE_AFTER_MS` while nothing else ran. */
+	readonly waitMs: number
+	/** Main-thread waits over `IDLE_AFTER_MS` while nothing else ran. */
+	readonly idleMs: number
+}
+
+function lengthOf(intervals: readonly Interval[]): number {
+	return intervals.reduce((acc, interval) => acc + interval.end - interval.start, 0)
+}
+
+/** `a` minus `b`, both merged and sorted. */
+function subtract(a: readonly Interval[], b: readonly Interval[]): Interval[] {
+	const out: Interval[] = []
+	let j = 0
+	for (const interval of a) {
+		let start = interval.start
+		while (j < b.length && b[j]!.end <= start) j += 1
+		let k = j
+		while (k < b.length && b[k]!.start < interval.end) {
+			if (b[k]!.start > start) out.push({ start, end: b[k]!.start })
+			start = Math.max(start, b[k]!.end)
+			k += 1
+		}
+		if (start < interval.end) out.push({ start, end: interval.end })
+	}
+	return out
+}
+
+export function timeSplit(slices: readonly Slice[], mainThreads: ReadonlySet<ThreadId>): TimeSplit {
+	const of = (pick: (slice: Slice) => boolean) => mergeIntervals(slices.filter(pick).map((slice) => ({ start: slice.start, end: slice.end })))
+	const tool = of((slice) => slice.state === 'tool')
+	const active = of((slice) => slice.state !== 'wait_input')
+	const mainWait = (idle: boolean) =>
+		subtract(of((slice) => slice.state === 'wait_input' && mainThreads.has(slice.thread) && slice.end - slice.start > IDLE_AFTER_MS === idle), active)
+	const toolMs = lengthOf(tool)
+	const activeMs = lengthOf(active)
+	const idle = mainWait(true)
+	return { activeMs, modelMs: activeMs - toolMs, toolMs, waitMs: lengthOf(subtract(mainWait(false), idle)), idleMs: lengthOf(idle) }
+}

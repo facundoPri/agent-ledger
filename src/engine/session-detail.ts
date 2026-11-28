@@ -1,10 +1,11 @@
 // v2 session detail: what `session(id)` answers. Pure: the sync thread hands in one session's facts and the price table.
 // The list answer stays under 1 MiB by merging spans per time bucket and, when needed, request rows; the drill-downs
 // (`req`, `span`) answer one request or one tool call in full.
-import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Thread, type ThreadId, type TimelineFacts, type ToolSpan } from '../domain.ts'
+import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
 import type { PriceSnapshot } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
+import { buildSlices, timeSplit, type TimeSplit } from './slices.ts'
 import {
 	ANSWER_MAX_BYTES,
 	Dict,
@@ -137,6 +138,31 @@ export interface SpanMarks {
 	}
 }
 
+/** The Model and You lanes: `model` and `wait_input` slices of each thread, merged when closer than the span bucket. */
+export interface ActivityMarks {
+	readonly dims: { readonly thread: string[] }
+	readonly rows: {
+		readonly thread: number[]
+		readonly state: ('model' | 'wait')[]
+		readonly start: number[]
+		readonly end: number[]
+		/** Time in the state inside the mark; under `end - start` when the mark merged slices. */
+		readonly ms: number[]
+	}
+}
+
+/** Runs of consecutive requests of one thread attributed to the same skill (`request.skill`), as in `skillDaily.runs`. */
+export interface SkillRuns {
+	readonly dims: { readonly thread: string[]; readonly skill: string[] }
+	readonly rows: {
+		readonly thread: number[]
+		readonly skill: number[]
+		readonly start: number[]
+		readonly end: number[]
+		readonly requests: number[]
+	}
+}
+
 export interface SessionDetail {
 	readonly kind: 'session'
 	readonly version: string
@@ -155,9 +181,13 @@ export interface SessionDetail {
 		readonly breaks: RebuildTotals
 		/** False for Codex: it never writes cache, so it has no break analysis. */
 		readonly breakAnalysis: boolean
+		/** Wall clock, estimated from slices. */
+		readonly time: TimeSplit
 	}
 	readonly requests: RequestRows
 	readonly spans: SpanMarks
+	readonly activity: ActivityMarks
+	readonly skills: SkillRuns
 }
 
 export interface AdditionRow {
@@ -243,6 +273,7 @@ export interface ThreadModel {
 	readonly basis: TimeBasis[]
 	readonly segmentEnds: number[]
 	readonly spans: ToolSpan[]
+	readonly slices: Slice[]
 	readonly carries: SpanCarry[]
 	readonly addedByRequest: Map<number, Record<AdditionKind, number>>
 	readonly additionsBySeq: Map<number, Addition[]>
@@ -305,10 +336,10 @@ function modelThreads(input: SessionDetailInput): ThreadModel[] {
 		list.push(span)
 		spansByThread.set(span.thread, list)
 	}
-	const wakesByThread = new Map<ThreadId, number[]>()
+	const wakesByThread = new Map<ThreadId, Wake[]>()
 	for (const wake of input.timeline.wakes) {
 		const list = wakesByThread.get(wake.thread) ?? []
-		list.push(wake.at)
+		list.push(wake)
 		wakesByThread.set(wake.thread, list)
 	}
 	const additionsByThread = new Map<ThreadId, Addition[]>()
@@ -323,8 +354,12 @@ function modelThreads(input: SessionDetailInput): ThreadModel[] {
 			const codex = thread.provider === 'codex'
 			const role = roleOf(thread, codexById.get(thread.id))
 			const requests = byThread.get(thread.id) ?? []
-			const wakes = (wakesByThread.get(thread.id) ?? []).sort((a, b) => a - b)
-			const times = requestTimes(requests, wakes, codex)
+			const wakes = (wakesByThread.get(thread.id) ?? []).sort((a, b) => a.at - b.at)
+			const times = requestTimes(
+				requests,
+				wakes.map((wake) => wake.at),
+				codex,
+			)
 			const segmentEnds = segmentEndsOf(requests, codex)
 			const spans = (spansByThread.get(thread.id) ?? []).slice().sort((a, b) => a.start - b.start)
 			const split = addedSplit(requests, additionsByThread.get(thread.id) ?? [])
@@ -338,6 +373,7 @@ function modelThreads(input: SessionDetailInput): ThreadModel[] {
 				basis: times.basis,
 				segmentEnds,
 				spans,
+				slices: buildSlices(requests, spans, wakes),
 				carries: spanCarries(spans, requests, effectiveTimes(requests, times.at), segmentEnds, rates),
 				addedByRequest: split.added,
 				additionsBySeq: split.bySeq,
@@ -536,6 +572,56 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 	return { bucketMs, toolCalls, marks: rows.n.length, dims: { thread: threadDict.values, cls: cls.values, family }, rows }
 }
 
+function buildActivity(models: readonly ThreadModel[], threadDict: Dict<string>, bucketMs: number): ActivityMarks {
+	const rows: ActivityMarks['rows'] = { thread: [], state: [], start: [], end: [], ms: [] }
+	for (const model of models) {
+		const thread = threadDict.id(model.thread.id)
+		for (const state of ['model', 'wait'] as const) {
+			const want = state === 'model' ? 'model' : 'wait_input'
+			let last = -1
+			for (const slice of model.slices.filter((s) => s.state === want).sort((a, b) => a.start - b.start)) {
+				const ms = slice.end - slice.start
+				if (last !== -1 && slice.start - rows.end[last]! < bucketMs) {
+					rows.end[last] = Math.max(rows.end[last]!, slice.end)
+					rows.ms[last] = rows.ms[last]! + ms
+					continue
+				}
+				last = rows.thread.length
+				rows.thread.push(thread)
+				rows.state.push(state)
+				rows.start.push(slice.start)
+				rows.end.push(slice.end)
+				rows.ms.push(ms)
+			}
+		}
+	}
+	return { dims: { thread: threadDict.values }, rows }
+}
+
+function buildSkillRuns(models: readonly ThreadModel[], threadDict: Dict<string>): SkillRuns {
+	const skill = new Dict<string>()
+	const rows: SkillRuns['rows'] = { thread: [], skill: [], start: [], end: [], requests: [] }
+	for (const model of models) {
+		const list = model.requests
+		const at = (i: number) => model.at[i] ?? list[i]!.at
+		let i = 0
+		while (i < list.length) {
+			const name = list[i]!.skill
+			let j = i + 1
+			while (j < list.length && list[j]!.skill === name) j += 1
+			if (name !== null) {
+				rows.thread.push(threadDict.id(model.thread.id))
+				rows.skill.push(skill.id(name))
+				rows.start.push(at(i))
+				rows.end.push(at(j - 1))
+				rows.requests.push(j - i)
+			}
+			i = j
+		}
+	}
+	return { dims: { thread: threadDict.values, skill: skill.values }, rows }
+}
+
 function threadOrder(models: ThreadModel[], facts: RequestFacts[][]): void {
 	const usdOf = (i: number) => facts[i]!.reduce((acc, f) => acc + (f.usd ?? 0), 0)
 	const order = models.map((_, i) => i).sort((a, b) => (models[a]!.role === 'main' ? -1 : 0) - (models[b]!.role === 'main' ? -1 : 0) || usdOf(b) - usdOf(a))
@@ -605,12 +691,24 @@ export function answerSession(session: SessionModel, query: SessionQuery): Sessi
 		compactions: all.filter((f) => f.compaction).length,
 		breaks: rebuildTotals(events),
 		breakAnalysis: !codex,
+		time: timeSplit(
+			models.flatMap((model) => model.slices),
+			new Set(models.filter((model) => model.role === 'main').map((model) => model.thread.id)),
+		),
 	}
 	const threadDict = new Dict<string>()
 	for (const model of models) threadDict.id(model.thread.id)
 	const harness = models[0]?.thread.provider ?? input.threads[0]?.provider ?? 'claude'
 	const extent = spanExtent(models)
-	const duration = extent.toolCalls === 0 ? 0 : extent.last - extent.first
+	let first = extent.first
+	let last = extent.last
+	for (const model of models) {
+		for (const slice of model.slices) {
+			first = Math.min(first, slice.start)
+			last = Math.max(last, slice.end)
+		}
+	}
+	const duration = Number.isFinite(first) && Number.isFinite(last) ? last - first : 0
 	const longestThread = facts.reduce((max, list) => Math.max(max, list.length), 0)
 
 	// Merge whichever half is larger until the answer fits: request rows in larger groups, or spans in wider buckets.
@@ -618,9 +716,11 @@ export function answerSession(session: SessionModel, query: SessionQuery): Sessi
 	let bucketMs = Math.max(1_000, Math.ceil(duration / MARKS_PER_THREAD))
 	let requests = buildRows(facts, groupSize, threadDict)
 	let spans = buildMarks(models, threadDict, bucketMs)
+	let activity = buildActivity(models, threadDict, bucketMs)
+	const skills = buildSkillRuns(models, threadDict)
 	let requestBytes = byteLength(requests)
-	let spanBytes = byteLength(spans)
-	const envelope = byteLength({ threads, totals })
+	let spanBytes = byteLength(spans) + byteLength(activity)
+	const envelope = byteLength({ threads, totals, skills })
 	while (envelope + requestBytes + spanBytes > LIST_BUDGET_BYTES) {
 		const canGroup = groupSize < longestThread
 		const canWiden = bucketMs <= duration
@@ -628,14 +728,15 @@ export function answerSession(session: SessionModel, query: SessionQuery): Sessi
 		if (canWiden && (spanBytes >= requestBytes || !canGroup)) {
 			bucketMs *= 2
 			spans = buildMarks(models, threadDict, bucketMs)
-			spanBytes = byteLength(spans)
+			activity = buildActivity(models, threadDict, bucketMs)
+			spanBytes = byteLength(spans) + byteLength(activity)
 		} else {
 			groupSize *= 2
 			requests = buildRows(facts, groupSize, threadDict)
 			requestBytes = byteLength(requests)
 		}
 	}
-	return { kind: 'session', version: input.version, id: input.sessionId, harness, threads, totals, requests, spans }
+	return { kind: 'session', version: input.version, id: input.sessionId, harness, threads, totals, requests, spans, activity, skills }
 }
 
 function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): RequestDetail | null {
