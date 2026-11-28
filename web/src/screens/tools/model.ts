@@ -1,4 +1,4 @@
-import { addHistogram, DURATION_BUCKETS, histogramQuantile, type ToolFamily, type ToolsPart } from '../../../../src/engine/snapshot.ts'
+import { addHistogram, DURATION_BUCKETS, histogramQuantile, type ToolFamily, type ToolsData } from '../../../../src/engine/snapshot.ts'
 import { inRange, isoDay, type DayRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
 
 /** Tools that wait on the person, not the machine: their time is reported apart and never summed into tool time. */
@@ -111,7 +111,7 @@ interface Acc {
 const emptyAcc = (): Acc => ({ calls: 0, timed: 0, ms: 0, errors: 0, chained: 0, background: 0, sessions: 0, contextTokens: 0, contextUsd: 0, contextUnpricedTokens: 0, hist: new Array<number>(DURATION_BUCKETS).fill(0), activity: new Map() })
 
 /** Every number on the screen, for one filter. Pure: the same part and filter give the same model. */
-export function toolsModel(part: ToolsPart, filter: ToolsFilter): ToolsModel {
+export function toolsModel(part: ToolsData, filter: ToolsFilter): ToolsModel {
 	const { dims, toolDaily: t } = part
 	const dayOk = dims.day.map((d) => inRange(d as IsoDay, filter.range))
 	const harnessOk = dims.harness.map((h) => filter.harnesses.has(h))

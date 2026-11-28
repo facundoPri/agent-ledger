@@ -1,6 +1,6 @@
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test } from 'vitest'
-import { durationBucket, sparseHistogram, type ToolFamily, type ToolsPart } from '../../../../src/engine/snapshot.ts'
+import { durationBucket, sparseHistogram, type ToolFamily, type ToolsData } from '../../../../src/engine/snapshot.ts'
 import type { IsoDay, RepoFilter } from '@/shell/filters'
 import { fixtureToolsPart } from './fixture'
 import { formatDuration } from './format'
@@ -32,7 +32,7 @@ interface Slow {
 }
 
 /** A `tools` part from readable cells, dictionary-coded the way the engine codes it. */
-function part(cells: Cell[], slow: Slow[] = [], clsShapes: Record<string, string[]> = {}): ToolsPart {
+function part(cells: Cell[], slow: Slow[] = [], clsShapes: Record<string, string[]> = {}): ToolsData {
 	const dims = { day: [] as string[], harness: [] as string[], repo: [] as (string | null)[], cls: [] as string[], family: [] as ToolFamily[], session: ['s1'], shape: [] as string[], clsShapes: [] as number[][] }
 	const id = <T,>(list: T[], v: T) => (list.includes(v) ? list.indexOf(v) : list.push(v) - 1)
 	const cls = (name: string, family: ToolFamily = 'shell') => {
@@ -41,7 +41,7 @@ function part(cells: Cell[], slow: Slow[] = [], clsShapes: Record<string, string
 		dims.clsShapes[i] = (clsShapes[name] ?? []).map((s) => id(dims.shape, s))
 		return i
 	}
-	const t: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
+	const t: ToolsData['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
 	for (const c of cells) {
 		const durations = c.durations ?? []
 		const hist = new Array<number>(16).fill(0)
@@ -62,7 +62,7 @@ function part(cells: Cell[], slow: Slow[] = [], clsShapes: Record<string, string
 		t.contextUnpricedTokens.push(c.contextUsd === null ? (c.contextTokens ?? 0) : 0)
 		t.hist.push(sparseHistogram(hist))
 	}
-	const s: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
+	const s: ToolsData['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
 	slow
 		.sort((a, b) => b.ms - a.ms)
 		.forEach((c, i) => {

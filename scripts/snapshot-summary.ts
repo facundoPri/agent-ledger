@@ -5,13 +5,14 @@
 //
 // Run it with a scratch ledger home: it builds a cache there from this machine's transcripts and never writes the
 // owner's cache. Pull requests are copied, read-only, from `--prs-from <cache.db>` when given. Prints counts, sizes and
-// times only: no ids, paths, or prompt text.
+// times only: no ids, paths, or prompt text. Sizes are Orca's (`answerSize`); exits 1 when a part is over
+// `PART_BUDGET_BYTES` or the largest session's answer is over Orca's limit.
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { detectSubscriptions } from '../src/adapters/subscriptions.ts'
 import { syncCodexCache } from '../src/codex-sync.ts'
 import type { SessionDetail } from '../src/engine/session-detail.ts'
-import { ANSWER_MAX_BYTES, SNAPSHOT_PARTS } from '../src/engine/snapshot.ts'
+import { ANSWER_MAX_BYTES, answerSize, PART_BUDGET_BYTES, SNAPSHOT_PARTS } from '../src/engine/snapshot.ts'
 import { localTimeZone, planSpend, readPlanSources } from '../src/plan-cli.ts'
 import { buildPanelSnapshot, indexSessions, prepareCorpus, sessionAnswer } from '../src/plugin/snapshot-handler.ts'
 import { loadPriceTable } from '../src/prices/load.ts'
@@ -33,6 +34,7 @@ const ms = (start: number) => Math.round(performance.now() - start)
 const usd = (value: number | null) => (value === null ? 'no price' : `$${value.toFixed(2)}`)
 const lines: string[] = []
 const print = (line: string) => lines.push(line)
+const over: string[] = []
 
 const store = new CacheStore()
 try {
@@ -64,8 +66,9 @@ try {
 	print(`snapshot build: ${ms(t)} ms (${full.requests.length} requests, ${full.timeline.toolSpans.length} tool calls, ${full.threads.length} threads)`)
 
 	for (const name of SNAPSHOT_PARTS) {
-		const bytes = Buffer.byteLength(JSON.stringify(snapshot.parts[name]))
-		print(`part ${name}: ${kb(bytes)}${bytes >= ANSWER_MAX_BYTES ? '  OVER 1 MiB' : ''}`)
+		const size = answerSize(snapshot.parts[name])
+		if (size >= PART_BUDGET_BYTES) over.push(`part ${name}`)
+		print(`part ${name}: ${kb(size)} (JSON ${kb(Buffer.byteLength(JSON.stringify(snapshot.parts[name])))})${size >= PART_BUDGET_BYTES ? `  OVER ${kb(PART_BUDGET_BYTES)}` : ''}`)
 	}
 	for (const cov of snapshot.parts.core.coverage) {
 		const pct = (n: number) => (cov.requests === 0 ? '-' : `${((100 * n) / cov.requests).toFixed(1)} %`)
@@ -79,7 +82,8 @@ try {
 	t = performance.now()
 	const answer = sessionAnswer(full, index, models, snapshot, { id: s.id[largest]! }) as SessionDetail
 	const answerMs = ms(t)
-	const answerBytes = Buffer.byteLength(JSON.stringify(answer))
+	const answerBytes = answerSize(answer)
+	if (answerBytes >= ANSWER_MAX_BYTES) over.push('largest session')
 	print(
 		`largest session (${answer.totals.requests} requests, ${answer.spans.toolCalls} tool calls): answer ${kb(answerBytes)} in ${answerMs} ms; request rows ${answer.requests.rows.id.length}${answer.requests.merged ? ` (merged by ${answer.requests.groupSize})` : ''}; drawing ${answer.spans.marks} marks for ${answer.spans.toolCalls} tool calls`,
 	)
@@ -141,4 +145,5 @@ print(`first paint of Plan (core + hourly through the bridge, 20 runs): p50 ${pa
 console.log(lines.join('\n'))
 const worker = (await import(new URL('../src/plugin/worker.ts', import.meta.url).href)) as typeof import('../src/plugin/worker.ts')
 await worker.deactivate()
-process.exit(0)
+if (over.length > 0) console.error(`over budget: ${over.join(', ')}`)
+process.exit(over.length > 0 ? 1 : 0)

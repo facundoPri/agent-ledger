@@ -395,7 +395,7 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 	state.sessions = null
 	state.sessionModels.clear()
 	const oversize = oversizeParts(state.snapshot)
-	if (oversize.length > 0) logs.push(`snapshot parts over 1 MiB: ${oversize.join(', ')}`)
+	if (oversize.length > 0) logs.push(`snapshot parts over the part budget: ${oversize.join(', ')}`)
 	logs.push(`snapshot built: ${version} (${Date.now() - started}ms${prices.warnings.length > 0 ? `, price warnings: ${prices.warnings.map((w) => w.code).join(',')}` : ''})`)
 	return true
 }
