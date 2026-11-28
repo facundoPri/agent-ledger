@@ -1,4 +1,6 @@
 import { readCodexbarHistory, type CodexbarOptions } from './adapters/codexbar.ts'
+import type { OpencodeAdapterOptions } from './adapters/opencode.ts'
+import { detectSubscriptions, readSubscriptionSources, type ClaudeAccountOptions, type Subscription, type SubscriptionSources } from './adapters/subscriptions.ts'
 import { readMonthlyCap } from './budget-config.ts'
 import type { Provider, Request, Thread, WindowSample } from './domain.ts'
 import { buildBudgetView, type BudgetView } from './engine/budget.ts'
@@ -7,7 +9,7 @@ import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type Spe
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { loadClaudeFromCache, type LoadClaudeFromCacheOptions, type SyncAllOptions } from './sync.ts'
 
-export interface PlanCliOptions extends SyncAllOptions, CodexbarOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
+export interface PlanCliOptions extends SyncAllOptions, CodexbarOptions, ClaudeAccountOptions, OpencodeAdapterOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
 	readonly timeZone?: string
 }
 
@@ -15,6 +17,8 @@ export interface PlanData {
 	readonly claude: PlanView | null
 	readonly codex: PlanView | null
 	readonly budget: BudgetView
+	/** Plans found on this machine, one per harness, account and limit bucket. */
+	readonly subscriptions: readonly Subscription[]
 	readonly errors: PlanErrors
 }
 
@@ -22,6 +26,8 @@ export interface PlanData {
 export interface PlanSpend {
 	readonly byProvider: ReadonlyMap<Provider, SpendIndex>
 	readonly all: readonly SpendPoint[]
+	/** Newest request per harness, priced or not, replays dropped. */
+	readonly lastRequestAt: ReadonlyMap<Provider, number>
 }
 
 /** The inputs that change outside the transcripts: CodexBar history, Codex window samples, rejections, and the cap. */
@@ -30,6 +36,8 @@ export interface PlanSources {
 	readonly codexSamples: readonly WindowSample[]
 	readonly claudeRejections: readonly QuotaRejection[]
 	readonly capUsd: number | null
+	/** What the subscription list is built from: the Claude login, CodexBar accounts and opencode. */
+	readonly subscriptionSources: SubscriptionSources
 	/** A source that failed to read: the other views still build. */
 	readonly errors: PlanErrors
 }
@@ -37,24 +45,27 @@ export interface PlanSources {
 export interface PlanErrors {
 	readonly codexbar: string | null
 	readonly cap: string | null
+	readonly subscriptions: string | null
 }
 
 export function planSpend(threads: readonly Thread[], requests: readonly Request[], snapshots: readonly PriceSnapshot[]): PlanSpend {
 	const providerOf = new Map(threads.map((t) => [t.id, t.provider]))
 	const points = new Map<Provider, SpendPoint[]>()
 	const all: SpendPoint[] = []
+	const lastRequestAt = new Map<Provider, number>()
 	for (const request of requests) {
 		if (request.replayOf !== null) continue
+		const provider = providerOf.get(request.thread) ?? 'claude'
+		if (request.at > (lastRequestAt.get(provider) ?? -Infinity)) lastRequestAt.set(provider, request.at)
 		const priced = priceRequest(snapshots, request)
 		if (priced.costUsd === null || priced.costUsd <= 0) continue
-		const provider = providerOf.get(request.thread) ?? 'claude'
 		const point = { at: request.at, costUsd: priced.costUsd }
 		let list = points.get(provider)
 		if (list === undefined) points.set(provider, (list = []))
 		list.push(point)
 		all.push(point)
 	}
-	return { byProvider: new Map([...points].map(([provider, list]) => [provider, indexSpend(list)])), all }
+	return { byProvider: new Map([...points].map(([provider, list]) => [provider, indexSpend(list)])), all, lastRequestAt }
 }
 
 export function readPlanSources(store: CacheStore, options: PlanCliOptions | undefined): PlanSources {
@@ -67,12 +78,14 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	}
 	const claude = attempt(() => readCodexbarHistory('claude', options)?.samples ?? null)
 	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
+	const subscriptions = readSubscriptionSources(options)
 	return {
 		claudeSamples: claude.value,
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		capUsd: cap.value,
-		errors: { codexbar: claude.error, cap: cap.error },
+		subscriptionSources: subscriptions.sources,
+		errors: { codexbar: claude.error, cap: cap.error, subscriptions: subscriptions.error },
 	}
 }
 
@@ -88,7 +101,8 @@ export function buildPlanData(spend: PlanSpend, sources: PlanSources, nowMs: num
 			? null
 			: buildPlanView({ provider: 'codex', samples: sources.codexSamples, spend: spend.byProvider.get('codex') ?? EMPTY_SPEND, nowMs })
 	const budget = buildBudgetView({ spend: spend.all, capUsd: sources.capUsd, nowMs, timeZone })
-	return { claude, codex, budget, errors: sources.errors }
+	const subscriptions = detectSubscriptions({ nowMs, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+	return { claude, codex, budget, subscriptions, errors: sources.errors }
 }
 
 export function localTimeZone(): string {
