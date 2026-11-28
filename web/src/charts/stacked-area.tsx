@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { TipRow, niceMax, textWidth, tickWidth, useChartFrame, valueAt, type Series } from './base'
+import { TipRow, niceMax, ringsLast, textWidth, tickWidth, useChartFrame, valueAt, type Series } from './base'
 import type { Tick } from './time-chart'
 
 export interface AreaPoint {
@@ -23,7 +23,7 @@ export interface StackedAreaProps {
 
 const LABEL_MIN_H = 13
 
-/** Series stacked over time, a 1 px surface seam between bands (each band's 2 px stroke under its fill), each band named at its right end when it is tall enough. */
+/** Series stacked over time, a 1 px surface seam on the lower edge of every band above the first, each band named at its right end when it is tall enough. */
 export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax, height = 160, label, width: fixed }: StackedAreaProps) {
 	const frame = useChartFrame(fixed)
 	const [cursor, setCursor] = useState<number | null>(null)
@@ -40,7 +40,7 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 	const sy = (v: number) => pad.t + h - (v / max) * h
 	const bands: { s: Series; lower: number[]; upper: number[] }[] = []
 	let lower = points.map(() => 0)
-	for (const s of series) {
+	for (const s of ringsLast(series)) {
 		const upper = points.map((p, i) => lower[i]! + valueAt(p.values, s.key))
 		bands.push({ s, lower, upper })
 		lower = upper
@@ -100,9 +100,10 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 						s.ring ? (
 							<path key={s.key} data-band={s.key} d={`${line(up)}${back(lo)}Z`} fill="none" stroke={s.color} strokeWidth={1.2} />
 						) : (
-							<path key={s.key} data-band={s.key} d={`${line(up)}${back(lo)}Z`} fill={s.color} stroke="var(--chart-surface)" strokeWidth={2} paintOrder="stroke" strokeLinejoin="round" />
+							<path key={s.key} data-band={s.key} d={`${line(up)}${back(lo)}Z`} fill={s.color} />
 						),
 					)}
+					{bands.map(({ s, lower: lo }, i) => (i === 0 || s.ring ? null : <path key={s.key} data-seam d={line(lo)} fill="none" stroke="var(--chart-surface)" strokeWidth={1} strokeLinejoin="round" />))}
 					{bands.map(({ s, lower: lo, upper: up }) => {
 						const thick = sy(lo[lastI]!) - sy(up[lastI]!)
 						if (s.ring || thick < LABEL_MIN_H || textWidth(s.label) + 12 > w / 3) return null

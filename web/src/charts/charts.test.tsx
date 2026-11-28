@@ -112,7 +112,8 @@ describe('StackedColumns', () => {
 		expect(count(out, 'data-bucket=')).toBe(14)
 		expect(count(out, 'data-seg=')).toBe(13 * 5)
 		expect(out).toContain('stroke="var(--chart-ring)"')
-		expect(out).toContain('stroke="var(--chart-surface)"')
+		expect(count(out, 'data-seam')).toBe(13 * 3)
+		expect(out).not.toContain('stroke="var(--chart-surface)"')
 		expect(count(out, 'data-end-label=')).toBeGreaterThan(0)
 	})
 
@@ -129,6 +130,13 @@ describe('StackedColumns', () => {
 		const out = html(<StackedColumns buckets={[{ key: 'd', label: 'd', values: { a: 5 } }]} series={[{ key: 'constructor', label: 'c', color: 'red' }, { key: 'a', label: 'a', color: 'blue' }]} fmt={fmt} label="Spend" width={340} />)
 		expect(out).not.toMatch(/NaN/)
 		expect(count(out, 'data-seg=')).toBe(1)
+	})
+
+	test('a ring passed below a filled series still stacks on top', () => {
+		const ring = { key: 'tail', label: 'tail', color: 'var(--chart-ring)', ring: true }
+		const out = html(<StackedColumns buckets={[{ key: 'd', label: 'd', values: { tail: 5, a: 5 } }]} series={[ring, { key: 'a', label: 'a', color: 'red' }]} fmt={fmt} label="Spend" width={340} />)
+		expect(out.indexOf('data-seg="a"')).toBeLessThan(out.indexOf('data-seg="tail"'))
+		expect(out).not.toContain('data-seam')
 	})
 
 	test('narrow drops the end labels', () => {
@@ -166,6 +174,7 @@ describe('StackedArea', () => {
 		]
 		const out = html(<StackedArea points={points} series={parts} xTicks={[{ at: 0, label: '10:00' }]} fmt={(v) => `${v}`} xLabel={String} label="Context" width={600} />)
 		expect(count(out, 'data-band=')).toBe(3)
+		expect(count(out, 'data-seam')).toBe(2)
 		expect(out).toContain('data-end-label="read"')
 		expect(out).not.toContain('data-end-label="miss"')
 	})

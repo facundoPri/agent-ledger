@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { TipRow, clamp01, textWidth, useChartFrame, type Series } from './base'
+import { TipRow, clamp01, ringsLast, seamHeight, textWidth, useChartFrame, type Series } from './base'
 
 export interface Point {
 	x: number
@@ -127,14 +127,17 @@ export function TimeChart({ x, y, lines, xTicks, yTicks, even, now, gap, callout
 								{b.parts === undefined ? (
 									<rect x={x0} y={stripY + STRIP_H - bh} width={bw} height={bh} rx={2} fill="var(--chart-n2)" opacity={b.estimated ? 0.5 : 1} />
 								) : (
-									b.parts.map((p) => {
+									ringsLast(b.parts).map((p, j) => {
 										const ph = p.share * bh
 										top -= ph
 										if (ph < 0.4) return null
 										return p.ring ? (
 											<rect key={p.key} x={x0 + 0.6} y={top + 0.6} width={Math.max(0.5, bw - 1.2)} height={Math.max(0.5, ph - 1.2)} fill="none" stroke={p.color} strokeWidth={1.2} />
 										) : (
-											<rect key={p.key} x={x0} y={top} width={bw} height={ph} fill={p.color} stroke="var(--chart-surface)" strokeWidth={1} paintOrder="stroke" />
+											<g key={p.key}>
+												<rect x={x0} y={top} width={bw} height={ph} fill={p.color} />
+												{j > 0 && <rect data-seam x={x0} y={top + ph - seamHeight(ph)} width={bw} height={seamHeight(ph)} fill="var(--chart-surface)" />}
+											</g>
 										)
 									})
 								)}

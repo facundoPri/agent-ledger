@@ -120,4 +120,13 @@ export const valueAt = (values: Readonly<Record<string, number>>, key: string): 
 /** Width of the widest tick label in px, 0 for no ticks. */
 export const tickWidth = (labels: readonly string[]): number => 6 * Math.max(0, ...labels.map((l) => l.length))
 
+/** Rings draw an inset outline: they go on top of a stack so no fill covers them. Order is otherwise kept. */
+export const ringsLast = <T extends { ring?: boolean }>(xs: readonly T[]): T[] => [...xs.filter((x) => !x.ring), ...xs.filter((x) => x.ring)]
+
+/**
+ * The 1 px surface seam between stacked segments, drawn inside the upper segment at its bottom edge, so nothing
+ * spills onto the baseline or the sides. A segment under 2 px keeps half of itself.
+ */
+export const seamHeight = (segH: number): number => Math.min(1, segH / 2)
+
 export const clamp01 = (v: number): number => Math.max(0, Math.min(1, v))

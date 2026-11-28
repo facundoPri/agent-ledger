@@ -1,4 +1,4 @@
-import { TipRow, niceMax, textWidth, tickWidth, useChartFrame, valueAt, type Series } from './base'
+import { TipRow, niceMax, ringsLast, seamHeight, textWidth, tickWidth, useChartFrame, valueAt, type Series } from './base'
 
 export interface Bucket {
 	key: string
@@ -54,7 +54,7 @@ export function StackedColumns({ buckets, series, fmt, max: fixedMax, yTicks = [
 	const bars = buckets.map((b, i) => {
 		const x0 = pad.l + slot * i + (slot - bw) / 2
 		let top = pad.t + h
-		const present = series.filter((s) => valueAt(b.values, s.key) > 0)
+		const present = ringsLast(series).filter((s) => valueAt(b.values, s.key) > 0)
 		const marks = present.map((s, j) => {
 			const segH = (valueAt(b.values, s.key) / max) * h
 			top -= segH
@@ -62,8 +62,13 @@ export function StackedColumns({ buckets, series, fmt, max: fixedMax, yTicks = [
 			if (s.ring) return <rect key={s.key} data-seg={s.key} x={x0 + 0.6} y={top + 0.6} width={Math.max(0.5, bw - 1.2)} height={Math.max(0.5, segH - 1.2)} fill="none" stroke={s.color} strokeWidth={1.2} />
 			const r = j === present.length - 1 ? Math.min(RADIUS, bw / 2, segH) : 0
 			const d = `M${x0},${top + segH}V${top + r}q0,${-r} ${r},${-r}H${x0 + bw - r}q${r},0 ${r},${r}V${top + segH}Z`
-			// A 2 px surface stroke under the fill: the segment drawn above covers 1 px of the one below, a 1 px seam.
-			return <path key={s.key} data-seg={s.key} d={d} fill={s.color} stroke="var(--chart-surface)" strokeWidth={present.length > 1 ? 2 : 0} paintOrder="stroke" />
+			const seam = j > 0 ? seamHeight(segH) : 0
+			return (
+				<g key={s.key}>
+					<path data-seg={s.key} d={d} fill={s.color} />
+					{seam > 0 && <rect data-seam x={x0} y={top + segH - seam} width={bw} height={seam} fill="var(--chart-surface)" />}
+				</g>
+			)
 		})
 		const showTick = xTicks && b.tick !== undefined && tickIndex++ % tickEvery === 0
 		const tip = (
