@@ -57,12 +57,12 @@ The UI explains itself through its marks, not sentences.
 - A screen has a title and no subtitle. A section has a short title and no subtitle.
 - Text appears only where a number could be misread: estimated (`~`, hatching), ceiling (`≤`), sample, no price, and a filter that a section ignores. It is a mark, a chip or a short label next to the number, never a sentence under a title.
 - Definitions ("Active is time the model or a tool was running…") live in a tooltip on the term, not on screen.
-- Footer: one line, freshness and Settings.
+- Footer: one line, freshness.
 - A ticket's screenshots fail QA if a title has a line of explanation under it.
 
 ## Navigation
 
-- One row: `Plan · Models · Sessions · Tools · Repos` as a segmented control. At 360 px the five labels take 185 px of 319 px [M], so no hamburger.
+- One row: `Plan · Models · Sessions · Tools · Repos` as a segmented control, and a gear at the right end of the row that opens Settings. At 360 px the five labels take 185 px of 319 px [M], so the gear fits beside them and there is no hamburger. 900 px and wider, the gear follows the filters and `$ | Tokens`. On Settings the gear is current and no tab is (#148).
 - 900 px and wider: range, repo and harness are three direct controls on the same row, each opening a popover, then `$ | Tokens`.
 - Under 900 px: a second row holds the filter summary ("Nov 1 – 27 | All repos | ● ● ●"), which opens a bottom sheet, and `$ | Tokens`, always one tap away. The second row is filter state, not a second set of tabs.
 - No refresh button and no "…" menu. Data refreshes on `ledger.changed`. Freshness is the footer: "Data as of Nov 27, 15:00. Dollars are API-equivalent, not a bill."
@@ -96,7 +96,7 @@ Rules:
 
 | Subscription kind | Row | Data | Coverage |
 |---|---|---|---|
-| Windows (Claude, Codex, Antigravity) | Meters for 5 h and Week: used %, even-pace tick, and "→ 58 % at reset" or "out by Sun 20:45" | `window_sample`, CodexBar history | Codex exact per request (99.98 %). Claude and Antigravity only through CodexBar: today the last reading was 6.5 h old, so the row says "≈ estimated, read 6h ago", the number and its projection get `~`, and the meter is hatched (the whole meter when the account reading is stale) |
+| Windows (Claude, Codex) | Meters for 5 h and Week: used %, even-pace tick, and "→ 58 % at reset" or "out by Sun 20:45" | `window_sample`, the Claude statusline, `cachedUsageUtilization` in `~/.claude.json` | Codex exact per request (99.98 %). Claude, per window, from the freshest of the statusline ("statusline, 3m ago") and Claude Code's cached usage ("Claude app, 2h ago"); the OAuth usage API (#119, off by default, not built) would sit between them and the estimate. A cached reading over 20 min old makes the row "estimated, Claude app 3d ago": the number and its projection get `~` and the whole meter is hatched. No reading at all: "estimated, no reading" and no number. The estimate's popover says to run `agent-ledger statusline install`. CodexBar is not read (#146) |
 | Monthly (company seat, no windows) | Month meter against the cap with a day-of-month tick, "$1,061 of $1,500 cap", "→ 78 % by Nov 30" | `daily` + `budget.monthlyUsd` | No real sample on this Mac. Built and checked only on fixtures |
 | Pay per token (opencode) | Spend only | opencode's own cost | 18.30 USD total, exact |
 | Inactive 30 days | One line: "Not shown, no activity in 30 days: opencode" | | |
@@ -222,7 +222,7 @@ Dollars stay "API-equivalent, not a bill". Claude prices come from the existing 
 - Regional endpoints cost 10 % more; the ledger uses the global price.
 - Effect on real data [M]: 9.5B tokens have no price today. The listed models cover about 94 % of them; Gemini (0.32B) and `codex-auto-review` (0.23B) stay unpriced.
 
-**Settings → Prices** (W2-f), reached from the footer. One row per model seen in the data: input, cached input, cache write where it exists, output, the long-context rates, and the source with its date. Each value can be edited in place; an edited value gets a dot and "edited Nov 27", and a row resets to the table. A model with no price can get one here, and it then counts as priced everywhere with the edited mark. Overrides live in `~/.agent-ledger/prices.local.json`; changing one bumps the snapshot's price version, so every screen recomputes.
+**Settings → Prices** (W2-f), reached from the gear at the end of the nav row (#148). The footer link it had before is gone: the gear sits in the sticky header and is visible on every screen, so a second way below the fold only repeated it. One row per model seen in the data: input, cached input, cache write where it exists, output, the long-context rates, and the source with its date. Each value can be edited in place; an edited value gets a dot and "edited Nov 27", and a row resets to the table. A model with no price can get one here, and it then counts as priced everywhere with the edited mark. Overrides live in `~/.agent-ledger/prices.local.json`; changing one bumps the snapshot's price version, so every screen recomputes.
 
 ## CLI after v2
 

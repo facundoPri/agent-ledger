@@ -1,6 +1,4 @@
 import { claudeWindowsSource, formatAge, mergeClaudeSamples, type ClaudeWindowsSourceView } from './adapters/claude-statusline.ts'
-import { readClaudeUsageCache } from './adapters/claude-usage-cache.ts'
-import { readCodexbarHistory, type CodexbarOptions } from './adapters/codexbar.ts'
 import type { OpencodeAdapterOptions } from './adapters/opencode.ts'
 import { detectSubscriptions, readSubscriptionSources, type ClaudeAccountOptions, type Subscription, type SubscriptionSources } from './adapters/subscriptions.ts'
 import { readMonthlyCap } from './budget-config.ts'
@@ -11,7 +9,7 @@ import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type Spe
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { loadClaudeFromCache, type LoadClaudeFromCacheOptions, type SyncAllOptions } from './sync.ts'
 
-export interface PlanCliOptions extends SyncAllOptions, CodexbarOptions, ClaudeAccountOptions, OpencodeAdapterOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
+export interface PlanCliOptions extends SyncAllOptions, ClaudeAccountOptions, OpencodeAdapterOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
 	readonly timeZone?: string
 }
 
@@ -34,21 +32,20 @@ export interface PlanSpend {
 	readonly lastRequestAt: ReadonlyMap<Provider, number>
 }
 
-/** The inputs that change outside the transcripts: Claude window readings (statusline and CodexBar), Codex window samples, rejections, and the cap. */
+/** The inputs that change outside the transcripts: Claude window readings (statusline and Claude Code's cache), Codex window samples, rejections, and the cap. */
 export interface PlanSources {
-	/** CodexBar and statusline readings as one series. `null` when neither source has a reading. */
+	/** Statusline and Claude Code cache readings as one series. `null` when neither source has a reading. */
 	readonly claudeSamples: readonly WindowSample[] | null
 	readonly codexSamples: readonly WindowSample[]
 	readonly claudeRejections: readonly QuotaRejection[]
 	readonly capUsd: number | null
-	/** What the subscription list is built from: the Claude login, CodexBar accounts and opencode. */
+	/** What the subscription list is built from: the Claude login, the statusline, Claude Code's cache and opencode. */
 	readonly subscriptionSources: SubscriptionSources
 	/** A source that failed to read: the other views still build. */
 	readonly errors: PlanErrors
 }
 
 export interface PlanErrors {
-	readonly codexbar: string | null
 	readonly cap: string | null
 	readonly subscriptions: string | null
 }
@@ -81,21 +78,15 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 			return { value: null, error: error instanceof Error ? error.message : String(error) }
 		}
 	}
-	// Read again only to name a CodexBar file that cannot be parsed; the readings come from the active account below.
-	const claude = attempt(() => readCodexbarHistory('claude', options))
 	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
-	// Only the login Claude Code uses: a second CodexBar account never mixes into the windows (#115).
-	const codexbarClaude = subscriptions.sources.codexbarSamples.filter((sample) => sample.provider === 'claude')
-	// Claude Code's own cached usage answer, for the current login only. A file that cannot be read is already named by `errors.subscriptions`.
-	const usageCache = attempt(() => readClaudeUsageCache(options, options?.nowMs ?? Date.now())).value?.samples ?? []
 	return {
-		claudeSamples: mergeClaudeSamples(codexbarClaude.length === 0 ? null : codexbarClaude, subscriptions.sources.statuslineSamples, usageCache),
+		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageCacheSamples),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		capUsd: cap.value,
 		subscriptionSources: subscriptions.sources,
-		errors: { codexbar: claude.error, cap: cap.error, subscriptions: subscriptions.error },
+		errors: { cap: cap.error, subscriptions: subscriptions.error },
 	}
 }
 
@@ -165,7 +156,7 @@ function sourceFields(source: ClaudeWindowsSourceView, nowMs: number): string {
 
 export function formatPlanView(view: PlanView | null, provider: 'claude' | 'codex', format: 'text' | 'json' | 'summary', source?: ClaudeWindowsSourceView): string {
 	if (format === 'json') return JSON.stringify(view === null || source === undefined ? view : { ...view, windowsSource: source }, null, 2)
-	if (view === null) return `windows provider=${provider}: no samples (${provider === 'claude' ? 'no statusline readings and CodexBar history not found; run `agent-ledger statusline install`' : 'no Codex rate_limits in the cache'})`
+	if (view === null) return `windows provider=${provider}: no samples (${provider === 'claude' ? 'no statusline reading and no cached usage in ~/.claude.json; run `agent-ledger statusline install`' : 'no Codex rate_limits in the cache'})`
 	const allowance = view.fiveHourAllowance
 	const lines = [
 		`windows provider=${view.provider} generated_at=${iso(view.generatedAt)}${source === undefined ? '' : sourceFields(source, view.generatedAt)}`,

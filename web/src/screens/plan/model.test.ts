@@ -96,7 +96,7 @@ describe('limits', () => {
 		const l = limitsOf(f.plan, coreRows(f.core), new Set(['claude', 'codex']), spendingSubscriptions(f.core), '2026-11-26' as IsoDay, NOW)
 		const claude = l.rows.find((r) => r.sub.harness === 'claude' && r.kind === 'windows')!
 		const codex = l.rows.find((r) => r.sub.harness === 'codex')!
-		expect(claude.kind === 'windows' && claude.reading).toMatchObject({ source: 'codexbar', stale: true })
+		expect(claude.kind === 'windows' && claude.reading).toMatchObject({ source: 'claude_json', stale: true })
 		expect(codex.kind === 'windows' && codex.reading).toMatchObject({ source: 'codex', stale: false })
 		const fresh = planFixture(NOW, 'statusline')
 		const s = limitsOf(fresh.plan, coreRows(fresh.core), new Set(['claude']), spendingSubscriptions(fresh.core), '2026-11-26' as IsoDay, NOW)

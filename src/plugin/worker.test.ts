@@ -36,7 +36,6 @@ let tempRoot: string | undefined
 let prevLedgerHome: string | undefined
 let prevOrcaDir: string | undefined
 let prevClaudeDir: string | undefined
-let prevCodexbarDir: string | undefined
 
 function createMinimalOrcaFixture(orcaDir: string): void {
 	const orch = new DatabaseSync(join(orcaDir, 'orchestration.db'))
@@ -268,7 +267,6 @@ beforeEach(() => {
 	prevLedgerHome = process.env.AGENT_LEDGER_HOME
 	prevOrcaDir = process.env.AGENT_LEDGER_ORCA_DIR
 	prevClaudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR
-	prevCodexbarDir = process.env.AGENT_LEDGER_CODEXBAR_DIR
 	tempRoot = mkdtempSync(join(tmpdir(), 'agent-ledger-worker-test-'))
 	const orcaDir = join(tempRoot, 'orca')
 	const claudeDir = join(tempRoot, 'claude')
@@ -278,10 +276,6 @@ beforeEach(() => {
 	process.env.AGENT_LEDGER_HOME = ledgerHome
 	process.env.AGENT_LEDGER_ORCA_DIR = orcaDir
 	process.env.AGENT_LEDGER_CLAUDE_DIR = claudeDir
-	// The default CodexBar folder is the owner's real history; every test points at its own.
-	const codexbarDir = join(tempRoot, 'codexbar')
-	mkdirSync(codexbarDir, { recursive: true })
-	process.env.AGENT_LEDGER_CODEXBAR_DIR = codexbarDir
 })
 
 afterEach(async () => {
@@ -293,8 +287,6 @@ afterEach(async () => {
 	else process.env.AGENT_LEDGER_ORCA_DIR = prevOrcaDir
 	if (prevClaudeDir === undefined) delete process.env.AGENT_LEDGER_CLAUDE_DIR
 	else process.env.AGENT_LEDGER_CLAUDE_DIR = prevClaudeDir
-	if (prevCodexbarDir === undefined) delete process.env.AGENT_LEDGER_CODEXBAR_DIR
-	else process.env.AGENT_LEDGER_CODEXBAR_DIR = prevCodexbarDir
 	if (tempRoot) {
 		rmSync(tempRoot, { recursive: true, force: true })
 		tempRoot = undefined
@@ -1626,22 +1618,25 @@ test('workspace-scoped work view preserves inherited parent ticket attribution f
 	assert.deepEqual(worker.refusals, [])
 })
 
-/** One weekly sample 30 min ago; the 5 h window climbs from 70% (50 min ago) to `fiveHourUsed` (5 min ago), so it runs out within half an hour. */
-function writeCodexbarFixture(dir: string, nowMs: number, fiveHourUsed: number, weeklyUsed: number): void {
-	const entry = (agoMs: number, used: number, resetsInMs: number) => ({
-		capturedAt: new Date(nowMs - agoMs).toISOString(),
-		usedPercent: used,
-		resetsAt: new Date(nowMs + resetsInMs).toISOString(),
+/** Two statusline readings: the 5 h window climbs from 70% (50 min ago) to `fiveHourUsed` (5 min ago), so it runs out within half an hour. */
+function writeStatuslineFixture(ledgerHome: string, nowMs: number, fiveHourUsed: number, weeklyUsed: number): void {
+	const line = (agoMs: number, used: number) => ({
+		at: nowMs - agoMs,
+		session: 'sess-a',
+		model: 'claude-opus-4-1',
+		rate_limits: {
+			five_hour: { used_percentage: used, resets_at: Math.floor((nowMs + 2 * 3_600_000) / 1000) },
+			seven_day: { used_percentage: weeklyUsed, resets_at: Math.floor((nowMs + 3 * 86_400_000) / 1000) },
+		},
 	})
-	const fiveHour = { name: 'session', windowMinutes: 300, entries: [entry(50 * 60_000, 70, 2 * 3_600_000), entry(5 * 60_000, fiveHourUsed, 2 * 3_600_000)] }
-	const weekly = { name: 'weekly', windowMinutes: 10080, entries: [entry(30 * 60_000, weeklyUsed, 3 * 86_400_000)] }
-	writeFileSync(join(dir, 'claude.json'), JSON.stringify({ version: 1, preferredAccountKey: 'acct-a', accounts: { 'acct-a': [fiveHour, weekly] } }))
+	mkdirSync(ledgerHome, { recursive: true })
+	writeFileSync(join(ledgerHome, 'statusline.jsonl'), `${[line(50 * 60_000, 70), line(5 * 60_000, fiveHourUsed)].map((l) => JSON.stringify(l)).join('\n')}\n`)
 }
 
-test('plan: answers syncing, then the CodexBar burndown, names the window in the status bar, and sets the monthly cap', async () => {
+test('plan: answers syncing, then the statusline burndown, names the window in the status bar, and sets the monthly cap', async () => {
 	createMinimalOrcaFixture(process.env.AGENT_LEDGER_ORCA_DIR!)
 	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
-	writeCodexbarFixture(process.env.AGENT_LEDGER_CODEXBAR_DIR!, Date.now(), 92, 40)
+	writeStatuslineFixture(process.env.AGENT_LEDGER_HOME!, Date.now(), 92, 40)
 
 	worker = await mountWorker(workerModule)
 	const early = await worker.request('plan', {})
@@ -1655,7 +1650,7 @@ test('plan: answers syncing, then the CodexBar burndown, names the window in the
 	assert.equal(ready.plan?.claude?.fiveHour.current?.usedPercent, 92)
 	assert.equal(ready.plan?.claude?.weekly.current?.usedPercent, 40)
 	assert.equal(ready.plan?.budget.capUsd, null)
-	assert.ok(!JSON.stringify(ready).includes('acct-a'), 'the CodexBar account key never reaches the panel')
+	assert.equal(ready.plan?.windowsSource.claude.fiveHour, 'statusline')
 
 	const calls = worker.host.callsOf('statusBar.update') as { text?: string; tone?: string; tooltip?: string }[]
 	const latest = calls.at(-1)!

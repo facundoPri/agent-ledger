@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { claudeWindowsSource, mergeClaudeSamples } from '../src/adapters/claude-statusline.ts'
+import { detectSubscriptions } from '../src/adapters/subscriptions.ts'
 import { parseClaudeUsageCache, readClaudeUsageCache, readClaudeUsageCacheDoctor, withClaudeUsageCacheDoctor } from '../src/adapters/claude-usage-cache.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { formatPlanView, readPlanSources } from '../src/plan-cli.ts'
@@ -98,9 +99,9 @@ test('an unparsable file names the problem without quoting the file', async () =
 	})
 })
 
-test('a fixture run that names only a CodexBar directory never reads the real ~/.claude.json', () => {
-	assert.deepEqual(readClaudeUsageCache({ codexbarDir: '/nowhere' }, NOW), { fetchedAt: null, samples: [], otherAccount: false })
-	assert.deepEqual(readClaudeUsageCache(undefined, NOW, { AGENT_LEDGER_CODEXBAR_DIR: '/nowhere' }), { fetchedAt: null, samples: [], otherAccount: false })
+test('a fixture run that names only a Claude directory never reads the real ~/.claude.json', () => {
+	assert.deepEqual(readClaudeUsageCache({ claudeDir: '/nowhere' }, NOW), { fetchedAt: null, samples: [], otherAccount: false })
+	assert.deepEqual(readClaudeUsageCache(undefined, NOW, { AGENT_LEDGER_CLAUDE_DIR: '/nowhere' }), { fetchedAt: null, samples: [], otherAccount: false })
 })
 
 test('a window whose resets_at is null is left out (#126) and the other window still reads', () => {
@@ -115,31 +116,31 @@ test('a window whose resets_at is null is left out (#126) and the other window s
 
 const sample = (source: WindowSample['source'], windowMinutes: 300 | 10080, at: number): WindowSample => ({ provider: 'claude', account: 'a', windowMinutes, at, usedPercent: 5, resetsAt: NOW + DAY, source })
 
-test('per window the freshest reading wins, and on a tie the statusline beats the cache and the cache beats CodexBar', () => {
+test('per window the freshest reading wins, and on a tie the statusline beats the cache', () => {
 	const cache = [sample('claude_json', 300, NOW - 10 * MINUTE), sample('claude_json', 10080, NOW - 10 * MINUTE)]
-	const codexbar = [sample('codexbar', 300, NOW - DAY), sample('codexbar', 10080, NOW - MINUTE)]
-	assert.deepEqual(claudeWindowsSource(mergeClaudeSamples(codexbar, [], cache), NOW), {
+	const statusline = [sample('statusline', 300, NOW - DAY), sample('statusline', 10080, NOW - MINUTE)]
+	assert.deepEqual(claudeWindowsSource(mergeClaudeSamples(statusline, cache), NOW), {
 		fiveHour: 'claude_json',
-		weekly: 'codexbar',
+		weekly: 'statusline',
 		fiveHourAt: NOW - 10 * MINUTE,
 		weeklyAt: NOW - MINUTE,
 	})
 	const tie = (order: readonly WindowSample[]) => claudeWindowsSource(order, NOW).fiveHour
 	const at = NOW - MINUTE
-	assert.equal(tie([sample('codexbar', 300, at), sample('claude_json', 300, at), sample('statusline', 300, at)]), 'statusline')
-	assert.equal(tie([sample('statusline', 300, at), sample('codexbar', 300, at), sample('claude_json', 300, at)]), 'statusline')
-	assert.equal(tie([sample('claude_json', 300, at), sample('codexbar', 300, at)]), 'claude_json')
-	assert.deepEqual(mergeClaudeSamples(null, [], cache)!.map((s) => s.source), ['claude_json', 'claude_json'])
-	assert.deepEqual(claudeWindowsSource(mergeClaudeSamples(null, [], []), NOW), { fiveHour: 'estimated', weekly: 'estimated', fiveHourAt: null, weeklyAt: null })
+	assert.equal(tie([sample('claude_json', 300, at), sample('statusline', 300, at)]), 'statusline')
+	assert.equal(tie([sample('statusline', 300, at), sample('claude_json', 300, at)]), 'statusline')
+	assert.deepEqual(mergeClaudeSamples([sample('statusline', 300, at)], [sample('claude_json', 300, at)])!.map((s) => s.source), ['claude_json', 'statusline'])
+	assert.deepEqual(mergeClaudeSamples([], cache)!.map((s) => s.source), ['claude_json', 'claude_json'])
+	assert.equal(mergeClaudeSamples([], []), null)
+	assert.deepEqual(claudeWindowsSource(mergeClaudeSamples([], []), NOW), { fiveHour: 'estimated', weekly: 'estimated', fiveHourAt: null, weeklyAt: null })
 })
 
 // ---------- plan, windows and doctor ----------
 
-test('with Claude Code closed and CodexBar off, the windows come from the cache and show its age', async () => {
+test('with Claude Code closed and no statusline, the windows come from the cache, show its age, and the plan stays a windows plan', async () => {
 	await withClaudeFile(claudeJson(), async (claudeJsonPath, root) => {
-		mkdirSync(join(root, 'cb'))
 		mkdirSync(join(root, 'home'))
-		const options = { claudeJsonPath, codexbarDir: join(root, 'cb'), ledgerHome: join(root, 'home'), nowMs: NOW, opencodeDir: join(root, 'no-oc') }
+		const options = { claudeJsonPath, ledgerHome: join(root, 'home'), nowMs: NOW, opencodeDir: join(root, 'no-oc') }
 		const store = new CacheStore({ ledgerHome: join(root, 'home') })
 		try {
 			mkdirSync(join(root, 'claude'))
@@ -149,6 +150,8 @@ test('with Claude Code closed and CodexBar off, the windows come from the cache 
 				sources.claudeSamples!.map((s) => s.source),
 				['claude_json', 'claude_json'],
 			)
+			const plans = detectSubscriptions({ nowMs: NOW, sources: sources.subscriptionSources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
+			assert.deepEqual(plans.map((plan) => [plan.harness, plan.kind, plan.windows]), [['claude', 'windows', [300, 10080]]])
 			const view = buildPlanView({ provider: 'claude', samples: sources.claudeSamples!, spend: indexSpend([]), rejections: [], nowMs: NOW })
 			const text = formatPlanView(view, 'claude', 'summary', claudeWindowsSource(sources.claudeSamples, NOW))
 			assert.match(text, /source_5h=claude_json age_5h=3\.0d source_weekly=claude_json age_weekly=3\.0d/)

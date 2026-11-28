@@ -203,7 +203,7 @@ export interface WindowSample {
 	readonly creditsJson?: string
 }
 
-export type WindowSampleSource = 'codex_rollout' | 'codexbar' | 'statusline' | 'claude_json' | 'quota_rejected'
+export type WindowSampleSource = 'codex_rollout' | 'statusline' | 'claude_json' | 'quota_rejected'
 
 export interface ThreadParent {
 	readonly thread: ThreadId

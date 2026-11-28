@@ -159,15 +159,15 @@ export const weekStart = (day: IsoDay): IsoDay => addDays(day, -((parseDay(day).
 // ---------- limits ----------
 
 /** Where a window's reading came from. `codex`: Codex's own session logs. `estimated`: no reading, local spend only. */
-export type ReadingSource = 'statusline' | 'claude_json' | 'codexbar' | 'codex' | 'estimated'
+export type ReadingSource = 'statusline' | 'claude_json' | 'codex' | 'estimated'
 
 /**
- * A polled reading (CodexBar, Claude Code's cached usage) older than this is estimated as a whole: the account may have
+ * A polled reading (Claude Code's cached usage) older than this is estimated as a whole: the account may have
  * been used elsewhere since. The statusline and Codex's logs write a reading with every request, so their age only
  * says no request ran since.
  */
 export const STALE_MS = 20 * 60_000
-const POLLED: ReadonlySet<ReadingSource> = new Set(['codexbar', 'claude_json'])
+const POLLED: ReadonlySet<ReadingSource> = new Set(['claude_json'])
 const staleOf = (source: ReadingSource, at: number | null, now: number): boolean => at === null || (POLLED.has(source) && now - at > STALE_MS)
 
 export interface Reading {

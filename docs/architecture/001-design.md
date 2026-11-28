@@ -71,7 +71,7 @@ Orca holds no token or cost data. Its usage caches (`orca-claude-usage.json`, `o
 
 | Source | Shape | Coverage |
 |---|---|---|
-| CodexBar `~/Library/Application Support/com.steipete.codexbar/history/{claude,codex,antigravity}.json` | `{preferredAccountKey, accounts.<key>[].{windowMinutes, entries[].{capturedAt, usedPercent, resetsAt}}}` | Claude 5h: 1,123 samples, weekly: 1,093, about one per hour since 2026-09-25. A second Claude account has 5 samples that overlap the first. Codex and Antigravity about every 30 min. Retention is unverified [M] |
+| CodexBar `~/Library/Application Support/com.steipete.codexbar/history/{claude,codex,antigravity}.json` | `{preferredAccountKey, accounts.<key>[].{windowMinutes, entries[].{capturedAt, usedPercent, resetsAt}}}` | Claude 5h: 1,123 samples, weekly: 1,093, about one per hour since 2026-09-25. A second Claude account has 5 samples that overlap the first. Codex and Antigravity about every 30 min. Retention is unverified [M] Not read by the ledger since #146 (2026-11-28); only the process script `scripts/process/collect-windows.ts` still reads it |
 | Claude statusline `~/.agent-ledger/statusline.jsonl` | One line per reading: `{at, session, model, rate_limits.{five_hour,seven_day}.{used_percentage, resets_at}}`. Percent is 0 to 100 and `resets_at` is epoch seconds, as Claude Code sends them (since Claude Code 2.1.80, claude.ai subscribers only) | Exact 5 h and weekly readings with exact resets, while a Claude Code session is open and answering. Written when the reading changes or every 2 minutes; trimmed to 30 days [M] |
 | Codex rollouts | `rate_limits` per request | Exact [M] |
 | Claude desktop `plan-usage-history.json` | `samples[{t, u:{fh, sd}}]` | 21 samples, low value [M] |
@@ -125,7 +125,6 @@ agent-ledger/
 		adapters/claude.ts    JSONL -> Thread, Request, Addition, Catalog
 		adapters/codex.ts     .jsonl.zst -> Thread, Request, Addition, WindowSample
 		adapters/orca.ts      Orca SQLite -> Dispatch journal rows, Evidence
-		adapters/windows.ts   CodexBar history -> WindowSample
 		store.ts              node:sqlite cache, source-file table, journal reader and writer
 		sync.ts               file discovery and whole-file reingest
 		engine/               pure functions: cost, dedupe, ledger, breaks, tools, skills, work, orca, windows, waste
@@ -290,12 +289,12 @@ interface Dispatch {
 /** FACT. One plan-window reading. */
 interface WindowSample {
 	provider: Provider
-	account: string                   // opaque CodexBar key, never an email
+	account: string                   // opaque hash of the login, never an email
 	windowMinutes: 300 | 10080
 	at: number
 	usedPercent: number
 	resetsAt: number
-	source: 'codex_rollout' | 'codexbar' | 'statusline' | 'quota_rejected'
+	source: 'codex_rollout' | 'statusline' | 'claude_json' | 'quota_rejected'
 }
 ```
 
@@ -445,7 +444,7 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 ### 5.9 Plan windows
 
 - **Codex.** `burn(r) = usedPercent(r) - usedPercent(previous request with the same resetsAt)`. Basis `exact` to the reported precision.
-- **Claude.** Work per CodexBar account, starting with `preferredAccountKey`. For each pair of consecutive samples in one window, `delta% = usedPercent(b) - usedPercent(a)`. Allocate `delta%` across the Claude-family requests between `a.at` and `b.at`, in proportion to their API-equivalent cost. When an interval has no local requests, `delta%` goes to an "other devices or unattributed" row. That row holds 0.9% of the measured delta today [M]. Intervals where more than one account has samples are `estimated`, because local requests do not say which account they used. Otherwise the basis is `allocated`.
+- **Claude.** Work per Claude login (the window samples carry its account). For each pair of consecutive samples in one window, `delta% = usedPercent(b) - usedPercent(a)`. Allocate `delta%` across the Claude-family requests between `a.at` and `b.at`, in proportion to their API-equivalent cost. When an interval has no local requests, `delta%` goes to an "other devices or unattributed" row. That row holds 0.9% of the measured delta today [M]. Intervals where more than one account has samples are `estimated`, because local requests do not say which account they used. Otherwise the basis is `allocated`.
 - **Outside-use check.** Local spend cannot show use from claude.ai or another device inside an interval that also has local requests. `doctor` reports the share of intervals where `delta%` exceeds 1.5 times `windowRate x local $`, as a measure of that hidden use.
 - **Window rate.** `windowRate = median(delta% / $)` over the trailing 7 days of intervals with local spend. It fills gaps without samples. Measured: 0.81 %/$ for the 5h window, 0.122 %/$ weekly, so about $123 per 5h window and $820 per week [M for rate, I for the dollar figures]. One rate on dollars scores R² 0.88 on holdout [M].
 - **Rejections.** A `quotaLimits` rejection pins the window at 100%.
@@ -461,7 +460,7 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 |---|---|
 | `agent-ledger` | Top Waste Drivers |
 | `sync [--rebuild]` | Reingest changed files, append the Orca journal, print counts |
-| `doctor` | Coverage and trust: unpriced and derived prices, price check against `cost-state`, ledger closure, ratio fits, name match, unlinked subagents, journal age, oldest CodexBar sample, age of the last statusline reading, parse errors (file and line only) |
+| `doctor` | Coverage and trust: unpriced and derived prices, price check against `cost-state`, ledger closure, ratio fits, name match, unlinked subagents, journal age, age of the last statusline reading and of Claude Code's cached usage, parse errors (file and line only) |
 | `statusline install \| uninstall [--dry-run]` | Wrap or restore the owner's `statusLine` command in `~/.claude/settings.json` so each reading is recorded. `statusline record` is what the wrapped command runs |
 | `cache` | Break table by cause and thread class, write split, TTL counterfactual, idle-resume list |
 | `tools [--by tool\|program\|mcp]` | Calls, own tokens, carried tokens, amplification, $ |
@@ -518,6 +517,6 @@ The owner reversed the "no statusline tee" row above. Claude windows were exact 
 
 - **Record.** `agent-ledger statusline record` reads the statusline JSON on stdin and appends one line to `<ledger home>/statusline.jsonl` (mode 0600): time, session id, model id and `rate_limits`. It never copies the cwd, the transcript path or any prompt text. It prints nothing, exits 0 on every error, and gives up on stdin after 2 s and on its lock after 1 s. A reading equal to the newest one is skipped unless that one is 2 minutes old, so the file holds a reading per change plus a heartbeat. A reading that repeats an older value of its reset after a higher one was stored is skipped too: a session that redraws its statusline from an older cached `rate_limits` would otherwise pass for the freshest reading. A lower value never stored before is kept, since a plan change can lower it. The reader applies the same rule. `sync` trims it to 30 days under the same lock.
 - **Install.** The owner runs `agent-ledger statusline install` by hand. It changes only `statusLine.command` in `<claude dir>/settings.json`: the new command hands the same stdin to `record` in the background (all output discarded) and to the original command, whose output and exit status are unchanged. The original text is kept between two marker lines inside the new command, so `agent-ledger statusline uninstall` restores it exactly and nothing else is stored. Every other byte of `settings.json` is kept when the old command appears once. A copy of the file as it was before the first install is saved beside it as `settings.json.agent-ledger.bak` and is never overwritten. The ledger never edits the statusline script itself and does not touch `subagentStatusLine`. Run `install` again after moving the checkout or changing the Node install: it rewrites only the record command.
-- **Account.** The statusline JSON names no account. Readings belong to the Claude login in use: the CodexBar account that has the statusline's newest 5 h reset that any account has (a window CodexBar has not sampled yet is skipped), else CodexBar's preferred account, else the hash of `accountUuid` in `~/.claude.json`. Plan shows only that login (#115); other CodexBar accounts are ignored.
-- **Source order.** Per window the freshest reading wins, whatever its source. At the same instant: statusline, then CodexBar. With no reading the window is estimated from local spend. `PlanData.windowsSource.claude` names the source of each window, and `windows` prints it as `source_5h` and `source_weekly`.
+- **Account.** The statusline JSON names no account. Readings belong to the Claude login in use: the hash of `accountUuid` in `~/.claude.json`. Plan shows only that login (#115).
+- **Source order.** Claude's windows come from these layers, most trusted first: the statusline, `cachedUsageUtilization` in `~/.claude.json` (`claude_json`), the OAuth usage API (optional and off by default, #119, not built), and the estimate from local spend. Per window the freshest reading wins, whatever its layer. At the same instant the statusline wins. With no reading the window is estimated. CodexBar is not a source for any harness (owner decision of 2026-11-28, #146). `PlanData.windowsSource.claude` names the source of each window, and `windows` prints it as `source_5h` and `source_weekly`.
 - **Limits.** Readings exist only while a Claude Code session is open and answering, for claude.ai Pro, Max and Ultra (Team and Enterprise are unverified). Use outside Claude Code shows up at the next response of a session. Samples are kept per distinct (window, reset, percent) and stamped with the last time that reading was seen.

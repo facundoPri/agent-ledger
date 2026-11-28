@@ -11,13 +11,12 @@ import {
 	parseStatuslineLine,
 	readStatuslineDoctor,
 	readStatuslineLines,
-	statuslineAccount,
 	statuslineFile,
 	statuslineSamples,
 	withStatuslineDoctor,
 	type StatuslineLine,
 } from '../src/adapters/claude-statusline.ts'
-import { activeClaudeAccount, detectSubscriptions, NO_SUBSCRIPTION_SOURCES, readSubscriptionSources } from '../src/adapters/subscriptions.ts'
+import { detectSubscriptions, NO_SUBSCRIPTION_SOURCES, readSubscriptionSources } from '../src/adapters/subscriptions.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { parseArgs } from '../src/cli.ts'
 import {
@@ -230,111 +229,49 @@ test('a reading older than 30 days, or of a window that had already reset, is no
 	assert.deepEqual(statuslineSamples([old, reset], 'a', NOW), [])
 })
 
-test('the statusline account is the newest CodexBar Claude account, else the login hash, else a fixed name', () => {
-	const at = (account: string, t: number): WindowSample => ({ provider: 'claude', account, windowMinutes: 300, at: t, usedPercent: 1, resetsAt: t + 1, source: 'codexbar' })
-	assert.equal(statuslineAccount([at('old', 1), at('new', 5)], { account: 'login' }), 'new')
-	assert.equal(statuslineAccount([], { account: 'login' }), 'login')
-	assert.equal(statuslineAccount([], null), 'claude')
-})
-
 // ---------- source order ----------
 
 const namesOf = ({ fiveHour, weekly }: ReturnType<typeof claudeWindowsSource>) => ({ fiveHour, weekly })
 
 test('per window the freshest reading wins whatever its source, and with none the window is estimated', () => {
-	const codexbar = (windowMinutes: 300 | 10080, at: number): WindowSample => ({ provider: 'claude', account: 'a', windowMinutes, at, usedPercent: 3, resetsAt: NOW + DAY, source: 'codexbar' })
+	const cache = (windowMinutes: 300 | 10080, at: number): WindowSample => ({ provider: 'claude', account: 'a', windowMinutes, at, usedPercent: 3, resetsAt: NOW + DAY, source: 'claude_json' })
 	const statusline = statuslineSamples([lineAt(NOW - 5 * MINUTE, 20)], 'a', NOW)
-	const both = mergeClaudeSamples([codexbar(300, NOW - 6 * 60 * MINUTE), codexbar(10080, NOW - MINUTE)], statusline)
-	assert.deepEqual(namesOf(claudeWindowsSource(both, NOW)), { fiveHour: 'statusline', weekly: 'codexbar' }, 'a CodexBar weekly reading newer than the statusline one wins that window')
-	assert.deepEqual(namesOf(claudeWindowsSource(mergeClaudeSamples([codexbar(300, NOW - MINUTE)], []), NOW)), { fiveHour: 'codexbar', weekly: 'estimated' })
-	assert.deepEqual(namesOf(claudeWindowsSource(mergeClaudeSamples(null, statusline), NOW)), { fiveHour: 'statusline', weekly: 'statusline' })
+	const both = mergeClaudeSamples(statusline, [cache(300, NOW - 6 * 60 * MINUTE), cache(10080, NOW - MINUTE)])
+	assert.deepEqual(namesOf(claudeWindowsSource(both, NOW)), { fiveHour: 'statusline', weekly: 'claude_json' }, 'a cached weekly reading newer than the statusline one wins that window')
+	assert.deepEqual(namesOf(claudeWindowsSource(mergeClaudeSamples([], [cache(300, NOW - MINUTE)]), NOW)), { fiveHour: 'claude_json', weekly: 'estimated' })
+	assert.deepEqual(namesOf(claudeWindowsSource(mergeClaudeSamples(statusline, []), NOW)), { fiveHour: 'statusline', weekly: 'statusline' })
 	assert.deepEqual(namesOf(claudeWindowsSource(null, NOW)), { fiveHour: 'estimated', weekly: 'estimated' })
 	assert.deepEqual(namesOf(claudeWindowsSource([], NOW)), { fiveHour: 'estimated', weekly: 'estimated' })
-	assert.deepEqual(both!.map((sample) => sample.source), ['codexbar', 'statusline', 'statusline', 'codexbar'])
-})
-
-test('at the same instant the statusline reading wins, so it is the current one', () => {
-	const codexbar: WindowSample = { provider: 'claude', account: 'a', windowMinutes: 300, at: NOW, usedPercent: 3, resetsAt: NOW + 1, source: 'codexbar' }
-	const statusline: WindowSample = { ...codexbar, usedPercent: 4, source: 'statusline' }
-	assert.deepEqual(mergeClaudeSamples([codexbar], [statusline])!.map((sample) => sample.source), ['codexbar', 'statusline'])
-	assert.deepEqual(mergeClaudeSamples([statusline], [codexbar])!.map((sample) => sample.source), ['codexbar', 'statusline'])
-	assert.equal(claudeWindowsSource([statusline, codexbar], NOW).fiveHour, 'statusline')
+	assert.deepEqual(both!.map((sample) => sample.source), ['claude_json', 'statusline', 'statusline', 'claude_json'])
 })
 
 // ---------- subscriptions ----------
 
-test('a Claude login with only statusline readings is one windows subscription, and with CodexBar it stays one', async () => {
+test('a Claude login with only statusline readings is one windows subscription, on the account of the login', async () => {
 	await withTempDir((root) => {
 		const home = join(root, 'ledger')
 		writeLines(home, [lineAt(NOW - 5 * MINUTE, 20)])
 		const claudeJson = join(root, 'claude.json')
 		writeFileSync(claudeJson, JSON.stringify({ oauthAccount: { accountUuid: 'uuid-1', organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_20x' } }))
-		mkdirSync(join(root, 'cb'))
-		const alone = readSubscriptionSources({ claudeJsonPath: claudeJson, codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW, opencodeDir: join(root, 'no-oc'), })
+		const alone = readSubscriptionSources({ claudeJsonPath: claudeJson, ledgerHome: home, nowMs: NOW, opencodeDir: join(root, 'no-oc') })
 		assert.equal(alone.sources.statuslineSamples.length, 2)
+		assert.ok(alone.sources.statuslineSamples.every((sample) => sample.account === alone.sources.claudeAccount?.account), 'the readings take the login account')
 		const plans = detectSubscriptions({ nowMs: NOW, sources: alone.sources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
 		assert.deepEqual(plans.map((plan) => [plan.harness, plan.kind, plan.windows, plan.label]), [['claude', 'windows', [300, 10080], 'Max 20x']])
-
-		const entry = { capturedAt: new Date(NOW - 3 * 60 * MINUTE).toISOString(), resetsAt: new Date(NOW + MINUTE).toISOString(), usedPercent: 5 }
-		writeFileSync(join(root, 'cb', 'claude.json'), JSON.stringify({ accounts: { 'cb-key': [{ windowMinutes: 300, entries: [entry] }] } }))
-		const both = readSubscriptionSources({ claudeJsonPath: claudeJson, codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW, opencodeDir: join(root, 'no-oc') })
-		assert.ok(both.sources.statuslineSamples.every((sample) => sample.account === 'cb-key'), 'the readings take the CodexBar account of the same login')
-		const merged = detectSubscriptions({ nowMs: NOW, sources: both.sources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
-		assert.equal(merged.filter((plan) => plan.harness === 'claude').length, 1)
 	})
 })
 
-function cbSample(account: string, at: number, resetsAt: number, windowMinutes: 300 | 10080 = 300): WindowSample {
-	return { provider: 'claude', account, windowMinutes, at, usedPercent: 10, resetsAt, source: 'codexbar' }
-}
-
-test('only the Claude login in use is a subscription: the statusline reset picks it, else the preferred CodexBar account, else the newest', () => {
-	const reset = NOW + 2 * 60 * MINUTE
-	const samples = [cbSample('main', NOW - 3 * MINUTE, reset), cbSample('other', NOW - 3 * MINUTE, reset + 60 * MINUTE), cbSample('old', NOW - 20 * DAY, NOW - 20 * DAY + 1)]
-	const live = (resetMs: number) => [{ ...lineAt(NOW - MINUTE, 5), rate_limits: { five_hour: { used_percentage: 5, resets_at: resetMs / 1000 } } }]
-	assert.equal(activeClaudeAccount(samples, 'main', live(reset + 60 * MINUTE)), 'other', 'the statusline names the login, even against CodexBar\'s preference')
-	assert.equal(activeClaudeAccount(samples, 'main', live(reset + 30 * 1000)), 'main')
-	assert.equal(activeClaudeAccount(samples, 'main', live(NOW + 99 * MINUTE)), 'main', 'no account has that reset: the preferred one')
-	assert.equal(activeClaudeAccount(samples, null, []), 'main', 'no preference: the newest reading (ties keep the first)')
-	assert.equal(activeClaudeAccount([cbSample('a', 1, 5), cbSample('b', 2, 5)], 'gone', live(5000)), 'b')
-	const same = [cbSample('a', NOW, reset), cbSample('b', NOW, reset)]
-	assert.equal(activeClaudeAccount(same, 'b', live(reset)), 'b', 'two accounts with the same reset cannot be told apart by it')
-	assert.equal(activeClaudeAccount([], 'a', []), null)
-})
-
-test('an extra CodexBar account never becomes a second Claude subscription or mixes into the windows', async () => {
+test('naming only a Claude directory never reads the statusline file of the default ledger home, but naming the home does', async () => {
 	await withTempDir((root) => {
-		mkdirSync(join(root, 'cb'))
-		const entry = (at: number, resetsAt: number) => ({ capturedAt: new Date(at).toISOString(), resetsAt: new Date(resetsAt).toISOString(), usedPercent: 7 })
-		const week = (at: number) => ({ windowMinutes: 10080, entries: [entry(at, NOW + 2 * DAY)] })
-		writeFileSync(
-			join(root, 'cb', 'claude.json'),
-			JSON.stringify({
-				preferredAccountKey: 'main',
-				accounts: {
-					main: [{ windowMinutes: 300, entries: [entry(NOW - 3 * MINUTE, NOW + 2 * 60 * MINUTE)] }, week(NOW - 3 * MINUTE)],
-					second: [week(NOW - 2 * DAY)],
-				},
-			}),
-		)
-		const sources = readSubscriptionSources({ codexbarDir: join(root, 'cb'), ledgerHome: join(root, 'ledger'), nowMs: NOW }).sources
-		assert.deepEqual([...new Set(sources.codexbarSamples.map((sample) => sample.account))], ['main'])
-		const plans = detectSubscriptions({ nowMs: NOW, sources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
-		assert.deepEqual(plans.map((plan) => plan.harness), ['claude'])
-	})
-})
-
-test('naming only a CodexBar directory never reads the statusline file of the default ledger home, but naming the home does', async () => {
-	await withTempDir((root) => {
-		mkdirSync(join(root, 'cb'))
 		const home = join(root, '.agent-ledger')
 		writeLines(home, [lineAt(NOW - 5 * MINUTE, 20)])
-		const previous = { HOME: process.env.HOME, AGENT_LEDGER_HOME: process.env.AGENT_LEDGER_HOME }
+		const previous = { HOME: process.env.HOME, AGENT_LEDGER_HOME: process.env.AGENT_LEDGER_HOME, AGENT_LEDGER_CLAUDE_DIR: process.env.AGENT_LEDGER_CLAUDE_DIR }
 		process.env.HOME = root
 		delete process.env.AGENT_LEDGER_HOME
+		delete process.env.AGENT_LEDGER_CLAUDE_DIR
 		try {
-			assert.deepEqual(readSubscriptionSources({ codexbarDir: join(root, 'cb'), nowMs: NOW }).sources.statuslineSamples, [])
-			assert.equal(readSubscriptionSources({ codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW }).sources.statuslineSamples.length, 2)
+			assert.deepEqual(readSubscriptionSources({ claudeDir: join(root, 'claude'), nowMs: NOW }).sources.statuslineSamples, [])
+			assert.equal(readSubscriptionSources({ claudeDir: join(root, 'claude'), ledgerHome: home, nowMs: NOW }).sources.statuslineSamples.length, 2)
 		} finally {
 			for (const [key, value] of Object.entries(previous)) {
 				if (value === undefined) delete process.env[key]
@@ -342,18 +279,6 @@ test('naming only a CodexBar directory never reads the statusline file of the de
 			}
 		}
 		assert.deepEqual(NO_SUBSCRIPTION_SOURCES.statuslineSamples, [])
-	})
-})
-
-test('a CodexBar file that cannot be read still leaves the statusline readings, and names the file as the error', async () => {
-	await withTempDir((root) => {
-		mkdirSync(join(root, 'cb'))
-		const home = join(root, 'ledger')
-		writeLines(home, [lineAt(NOW - 5 * MINUTE, 20)])
-		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts": {')
-		const result = readSubscriptionSources({ codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW })
-		assert.match(result.error ?? '', /not valid JSON/)
-		assert.equal(result.sources.statuslineSamples.length, 2)
 	})
 })
 
@@ -477,8 +402,30 @@ test('a dry run changes nothing, and a settings file that is not valid JSON or n
 		const dry = installStatusline({ claudeDir, recordCommand: RECORD, dryRun: true })
 		assert.deepEqual([dry.outcome, dry.written], ['installed', false])
 		assert.equal(readFileSync(path, 'utf8'), settingsText(SETTINGS))
-		assert.match(formatInstallResult(dry, 'install', true), /^dry run: statusline installed/)
+		const preview = formatInstallResult(dry, 'install', true, '/ledger/statusline.jsonl')
+		assert.match(preview, /^dry run, nothing written\. `agent-ledger statusline install` would install /)
+		assert.match(preview, /changes one setting, statusLine .*; every other setting stays as it is/)
+		assert.ok(preview.includes(`prints the same line:\n  ${SETTINGS.statusLine.command}\n`), 'names the command it keeps')
+		assert.ok(preview.includes(`to:\n  ${RECORD}\n`), 'names the record command')
+		assert.match(preview, /appends the 5 h and weekly readings to \/ledger\/statusline\.jsonl/)
+		assert.ok(preview.includes(`copied to ${realpathSync(path)}.agent-ledger.bak first`))
 		assert.deepEqual(readdirSync(claudeDir), ['settings.json'])
+		rmSync(path)
+		const fresh = formatInstallResult(installStatusline({ claudeDir, recordCommand: RECORD, dryRun: true }), 'install', true)
+		assert.match(fresh, /no statusline is set now/)
+		assert.match(fresh, /does not exist yet; it is created with only that setting/)
+		assert.deepEqual(readdirSync(claudeDir), [])
+		writeFileSync(path, settingsText(SETTINGS))
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		const installed = readFileSync(path, 'utf8')
+		const moved = recordCommandFor('/opt/node', '/srv/agent-ledger/src/cli.ts')
+		const update = formatInstallResult(installStatusline({ claudeDir, recordCommand: moved, dryRun: true }), 'install', true)
+		assert.match(update, /would update the statusline wrapper/)
+		assert.ok(update.includes(`prints the same line:\n  ${SETTINGS.statusLine.command}\n`), 'the kept command is the owner\'s, not the old wrapper')
+		assert.ok(!update.includes('copied to'), 'the backup from the first install is kept')
+		assert.equal(readFileSync(path, 'utf8'), installed)
+		rmSync(path)
+		rmSync(`${realpathSync(claudeDir)}/settings.json.agent-ledger.bak`)
 
 		writeFileSync(path, '{ "statusLine": ')
 		assert.throws(() => installStatusline({ claudeDir, recordCommand: RECORD }), StatuslineInstallError)
@@ -564,22 +511,6 @@ test('a reading that repeats an older value after a higher one is dropped from t
 	assert.deepEqual(five([lineAt(NOW - 10 * MINUTE, 20, 40, base), lineAt(NOW - 5 * MINUTE, 35, 40, base), lineAt(NOW - MINUTE, 20, 40, base)]), [20, 35])
 	assert.deepEqual(five([lineAt(NOW - 10 * MINUTE, 35, 40, base), lineAt(NOW - 5 * MINUTE, 12, 40, base), lineAt(NOW - MINUTE, 13, 40, base)]), [35, 12, 13], 'a real drop starts the new level')
 	assert.deepEqual(five([lineAt(NOW - 10 * MINUTE, 80, 40, base), lineAt(NOW - MINUTE, 2, 40, NOW + 3 * 60 * MINUTE)]), [80, 2], 'a new reset may start lower')
-})
-
-test('the active account is found from every recent window, so a window CodexBar has not sampled yet does not flip it', () => {
-	const r1 = NOW - 6 * 60 * MINUTE
-	const r2 = NOW - 60 * MINUTE
-	const r3 = NOW + 4 * 60 * MINUTE
-	const samples = [cbSample('login', NOW - 5 * 60 * MINUTE, r1), cbSample('login', NOW - 2 * 60 * MINUTE, r2), cbSample('preferred', NOW - 2 * 60 * MINUTE, r1 + 7 * 60 * MINUTE)]
-	const lines = [r1, r2, r3].map((reset, i) => ({ ...lineAt(NOW - (3 - i) * 60 * MINUTE, 5), rate_limits: { five_hour: { used_percentage: 5, resets_at: reset / 1000 } } }))
-	assert.equal(activeClaudeAccount(samples, 'preferred', lines), 'login', 'the newest window has no CodexBar sample yet, the older ones name the login')
-})
-
-test('a switch of login is seen as soon as its first window is sampled, however many windows the old login had', () => {
-	const hours = (n: number) => NOW + n * 60 * MINUTE
-	const samples = [cbSample('old', hours(-20), hours(-19)), cbSample('old', hours(-14), hours(-13)), cbSample('old', hours(-8), hours(-7)), cbSample('new', hours(-2), hours(2))]
-	const lines = [-19, -13, -7, 2].map((reset) => ({ ...lineAt(NOW - MINUTE, 5), at: hours(reset - 3), rate_limits: { five_hour: { used_percentage: 5, resets_at: hours(reset) / 1000 } } }))
-	assert.equal(activeClaudeAccount(samples, 'old', lines), 'new')
 })
 
 // ---------- install, edge cases ----------

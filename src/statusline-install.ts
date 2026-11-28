@@ -67,9 +67,15 @@ export interface StatuslineInstallResult {
 	readonly settingsPath: string
 	/** Whether the owner had a statusline before the install. */
 	readonly hadStatusLine: boolean
+	/** Whether `settings.json` existed before. */
+	readonly hadFile: boolean
 	readonly written: boolean
 	readonly backupPath: string | null
 	readonly command: string | null
+	/** The owner's own statusline command, as it runs inside the wrapper. `''` when there was none. */
+	readonly original: string
+	/** The command that records the readings, `null` on uninstall. */
+	readonly recordCommand: string | null
 }
 
 export class StatuslineInstallError extends Error {
@@ -126,6 +132,13 @@ function serialize(settings: LoadedSettings, next: Record<string, unknown>): str
 	return `${JSON.stringify(next, null, indent)}\n`
 }
 
+/** Where the file as it was is kept, and whether this write copies it there. `null` when there is no file yet. */
+function backupTarget(settings: LoadedSettings): { readonly path: string | null; readonly copy: boolean } {
+	if (settings.text === null) return { path: null, copy: false }
+	const path = `${settings.path}.agent-ledger.bak`
+	return { path, copy: !existsSync(path) || !settings.text.includes(HEADER) }
+}
+
 /**
  * Publishes through a private temp file and `rename()`, and refuses if the file changed since it was read. The first
  * install saves the file as it was to `settings.json.agent-ledger.bak`. While the file still holds the wrapper the copy is
@@ -139,13 +152,10 @@ function publish(settings: LoadedSettings, text: string, beforePublish?: () => v
 		writeFileSync(temp, text, { mode: settings.mode })
 		beforePublish?.()
 		if (stampOf(settings.path) !== settings.stamp) throw new StatuslineInstallError(`${settings.path} changed while it was being updated; nothing was written, run the command again`)
-		let backupPath: string | null = null
-		if (settings.text !== null) {
-			backupPath = `${settings.path}.agent-ledger.bak`
-			if (!existsSync(backupPath) || !settings.text.includes(HEADER)) copyFileSync(settings.path, backupPath)
-		}
+		const backup = backupTarget(settings)
+		if (backup.copy) copyFileSync(settings.path, backup.path!)
 		renameSync(temp, settings.path)
-		return backupPath
+		return backup.path
 	} catch (error) {
 		rmSync(temp, { force: true })
 		throw error
@@ -190,18 +200,19 @@ export function installStatusline(options: StatuslineInstallOptions = {}): Statu
 	const original = wrapped ?? command
 	const next = wrapStatusLineCommand(original, recordCommand)
 	const hadStatusLine = original !== ''
-	if (command === next) return { outcome: 'unchanged', settingsPath: settings.path, hadStatusLine, written: false, backupPath: null, command: next }
+	if (command === next) return { outcome: 'unchanged', settingsPath: settings.path, hadStatusLine, hadFile: settings.text !== null, written: false, backupPath: null, command: next, original, recordCommand }
 	const data = { ...settings.data, statusLine: entry === null ? { type: 'command', command: next } : { ...entry, command: next } }
 	const written = options.dryRun !== true
-	const backupPath = written ? publish(settings, replaceCommand(settings, command, data, next), options.beforePublish) : null
-	return { outcome: wrapped === null ? 'installed' : 'updated', settingsPath: settings.path, hadStatusLine, written, backupPath, command: next }
+	const preview = backupTarget(settings)
+	const backupPath = written ? publish(settings, replaceCommand(settings, command, data, next), options.beforePublish) : preview.copy ? preview.path : null
+	return { outcome: wrapped === null ? 'installed' : 'updated', settingsPath: settings.path, hadStatusLine, hadFile: settings.text !== null, written, backupPath, command: next, original, recordCommand }
 }
 
 export function uninstallStatusline(options: StatuslineInstallOptions = {}): StatuslineInstallResult {
 	const settings = loadSettings(resolveSettingsPath(options))
 	const { entry, command } = statusLineOf(settings.data, settings.path)
 	const original = unwrapStatusLineCommand(command)
-	if (entry === null || original === null) return { outcome: 'not-installed', settingsPath: settings.path, hadStatusLine: command !== '', written: false, backupPath: null, command: null }
+	if (entry === null || original === null) return { outcome: 'not-installed', settingsPath: settings.path, hadStatusLine: command !== '', hadFile: settings.text !== null, written: false, backupPath: null, command: null, original: command, recordCommand: null }
 	const data: Record<string, unknown> = { ...settings.data }
 	// An install that found no statusline created the entry with only `type` and `command`: removing it puts the missing statusline back.
 	const created = original === '' && Object.keys(entry).every((key) => key === 'type' || key === 'command')
@@ -209,20 +220,20 @@ export function uninstallStatusline(options: StatuslineInstallOptions = {}): Sta
 	else data.statusLine = { ...entry, command: original }
 	const written = options.dryRun !== true
 	const backupPath = written ? publish(settings, created ? serialize(settings, data) : replaceCommand(settings, command, data, original), options.beforePublish) : null
-	return { outcome: 'removed', settingsPath: settings.path, hadStatusLine: original !== '', written, backupPath, command: original }
+	return { outcome: 'removed', settingsPath: settings.path, hadStatusLine: original !== '', hadFile: true, written, backupPath, command: original, original, recordCommand: null }
 }
 
-export function formatInstallResult(result: StatuslineInstallResult, kind: 'install' | 'uninstall', dryRun: boolean): string {
+export function formatInstallResult(result: StatuslineInstallResult, kind: 'install' | 'uninstall', dryRun: boolean, statuslinePath?: string): string {
+	if (dryRun && (result.outcome === 'installed' || result.outcome === 'updated')) return formatInstallPreview(result, statuslinePath)
 	const lines: string[] = []
 	const prefix = dryRun ? 'dry run: ' : ''
 	switch (result.outcome) {
 		case 'installed':
 		case 'updated':
-			lines.push(`${prefix}statusline ${result.outcome === 'installed' ? 'installed' : 'updated'} in ${result.settingsPath}`)
+			lines.push(`statusline ${result.outcome === 'installed' ? 'installed' : 'updated'} in ${result.settingsPath}`)
 			lines.push(result.hadStatusLine ? 'your statusline command is kept as it was and still prints the same line' : 'no statusline was set; the ledger records readings and the prompt line stays empty')
 			if (result.backupPath !== null) lines.push(`previous settings saved to ${result.backupPath}`)
-			if (!dryRun) lines.push('undo with: agent-ledger statusline uninstall')
-			if (dryRun) lines.push('new command:', result.command ?? '')
+			lines.push('undo with: agent-ledger statusline uninstall')
 			break
 		case 'unchanged':
 			lines.push(`statusline already installed in ${result.settingsPath}; nothing to change`)
@@ -236,4 +247,23 @@ export function formatInstallResult(result: StatuslineInstallResult, kind: 'inst
 			break
 	}
 	return lines.join('\n')
+}
+
+const indent = (text: string) => text.split('\n').map((line) => `  ${line}`)
+
+/** What `install` would change, read before anything is written. */
+function formatInstallPreview(result: StatuslineInstallResult, statuslinePath: string | undefined): string {
+	return [
+		`dry run, nothing written. \`agent-ledger statusline install\` would ${result.outcome === 'installed' ? 'install' : 'update'} the statusline wrapper in ${result.settingsPath}.`,
+		'it changes one setting, statusLine (its command, plus type when the setting is new); every other setting stays as it is.',
+		...(result.hadStatusLine ? ['your statusline command runs unchanged inside the new one and prints the same line:', ...indent(result.original)] : ['no statusline is set now: the prompt line stays empty.']),
+		`each statusline update also hands the same input, in the background, to:`,
+		...indent(result.recordCommand ?? ''),
+		'that command runs the cli.ts of this checkout: install from the checkout you keep, and run install again after moving it.',
+		`it appends the 5 h and weekly readings to ${statuslinePath ?? 'statusline.jsonl in the ledger home'} (AGENT_LEDGER_HOME in Claude Code's environment moves it).`,
+		...(!result.hadFile ? [`${result.settingsPath} does not exist yet; it is created with only that setting.`] : result.backupPath !== null ? [`the file as it is now is copied to ${result.backupPath} first.`] : []),
+		'the new command:',
+		...indent(result.command ?? ''),
+		'install with: agent-ledger statusline install. undo later with: agent-ledger statusline uninstall',
+	].join('\n')
 }

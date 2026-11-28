@@ -85,7 +85,7 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 			budget: { capUsd: null } as never,
 			windowsSource: { claude: { fiveHour: 'estimated' as const, weekly: 'estimated' as const, fiveHourAt: null, weeklyAt: null } },
 			subscriptions: subscriptionsFromCore(core.subscriptions),
-			errors: { codexbar: null, cap: null, subscriptions: null },
+			errors: { cap: null, subscriptions: null },
 		}
 		return limitsOf(data, rows, filters.harnesses, spending, today, now)
 	}, [planData, core.subscriptions, rows, filters.harnesses, spending, today, now])

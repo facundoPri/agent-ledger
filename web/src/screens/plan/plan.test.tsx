@@ -28,10 +28,17 @@ describe('Plan', () => {
 		expect(t).toContain('Not shown, no activity in 30 days: opencode')
 	})
 
-	test('a stale CodexBar reading names its source and age and marks every number estimated', () => {
+	test('a stale Claude app reading names its source and age, marks every number estimated, and says how to install the statusline', () => {
 		const html = render()
-		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, CodexBar 40m ago/)
+		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, Claude app 40m ago/)
+		expect(html).toContain('run agent-ledger statusline install')
 		expect(text(html)).toMatch(/5 h ~\d+%/)
+	})
+
+	test('with no reading at all the Claude row shows no meter and no number, only the estimate mark', () => {
+		const html = render({ scenario: 'no-readings', harnesses: ['claude'] })
+		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, no reading/)
+		expect(text(html)).not.toMatch(/5 h ~?\d+%/)
 	})
 
 	test('a fresh statusline reading carries no estimate mark', () => {
