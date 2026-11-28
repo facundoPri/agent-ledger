@@ -154,6 +154,15 @@ describe('usage', () => {
 		expect(usageTotals(rows, filter('2026-11-05', '2026-11-26'), 'usd', '2026-11-26' as IsoDay).projection).toBeNull()
 	})
 
+	test('decoding a core row with some unpriced requests keeps its dollars and the unpriced share of its requests', () => {
+		const core = planFixture(NOW, 'full').core
+		const i = core.daily.usd.findIndex((u) => u !== null && u > 0)
+		const daily = { ...core.daily, requests: core.daily.requests.map((r, j) => (j === i ? 4 : r)), unpriced: core.daily.unpriced.map((u, j) => (j === i ? 1 : u)) }
+		const r = coreRows({ ...core, daily })[i]!
+		expect(r.usd).toBe(core.daily.usd[i])
+		expect(r.unpriced).toBe(0.25)
+	})
+
 	test('a row with some unpriced requests keeps its priced dollars and marks the rest as no price', () => {
 		const mixed: UsageRow = { ...row('2026-11-02', 's', 40, 1000), unpriced: 0.25 }
 		const a = aggOf([mixed])

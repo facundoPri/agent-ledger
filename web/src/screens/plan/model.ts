@@ -74,7 +74,7 @@ export function hourRows(part: HourlyPart): HourRow[] {
 			cacheRead: c.cacheRead[i]!,
 			cacheWrite: c.cacheWrite[i]!,
 			usd: c.usd[i] ?? null,
-		unpriced: unpricedShare(c.requests[i]!, c.unpriced[i]!, c.usd[i] ?? null),
+			unpriced: unpricedShare(c.requests[i]!, c.unpriced[i]!, c.usd[i] ?? null),
 		}
 	})
 }

@@ -5,6 +5,7 @@ import type { IsoDay, Unit } from '@/shell/filters'
 import type { SessionsPart } from '../../../../src/engine/snapshot.ts'
 import { addRow, aggBy, emptyAgg, matches, measure, unpricedShare, type Agg, type UsageFilter, type UsageRow } from './model'
 import { SectionTitle, amount, modelLabel } from './ui'
+import { formatTokens } from '@/shell/format'
 
 interface Item {
 	key: string
@@ -93,7 +94,10 @@ function Column({ title, href, items, unit }: { title: string; href: string; ite
 							</a>
 						)}
 						<span className="h-1.5 rounded-full bg-[var(--chart-n2)]" style={{ width: `${Math.max(4, (measure(i.agg, unit) / max) * 100)}%` }} />
-						<span className="text-right tabular-nums">{amount(i.agg, unit)}</span>
+						<span className="text-right tabular-nums" title={unit === 'usd' && i.agg.unpricedTokens >= 0.5 ? `Leaves out ${formatTokens(i.agg.unpricedTokens)} with no price` : undefined}>
+							{amount(i.agg, unit)}
+							{unit === 'usd' && i.agg.unpricedTokens >= 0.5 && <sup aria-hidden className="ml-0.5 text-muted-foreground">◌</sup>}
+						</span>
 					</div>
 				)
 			})}

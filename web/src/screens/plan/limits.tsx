@@ -6,12 +6,12 @@ import type { ModelPalette } from '@/charts/palette'
 import { TimeChart, type StripBar, type TimeLine } from '@/charts/time-chart'
 import { Basis } from '@/shell/basis'
 import type { IsoDay, RepoFilter } from '@/shell/filters'
-import { formatTokens, formatUsd } from '@/shell/format'
+import { formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import type { FiveHourWindow } from '../../../../src/engine/plan.ts'
 import { allocate, allocatedText, burndownOf, monthName, priced, stripShares, tokensByModel, type Gauge, type HourRow, type LimitRow, type Limits, type MonthState, type Reading, type Subscription } from './model'
 import { DAY_MS, HOUR_MS, clock, dayClock, duration, localMidnight, timeTicks } from './time'
-import { LineKey, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
+import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
 
 export interface LimitsProps {
 	readonly limits: Limits
@@ -95,7 +95,7 @@ function Row({ row, now, timeZone, today, open, expandable, wide, onToggle }: { 
 				{row.kind === 'payg' && (
 					<>
 						<span className="col-span-2 text-xs text-muted-foreground">{row.sub.ownCostUsd !== null ? 'Charged in total' : 'This month'}</span>
-						<span className="col-span-2 text-right text-[13px] font-semibold tabular-nums">{row.sub.ownCostUsd !== null ? formatUsd(row.sub.ownCostUsd) : priced(row.month) ? (
+						<span className="col-span-2 text-right text-[13px] font-semibold tabular-nums">{row.sub.ownCostUsd !== null ? formatUsd(row.sub.ownCostUsd) : priced(row.month) || row.month.tokens === 0 ? (
 								<>
 									{formatUsd(row.month.usd)}
 									<AlsoUnpriced tokens={row.month.unpricedTokens} />
@@ -178,24 +178,6 @@ function GaugeLine({ g, now, timeZone }: { g: Gauge; now: number; timeZone: stri
 				{o.kind === 'resets' && `resets ${clock(o.at, now, timeZone)}`}
 			</span>
 		</>
-	)
-}
-
-/** Dollars that leave out some tokens: "+ no price, 12M tok" after the figure. */
-function AlsoUnpriced({ tokens }: { tokens: number }) {
-	if (!(tokens > 0)) return null
-	return (
-		<span className="ml-1.5 text-xs font-normal text-muted-foreground">
-			+ <NoPrice tokens={tokens} />
-		</span>
-	)
-}
-
-function NoPrice({ tokens }: { tokens: number }) {
-	return (
-		<Basis kind="noPrice" explain="No price for these models, so they count in tokens.">
-			no price, {formatTokens(tokens)}
-		</Basis>
 	)
 }
 

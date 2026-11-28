@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Basis } from '@/shell/basis'
 import { HARNESSES, harnessColor as kitHarnessColor, type Harness } from '@/charts/palette'
 import type { Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
@@ -66,6 +67,24 @@ export function LineKey({ dash, label, color }: { dash?: string; label: string; 
 				<line x1="1" x2="15" y1="2" y2="2" stroke={color} strokeWidth="2" strokeDasharray={dash} strokeLinecap="round" />
 			</svg>
 			{label}
+		</span>
+	)
+}
+
+export function NoPrice({ tokens }: { tokens: number }) {
+	return (
+		<Basis kind="noPrice" explain="No price for these models, so they count in tokens.">
+			no price, {formatTokens(tokens)}
+		</Basis>
+	)
+}
+
+/** Dollars that leave out some tokens: "+ no price, 12M tok" after the figure. Under half a token reads as none. */
+export function AlsoUnpriced({ tokens }: { tokens: number }) {
+	if (!(tokens >= 0.5)) return null
+	return (
+		<span className="ml-1.5 text-xs font-normal text-muted-foreground">
+			+ <NoPrice tokens={tokens} />
 		</span>
 	)
 }
