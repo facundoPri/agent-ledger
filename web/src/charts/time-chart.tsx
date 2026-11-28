@@ -198,7 +198,7 @@ export function placeLabel(px: number, py: number, tw: number, box: { l: number;
 	}
 	const x0 = best.anchor === 'start' ? best.x : best.x - tw
 	const shift = Math.max(box.l + CALLOUT_PAD - x0, Math.min(0, box.r - CALLOUT_PAD - (x0 + tw)))
-	return { ...best, x: best.x + shift }
+	return { ...best, x: best.x + shift, y: Math.max(box.t + 12, Math.min(best.y, box.b - 5)) }
 }
 
 function Callout({ x, y, text, sx, sy, box, segs }: Point & { text: string; sx: (v: number) => number; sy: (v: number) => number; box: { l: number; r: number; t: number; b: number }; segs: readonly Seg[] }) {

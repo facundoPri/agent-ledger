@@ -273,6 +273,12 @@ describe('placeLabel', () => {
 		expect(inside(at, 150)).toBe(true)
 	})
 
+	test('a point in a plot too short for any spot keeps its label inside vertically', () => {
+		const flat = { l: 30, r: 300, t: 0, b: 20 }
+		const at = placeLabel(160, 10, 60, flat, [])
+		expect(at.y - 12 >= flat.t && at.y + 5 <= flat.b).toBe(true)
+	})
+
 	test('a label wider than every spot slides inside the plot', () => {
 		const at = placeLabel(160, 60, 250, box, [])
 		expect(inside(at, 250)).toBe(true)

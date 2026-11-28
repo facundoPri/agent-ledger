@@ -56,11 +56,14 @@ const FAMILY_SLOT: readonly (readonly [RegExp, ModelSlot])[] = [
 	[/sonnet/i, 2],
 	[/fable/i, 3],
 	[/haiku/i, 4],
-	[/gpt|codex|^o\d/i, 5],
+	[/gpt(?!-oss)|codex|^o\d/i, 5],
 ]
 
 const familySlot = (model: string): ModelSlot | undefined => FAMILY_SLOT.find(([re]) => re.test(model))?.[1]
-const versionOf = (model: string): number[] => (model.match(/\d+/g) ?? []).map(Number)
+/** A dated id and its alias are one model: "claude-opus-4-5-20251101" is "claude-opus-4-5". */
+const undated = (model: string): string => model.replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, '')
+/** The version numbers in a name, without parameter counts ("120b"). */
+const versionOf = (model: string): number[] => (undated(model).match(/\d+(?:\.\d+)*(?!\d*b)/gi) ?? []).flatMap((v) => v.split('.').map(Number))
 
 /** Newer first: the version numbers in the name compared in order, then the shorter name. */
 function newer(a: string, b: string): boolean {
@@ -80,13 +83,14 @@ function newer(a: string, b: string): boolean {
  */
 export function modelPalette(models: readonly string[]): ModelPalette {
 	const holder = new Map<ModelSlot, string>()
-	for (const m of new Set(models)) {
+	for (const m of new Set(models.map(undated))) {
 		const s = familySlot(m)
 		if (s === undefined) continue
 		const held = holder.get(s)
 		if (held === undefined || newer(m, held)) holder.set(s, m)
 	}
-	const slots = new Map([...holder].map(([s, m]) => [m, s]))
+	const byName = new Map([...holder].map(([s, m]) => [m, s]))
+	const slots = new Map(models.flatMap((m) => (byName.has(undated(m)) ? [[m, byName.get(undated(m))!] as const] : [])))
 	return {
 		slot: (m) => slots.get(m),
 		color: (m) => {
@@ -97,9 +101,8 @@ export function modelPalette(models: readonly string[]): ModelPalette {
 		order: (models) => {
 			const unique = [...new Set(models)]
 			const slotted = unique.filter((m) => slots.has(m))
-			const bySlot = new Map(slotted.map((m) => [slots.get(m)!, m]))
-			const best = bestStack(slotted.map((m) => slots.get(m)!))
-			return [...best.map((s) => bySlot.get(s)!), ...unique.filter((m) => !slots.has(m))]
+			const best = bestStack([...new Set(slotted.map((m) => slots.get(m)!))])
+			return [...best.flatMap((s) => slotted.filter((m) => slots.get(m) === s)), ...unique.filter((m) => !slots.has(m))]
 		},
 	}
 }

@@ -10,7 +10,6 @@ const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', code
 export const harnessLabel = (id: string): string => (Object.hasOwn(HARNESS_LABEL, id) ? HARNESS_LABEL[id]! : id)
 export const harnessColor = (id: string): string => ((HARNESSES as readonly string[]).includes(id) ? kitHarnessColor(id as Harness) : 'var(--chart-ring)')
 
-/** "opus-5-5" for "claude-opus-5-5"; other names as logged. */
 export { modelLabel } from '@/shell/format'
 
 /** "$1,061", "1.70B tok". */

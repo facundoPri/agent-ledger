@@ -122,6 +122,20 @@ describe('modelPalette', () => {
 		expect(modelPalette(['claude-opus-4-1-20250805', 'claude-opus-4-6']).slot('claude-opus-4-6')).toBe(1)
 	})
 
+	test('a date or a parameter count in the name is not a version', () => {
+		expect(modelPalette(['claude-sonnet-4-20250514', 'claude-sonnet-4-5-20250929']).slot('claude-sonnet-4-5-20250929')).toBe(2)
+		expect(modelPalette(['claude-opus-4-20250514', 'claude-opus-4-1-20250805']).slot('claude-opus-4-1-20250805')).toBe(1)
+		const p = modelPalette(['gpt-6.2-sol', 'gpt-oss-120b'])
+		expect(p.slot('gpt-6.2-sol')).toBe(5)
+		expect(p.ring('gpt-oss-120b')).toBe(true)
+	})
+
+	test('a dated id and its alias are one model with one color', () => {
+		const p = modelPalette(['claude-opus-5-5', 'claude-opus-5-5-20260901', 'claude-opus-4-6'])
+		expect([p.slot('claude-opus-5-5'), p.slot('claude-opus-5-5-20260901')]).toEqual([1, 1])
+		expect(p.order(['claude-opus-5-5-20260901', 'claude-opus-4-6', 'claude-opus-5-5'])).toHaveLength(3)
+	})
+
 	test('order puts slotted models in the best stack, then rings on top', () => {
 		const p = modelPalette(known)
 		const five = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'gpt-6.2-sol']
