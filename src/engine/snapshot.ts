@@ -1097,10 +1097,13 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 				const perSession = sessionToolMs.get(ti.sessionId) ?? new Map<number, number>()
 				perSession.set(cls, (perSession.get(cls) ?? 0) + ms)
 				sessionToolMs.set(ti.sessionId, perSession)
-				const call: SlowCall = { ms, day, harness, repo, cls, span: span.toolUseId, shape }
-				keepSlow(`d${day}`, SLOWEST_PER_DAY, call)
-				keepSlow(`c${cls}|${dayOf(span.start).slice(0, 7)}`, SLOWEST_PER_CLASS_MONTH, call)
-				slowSession.set(call, ti.sessionId)
+				// A call without a usable id cannot be linked or packed (`packTools`): it counts above, it is not listed.
+				if (span.toolUseId !== '' && !span.toolUseId.includes(',')) {
+					const call: SlowCall = { ms, day, harness, repo, cls, span: span.toolUseId, shape }
+					keepSlow(`d${day}`, SLOWEST_PER_DAY, call)
+					keepSlow(`c${cls}|${dayOf(span.start).slice(0, 7)}`, SLOWEST_PER_CLASS_MONTH, call)
+					slowSession.set(call, ti.sessionId)
+				}
 			}
 		}
 	}

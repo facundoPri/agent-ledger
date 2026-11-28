@@ -486,6 +486,15 @@ function heavyTools(): ToolsData {
 	}
 }
 
+test('a tool call with an empty or comma-holding id still counts, and stays out of the slowest calls', () => {
+	const threads = [thread('a')]
+	const requests = [request('a', 0, T0)]
+	const spans = [span('a', '', T0 + 1_000, 500, { cls: 'git' }), span('a', 'x,y', T0 + 2_000, 500, { cls: 'git' }), span('a', 'toolu_ok', T0 + 3_000, 500, { cls: 'git' })]
+	const tools = unpackTools(buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts.tools)
+	assert.equal(sum(tools.toolDaily.calls), 3)
+	assert.deepEqual(tools.slowest.span, ['toolu_ok'])
+})
+
 test('a one-row tools part keeps an empty histogram, and bad values throw instead of packing wrong', () => {
 	const data = heavyTools()
 	const one = <T,>(col: readonly T[]) => col.slice(0, 1)
