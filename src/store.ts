@@ -111,7 +111,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 7
+export const CACHE_SCHEMA_VERSION = 8
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(

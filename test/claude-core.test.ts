@@ -654,6 +654,10 @@ test('Bash spans keep the class, chain flag and shape, and no command text', asy
 			assert.equal(span.chain, expected.chain)
 			assert.equal(span.shape, expected.shape ?? undefined)
 		}
+		assert.deepEqual(
+			{ cls: spans.get('toolu_v2_chain')?.cls, shape: spans.get('toolu_v2_chain')?.shape },
+			{ cls: 'git diff', shape: 'git diff --stat' },
+		)
 		assert.equal(spans.get('toolu_v2_chain')?.chain, true)
 		assert.equal(spans.get('toolu_v2_plain')?.chain, false)
 		assert.equal(spans.get('toolu_v2_skill')?.cls, undefined)
