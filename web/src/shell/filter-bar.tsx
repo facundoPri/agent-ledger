@@ -94,7 +94,7 @@ export function NarrowFilters(props: FieldProps) {
 	}, [])
 	return (
 		<>
-			<button type="button" onClick={() => sheet.current?.showModal()} aria-haspopup="dialog" className={`${TRIGGER} flex-1 max-[899px]:h-[34px]`}>
+			<button type="button" onClick={() => sheet.current?.showModal()} aria-haspopup="dialog" className={`${TRIGGER} flex-1 max-[900px]:h-[34px]`}>
 				<span className="sr-only">Filters: </span>
 				<span className="num min-w-0 shrink truncate">{rangeLabel(props.resolved.range, props.today)}</span>
 				<span aria-hidden className="h-3.5 w-px shrink-0 bg-border" />
@@ -115,8 +115,8 @@ export function NarrowFilters(props: FieldProps) {
 				}}
 				className="m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-t bg-background p-0 text-[13px] text-foreground [inset:auto_0_0_0] backdrop:bg-black/40"
 			>
-				<div className="max-h-[85vh] overflow-y-auto px-4 pt-3 pb-6">
-					<div className="sticky top-0 z-10 -mx-4 mb-2 flex items-center justify-between bg-background px-4 pt-1 pb-2">
+				<div className="max-h-[85vh] overflow-y-auto overscroll-contain px-4 pb-6">
+					<div className="sticky top-0 z-10 -mx-4 mb-2 flex items-center justify-between bg-background px-4 pt-4 pb-2">
 						<h2 className="text-[15px] font-semibold">Filters</h2>
 						<button type="button" onClick={() => sheet.current?.close()} className="h-[34px] rounded-md border px-3 hover:bg-accent">
 							Done

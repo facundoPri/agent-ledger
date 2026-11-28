@@ -33,7 +33,7 @@ export function RangeField({ snapshot, today, filters, resolved, onChange }: Fie
 							type="button"
 							aria-pressed={on}
 							onClick={() => onChange({ range: { kind: 'preset', preset: p.id } })}
-							className={cn('h-8 rounded-md border px-2.5 text-[13px] transition-[background-color,color] duration-100 max-[899px]:h-[34px]', on ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-accent')}
+							className={cn('h-8 rounded-md border px-2.5 text-[13px] transition-[background-color,color] duration-100 max-[900px]:h-[34px]', on ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-accent')}
 						>
 							{p.label}
 						</button>
@@ -60,7 +60,7 @@ function DateInput({ label, value, max, onPick }: { label: string; value: string
 					const day = parseIsoDay(e.target.value)
 					if (day !== null) onPick(day)
 				}}
-				className="mt-1 block h-8 w-full min-w-0 rounded-md border bg-background px-2 text-[13px] text-foreground [color-scheme:light] max-[899px]:h-[34px] dark:[color-scheme:dark]"
+				className="mt-1 block h-8 w-full min-w-0 rounded-md border bg-background px-2 text-[13px] text-foreground [color-scheme:light] max-[900px]:h-[34px] dark:[color-scheme:dark]"
 			/>
 		</label>
 	)

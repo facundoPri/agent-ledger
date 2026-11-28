@@ -20,7 +20,7 @@ export function UnitToggle({ saved, priced, onChange }: { saved: Unit; priced: b
 			aria-describedby={disabled ? reason : undefined}
 			onClick={() => onChange(unit)}
 			className={cn(
-				'h-7 rounded-md px-2.5 max-[899px]:h-[30px] text-[13px] transition-[background-color,color,box-shadow] duration-100 disabled:cursor-not-allowed disabled:opacity-45',
+				'h-7 rounded-md px-2.5 max-[900px]:h-[30px] text-[13px] transition-[background-color,color,box-shadow] duration-100 disabled:cursor-not-allowed disabled:opacity-45',
 				shown === unit ? 'bg-background font-medium text-foreground shadow-[0_0_0_1px_var(--border),0_1px_2px_oklch(0_0_0/0.08)]' : 'text-muted-foreground enabled:hover:text-foreground',
 				unit === 'usd' && 'min-w-8',
 			)}
