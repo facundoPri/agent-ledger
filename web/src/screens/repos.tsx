@@ -10,7 +10,7 @@ import { formatTokens, formatUsd } from '@/shell/format'
 import { routeHref } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
-import { prInfos, reposView, sessionRows, valueOf, type Amount, type Coverage, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
+import { prInfos, repoName, reposView, sessionRows, valueOf, type Amount, type Coverage, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
 
 const WIDE = '(min-width: 900px)'
 const NO_PRICE = 'No price for these models: shown in tokens, never as $0.'
@@ -29,9 +29,6 @@ function useWide(): boolean {
 
 /** `null` keys Others; the map needs a string. */
 const rowKey = (repo: string | null) => (repo === null ? '\0others' : `repo:${repo}`)
-
-/** `owner/name` shows its name; the full key stays in the tooltip. */
-const repoName = (repo: string) => repo.slice(repo.lastIndexOf('/') + 1)
 
 export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
 	const sessionsPart = useSnapshotPart('sessions')
@@ -74,7 +71,14 @@ export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
 			<div className="border-t" />
 			<div className={cn(wide && 'grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-8')}>
 				<section aria-labelledby="repos-ranking" className="min-w-0">
-					<SectionTitle id="repos-ranking" note={`${range}, ${amountText(view.total, unit)}`}>
+					<SectionTitle
+						id="repos-ranking"
+						note={
+							<>
+								{range}, <Money amount={view.total} unit={unit} />
+							</>
+						}
+					>
 						Spend by repo
 					</SectionTitle>
 					<ol className="-mx-2 mt-2 space-y-0.5">
@@ -91,9 +95,7 @@ export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
 				</section>
 				{wide && current !== null && (
 					<section aria-label={current.label} className="min-w-0">
-						<h2 className="truncate text-[15px] font-semibold" title={current.repo ?? undefined}>
-							{current.repo === null ? 'Others' : repoName(current.repo)}
-						</h2>
+						<h2 className="truncate text-[15px] font-semibold">{current.label}</h2>
 						<div className="mt-3">{detailOf(current)}</div>
 					</section>
 				)}
@@ -114,28 +116,36 @@ function SectionTitle({ id, children, note, aside }: { id?: string; children: Re
 	)
 }
 
-/** Dollars, or tokens; in `$` an amount with unpriced tokens shows them with the no-price mark, never as $0. */
+/** The tooltip text of an amount: dollars, or tokens, and what has no price. */
 function amountText(a: Amount, unit: Unit): string {
 	if (unit === 'tokens') return formatTokens(a.tokens)
-	if (a.usd > 0 || a.unpricedTokens === 0) return formatUsd(a.usd)
-	return formatTokens(a.unpricedTokens)
+	const parts = [a.usd > 0 || (a.unpricedTokens === 0 && a.unpricedRequests === 0) ? formatUsd(a.usd) : null, a.unpricedTokens > 0 ? `${formatTokens(a.unpricedTokens)} no price` : null, a.unpricedRequests > 0 ? `${requestsText(a.unpricedRequests)} no price` : null]
+	return parts.filter((x) => x !== null).join(' + ')
 }
 
-/** Inside a row that is itself a button or a link, `inline` draws the no-price mark without its own button. */
+const requestsText = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'request' : 'requests'}`
+const NO_PRICE_REQUESTS = 'Requests without a price inside priced sessions; their tokens are not split out yet, so they count in no dollar figure.'
+
+/**
+ * Dollars, or tokens. In `$`, what has no price shows with the no-price mark next to the dollars, never as $0.
+ * Inside a row that is itself a button or a link, `inline` draws the mark without its own button.
+ */
 function Money({ amount, unit, className, inline = false }: { amount: Amount; unit: Unit; className?: string; inline?: boolean }) {
 	if (unit === 'tokens') return <span className={cn('tabular-nums', className)}>{formatTokens(amount.tokens)}</span>
+	const text = [amount.unpricedTokens > 0 ? formatTokens(amount.unpricedTokens) : null, amount.unpricedRequests > 0 ? `${amount.unpricedRequests.toLocaleString('en-US')} req` : null].filter((x) => x !== null).join(' · ')
+	const explain = amount.unpricedTokens > 0 ? NO_PRICE : NO_PRICE_REQUESTS
 	const noPrice =
-		amount.unpricedTokens <= 0 ? null : inline ? (
-			<span data-basis="noPrice" title={NO_PRICE} className="font-normal whitespace-nowrap text-muted-foreground underline decoration-current/50 decoration-dotted underline-offset-[3px]">
+		text === '' ? null : inline ? (
+			<span data-basis="noPrice" title={explain} className="font-normal whitespace-nowrap text-muted-foreground underline decoration-current/50 decoration-dotted underline-offset-[3px]">
 				<span aria-hidden className="mr-1 inline-block size-2 rounded-full border border-dotted border-current align-[0.05em]" />
-				{formatTokens(amount.unpricedTokens)}
+				{text}
 			</span>
 		) : (
-			<Basis kind="noPrice" explain={NO_PRICE} className="font-normal whitespace-nowrap text-muted-foreground">
-				{formatTokens(amount.unpricedTokens)}
+			<Basis kind="noPrice" explain={explain} className="font-normal whitespace-nowrap text-muted-foreground">
+				{text}
 			</Basis>
 		)
-	if (amount.usd === 0 && noPrice !== null) return <span className={cn('tabular-nums', className)}>{noPrice}</span>
+	if (amount.usd === 0 && amount.unpricedTokens > 0) return <span className={cn('tabular-nums', className)}>{noPrice}</span>
 	return (
 		<span className={cn('inline-flex flex-wrap items-baseline justify-end gap-x-1.5 tabular-nums', className)}>
 			<span>{formatUsd(amount.usd)}</span>
@@ -173,7 +183,7 @@ function CoverageSection({ coverage, failed, unit, range }: { coverage: Coverage
 				How much is tied to a PR
 			</SectionTitle>
 			{coverage === null ? (
-				<div className="h-[22px] rounded bg-[var(--chart-track)]" aria-label={failed === null ? 'Reading sessions' : `Sessions could not be read (${failed})`} />
+				<div role="status" className="h-[22px] rounded bg-[var(--chart-track)]" aria-label={failed === null ? 'Reading sessions' : `Sessions could not be read (${failed})`} />
 			) : (
 				<CoverageBar coverage={coverage} unit={unit} />
 			)}
@@ -205,18 +215,18 @@ function RepoButton({ row, rank, max, unit, open, wide, onPick }: { row: RepoRow
 		<button
 			type="button"
 			aria-expanded={wide ? undefined : open}
-			aria-current={wide && open ? 'true' : undefined}
+			aria-pressed={wide ? open : undefined}
 			onClick={onPick}
 			className={cn('grid w-full grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-1.5 gap-y-1 rounded-lg px-2 py-2 text-left hover:bg-accent/60', open && 'bg-accent')}
 		>
 			<span className="text-xs text-muted-foreground tabular-nums">{rank}</span>
-			<span className="min-w-0 truncate text-[14px] font-medium" title={row.repo ?? undefined}>
+			<span className="min-w-0 truncate text-[14px] font-medium">
 				{row.repo === null ? (
 					<>
 						Others <span className="text-xs font-normal text-muted-foreground">outside any repo</span>
 					</>
 				) : (
-					repoName(row.repo)
+					row.label
 				)}
 			</span>
 			<span className="flex items-baseline gap-1">
@@ -252,9 +262,9 @@ function Detail({ row, detail, failed, unit, range, today }: { row: RepoRow; det
 					note={range}
 					aside={
 						detail.prs.length > 0 ? (
-							<Basis kind="sample" explain="A PR shows its whole spend, every day it had sessions, not only the days in the range.">
+							<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
 								whole PR
-							</Basis>
+							</span>
 						) : undefined
 					}
 				>
@@ -306,10 +316,10 @@ function PrLink({ pr, max, unit, today }: { pr: PrRow; max: number; unit: Unit; 
 		<a
 			href={routeHref({ kind: 'screen', screen: 'sessions', pr: pr.key })}
 			className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 rounded-md px-2 py-1.5 hover:bg-accent/60"
-			title={`Open the sessions of ${pr.key}`}
+			aria-label={`${pr.label}: open its sessions`}
 		>
 			<span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
-				<span className="text-[13px] font-medium tabular-nums">#{pr.number}</span>
+				<span className="text-[13px] font-medium tabular-nums">{pr.label}</span>
 				{meta.map((m) => (
 					<span key={m} className="text-xs text-muted-foreground tabular-nums">
 						{m}
@@ -339,7 +349,7 @@ function Capped<T>({ items, limit, render, className }: { items: readonly T[]; l
 }
 
 function WorktreeLine({ worktree, max, unit }: { worktree: WorktreeRow; max: number; unit: Unit }) {
-	const prs = worktree.prs.length === 0 ? null : `PR ${worktree.prs.map((n) => `#${n}`).join(', ')}`
+	const prs = worktree.prs.length === 0 ? null : `PR ${worktree.prs.join(', ')}`
 	return (
 		<li className="grid grid-cols-[minmax(0,1fr)_minmax(3rem,7rem)_4.5rem] items-center gap-x-3 text-xs min-[900px]:grid-cols-[minmax(0,1fr)_8rem_5rem]">
 			<span className="min-w-0 truncate">
