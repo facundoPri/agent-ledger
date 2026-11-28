@@ -8,6 +8,7 @@ import {
 } from './adapters/claude.ts'
 import { syncCodexCache, type CodexSyncResult, type SyncCodexOptions } from './codex-sync.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
+import { openOpencode, opencodeEnabled, type DiscoveredOpencodeSession, type OpencodeAdapterOptions, type ParsedOpencodeSession } from './adapters/opencode.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import {
 	collectGitTrailerEvidence,
@@ -80,7 +81,7 @@ export interface SyncClaudeOptions extends ClaudeAdapterOptions, OrcaAdapterOpti
 	readonly includeDispatches?: boolean
 }
 
-export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, AntigravityAdapterOptions {
+export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, AntigravityAdapterOptions, OpencodeAdapterOptions {
 	readonly rebuild?: boolean
 	readonly includeJournal?: boolean
 	readonly store?: CacheStore
@@ -1122,21 +1123,133 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 
 const SKIPPED_CODEX_SYNC: CodexSyncResult = { skipped: false, filesScanned: 0, filesChanged: 0, filesUnchanged: 0, filesRemoved: 0, filesFailed: 0 }
 
+export interface OpencodeSyncResult {
+	readonly skipped: boolean
+	readonly filesScanned: number
+	readonly filesChanged: number
+	readonly filesRemoved: number
+}
+
+const SKIPPED_OPENCODE_SYNC: OpencodeSyncResult = { skipped: true, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
+
+const NO_CATALOG_STATS = {
+	listingsSeen: 0,
+	comparedListings: 0,
+	parsedEntries: 0,
+	expectedNames: 0,
+	comparedEntries: 0,
+	mismatchedListings: 0,
+	mismatchedEntries: 0,
+}
+
+function opencodeChanged(
+	discovered: readonly DiscoveredOpencodeSession[],
+	cached: ReadonlyMap<string, SourceFileRecord>,
+): { changed: DiscoveredOpencodeSession[]; removed: string[] } {
+	const seen = new Set(discovered.map((session) => session.relPath))
+	const changed = discovered.filter((session) => {
+		const record = cached.get(session.relPath)
+		return record === undefined || record.size !== session.size || record.mtime !== session.mtimeMs
+	})
+	return { changed, removed: [...cached.keys()].filter((path) => !seen.has(path)) }
+}
+
+/**
+ * Keeps the opencode rows current. Each session is one source file keyed by its id, changed when its message count or
+ * `time_updated` moves. The database is read inside the write lock, so nothing read before an await is written after it.
+ * A database that cannot be opened or listed (opencode holds it) skips the pass and leaves the cached rows in place; a
+ * directory named explicitly that does not exist still throws, and so does a failed write.
+ */
+export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOptions = {}): Promise<OpencodeSyncResult> {
+	if (!opencodeEnabled(options)) return SKIPPED_OPENCODE_SYNC
+	let reader: ReturnType<typeof openOpencode>
+	let first: ReturnType<typeof opencodeChanged>
+	try {
+		reader = openOpencode(options)
+	} catch (error) {
+		if (error instanceof Error && error.name === 'OpencodeDirNotFoundError') throw error
+		return SKIPPED_OPENCODE_SYNC
+	}
+	if (reader === null) return SKIPPED_OPENCODE_SYNC
+	try {
+		const cached = store.getSourceFiles('opencode')
+		try {
+			first = opencodeChanged(reader.discover(), cached)
+		} catch {
+			return SKIPPED_OPENCODE_SYNC
+		}
+		if (first.changed.length === 0 && first.removed.length === 0) return { skipped: false, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
+		let result: OpencodeSyncResult = SKIPPED_OPENCODE_SYNC
+		await store.withWriteLock(async (writer) => {
+			// Everything is read from opencode before the first write, so a database that turns busy or changes shape
+			// halfway skips the pass instead of failing the sync with some sessions rewritten.
+			const cachedNow = writer.getSourceFiles('opencode')
+			let read: { discovered: number; removed: string[]; parsed: { session: DiscoveredOpencodeSession; parsed: ParsedOpencodeSession }[] }
+			try {
+				const discovered = reader.discover()
+				const { changed, removed } = opencodeChanged(discovered, cachedNow)
+				const parsed = changed.flatMap((session) => {
+					const one = reader.parse(session)
+					return one === null ? [] : [{ session, parsed: one }]
+				})
+				read = { discovered: discovered.length, removed, parsed }
+			} catch {
+				return
+			}
+			// The repo roots are read under the lock too, so a session is never filed under roots older than the write.
+			const resolveRepoOf = createSyncRepoResolver(options)
+			const filesRemoved = read.removed.length === 0 ? 0 : writer.removeSourceFiles(read.removed)
+			for (const { session, parsed } of read.parsed) {
+				writer.replaceClaudeFile(
+					withRepo(
+						{
+							sourcePath: session.relPath,
+							size: session.size,
+							mtimeMs: session.mtimeMs,
+							metaSize: null,
+							metaMtimeMs: null,
+							thread: parsed.thread,
+							requests: parsed.requests,
+							additions: [],
+							catalogs: [],
+							skillInvocations: [],
+							catalogStats: NO_CATALOG_STATS,
+							prefixMutations: [],
+							costStates: parsed.costStates,
+							timeline: parsed.timeline,
+							parseErrors: [],
+						},
+						resolveRepoOf,
+					),
+				)
+			}
+			result = { skipped: false, filesScanned: read.discovered, filesChanged: read.parsed.length, filesRemoved }
+		})
+		return result
+	} finally {
+		reader.close()
+	}
+}
+
+/** The harnesses read beside Claude: Antigravity, then opencode. */
+async function syncOtherHarnesses(store: CacheStore, options: SyncCacheOptions | undefined): Promise<void> {
+	if (antigravityEnabled(options ?? {})) await syncAntigravity(store, options)
+	await syncOpencodeCache(store, options)
+}
+
 export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncResult> {
 	const ownStore = options?.store === undefined
 	const store = options?.store ?? new CacheStore(options)
 	try {
 		const result = await syncClaudeAndJournal({ ...options, store })
-		if (antigravityEnabled(options ?? {})) {
-			try {
-				await syncAntigravity(store, options)
-			} catch (error) {
-				// Another process rebuilt the cache between the two steps: run both again against the new file.
-				if (!(error instanceof CacheSchemaMismatchError)) throw error
-				const retried = await syncClaudeAndJournal({ ...options, store })
-				await syncAntigravity(store, options)
-				return retried
-			}
+		try {
+			await syncOtherHarnesses(store, options)
+		} catch (error) {
+			// Another process rebuilt the cache between the two steps: run both again against the new file.
+			if (!(error instanceof CacheSchemaMismatchError)) throw error
+			const retried = await syncClaudeAndJournal({ ...options, store })
+			await syncOtherHarnesses(store, options)
+			return retried
 		}
 		return result
 	} finally {

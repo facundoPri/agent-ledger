@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { WindowSample } from '../src/domain.ts'
+import { NO_SUBSCRIPTION_SOURCES } from '../src/adapters/subscriptions.ts'
+import type { Request, Thread, WindowSample } from '../src/domain.ts'
 import { buildPlanView, buildWindowBurndown, deriveFiveHourWindows, indexSpend, type SpendPoint } from '../src/engine/plan.ts'
 import { formatStatusBarPresentation, pickUrgentWindow, type TodaySpendSummary } from '../src/engine/status.ts'
 import type { PlanView } from '../src/engine/plan.ts'
-import { formatPlanView } from '../src/plan-cli.ts'
+import { buildPlanData, formatPlanView, planSpend, type PlanSources } from '../src/plan-cli.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -309,4 +310,36 @@ test('a chain of early resets with readings that contradict each other leaves no
 	assert.ok(windows.length > 0)
 	for (const w of windows) assert.ok(w.endsAt > w.startsAt, 'no empty or negative window')
 	for (let i = 1; i < windows.length; i += 1) assert.ok(windows[i]!.startsAt >= windows[i - 1]!.endsAt, 'windows do not overlap')
+})
+
+// ---------- subscriptions in the plan data ----------
+
+function thread(id: string, provider: Thread['provider']): Thread {
+	return { id: id as Thread['id'], provider, sessionId: id, parent: null, agentType: null, source: 'cli', startedAt: NOW - DAY, file: `${id}.jsonl` }
+}
+
+function request(thread: Thread, at: number): Request {
+	const tokens = { uncached: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 1, reasoning: 0 }
+	return { id: `${thread.id}-${at}` as Request['id'], thread: thread.id, seq: 0, segment: 0, at, model: 'unlisted-model' as Request['model'], tokens, usageTrust: 'exact', skill: null, branch: null, cwd: null, replayOf: null, window: null }
+}
+
+test('plan data lists the subscriptions, with each harness\'s newest request as its activity even when no price exists', () => {
+	const claude = thread('c', 'claude')
+	const codex = thread('x', 'codex')
+	const spend = planSpend([claude, codex], [request(claude, NOW - 3 * HOUR), request(claude, NOW - 2 * HOUR), request(codex, NOW - HOUR)], [])
+	assert.deepEqual([...spend.lastRequestAt], [['claude', NOW - 2 * HOUR], ['codex', NOW - HOUR]])
+	const sources: PlanSources = {
+		claudeSamples: null,
+		codexSamples: [{ provider: 'codex', account: 'codex', windowMinutes: 300, at: NOW - HOUR, usedPercent: 4, resetsAt: NOW + 4 * HOUR, source: 'codex_rollout', limitId: 'codex', planType: 'pro' }],
+		claudeRejections: [],
+		capUsd: 1500,
+		subscriptionSources: { ...NO_SUBSCRIPTION_SOURCES, opencode: { lastActivityAt: NOW - 40 * DAY, costUsd: 18.3, requests: 2 } },
+		errors: { codexbar: null, cap: null, subscriptions: null },
+	}
+	const data = buildPlanData(spend, sources, NOW, TZ)
+	assert.deepEqual(
+		data.subscriptions.map((s) => [s.harness, s.label, s.kind, s.inactive]),
+		[['claude', 'Claude', 'monthly', false], ['codex', 'Pro', 'windows', false], ['opencode', 'opencode', 'payg', true]],
+	)
+	assert.equal(data.subscriptions[0]?.capUsd, 1500)
 })
