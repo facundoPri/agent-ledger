@@ -15,3 +15,4 @@ build/
 tmp/
 local/
 fixtures/private/
+!docs/design/v2-shots/*.png
