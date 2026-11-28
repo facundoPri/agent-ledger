@@ -110,8 +110,8 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 						<th className="hidden pb-1 font-normal min-[420px]:table-cell" />
 						<th className="w-11 pb-1 text-right font-normal">Runs</th>
 						<th className="w-[3.75rem] pb-1 text-right font-normal">Sessions</th>
-						<th className="w-[7rem] pb-1 text-right font-normal">
-							<Basis kind="ceiling" explain="Time from the first to the last request of a run, as the upper edge of its duration bucket: p50 / p90.">active</Basis>
+						<th className="w-[7.5rem] pb-1 text-right font-normal">
+							<Basis kind="ceiling" explain="Time from the first to the last request of a run, as the upper edge of its duration bucket, for both p50 and p90.">active p50 / p90</Basis>
 						</th>
 					</tr>
 				</thead>
@@ -125,7 +125,7 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 							<td className="py-1 text-right tabular-nums">{r.runs}</td>
 							<td className="py-1 text-right tabular-nums">{r.sessions}</td>
 							<td className="py-1 text-right whitespace-nowrap tabular-nums">
-								{r.p50 === null ? '–' : `≤ ${formatDuration(r.p50)}`} / {r.p90 === null ? '–' : `≤ ${formatDuration(r.p90)}`}
+								{r.p50 === null ? '–' : formatDuration(r.p50)} / {r.p90 === null ? '–' : formatDuration(r.p90)}
 							</td>
 						</tr>
 					))}
