@@ -199,14 +199,25 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 			.filter((v) => v.rows.length > 0)
 			.map((v) => ({ ...v, tokens: tokensOf(v), start: r.at[v.rows[0]!] ?? null }))
 			.sort((a, b) => (unit === 'usd' ? (b.usd ?? 0) - (a.usd ?? 0) || b.tokens - a.tokens : b.tokens - a.tokens))
-		// Several subagents of one type read alike: their start time tells them apart.
-		const repeated = new Set(shown.filter((v, i) => shown.findIndex((w) => w.label === v.label) !== i).map((v) => v.label))
-		return shown.map((v) => ({ ...v, name: repeated.has(v.label) && v.start !== null ? `${v.label} ${clock(v.start)}` : v.label }))
+		// Several subagents of one type read alike: their start time tells them apart, and a number when that is not enough.
+		const count = (names: readonly string[]) => names.reduce((m, n) => m.set(n, (m.get(n) ?? 0) + 1), new Map<string, number>())
+		const labels = count(shown.map((v) => v.label))
+		const timed = shown.map((v) => ((labels.get(v.label) ?? 0) > 1 && v.start !== null ? `${v.label} ${clock(v.start)}` : v.label))
+		const still = count(timed)
+		const seen = new Map<string, number>()
+		return shown.map((v, i) => {
+			const name = timed[i]!
+			if ((still.get(name) ?? 0) < 2) return { ...v, name }
+			const k = (seen.get(name) ?? 0) + 1
+			seen.set(name, k)
+			return { ...v, name: `${name} #${k}` }
+		})
 	}, [d, views, unit])
 	const [picked, setPicked] = useState<string | null>(null)
 	// Held as request ids, so a refresh that moves or merges rows keeps the same stretch, or drops it.
 	const [selectedIds, setSelectedIds] = useState<readonly [string, string] | null>(null)
-	const thread = threads.find((v) => v.id === picked) ?? threads[0]
+	// The options sort by the unit; the chart opens on the main thread.
+	const thread = threads.find((v) => v.id === picked) ?? threads.find((v) => v.role !== 'subagent') ?? threads[0]
 	const selection = useMemo((): readonly [number, number] | null => {
 		if (selectedIds === null) return null
 		const a = d.requests.rows.id.indexOf(selectedIds[0])

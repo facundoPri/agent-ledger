@@ -31,11 +31,11 @@ export function Ranking({ rows, unit, selected, total }: { rows: readonly Sessio
 							<a
 								href={routeHref({ kind: 'session', id: row.id })}
 								aria-current={row.id === selected ? 'page' : undefined}
-								className="truncate rounded-sm text-[13px] font-medium before:absolute before:inset-0 before:rounded-md"
+								className="truncate text-[13px] font-medium outline-none before:absolute before:inset-0 before:rounded-md focus-visible:before:ring-2 focus-visible:before:ring-ring"
 							>
 								{sessionLabel(row)}
 							</a>
-							<Amount className="relative text-[13px] font-semibold" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
+							<Amount className="pointer-events-none text-[13px] font-semibold [&_button]:pointer-events-auto [&_button]:relative" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
 							<span />
 							<RowBar className="col-span-2 my-1" share={rankValue(row, unit) / max} />
 							<span />

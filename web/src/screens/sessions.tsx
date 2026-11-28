@@ -137,7 +137,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 			list
 		) : (
 			<div className="min-w-0">
-				<BackLink href="#sessions">Sessions</BackLink>
+				<BackLink href={routeHref(pr === undefined ? { kind: 'screen', screen: 'sessions' } : { kind: 'screen', screen: 'sessions', pr })}>Sessions</BackLink>
 				{detail === null && <ScreenTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</ScreenTitle>}
 				{detailPane}
 				{drills}
