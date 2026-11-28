@@ -6,6 +6,7 @@ import { buildCodexView, formatCodexView } from './engine/codex-runs.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveOrcaDir } from './adapters/orca.ts'
+import { readStatuslineDoctor, withStatuslineDoctor } from './adapters/claude-statusline.ts'
 import { resolveTimeRange } from './engine/range.ts'
 import {
 	parsePrsArgs,
@@ -27,6 +28,8 @@ import { loadClauseTable } from './process/load.ts'
 import { isValidCap, writeMonthlyCap } from './budget-config.ts'
 import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
 import { loadPriceTable } from './prices/load.ts'
+import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
+import { runStatuslineRecord } from './statusline-record.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -141,6 +144,8 @@ export type CliCommand =
 	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget-set'; readonly capUsd: number | null }
+	| { readonly kind: 'statusline-record' }
+	| { readonly kind: 'statusline-install'; readonly action: 'install' | 'uninstall'; readonly dryRun: boolean }
 	| {
 			readonly kind: 'sessions'
 			readonly project: string | null
@@ -394,6 +399,16 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			format = parsedFormat.format
 		}
 		return { kind: 'budget', format: format ?? 'text' }
+	}
+
+	if (command === 'statusline') {
+		const [sub, ...statuslineRest] = rest
+		// `record` runs inside the owner's statusline: it takes no options and ignores any it is given.
+		if (sub === 'record') return { kind: 'statusline-record' }
+		if (sub !== 'install' && sub !== 'uninstall') return { kind: 'error', message: 'Missing statusline subcommand (expected: statusline record | install | uninstall)' }
+		const unknown = statuslineRest.find((token) => token !== '--dry-run')
+		if (unknown !== undefined) return { kind: 'error', message: `Unknown option for statusline ${sub}: ${unknown}` }
+		return { kind: 'statusline-install', action: sub, dryRun: statuslineRest.length > 0 }
 	}
 
 	if (command === 'cache') {
@@ -1476,6 +1491,8 @@ const USAGE = [
 	'  agent-ledger windows [--provider claude|codex] [--json|--summary]',
 	'  agent-ledger budget [--json|--summary]',
 	'  agent-ledger budget set <usd> | budget clear',
+	'  agent-ledger statusline install [--dry-run] | statusline uninstall [--dry-run]',
+	'  agent-ledger statusline record   (reads the Claude Code statusline JSON on stdin; the installed statusline runs it)',
 	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
@@ -1576,10 +1593,14 @@ export async function runCli(
 			const orcaMail = await loadOrcaMailCoverage(syncOptions)
 			const antigravity = command.noCache ? null : loadAntigravityDoctor(syncOptions ?? {}, command.range)
 			io.stdout(
-				withGithubDoctor(
-					formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity),
+				withStatuslineDoctor(
+					withGithubDoctor(
+						formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity),
+						command.format,
+						readGithubDoctorStats(syncOptions),
+					),
 					command.format,
-					readGithubDoctorStats(syncOptions),
+					readStatuslineDoctor(resolveLedgerHome(syncOptions), nowMs),
 				),
 			)
 			return view.ok ? 0 : 1
@@ -1829,11 +1850,19 @@ export async function runCli(
 		}
 		case 'windows': {
 			const data = await loadPlanData(syncOptions, nowMs)
-			if (command.provider === 'claude' && data.errors.codexbar !== null) {
+			// A CodexBar read that failed only stops the command when the statusline has no reading to show instead.
+			if (command.provider === 'claude' && data.errors.codexbar !== null && data.claude === null) {
 				io.stderr(data.errors.codexbar)
 				return 1
 			}
-			io.stdout(formatPlanView(command.provider === 'claude' ? data.claude : data.codex, command.provider, command.format))
+			io.stdout(
+				formatPlanView(
+					command.provider === 'claude' ? data.claude : data.codex,
+					command.provider,
+					command.format,
+					command.provider === 'claude' ? data.windowsSource.claude : undefined,
+				),
+			)
 			return 0
 		}
 		case 'budget': {
@@ -1844,6 +1873,19 @@ export async function runCli(
 			}
 			io.stdout(formatBudgetView(data.budget, command.format))
 			return 0
+		}
+		case 'statusline-record':
+			return await runStatuslineRecord(syncOptions)
+		case 'statusline-install': {
+			try {
+				const result = command.action === 'install' ? installStatusline({ dryRun: command.dryRun }) : uninstallStatusline({ dryRun: command.dryRun })
+				io.stdout(formatInstallResult(result, command.action, command.dryRun))
+				return 0
+			} catch (error) {
+				if (!(error instanceof StatuslineInstallError)) throw error
+				io.stderr(error.message)
+				return 1
+			}
 		}
 		case 'budget-set': {
 			await writeMonthlyCap(resolveLedgerHome(syncOptions), command.capUsd)

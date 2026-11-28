@@ -27,7 +27,7 @@ Every source below was read read-only. The tables hold schemas and aggregate cou
 | Tool results | `user.message.content[].tool_result` (string or blocks, 2.7k with images). 862 results are only a `<persisted-output>` preview of a file under `<sessionId>/tool-results/` [M] |
 | Compaction | `system.subtype: "compact_boundary"` with `compactMetadata{trigger, preTokens, postTokens}` (102 events) [M] |
 | Own cost | `cost-state` records with cumulative `totalCostUSD` and per-model usage. Used as the oracle for the price table [M] |
-| Plan limits | No stored usage percentage. Only `assistant.quotaLimits` on rejections (61) and API errors (429: 64). The statusline command receives `rate_limits` on stdin, and nothing persists it [M] |
+| Plan limits | No stored usage percentage. Only `assistant.quotaLimits` on rejections (61) and API errors (429: 64). The statusline command receives `rate_limits` on stdin; `agent-ledger statusline record` persists it to `statusline.jsonl` (W1-h, §7 note) [M] |
 | Private | `api-request-blob` records (full request bodies), `history.jsonl`, message text. agent-ledger never parses these |
 
 Not useful: `stats-cache.json` (stale), `metrics/`, `cost-tracker.log` (2 lines each).
@@ -72,6 +72,7 @@ Orca holds no token or cost data. Its usage caches (`orca-claude-usage.json`, `o
 | Source | Shape | Coverage |
 |---|---|---|
 | CodexBar `~/Library/Application Support/com.steipete.codexbar/history/{claude,codex,antigravity}.json` | `{preferredAccountKey, accounts.<key>[].{windowMinutes, entries[].{capturedAt, usedPercent, resetsAt}}}` | Claude 5h: 1,123 samples, weekly: 1,093, about one per hour since 2026-09-25. A second Claude account has 5 samples that overlap the first. Codex and Antigravity about every 30 min. Retention is unverified [M] |
+| Claude statusline `~/.agent-ledger/statusline.jsonl` | One line per reading: `{at, session, model, rate_limits.{five_hour,seven_day}.{used_percentage, resets_at}}`. Percent is 0 to 100 and `resets_at` is epoch seconds, as Claude Code sends them (since Claude Code 2.1.80, claude.ai subscribers only) | Exact 5 h and weekly readings with exact resets, while a Claude Code session is open and answering. Written when the reading changes or every 2 minutes; trimmed to 30 days [M] |
 | Codex rollouts | `rate_limits` per request | Exact [M] |
 | Claude desktop `plan-usage-history.json` | `samples[{t, u:{fh, sd}}]` | 21 samples, low value [M] |
 | `assistant.quotaLimits` | Rejection events | 61 events, used as 100% anchors [M] |
@@ -295,7 +296,7 @@ interface WindowSample {
 	at: number
 	usedPercent: number
 	resetsAt: number
-	source: 'codex_rollout' | 'codexbar' | 'quota_rejected'
+	source: 'codex_rollout' | 'codexbar' | 'statusline' | 'quota_rejected'
 }
 ```
 
@@ -461,7 +462,8 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 |---|---|
 | `agent-ledger` | Top Waste Drivers |
 | `sync [--rebuild]` | Reingest changed files, append the Orca journal, print counts |
-| `doctor` | Coverage and trust: unpriced and derived prices, price check against `cost-state`, ledger closure, ratio fits, name match, unlinked subagents, journal age, oldest CodexBar sample, parse errors (file and line only) |
+| `doctor` | Coverage and trust: unpriced and derived prices, price check against `cost-state`, ledger closure, ratio fits, name match, unlinked subagents, journal age, oldest CodexBar sample, age of the last statusline reading, parse errors (file and line only) |
+| `statusline install \| uninstall [--dry-run]` | Wrap or restore the owner's `statusLine` command in `~/.claude/settings.json` so each reading is recorded. `statusline record` is what the wrapped command runs |
 | `cache` | Break table by cause and thread class, write split, TTL counterfactual, idle-resume list |
 | `tools [--by tool\|program\|mcp]` | Calls, own tokens, carried tokens, amplification, $ |
 | `skills [--unused]` | Work $, body carry $, tax $, dead weight |
@@ -506,7 +508,17 @@ The panel defaults to all workspaces. A `Select` filters to one workspace. `work
 | Fixed cache multipliers | Wrong on the models that carry the spend. They overstate the corpus by 49.9% [M] |
 | Equal-share skill tax | Entry sizes vary 44x between p10 and p90, so equal shares point at the wrong skills [M] |
 | Per-family regression or a p25 envelope for Claude windows | Holdout R² 0.59 and 0.83 against 0.88 for one dollar rate. The envelope attributes only 71% of burn [M] |
-| Statusline tee in v1 | The owner already runs a custom `statusLine` and `subagentStatusLine`. Wrapping them risks the prompt line for data that CodexBar mostly covers. It stays an option in the roadmap |
+| Statusline tee in v1 | The owner already runs a custom `statusLine` and `subagentStatusLine`. Wrapping them risks the prompt line for data that CodexBar mostly covers. It stays an option in the roadmap. Replaced by an owner decision on 2026-11-27 (note below) |
 | Hooks and `agent.listSessions` as sources | Hooks see only Orca terminals and duplicate transcripts. `listSessions` has no tiers, requests, or subagents |
 | One panel per view | Seven activity-bar icons. (An HTML chart panel was ruled out for v1 and adopted in FAC-413, when the components panel overflowed and could not draw charts.) |
 | Scanning `SKILL.md` folders for the skill tax | Overstates the loaded catalog by about 10x. The transcript listing is what was paid for |
+
+### Statusline note (2026-11-27)
+
+The owner reversed the "no statusline tee" row above. Claude windows were exact only while CodexBar ran (the last reading was 6.5 h old), and the statusline already receives `rate_limits` on every update. Hooks are still not used.
+
+- **Record.** `agent-ledger statusline record` reads the statusline JSON on stdin and appends one line to `<ledger home>/statusline.jsonl` (mode 0600): time, session id, model id and `rate_limits`. It never copies the cwd, the transcript path or any prompt text. It prints nothing, exits 0 on every error, and gives up on stdin after 2 s and on its lock after 1 s. A reading equal to the newest one is skipped unless that one is 2 minutes old, so the file holds a reading per change plus a heartbeat. A reading that repeats an older value of its reset after a higher one was stored is skipped too: a session that redraws its statusline from an older cached `rate_limits` would otherwise pass for the freshest reading. A lower value never stored before is kept, since a plan change can lower it. The reader applies the same rule. `sync` trims it to 30 days under the same lock.
+- **Install.** The owner runs `agent-ledger statusline install` by hand. It changes only `statusLine.command` in `<claude dir>/settings.json`: the new command hands the same stdin to `record` in the background (all output discarded) and to the original command, whose output and exit status are unchanged. The original text is kept between two marker lines inside the new command, so `agent-ledger statusline uninstall` restores it exactly and nothing else is stored. Every other byte of `settings.json` is kept when the old command appears once. A copy of the file as it was before the first install is saved beside it as `settings.json.agent-ledger.bak` and is never overwritten. The ledger never edits the statusline script itself and does not touch `subagentStatusLine`. Run `install` again after moving the checkout or changing the Node install: it rewrites only the record command.
+- **Account.** The statusline JSON names no account. Readings belong to the Claude login in use: the CodexBar account that has the statusline's newest 5 h reset that any account has (a window CodexBar has not sampled yet is skipped), else CodexBar's preferred account, else the hash of `accountUuid` in `~/.claude.json`. Plan shows only that login (FAC-469); other CodexBar accounts are ignored.
+- **Source order.** Per window the freshest reading wins, whatever its source. At the same instant: statusline, then CodexBar. With no reading the window is estimated from local spend. `PlanData.windowsSource.claude` names the source of each window, and `windows` prints it as `source_5h` and `source_weekly`.
+- **Limits.** Readings exist only while a Claude Code session is open and answering, for claude.ai Pro, Max and Ultra (Team and Enterprise are unverified). Use outside Claude Code shows up at the next response of a session. Samples are kept per distinct (window, reset, percent) and stamped with the last time that reading was seen.

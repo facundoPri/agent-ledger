@@ -49,6 +49,7 @@ import { dedupeRequests } from './engine/dedupe.ts'
 import { dominantCwd, type RepoRef } from './engine/project.ts'
 import { loadPriceSnapshots } from './prices/load.ts'
 import { createRepoResolver, readRepoRoots } from './repo-roots.ts'
+import { trimStatusline } from './statusline-record.ts'
 import { antigravityEnabled, syncAntigravity } from './sync-antigravity.ts'
 import {
 	appendOrcaJournalFromSnapshot,
@@ -1237,6 +1238,15 @@ async function syncOtherHarnesses(store: CacheStore, options: SyncCacheOptions |
 	await syncOpencodeCache(store, options)
 }
 
+/** Keeps `statusline.jsonl` to 30 days. A file that cannot be trimmed (locked, read-only) is left for the next pass. */
+async function trimStatuslineQuietly(options: SyncCacheOptions | undefined): Promise<void> {
+	try {
+		await trimStatusline({ ledgerHome: options?.store?.ledgerHome ?? options?.ledgerHome })
+	} catch {
+		// The readings are a side file: a failed trim never fails a sync.
+	}
+}
+
 export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncResult> {
 	const ownStore = options?.store === undefined
 	const store = options?.store ?? new CacheStore(options)
@@ -1249,8 +1259,10 @@ export async function syncCache(options?: SyncCacheOptions): Promise<CacheSyncRe
 			if (!(error instanceof CacheSchemaMismatchError)) throw error
 			const retried = await syncClaudeAndJournal({ ...options, store })
 			await syncOtherHarnesses(store, options)
+			await trimStatuslineQuietly(options)
 			return retried
 		}
+		await trimStatuslineQuietly(options)
 		return result
 	} finally {
 		if (ownStore) store.close()
