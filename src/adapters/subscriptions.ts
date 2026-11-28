@@ -4,8 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Provider, WindowSample } from '../domain.ts'
 import { resolveLedgerHome } from '../store.ts'
-import { readStatuslineLines, statuslineAccount, statuslineSamples, type StatuslineLine } from './claude-statusline.ts'
-import { parseCodexbarHistory, resolveCodexbarDir, type CodexbarOptions } from './codexbar.ts'
+import { readStatuslineLines, statuslineSamples, type StatuslineLine } from './claude-statusline.ts'
 import { opencodeEnabled, openOpencode, type OpencodeAdapterOptions, type OpencodeSummary } from './opencode.ts'
 
 // A Subscription is a plan found on this machine: one per harness, account and limit bucket. It is detected from account
@@ -67,7 +66,7 @@ export interface ClaudeAccountFacts {
 	readonly tier: string | null
 	/** `seatTier`, when the organization sets one. */
 	readonly seatTier: string | null
-	/** Opaque hash of `accountUuid`. Used only when no CodexBar account exists for this login. */
+	/** Opaque hash of `accountUuid`. */
 	readonly account: string
 }
 
@@ -149,91 +148,20 @@ function words(value: string): string {
 	return spaced.replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
-// ---------- CodexBar accounts ----------
-
-const CODEXBAR_FILES: Readonly<Record<'claude' | 'gemini', string>> = { claude: 'claude.json', gemini: 'antigravity.json' }
-
-/**
- * Every account in a CodexBar history file, with its window readings. `readCodexbarHistory` returns only the preferred
- * account; a plan change or a second login leaves older accounts in the same file, and each is its own subscription.
- * Only `history/<provider>.json` is read: a sibling snapshot in that folder holds an email address.
- */
-export function readCodexbarAccounts(provider: 'claude' | 'gemini', options?: CodexbarOptions): readonly WindowSample[] {
-	return codexbarAccountSamples(provider, readCodexbarFile(provider, options))
-}
-
-/** The parsed `history/<provider>.json`, or `null` when there is none. */
-function readCodexbarFile(provider: 'claude' | 'gemini', options?: CodexbarOptions): unknown {
-	const { dir } = resolveCodexbarDir(options)
-	const file = CODEXBAR_FILES[provider]
-	const path = join(dir, file)
-	if (!existsSync(path)) return null
-	try {
-		return JSON.parse(readFileSync(path, 'utf8'))
-	} catch {
-		const error = new Error(`CodexBar history ${file} is not valid JSON (CodexBar may be writing it; retry)`)
-		error.name = 'CodexbarParseError'
-		throw error
-	}
-}
-
-const RESET_MATCH_MS = 2 * 60_000
-const LIVE_RESETS_LOOKBACK_MS = 24 * 3_600_000
-
-/**
- * The one CodexBar Claude account that is the login Claude Code uses; the others (a second login, an old plan) are not
- * shown. CodexBar keys are opaque hashes, not the `accountUuid` of `~/.claude.json`, so the login is found by what it did:
- * the statusline's 5 h resets of the last day, newest first, are looked up in each account's CodexBar readings, and the
- * first reset that any account has names the login when only one does. A window that just opened has no CodexBar reading
- * yet, which is why the walk goes on to older resets, and the newest match decides so a switch of login is seen at once.
- * Otherwise CodexBar's own `preferredAccountKey`, else the account with the newest reading.
- */
-export function activeClaudeAccount(samples: readonly WindowSample[], preferredKey: string | null, statusline: readonly StatuslineLine[]): string | null {
-	const accounts = new Set(samples.map((sample) => sample.account))
-	if (accounts.size === 0) return null
-	let newestLine = 0
-	for (const line of statusline) if (line.rate_limits.five_hour !== undefined) newestLine = Math.max(newestLine, line.at)
-	const lives = new Set<number>()
-	for (const line of statusline) {
-		if (line.rate_limits.five_hour !== undefined && newestLine - line.at <= LIVE_RESETS_LOOKBACK_MS) lives.add(line.rate_limits.five_hour.resets_at * 1000)
-	}
-	for (const reset of [...lives].sort((a, b) => b - a)) {
-		const named = new Set(samples.filter((sample) => sample.windowMinutes === 300 && Math.abs(sample.resetsAt - reset) <= RESET_MATCH_MS).map((sample) => sample.account))
-		if (named.size === 1) return [...named][0]!
-		if (named.size > 1) break
-	}
-	if (preferredKey !== null && accounts.has(preferredKey)) return preferredKey
-	let newest: WindowSample | null = null
-	for (const sample of samples) if (newest === null || sample.at > newest.at) newest = sample
-	return newest!.account
-}
-
-export function codexbarAccountSamples(provider: Provider, raw: unknown): readonly WindowSample[] {
-	if (!isRecord(raw) || !isRecord(raw.accounts)) return []
-	const samples: WindowSample[] = []
-	for (const key of Object.keys(raw.accounts)) {
-		const history = parseCodexbarHistory(provider, { ...raw, preferredAccountKey: key })
-		if (history?.account === key) samples.push(...history.samples)
-	}
-	return samples
-}
-
 // ---------- sources ----------
 
 /** What is read from the machine, before time or the cap are applied. */
 export interface SubscriptionSources {
 	readonly claudeAccount: ClaudeAccountFacts | null
-	/** Window readings per account of Claude and Antigravity (CodexBar). Codex readings come from the cache. */
-	readonly codexbarSamples: readonly WindowSample[]
 	/** Claude window readings the statusline recorded (`statusline.jsonl`), on the account of the current login. */
 	readonly statuslineSamples: readonly WindowSample[]
 	/** `null` when opencode is not installed or not read. */
 	readonly opencode: OpencodeSummary | null
 }
 
-export const NO_SUBSCRIPTION_SOURCES: SubscriptionSources = { claudeAccount: null, codexbarSamples: [], statuslineSamples: [], opencode: null }
+export const NO_SUBSCRIPTION_SOURCES: SubscriptionSources = { claudeAccount: null, statuslineSamples: [], opencode: null }
 
-export interface SubscriptionSourceOptions extends ClaudeAccountOptions, CodexbarOptions, OpencodeAdapterOptions {
+export interface SubscriptionSourceOptions extends ClaudeAccountOptions, OpencodeAdapterOptions {
 	/** Where `statusline.jsonl` lives. Defaults to the ledger home. */
 	readonly ledgerHome?: string
 	readonly nowMs?: number
@@ -256,26 +184,16 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 			return fallback
 		}
 	}
-	// A run that names its own CodexBar directory (a fixture) must not read the owner's real login or opencode database.
-	const synthetic = options?.codexbarDir !== undefined || process.env.AGENT_LEDGER_CODEXBAR_DIR !== undefined
-	const namesClaudeJson = options?.claudeJsonPath !== undefined || process.env.AGENT_LEDGER_CLAUDE_JSON !== undefined
-	const namesOpencode = options?.opencodeDir !== undefined || process.env.AGENT_LEDGER_OPENCODE_DIR !== undefined
+	// A run pointed at a synthetic Claude directory (a fixture) must not read the owner's real `~/.agent-ledger` statusline.
+	// The real login and opencode database are guarded the same way, by `resolveClaudeJsonPath` and `opencodeEnabled`.
+	const synthetic = options?.claudeDir !== undefined || process.env.AGENT_LEDGER_CLAUDE_DIR !== undefined
 	const namesLedgerHome = options?.ledgerHome !== undefined || process.env.AGENT_LEDGER_HOME !== undefined
-	const claudeAccount = attempt<ClaudeAccountFacts | null>(null, () => (synthetic && !namesClaudeJson ? null : readClaudeAccount(options)))
-	// The same guard for the statusline readings: a fixture run must not read the owner's real `~/.agent-ledger`.
+	const claudeAccount = attempt<ClaudeAccountFacts | null>(null, () => readClaudeAccount(options))
 	const statuslineLines = attempt<readonly StatuslineLine[]>([], () => (synthetic && !namesLedgerHome ? [] : readStatuslineLines(resolveLedgerHome(options))))
-	// Only the login Claude Code uses is a Claude subscription: the other CodexBar accounts are ignored.
-	const claudeCodexbar = attempt<readonly WindowSample[]>([], () => {
-		const raw = readCodexbarFile('claude', options)
-		const all = codexbarAccountSamples('claude', raw)
-		const preferred = isRecord(raw) && typeof raw.preferredAccountKey === 'string' ? raw.preferredAccountKey : null
-		const active = activeClaudeAccount(all, preferred, statuslineLines)
-		return all.filter((sample) => sample.account === active)
-	})
-	const codexbarSamples = [...claudeCodexbar, ...attempt<readonly WindowSample[]>([], () => readCodexbarAccounts('gemini', options))]
-	const statusline = statuslineSamples(statuslineLines, statuslineAccount(claudeCodexbar, claudeAccount), options?.nowMs ?? Date.now())
+	// The statusline JSON names no account, so its readings take the current login's.
+	const statusline = statuslineSamples(statuslineLines, claudeAccount?.account ?? 'claude', options?.nowMs ?? Date.now())
 	const opencode = attempt<OpencodeSummary | null>(null, () => {
-		if (!opencodeEnabled(options ?? {}) || (synthetic && !namesOpencode)) return null
+		if (!opencodeEnabled(options ?? {})) return null
 		const reader = openOpencode(options)
 		if (reader === null) return null
 		try {
@@ -284,7 +202,7 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 			reader.close()
 		}
 	})
-	return { sources: { claudeAccount, codexbarSamples, statuslineSamples: statusline, opencode }, error: errors[0] ?? null }
+	return { sources: { claudeAccount, statuslineSamples: statusline, opencode }, error: errors[0] ?? null }
 }
 
 // ---------- detection ----------
@@ -292,7 +210,7 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 export interface SubscriptionInputs {
 	readonly nowMs: number
 	readonly sources: SubscriptionSources
-	/** Codex readings from the cache, every bucket. Claude and Antigravity readings come from `sources`. */
+	/** Codex readings from the cache, every bucket. Claude readings come from `sources`. */
 	readonly codexSamples: readonly WindowSample[]
 	/** Newest request per harness, from the transcripts. */
 	readonly lastRequestAt: ReadonlyMap<Provider, number>
@@ -314,7 +232,7 @@ interface Bucket {
 /** One subscription per (harness, account, limit bucket). Sorted by harness, then newest activity first. */
 export function detectSubscriptions(input: SubscriptionInputs): readonly Subscription[] {
 	const { nowMs, sources } = input
-	const buckets = groupBuckets([...sources.codexbarSamples, ...sources.statuslineSamples, ...input.codexSamples])
+	const buckets = groupBuckets([...sources.statuslineSamples, ...input.codexSamples])
 	const drafts: Draft[] = []
 
 	for (const harness of ['claude', 'codex', 'gemini'] as const) {

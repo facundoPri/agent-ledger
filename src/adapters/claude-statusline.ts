@@ -9,7 +9,7 @@ import type { WindowSample } from '../domain.ts'
 //
 // A line holds the time of the reading, the session id, the model id and `rate_limits`. It never holds a path, a prompt or
 // an account id: the statusline JSON has no account, so the reader gives every reading the account of the current Claude
-// login (see `statuslineAccount`).
+// login.
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
@@ -19,7 +19,7 @@ export const STATUSLINE_RETENTION_MS = 30 * DAY
 /** A statusline reading younger than this counts as fresh in `doctor`. */
 export const STATUSLINE_FRESH_MS = 15 * MINUTE
 
-export type ClaudeWindowsSource = 'statusline' | 'claude_json' | 'codexbar' | 'estimated'
+export type ClaudeWindowsSource = 'statusline' | 'claude_json' | 'estimated'
 
 export interface StatuslineWindowReading {
 	/** 0 to 100, as the statusline wrote it. */
@@ -195,28 +195,13 @@ export function statuslineSamples(lines: readonly StatuslineLine[], account: str
 	return [...byKey.values()].sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
 }
 
-/**
- * The account the statusline readings belong to. The statusline JSON names none, so they take the current login's: the
- * CodexBar account with the newest Claude reading when CodexBar has one, else the account hash of `~/.claude.json`. A login
- * change inside the 30 days of readings moves the older readings to the new account.
- */
-export function statuslineAccount(codexbarClaudeSamples: readonly WindowSample[], claudeAccount: { readonly account: string } | null): string {
-	let newest: WindowSample | null = null
-	for (const sample of codexbarClaudeSamples) {
-		if (sample.provider === 'claude' && (newest === null || sample.at >= newest.at)) newest = sample
-	}
-	return newest?.account ?? claudeAccount?.account ?? 'claude'
-}
+/** On a tie in time the more direct source wins: the statusline, then Claude Code's own cache (`claude_json`). */
+const rank = (sample: WindowSample): number => (sample.source === 'statusline' ? 1 : 0)
 
-/** On a tie in time the more direct source wins: the statusline, then Claude Code's own cache (`claude_json`), then CodexBar. */
-const SOURCE_RANK: Readonly<Record<string, number>> = { codexbar: 0, claude_json: 1, statusline: 2 }
-
-const rank = (sample: WindowSample): number => SOURCE_RANK[sample.source] ?? 0
-
-/** CodexBar, statusline and Claude Code cache readings as one series, oldest first. At the same instant the better source sorts last. */
-export function mergeClaudeSamples(codexbar: readonly WindowSample[] | null, statusline: readonly WindowSample[], usageCache: readonly WindowSample[] = []): readonly WindowSample[] | null {
-	if (statusline.length === 0 && usageCache.length === 0) return codexbar
-	return [...(codexbar ?? []), ...usageCache, ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
+/** Statusline and Claude Code cache readings as one series, oldest first. At the same instant the statusline sorts last. `null` when neither has one. */
+export function mergeClaudeSamples(statusline: readonly WindowSample[], usageCache: readonly WindowSample[]): readonly WindowSample[] | null {
+	if (statusline.length === 0 && usageCache.length === 0) return null
+	return [...usageCache, ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
 }
 
 export interface ClaudeWindowsSourceView {
@@ -239,7 +224,7 @@ export function claudeWindowsSource(samples: readonly WindowSample[] | null, now
 			if (newest === null || sample.at > newest.at || (sample.at === newest.at && rank(sample) >= rank(newest))) newest = sample
 		}
 		if (newest === null) return { source: 'estimated', at: null }
-		return { source: newest.source === 'statusline' || newest.source === 'claude_json' ? newest.source : 'codexbar', at: newest.at }
+		return { source: newest.source === 'statusline' ? 'statusline' : 'claude_json', at: newest.at }
 	}
 	const fiveHour = of(300)
 	const weekly = of(10080)

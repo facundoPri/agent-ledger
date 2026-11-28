@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { parseCodexbarHistory, resolveCodexbarDir } from '../src/adapters/codexbar.ts'
 import { readMonthlyCap, writeMonthlyCap } from '../src/budget-config.ts'
 import { readPlanSources } from '../src/plan-cli.ts'
 import { CacheStore } from '../src/store.ts'
@@ -18,7 +17,7 @@ const DAY = 24 * HOUR
 const T0 = Date.UTC(2026, 10, 26, 12, 0)
 
 function sample(windowMinutes: 300 | 10080, at: number, usedPercent: number, resetsAt: number): WindowSample {
-	return { provider: 'claude', account: 'acct', windowMinutes, at, usedPercent, resetsAt, source: 'codexbar' }
+	return { provider: 'claude', account: 'acct', windowMinutes, at, usedPercent, resetsAt, source: 'statusline' }
 }
 
 const spendEvery = (from: number, to: number, stepMs: number, usd: number): SpendPoint[] => {
@@ -337,70 +336,37 @@ test('local midnight survives a DST change', () => {
 
 // ---------- adapters and config ----------
 
-test('CodexBar history keeps the preferred account and drops malformed entries', () => {
-	const entry = (at: string, used: number) => ({ capturedAt: at, resetsAt: '2026-11-26T20:00:00Z', usedPercent: used })
-	const raw = {
-		preferredAccountKey: 'b',
-		accounts: {
-			a: [{ windowMinutes: 300, entries: [entry('2026-11-26T19:00:00Z', 50)] }],
-			b: [{ windowMinutes: 300, entries: [entry('2026-11-26T16:00:00Z', 10), { capturedAt: 'x', usedPercent: 3 }] }, { windowMinutes: 60, entries: [entry('2026-11-26T16:00:00Z', 1)] }],
-		},
-	}
-	const history = parseCodexbarHistory('claude', raw)
-	assert.equal(history?.account, 'b')
-	assert.deepEqual(history?.samples.map((s) => s.usedPercent), [10])
-	const fallback = parseCodexbarHistory('claude', { ...raw, preferredAccountKey: 'gone' })
-	assert.equal(fallback?.account, 'a')
-})
-
-test('an explicit CodexBar directory that is a file fails loudly', () => {
-	const home = mkdtempSync(join(tmpdir(), 'agent-ledger-codexbar-'))
-	try {
-		writeFileSync(join(home, 'claude.json'), '{}')
-		assert.throws(() => resolveCodexbarDir({ codexbarDir: join(home, 'claude.json') }), /not found/)
-		assert.equal(resolveCodexbarDir({ codexbarDir: home }).dir, home)
-	} finally {
-		rmSync(home, { recursive: true, force: true })
-	}
-})
-
-test('a torn CodexBar file fails only the windows read, without quoting the file, and a bad cap fails only the budget', async () => {
+test('a bad cap fails only the budget, and Claude windows with no reading are null', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-sources-'))
 	const store = new CacheStore({ ledgerHome: join(root, 'home') })
 	try {
 		await store.rebuildWith(() => {})
-		mkdirSync(join(root, 'cb'))
-		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts":{"secret-key-123":[{"windowMinutes":300,"entries":[{"capturedAt":"2026')
 		mkdirSync(join(root, 'home'), { recursive: true })
 		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: 250 } }))
-		const sources = readPlanSources(store, { codexbarDir: join(root, 'cb'), ledgerHome: join(root, 'home') })
+		const options = { claudeDir: join(root, 'claude'), ledgerHome: join(root, 'home') }
+		const sources = readPlanSources(store, options)
 		assert.equal(sources.claudeSamples, null)
-		assert.match(sources.errors.codexbar ?? '', /claude\.json is not valid JSON/)
-		assert.doesNotMatch(sources.errors.codexbar ?? '', /secret-key/)
 		assert.equal(sources.capUsd, 250)
-		assert.equal(sources.errors.cap, null)
+		assert.deepEqual(sources.errors, { cap: null, subscriptions: null })
 		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: -1 } }))
-		writeFileSync(join(root, 'cb', 'claude.json'), JSON.stringify({ accounts: {} }))
-		const badCap = readPlanSources(store, { codexbarDir: join(root, 'cb'), ledgerHome: join(root, 'home') })
+		const badCap = readPlanSources(store, options)
 		assert.match(badCap.errors.cap ?? '', /positive number/)
-		assert.equal(badCap.errors.codexbar, null)
 	} finally {
 		store.close()
 		rmSync(root, { recursive: true, force: true })
 	}
 })
 
-test('windows fails on a torn CodexBar file while budget still answers, and budget fails on a bad cap', async () => {
+test('windows with no Claude reading says how to install the statusline, and budget fails only on a bad cap', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-plan-cli-'))
 	try {
-		for (const dir of ['claude', 'codex', 'cb', 'home', 'orca']) mkdirSync(join(root, dir))
-		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts":{"k":[')
-		const options = { ledgerHome: join(root, 'home'), claudeDir: join(root, 'claude'), orcaDir: join(root, 'orca'), codexHome: join(root, 'codex'), codexbarDir: join(root, 'cb'), nowMs: T0 }
+		for (const dir of ['claude', 'codex', 'home', 'orca']) mkdirSync(join(root, dir))
+		const options = { ledgerHome: join(root, 'home'), claudeDir: join(root, 'claude'), orcaDir: join(root, 'orca'), codexHome: join(root, 'codex'), nowMs: T0 }
 		const out: string[] = []
 		const err: string[] = []
 		const io = { stdout: (line: string) => out.push(line), stderr: (line: string) => err.push(line) }
-		assert.equal(await runCli(['windows'], io, options), 1)
-		assert.match(err.join('\n'), /claude\.json is not valid JSON/)
+		assert.equal(await runCli(['windows'], io, options), 0)
+		assert.match(out.join('\n'), /no statusline reading and no cached usage .*agent-ledger statusline install/)
 		assert.equal(await runCli(['budget', '--summary'], io, options), 0)
 		assert.match(out.join('\n'), /budget month=2026-11 /)
 		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: 0 } }))

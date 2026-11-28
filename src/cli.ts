@@ -6,7 +6,7 @@ import { buildCodexView, formatCodexView } from './engine/codex-runs.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveOrcaDir } from './adapters/orca.ts'
-import { readStatuslineDoctor, withStatuslineDoctor } from './adapters/claude-statusline.ts'
+import { readStatuslineDoctor, statuslineFile, withStatuslineDoctor } from './adapters/claude-statusline.ts'
 import { readClaudeUsageCacheDoctor, withClaudeUsageCacheDoctor } from './adapters/claude-usage-cache.ts'
 import { resolveTimeRange } from './engine/range.ts'
 import {
@@ -1855,11 +1855,6 @@ export async function runCli(
 		}
 		case 'windows': {
 			const data = await loadPlanData(syncOptions, nowMs)
-			// A CodexBar read that failed only stops the command when the statusline has no reading to show instead.
-			if (command.provider === 'claude' && data.errors.codexbar !== null && data.claude === null) {
-				io.stderr(data.errors.codexbar)
-				return 1
-			}
 			io.stdout(
 				formatPlanView(
 					command.provider === 'claude' ? data.claude : data.codex,
@@ -1884,7 +1879,7 @@ export async function runCli(
 		case 'statusline-install': {
 			try {
 				const result = command.action === 'install' ? installStatusline({ dryRun: command.dryRun }) : uninstallStatusline({ dryRun: command.dryRun })
-				io.stdout(formatInstallResult(result, command.action, command.dryRun))
+				io.stdout(formatInstallResult(result, command.action, command.dryRun, statuslineFile(resolveLedgerHome(syncOptions))))
 				return 0
 			} catch (error) {
 				if (!(error instanceof StatuslineInstallError)) throw error

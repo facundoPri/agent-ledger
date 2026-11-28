@@ -15,7 +15,7 @@ const TZ = 'UTC'
 const today: TodaySpendSummary = { dayStartMs: NOW - 12 * HOUR, dayEndMs: NOW + 12 * HOUR, requests: 1, claudeFamilyRequests: 1, pricedRequests: 1, unpricedRequests: 0, derivedPriceRequests: 0, partialUsageRequests: 0, costUsd: 5, basis: 'exact' }
 
 function sample(windowMinutes: 300 | 10080, at: number, usedPercent: number, resetsAt: number): WindowSample {
-	return { provider: 'claude', account: 'acct', windowMinutes, at, usedPercent, resetsAt, source: 'codexbar' }
+	return { provider: 'claude', account: 'acct', windowMinutes, at, usedPercent, resetsAt, source: 'statusline' }
 }
 
 // ---------- two weekly projections ----------
@@ -334,7 +334,7 @@ test('plan data lists the subscriptions, with each harness\'s newest request as 
 		claudeRejections: [],
 		capUsd: 1500,
 		subscriptionSources: { ...NO_SUBSCRIPTION_SOURCES, opencode: { lastActivityAt: NOW - 40 * DAY, costUsd: 18.3, requests: 2 } },
-		errors: { codexbar: null, cap: null, subscriptions: null },
+		errors: { cap: null, subscriptions: null },
 	}
 	const data = buildPlanData(spend, sources, NOW, TZ)
 	assert.deepEqual(

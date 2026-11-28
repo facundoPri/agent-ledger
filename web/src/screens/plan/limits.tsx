@@ -29,7 +29,10 @@ export interface LimitsProps {
 	readonly held: boolean
 }
 
-const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', claude_json: 'Claude Code', codexbar: 'CodexBar', codex: 'Codex', estimated: 'no reading' }
+const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', claude_json: 'Claude app', codex: 'Codex', estimated: 'no reading' }
+
+/** A Claude account without a live statusline reading can get one: the hint ends the estimate's explanation. */
+const INSTALL_HINT = ' For a reading with every request, run agent-ledger statusline install.'
 
 const subName = (sub: Subscription): string => {
 	const h = harnessLabel(sub.harness)
@@ -132,17 +135,23 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 	}
 	const r = row.reading
 	const source = SOURCE[r.source]
-	if (r.at === null && row.gauges.length === 0) return <>no reading</>
+	const hint = row.sub.harness === 'claude' && r.source !== 'statusline' ? INSTALL_HINT : ''
+	if (r.at === null && row.gauges.length === 0)
+		return (
+			<Basis kind="estimated" explain={`No reading of this account's windows yet, so there is nothing to show.${hint}`}>
+				no reading
+			</Basis>
+		)
 	if (r.at === null)
 		return (
-			<Basis kind="estimated" explain="No reading of this account's windows yet. The meters show this machine's spend only.">
+			<Basis kind="estimated" explain={`No reading of this account's windows yet. The meters show this machine's spend only.${hint}`}>
 				estimated, no reading
 			</Basis>
 		)
 	const age = duration(now - r.at)
 	if (r.stale)
 		return (
-			<Basis kind="estimated" explain={`The last reading, from ${source}, is ${age} old. The meters add this machine's spend since then; use on other machines is not seen.`}>
+			<Basis kind="estimated" explain={`The last reading, from ${source}, is ${age} old. The meters add this machine's spend since then; use on other machines is not seen.${hint}`}>
 				estimated, {source} {age} ago
 			</Basis>
 		)

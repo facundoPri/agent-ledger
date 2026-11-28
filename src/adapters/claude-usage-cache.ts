@@ -13,11 +13,6 @@ const MINUTE = 60_000
 /** A cached reading younger than this counts as fresh in `doctor`. */
 export const CLAUDE_USAGE_FRESH_MS = 15 * MINUTE
 
-export interface ClaudeUsageCacheOptions extends ClaudeAccountOptions {
-	/** A run that names its own CodexBar directory is a fixture run and must not read the owner's real `~/.claude.json`. */
-	readonly codexbarDir?: string
-}
-
 export interface ClaudeUsageCache {
 	/** `fetchedAtMs`, or `null` when the file has no usable cache. */
 	readonly fetchedAt: number | null
@@ -29,10 +24,7 @@ export interface ClaudeUsageCache {
 const NO_CACHE: ClaudeUsageCache = { fetchedAt: null, samples: [], otherAccount: false }
 
 /** The cached reading of the current login. Throws only like `readClaudeAccount` does: the file is unreadable or not JSON. */
-export function readClaudeUsageCache(options: ClaudeUsageCacheOptions | undefined, nowMs: number, env: NodeJS.ProcessEnv = process.env): ClaudeUsageCache {
-	const synthetic = options?.codexbarDir !== undefined || env.AGENT_LEDGER_CODEXBAR_DIR !== undefined
-	const namesClaudeJson = options?.claudeJsonPath !== undefined || env.AGENT_LEDGER_CLAUDE_JSON !== undefined
-	if (synthetic && !namesClaudeJson) return NO_CACHE
+export function readClaudeUsageCache(options: ClaudeAccountOptions | undefined, nowMs: number, env: NodeJS.ProcessEnv = process.env): ClaudeUsageCache {
 	const login = readClaudeAccount(options, env)
 	const path = resolveClaudeJsonPath(options, env)
 	if (login === null || path === null || !existsSync(path)) return NO_CACHE
@@ -76,7 +68,7 @@ export interface ClaudeUsageCacheDoctor {
 	readonly otherAccount: boolean
 }
 
-export function readClaudeUsageCacheDoctor(options: ClaudeUsageCacheOptions | undefined, nowMs: number): ClaudeUsageCacheDoctor {
+export function readClaudeUsageCacheDoctor(options: ClaudeAccountOptions | undefined, nowMs: number): ClaudeUsageCacheDoctor {
 	let cache = NO_CACHE
 	try {
 		cache = readClaudeUsageCache(options, nowMs)

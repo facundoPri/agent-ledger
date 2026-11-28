@@ -205,14 +205,14 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 	const claudeAt = scenario === 'statusline' ? now - 3 * 60_000 : scenario === 'no-readings' ? null : stale
 	const claude = scenario === 'monthly' || claudeAt === null ? null : view('claude', now, scenario === 'statusline' ? now : stale, scenario === 'statusline' ? now : stale, { used: 12, perHour: 14 }, { used: 66, perHour: 0.9 })
 	const codex = scenario === 'monthly' ? null : view('codex', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
-	const source = scenario === 'statusline' ? 'statusline' : claudeAt === null ? 'estimated' : 'codexbar'
+	const source = scenario === 'statusline' ? 'statusline' : claudeAt === null ? 'estimated' : 'claude_json'
 	const plan: PlanData = {
 		claude,
 		codex,
 		budget: { capUsd: null } as PlanData['budget'],
 		subscriptions: subs as PlanData['subscriptions'],
 		windowsSource: { claude: { fiveHour: source, weekly: source, fiveHourAt: claudeAt, weeklyAt: claudeAt } },
-		errors: { codexbar: null, cap: null, subscriptions: null },
+		errors: { cap: null, subscriptions: null },
 	}
 
 	const sessionCells = sumBy(all, (c) => `${localDay(c.at)}-${c.repo ?? 'x'}-${new Date(c.at).getHours() < 14 ? 'am' : 'pm'}`, (c) => c.at)

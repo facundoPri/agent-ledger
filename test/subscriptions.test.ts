@@ -7,7 +7,6 @@ import { test } from 'node:test'
 import { openOpencode, opencodeEnabled, resolveOpencodeDir } from '../src/adapters/opencode.ts'
 import {
 	claudePlanLabel,
-	codexbarAccountSamples,
 	detectSubscriptions,
 	INACTIVE_AFTER_MS,
 	NO_SUBSCRIPTION_SOURCES,
@@ -48,7 +47,7 @@ function oauth(extra: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 function sample(provider: Provider, account: string, windowMinutes: 300 | 10080, at: number, extra: Partial<WindowSample> = {}): WindowSample {
-	return { provider, account, windowMinutes, at, usedPercent: 10, resetsAt: at + windowMinutes * 60_000, source: provider === 'codex' ? 'codex_rollout' : 'codexbar', ...extra }
+	return { provider, account, windowMinutes, at, usedPercent: 10, resetsAt: at + windowMinutes * 60_000, source: provider === 'codex' ? 'codex_rollout' : 'statusline', ...extra }
 }
 
 function sources(partial: Partial<SubscriptionSources> = {}): SubscriptionSources {
@@ -111,11 +110,11 @@ test('a missing or empty oauthAccount is no account', () => {
 test('windows when any reading is in the last 14 days; an older reading is not a window', () => {
 	const recent = sample('claude', 'k', 300, NOW - 13 * DAY)
 	const old = sample('claude', 'k', 10080, NOW - 15 * DAY)
-	const [sub] = detect({ sources: sources({ claudeAccount: claudeAccount(), codexbarSamples: [recent, old] }) })
+	const [sub] = detect({ sources: sources({ claudeAccount: claudeAccount(), statuslineSamples: [recent, old] }) })
 	assert.equal(sub?.kind, 'windows')
 	assert.deepEqual(sub?.windows, [300], 'only the window read in the last 14 days counts')
 
-	const [stale] = detect({ sources: sources({ claudeAccount: claudeAccount(), codexbarSamples: [sample('claude', 'k', 300, NOW - WINDOW_LOOKBACK_MS - 1)] }) })
+	const [stale] = detect({ sources: sources({ claudeAccount: claudeAccount(), statuslineSamples: [sample('claude', 'k', 300, NOW - WINDOW_LOOKBACK_MS - 1)] }) })
 	assert.equal(stale?.kind, 'payg')
 	assert.deepEqual(stale?.windows, [])
 })
@@ -134,7 +133,7 @@ test('a cap does not turn a plan with windows into monthly, and it does not turn
 	const subs = detect({
 		sources: sources({
 			claudeAccount: claudeAccount(),
-			codexbarSamples: [sample('claude', 'k', 300, NOW - HOUR)],
+			statuslineSamples: [sample('claude', 'k', 300, NOW - HOUR)],
 			opencode: { lastActivityAt: NOW - DAY, costUsd: 18.3, requests: 4 },
 		}),
 		capUsd: 1500,
@@ -151,7 +150,7 @@ test('the cap belongs to one subscription: the active plan without windows that 
 
 test('a windowed plan gone stale never takes the cap, whether an old account or a side bucket', () => {
 	const subs = detect({
-		sources: sources({ claudeAccount: claudeAccount(), codexbarSamples: [sample('claude', 'old', 300, NOW - 20 * DAY), sample('claude', 'new', 300, NOW - HOUR)] }),
+		sources: sources({ claudeAccount: claudeAccount(), statuslineSamples: [sample('claude', 'old', 300, NOW - 20 * DAY), sample('claude', 'new', 300, NOW - HOUR)] }),
 		codex: [sample('codex', 'codex', 300, NOW - HOUR, { limitId: 'codex' }), sample('codex', 'codex', 10080, NOW - 20 * DAY, { limitId: 'codex_spark' })],
 		requests: [['claude', NOW - HOUR]],
 		capUsd: 1500,
@@ -215,26 +214,9 @@ test('Codex follows a plan change: the newest reading names the plan', () => {
 	assert.equal(sub?.label, 'Pro')
 })
 
-test('Claude: every CodexBar account is a subscription, only the newest one carries the login and the requests', () => {
-	const current = sample('claude', 'acct-current', 300, NOW - HOUR)
-	const older = sample('claude', 'acct-older', 300, NOW - 33 * DAY)
-	const subs = detect({ sources: sources({ claudeAccount: claudeAccount(), codexbarSamples: [older, current] }), requests: [['claude', NOW - 10 * 60_000]] })
-	assert.equal(subs.length, 2)
-	const [first, second] = subs
-	assert.deepEqual([first?.label, first?.kind, first?.inactive], ['Max 20x', 'windows', false])
-	assert.deepEqual([second?.label, second?.kind, second?.inactive, second?.planType], ['Claude', 'payg', true, null])
-	assert.notEqual(first?.account, second?.account)
-	for (const sub of subs) assert.ok(!JSON.stringify(sub).includes('acct-'), 'the CodexBar key is not shown')
-})
-
-test('Claude without CodexBar is still found through its login', () => {
+test('Claude without a window reading is still found through its login', () => {
 	const [sub] = detect({ sources: sources({ claudeAccount: claudeAccount() }) })
 	assert.deepEqual([sub?.harness, sub?.label, sub?.kind, sub?.inactive, sub?.lastActivityAt], ['claude', 'Max 20x', 'payg', true, null])
-})
-
-test('Antigravity comes from its CodexBar history, with the plan unknown', () => {
-	const [sub] = detect({ sources: sources({ codexbarSamples: [sample('gemini', 'ag', 300, NOW - HOUR), sample('gemini', 'ag', 10080, NOW - HOUR)] }) })
-	assert.deepEqual([sub?.harness, sub?.label, sub?.kind, sub?.windows, sub?.planType], ['gemini', 'Antigravity', 'windows', [300, 10080], null])
 })
 
 test('a harness with requests and no plan source still shows, with the harness name', () => {
@@ -247,51 +229,32 @@ test('opencode is pay per token with its own cost', () => {
 	assert.deepEqual([sub?.harness, sub?.label, sub?.kind, sub?.ownCostUsd, sub?.windows], ['opencode', 'opencode', 'payg', 18.3, []])
 })
 
-test('a CodexBar file yields the windows of every account, and skips quotas that are not 5 h or weekly', () => {
-	const entry = (at: string, used: number) => ({ capturedAt: at, resetsAt: '2026-11-27T17:00:00Z', usedPercent: used })
-	const raw = {
-		preferredAccountKey: 'a',
-		accounts: {
-			a: [{ name: 'session', windowMinutes: 300, entries: [entry('2026-11-27T11:00:00Z', 5)] }, { name: 'antigravityGemini', windowMinutes: 0, entries: [entry('2026-11-27T11:00:00Z', 75)] }],
-			b: [{ name: 'weekly', windowMinutes: 10080, entries: [entry('2026-10-26T03:00:00Z', 52)] }],
-			c: [],
-		},
-	}
-	const samples = codexbarAccountSamples('gemini', raw)
-	assert.deepEqual(samples.map((s) => [s.account, s.windowMinutes, s.provider]).sort(), [['a', 300, 'gemini'], ['b', 10080, 'gemini']])
-})
-
 // ---------- reading the machine ----------
 
-test('readSubscriptionSources reads the login, CodexBar and opencode from explicit paths, and an explicit missing path fails loudly', async () => {
+test('readSubscriptionSources reads the login and opencode from explicit paths, and an explicit missing path fails loudly', async () => {
 	await withTempDir((root) => {
 		writeFileSync(join(root, 'claude.json'), JSON.stringify(oauth({ organizationType: 'claude_pro', organizationRateLimitTier: 'default_claude_ai' })))
-		mkdirSync(join(root, 'cb'))
-		const entry = { capturedAt: '2026-11-27T11:00:00Z', resetsAt: '2026-11-27T16:00:00Z', usedPercent: 5 }
-		writeFileSync(join(root, 'cb', 'claude.json'), JSON.stringify({ accounts: { k: [{ windowMinutes: 300, entries: [entry] }] } }))
 		const db = makeOpencode(join(root, 'oc'), [{ id: 'ses_a', parent: null, created: NOW - DAY, messages: [{ id: 'msg_a', created: NOW - DAY, cost: 0.5, tokens: { input: 10, output: 2, reasoning: 1, read: 0, write: 0 } }] }])
 		db.close()
-		const result = readSubscriptionSources({ claudeJsonPath: join(root, 'claude.json'), codexbarDir: join(root, 'cb'), opencodeDir: join(root, 'oc') })
+		const result = readSubscriptionSources({ claudeJsonPath: join(root, 'claude.json'), ledgerHome: join(root, 'ledger'), opencodeDir: join(root, 'oc') })
 		assert.equal(result.error, null)
 		assert.equal(result.sources.claudeAccount?.planType, 'claude_pro')
-		assert.equal(result.sources.codexbarSamples.length, 1)
 		assert.deepEqual([result.sources.opencode?.requests, result.sources.opencode?.costUsd], [1, 0.5])
 
-		const missing = readSubscriptionSources({ claudeJsonPath: join(root, 'nope.json'), codexbarDir: join(root, 'cb'), opencodeDir: join(root, 'oc') })
+		const missing = readSubscriptionSources({ claudeJsonPath: join(root, 'nope.json'), ledgerHome: join(root, 'ledger'), opencodeDir: join(root, 'oc') })
 		assert.match(missing.error ?? '', /Claude account file not found/)
 		assert.equal(missing.sources.opencode?.requests, 1, 'one source failing leaves the others')
 	})
 })
 
-test('naming only a CodexBar directory never reads the real login or the real opencode database, but naming them does', async () => {
+test('naming only a Claude directory never reads the real login or the real opencode database, but naming them does', async () => {
 	await withTempDir((root) => {
-		mkdirSync(join(root, 'cb'))
-		const bare = readSubscriptionSources({ codexbarDir: join(root, 'cb') })
+		const bare = readSubscriptionSources({ claudeDir: join(root, 'claude') })
 		assert.deepEqual([bare.sources.claudeAccount, bare.sources.opencode, bare.error], [null, null, null])
 		const previous = process.env.AGENT_LEDGER_OPENCODE_DIR
 		process.env.AGENT_LEDGER_OPENCODE_DIR = join(root, 'missing')
 		try {
-			assert.match(readSubscriptionSources({ codexbarDir: join(root, 'cb') }).error ?? '', /opencode data directory not found/)
+			assert.match(readSubscriptionSources({ claudeDir: join(root, 'claude') }).error ?? '', /opencode data directory not found/)
 		} finally {
 			if (previous === undefined) delete process.env.AGENT_LEDGER_OPENCODE_DIR
 			else process.env.AGENT_LEDGER_OPENCODE_DIR = previous

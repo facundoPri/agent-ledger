@@ -35,7 +35,7 @@ agent-ledger's journaled copy of one Orca dispatch row, with its worker and coor
 _Avoid_: Job, task (an Orca task is the work a dispatch carries out)
 
 **Window sample**:
-One reading of a plan window's used percentage at a time, from Codex `rate_limits`, CodexBar history, the Claude statusline, or a quota rejection. It can also carry the rate limit id, the plan type, and the credits block of the reading.
+One reading of a plan window's used percentage at a time, from Codex `rate_limits`, the Claude statusline, Claude Code's cached usage (`cachedUsageUtilization` in `~/.claude.json`), or a quota rejection. It can also carry the rate limit id, the plan type, and the credits block of the reading.
 _Avoid_: Quota snapshot, usage reading
 
 **Window burndown**:
@@ -47,7 +47,7 @@ The weekly window projects at two paces from now: the last 24 hours and the wind
 _Avoid_: Forecast, ETA
 
 **5 h window list**:
-The 5 h windows inside the open weekly window. A 5 h window starts with the first use after the previous one expired, not on a fixed clock. It is `exact` when a CodexBar sample names its reset, and `estimated` when it starts at the first local use after the previous window ended. Time without use has no window. A window can reset early: when the next sampled window starts before its reset, it ends at that start, or at its own last reading if that comes later.
+The 5 h windows inside the open weekly window. A 5 h window starts with the first use after the previous one expired, not on a fixed clock. It is `exact` when a window sample names its reset, and `estimated` when it starts at the first local use after the previous window ended. Time without use has no window. A window can reset early: when the next sampled window starts before its reset, it ends at that start, or at its own last reading if that comes later.
 _Avoid_: Session, block
 
 **Monthly cap**:

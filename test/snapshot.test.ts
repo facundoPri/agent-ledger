@@ -709,7 +709,6 @@ test('sync thread: the snapshot reads Codex while the Ledger views stay on Claud
 		AGENT_LEDGER_CLAUDE_DIR: join(root, 'claude'),
 		AGENT_LEDGER_CODEX_HOME: join(root, 'codex'),
 		AGENT_LEDGER_ORCA_DIR: join(root, 'orca'),
-		AGENT_LEDGER_CODEXBAR_DIR: join(root, 'codexbar'),
 		AGENT_LEDGER_GEMINI_DIR: join(root, 'gemini'),
 		AGENT_LEDGER_OPENCODE_DIR: join(root, 'opencode'),
 		AGENT_LEDGER_CLAUDE_JSON: join(root, 'claude.json'),

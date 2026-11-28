@@ -154,7 +154,7 @@ export interface PlanView {
 
 /**
  * One 5 h window inside the weekly window. A 5 h window opens with the first use after the previous one expired, so its
- * start is not on a fixed clock. `exact`: a CodexBar sample named its reset (start = reset - 5 h). `estimated`: no sample
+ * start is not on a fixed clock. `exact`: a window reading named its reset (start = reset - 5 h). `estimated`: no sample
  * did, so it starts at the first local use after the previous window ended. Time without use has no window.
  */
 export interface FiveHourWindow {
@@ -178,7 +178,7 @@ export const PACE_LOOKBACK_MS: Readonly<Record<WindowMinutes, number>> = { 300: 
 export const MIN_PACE_SPAN_MS = 15 * MINUTE_MS
 /** A rejection names its reset to the minute or the hour; it pins the window whose reset lies this close. */
 const REJECTION_RESET_TOLERANCE_MS = HOUR_MS
-/** CodexBar `capturedAt` jitters around the provider's `resetsAt`. */
+/** A reading of one window can name a `resetsAt` a little off from the next reading of the same window. */
 const RESET_TOLERANCE_MS = 2 * MINUTE_MS
 const MIN_CALIBRATION_INTERVALS = 3
 const MIN_INTERVAL_USD = 0.5
