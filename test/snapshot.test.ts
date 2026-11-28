@@ -286,7 +286,13 @@ test('repos and sessions: PR from pr-link evidence first, else the branch; cache
 
 test('sessions: active time, repo resolution, classes with at least 10 % of tool time, and skills run', () => {
 	const threads = [thread('a', { repoKey: 'owner/demo', repoResolution: 'orca-path' }), thread('b')]
-	const requests = [request('a', 0, T0 + MIN), request('a', 1, T0 + 5 * MIN, { skill: 'tdd' }), request('b', 0, T0)]
+	const requests = [
+		request('a', 0, T0 + MIN),
+		request('a', 1, T0 + 5 * MIN, { skill: 'tdd' }),
+		// A GPT model inside a Claude session has no Claude price: its tokens stay apart.
+		request('a', 2, T0 + 5 * MIN, { model: 'gpt-unpriced' as ModelId, tokens: tokens({ uncached: 700, output: 30 }) }),
+		request('b', 0, T0),
+	]
 	const spans = [
 		span('a', 'x1', T0 + MIN, 90_000, { cls: 'test' }),
 		span('a', 'x2', T0 + 3 * MIN, 12_000, { cls: 'git' }),
@@ -310,6 +316,10 @@ test('sessions: active time, repo resolution, classes with at least 10 % of tool
 		['browser', 'tdd'],
 	)
 	assert.deepEqual(s.skills[s.id.indexOf('b')], [])
+	assert.equal(s.unpricedTokens[a], 730)
+	assert.equal(s.unpriced[a], 1)
+	assert.ok((s.usd[a] ?? 0) > 0, 'the priced requests keep their dollars')
+	assert.equal(s.unpricedTokens[s.id.indexOf('b')], 0)
 })
 
 test('each part stays under 1 MiB on a corpus the size of this Mac (synthetic)', () => {

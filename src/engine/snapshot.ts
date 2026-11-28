@@ -529,6 +529,8 @@ export interface SessionsPart extends PartBase<'sessions'> {
 		readonly classes: number[][]
 		/** `skill` ids of the skills the session ran (a request attributed to it, or an invocation). */
 		readonly skills: number[][]
+		/** Tokens of the requests with no price, so a priced session still shows what its dollars leave out. */
+		readonly unpricedTokens: number[]
 	}
 }
 
@@ -551,6 +553,7 @@ class TokenAcc {
 	usd = 0
 	priced = 0
 	unpriced = 0
+	unpricedTokens = 0
 	add(request: Request, usd: number | null): void {
 		const t = request.tokens
 		this.requests += 1
@@ -558,8 +561,10 @@ class TokenAcc {
 		this.cacheRead += t.cacheRead
 		this.cacheWrite += t.cacheWrite5m + t.cacheWrite1h
 		this.output += t.output
-		if (usd === null) this.unpriced += 1
-		else {
+		if (usd === null) {
+			this.unpriced += 1
+			this.unpricedTokens += t.uncached + t.cacheRead + t.cacheWrite5m + t.cacheWrite1h + t.output
+		} else {
 			this.usd += usd
 			this.priced += 1
 		}
@@ -1079,6 +1084,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		activeMs: [],
 		classes: [],
 		skills: [],
+		unpricedTokens: [],
 		...emptyTokenColumns(),
 	}
 	for (const [sessionId, members] of sessionThreads) {
@@ -1160,6 +1166,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		for (const id of memberIds) for (const invocation of invocationsByThread.get(id) ?? []) skillNames.add(invocation.name)
 		sessionCols.skills.push([...skillNames].sort().map((name) => ssDims.skill.id(name)))
 		pushTokens(sessionCols, acc)
+		sessionCols.unpricedTokens.push(acc.unpricedTokens)
 	}
 	const prDaily: ReposPart['prDaily'] = { day: [], repo: [], worktree: [], pr: [], ...emptyTokenColumns() }
 	for (const cell of prDailyCells.values()) {
