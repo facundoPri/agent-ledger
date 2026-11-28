@@ -47,8 +47,8 @@ function Ledger({ initial }: { initial: Filters }) {
 		saved.current = filters
 		void host.storage.set(FILTERS_KEY, filters as never).catch(() => undefined)
 	}, [filters])
-	if (snapshot === null) {
+	if (snapshot === null || core.kind !== 'ready') {
 		return <p className="p-4 text-sm text-muted-foreground">{core.kind === 'error' ? `The ledger could not be read (${core.errorName}).` : 'Reading the ledger…'}</p>
 	}
-	return <Shell route={route} filters={filters} today={today} snapshot={snapshot} onFilters={onFilters} />
+	return <Shell route={route} filters={filters} today={today} snapshot={snapshot} core={core.core} onFilters={onFilters} />
 }

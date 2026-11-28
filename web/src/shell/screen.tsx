@@ -1,14 +1,16 @@
 import { ChevronLeftIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { CorePart } from '../../../src/engine/snapshot.ts'
 import type { IsoDay } from './filters'
 import type { Route } from './route'
 import type { ResolvedFilters, ShellSnapshot } from './snapshot'
 
-/** What every screen gets from the shell: the route, the global filters, and the data they filter. */
+/** What every screen gets from the shell: the route, the global filters, and the data they filter (`core` whole, `snapshot` summed for the shell). */
 export interface ScreenProps {
 	readonly route: Route
 	readonly filters: ResolvedFilters
 	readonly snapshot: ShellSnapshot
+	readonly core: CorePart
 	readonly today: IsoDay
 }
 

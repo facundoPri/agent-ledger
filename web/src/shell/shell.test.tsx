@@ -1,5 +1,6 @@
 // Server rendering of the whole shell: each route shows its title, and nothing of the v1 panel is left.
 import { renderToString } from 'react-dom/server'
+import type { CorePart } from '../../../src/engine/snapshot.ts'
 import { describe, expect, test, vi } from 'vitest'
 import { Basis } from './basis'
 import { DEFAULT_FILTERS, type Filters, type IsoDay } from './filters'
@@ -11,7 +12,10 @@ import { fixtureSnapshot } from './snapshot'
 vi.mock('@/views/plan', () => ({ PlanPanel: ({ provider }: { provider: string }) => <div data-plan-provider={provider} /> }))
 
 const snapshot = fixtureSnapshot(new Date(2026, 10, 27, 15).getTime())
-const render = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} today={'2026-11-27' as IsoDay} snapshot={snapshot} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+const columns = { day: [], harness: [], subscription: [], model: [], effort: [], role: [], repo: [], requests: [], uncached: [], cacheRead: [], cacheWrite: [], output: [], usd: [], unpriced: [] }
+const dims = { day: [], harness: [], subscription: [], model: [], effort: [], role: [], repo: [] }
+const core = { part: 'core', version: 'v', builtAt: snapshot.asOf, timeZone: 'UTC', dims, daily: columns, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
+const render = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} today={'2026-11-27' as IsoDay} snapshot={snapshot} core={core} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 const title = (html: string) => /<h1[^>]*>(.*?)<\/h1>/.exec(html)?.[1]
 
 describe('shell', () => {
