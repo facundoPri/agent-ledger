@@ -944,6 +944,8 @@ test('a cap saved during a sync answers with the new cap at once', async () => {
 		const capped = await worker.request('plan', { capUsd: 300 })
 		assert.equal(capped.status, 'ready')
 		assert.equal(capped.plan?.budget.capUsd, 300)
+		assert.notEqual(capped.plan?.budget.status, 'no_cap', 'the whole budget follows the new cap')
+		assert.ok(capped.plan?.budget.sustainableUsdPerDay !== null)
 		assert.equal(worker.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the sync is still waiting')
 	} finally {
 		release()

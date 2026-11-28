@@ -23,6 +23,7 @@ import {
 } from '../engine/workspace.ts'
 import { probe, type RuntimeProbe } from '../runtime.ts'
 import { isValidCap, writeMonthlyCap } from '../budget-config.ts'
+import { applyCap } from '../engine/budget.ts'
 import { localTimeZone, type PlanData } from '../plan-cli.ts'
 import { resolveLedgerHome } from '../store.ts'
 import {
@@ -319,10 +320,9 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 			if (!runtime.disposed && runtime.lastPlan !== null) orca.panels.post('plan.changed', { updatedAt: runtime.lastPlan.budget.generatedAt })
 		})
 		const answer = planAnswer(runtime)
-		// The cap just written is shown at once, so the field does not snap back; the rest of the budget follows with the refresh.
+		// The cap just written is shown at once over the last spend, so the field does not snap back; the refresh brings the new spend.
 		if (cap !== undefined && answer.plan !== null) {
-			const budget = answer.plan.budget
-			return { ...answer, plan: { ...answer.plan, budget: { ...budget, capUsd: cap, remainingUsd: cap === null ? null : cap - budget.spentUsd } } } as PlanResponse
+			return { ...answer, plan: { ...answer.plan, budget: applyCap(answer.plan.budget, cap) } } as PlanResponse
 		}
 		return answer
 	}

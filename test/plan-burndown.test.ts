@@ -9,7 +9,7 @@ import { readPlanSources } from '../src/plan-cli.ts'
 import { CacheStore } from '../src/store.ts'
 import { parseArgs, runCli } from '../src/cli.ts'
 import type { WindowSample } from '../src/domain.ts'
-import { buildBudgetView, zonedMidnight } from '../src/engine/budget.ts'
+import { applyCap, buildBudgetView, zonedMidnight } from '../src/engine/budget.ts'
 import { buildPlanView, buildWindowBurndown as burndownOf, calibrate as calibrateOn, indexSpend, type SpendPoint, type WindowMinutes } from '../src/engine/plan.ts'
 
 const MIN = 60_000
@@ -272,6 +272,25 @@ test('the trailing 7-day cadence projects the cap crossing', () => {
 	const under = buildBudgetView({ spend, capUsd: 2000, nowMs: now, timeZone: TZ })
 	assert.equal(under.status, 'under')
 	assert.equal(under.capReachedAt, null)
+})
+
+test('applyCap matches a fresh build under the new cap, with a reached cap at day resolution', () => {
+	const now = Date.UTC(2026, 10, 10, 15)
+	const spend = spendEvery(Date.UTC(2026, 10, 1, 3), now, DAY, 20)
+	const base = buildBudgetView({ spend, capUsd: null, nowMs: now, timeZone: TZ })
+	for (const cap of [null, 50, 300, 100_000]) {
+		const fresh = buildBudgetView({ spend, capUsd: cap, nowMs: now, timeZone: TZ })
+		const applied = applyCap(base, cap)
+		assert.equal(applied.status, fresh.status, `status under cap ${cap}`)
+		if (fresh.status === 'over') {
+			const day = base.days.find((d) => d.startsAt <= fresh.capReachedAt! && fresh.capReachedAt! < d.startsAt + DAY)
+			assert.equal(applied.capReachedAt, day?.startsAt, 'the start of the day spend crossed the cap')
+			assert.deepEqual({ ...applied, capReachedAt: null }, { ...fresh, capReachedAt: null })
+		} else {
+			assert.deepEqual(applied, fresh)
+		}
+	}
+	assert.deepEqual(new Set([null, 50, 300, 100_000].map((cap) => applyCap(base, cap).status)), new Set(['no_cap', 'over', 'crosses', 'under']))
 })
 
 test('a projected crossing that lands on or after the month end is under', () => {
