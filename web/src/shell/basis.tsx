@@ -1,0 +1,88 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { cn } from '@/lib/utils'
+import { anchorUnder } from './place'
+
+/** How a number was obtained (design rule 6). `exact` draws no mark, so it has no component. */
+export type BasisKind = 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample'
+
+interface BasisProps {
+	readonly kind: BasisKind
+	/** What the mark means here. Required: a mark without its explanation is noise. */
+	readonly explain: string
+	readonly children: ReactNode
+	readonly className?: string
+}
+
+/**
+ * The one mark that says "this number is not exact". The dotted underline means it has an explanation, which opens
+ * on hover, on keyboard focus, and on tap; a second tap, Escape, or a tap elsewhere closes it.
+ */
+export function Basis({ kind, explain, children, className }: BasisProps) {
+	const id = useId()
+	const trigger = useRef<HTMLButtonElement>(null)
+	const tip = useRef<HTMLDivElement>(null)
+	const [hover, setHover] = useState(false)
+	const [focus, setFocus] = useState(false)
+	const [pinned, setPinned] = useState(false)
+	const open = hover || focus || pinned
+
+	useEffect(() => {
+		const el = tip.current
+		if (el === null || typeof el.showPopover !== 'function') return
+		if (!open) return
+		el.showPopover()
+		const release = anchorUnder(trigger.current!, el)
+		return () => {
+			release()
+			if (el.matches(':popover-open')) el.hidePopover()
+		}
+	}, [open])
+
+	useEffect(() => {
+		if (!pinned) return
+		const onDown = (event: PointerEvent) => {
+			if (!trigger.current?.contains(event.target as Node)) setPinned(false)
+		}
+		document.addEventListener('pointerdown', onDown)
+		return () => document.removeEventListener('pointerdown', onDown)
+	}, [pinned])
+
+	return (
+		<>
+			<button
+				ref={trigger}
+				type="button"
+				aria-describedby={id}
+				data-basis={kind}
+				className={cn('inline cursor-help rounded-sm text-inherit underline decoration-current/50 decoration-dotted underline-offset-[3px] focus-visible:outline-2', kind === 'sample' && 'rounded-full bg-muted px-1.5 py-px text-muted-foreground', className)}
+				onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(true)}
+				onPointerLeave={(e) => e.pointerType === 'mouse' && setHover(false)}
+				onFocus={(e) => setFocus(e.currentTarget.matches(':focus-visible'))}
+				onBlur={() => {
+					setFocus(false)
+					setPinned(false)
+				}}
+				onClick={() => setPinned((p) => !p)}
+				onKeyDown={(e) => {
+					if (e.key !== 'Escape') return
+					setFocus(false)
+					setPinned(false)
+					setHover(false)
+				}}
+			>
+				<Glyph kind={kind} />
+				{children}
+			</button>
+			<div ref={tip} id={id} role="tooltip" popover="manual" className="invisible fixed m-0 max-w-64 rounded-md bg-foreground px-2.5 py-1.5 text-xs leading-snug text-background shadow-md [inset:auto]">
+				{explain}
+			</div>
+		</>
+	)
+}
+
+function Glyph({ kind }: { kind: BasisKind }) {
+	if (kind === 'estimated') return <span aria-hidden>~</span>
+	if (kind === 'ceiling') return <span aria-hidden>≤</span>
+	if (kind === 'noPrice') return <span aria-hidden className="mr-1 inline-block size-2 rounded-full border border-dotted border-current align-[0.05em]" />
+	return null
+}
