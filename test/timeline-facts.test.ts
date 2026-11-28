@@ -193,6 +193,34 @@ test('a call a human approved just now keeps its source and wait, and a rule, a 
 	}
 })
 
+test('a permission wait needs a timestamp on the call and on its result, and the first result decides', async () => {
+	const approved = { decision: 'accept', source: 'user_temporary' }
+	const stamped = (id: string, sec: number): Record<string, unknown> => ({ ...results(sec, [toolResult(id, 'ok')]), permissionDecision: approved })
+	const unstamped = (id: string): Record<string, unknown> => {
+		const { timestamp: _timestamp, ...record } = stamped(id, 0)
+		return record
+	}
+	const facts = await mainFacts([
+		prompt(0, 'start', { promptSource: 'typed' }),
+		assistant(1, 'msg_1', ['ok', 'no_result_time', 'again'].map((name) => toolUse(`toolu_${name}`, 'Bash', { command: 'ls' })), {}, 'tool_use'),
+		stamped('toolu_ok', 11),
+		unstamped('toolu_no_result_time'),
+		results(12, [toolResult('toolu_again', 'first')]),
+		stamped('toolu_again', 20),
+		(() => {
+			const { timestamp: _timestamp, ...record } = assistant(21, 'msg_2', [toolUse('toolu_no_call_time', 'Bash', { command: 'ls' })], {}, 'tool_use')
+			return record
+		})(),
+		stamped('toolu_no_call_time', 30),
+	])
+	const byId = new Map(facts.toolSpans.map((span) => [span.toolUseId, span]))
+	assert.equal(byId.get('toolu_ok')!.permissionWaitMs, 10_000)
+	assert.equal(byId.get('toolu_no_result_time')!.permissionSource, undefined)
+	assert.equal(byId.get('toolu_again')!.permissionSource, undefined)
+	assert.equal(byId.get('toolu_no_call_time')!.permissionSource, undefined)
+	assert.equal(byId.get('toolu_no_call_time')!.permissionWaitMs, undefined)
+})
+
 test('extractBashSubcommand keeps only known subcommand words and never an argument', () => {
 	assert.equal(extractBashSubcommand('gh pr view 12'), 'pr view')
 	assert.equal(extractBashSubcommand('GH_TOKEN=x gh api repos/o/r'), 'api')

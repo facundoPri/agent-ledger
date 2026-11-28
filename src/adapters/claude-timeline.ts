@@ -170,15 +170,18 @@ const HUMAN_APPROVAL_SOURCES: ReadonlySet<string> = new Set(['user_temporary', '
  * A call a human approved just now carries `permissionDecision.source` of `user_temporary` or `user_permanent` and no
  * `reasonType`. A decision with a `reasonType` came from a rule (also a rule the human saved earlier), a mode, a
  * classifier or a hook, so nobody was asked and no wait is recorded. The transcript has no timestamp for the prompt, so
- * the wait is the time from the call to its result and also holds the run time of the call.
+ * the wait is the time from the call to its result and also holds the run time of the call. A call or a result without a
+ * timestamp of its own records nothing.
  */
-function approveSpan(span: SpanDraft, decision: unknown, at: number): void {
+function approveSpan(span: SpanDraft, decision: unknown, startedAt: number | undefined, answeredAt: number | null): void {
 	const facts = asObject(decision)
 	const source = asString(facts?.source)
 	if (facts?.decision !== 'accept' || source === null || !HUMAN_APPROVAL_SOURCES.has(source)) return
 	if (facts.reasonType !== undefined) return
+	// Both records need a timestamp of their own: a carried-over clock would invent the wait.
+	if (startedAt === undefined || answeredAt === null || answeredAt < startedAt) return
 	span.permissionSource = source
-	span.permissionWaitMs = Math.max(at - span.start, 0)
+	span.permissionWaitMs = answeredAt - startedAt
 }
 
 function resultChars(content: unknown): number {
@@ -266,6 +269,7 @@ export interface TimelineRecorder {
 export function createTimelineRecorder(thread: ThreadId, main: boolean): TimelineRecorder {
 	const spans: SpanDraft[] = []
 	const spanById = new Map<string, SpanDraft>()
+	const stampedStart = new Map<string, number>()
 	const wakes: Wake[] = []
 	const compactions: CompactionEvent[] = []
 	const errors: ErrorEvent[] = []
@@ -301,7 +305,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		}
 	}
 
-	const onAssistant = (record: JsonObject, at: number, timed: boolean) => {
+	const onAssistant = (record: JsonObject, at: number, recordAt: number | null, timed: boolean) => {
 		const message = asObject(record.message)
 		const messageId = asString(message?.id)
 		const started: string[] = []
@@ -313,6 +317,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			if (id === null || name === null || spanById.has(id)) continue
 			const span = openSpan(thread, id, name, asObject(block.input) ?? {}, at)
 			spanById.set(id, span)
+			if (recordAt !== null) stampedStart.set(id, recordAt)
 			spans.push(span)
 			started.push(id)
 		}
@@ -344,7 +349,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		}
 	}
 
-	const onUser = (record: JsonObject, at: number, timed: boolean) => {
+	const onUser = (record: JsonObject, at: number, recordAt: number | null, timed: boolean) => {
 		const content = asObject(record.message)?.content
 		let results = 0
 		const resultBlocks = asArray(content).filter((raw) => asObject(raw)?.type === 'tool_result').length
@@ -361,7 +366,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			if (span.end === null) {
 				span.end = Math.max(at, span.start)
 				// The decision sits on the record, not on a block, so it names a call only when the record carries one result.
-				if (resultBlocks === 1) approveSpan(span, record.permissionDecision, span.end)
+				if (resultBlocks === 1) approveSpan(span, record.permissionDecision, stampedStart.get(id), recordAt)
 			}
 			if (span.isError) addError(at, 'tool_error')
 			if (timed) pending.delete(id)
@@ -408,8 +413,8 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			}
 
 			const timed = main && record.isSidechain !== true
-			if (type === 'assistant') onAssistant(record, at, timed)
-			else onUser(record, at, timed)
+			if (type === 'assistant') onAssistant(record, at, recordAt, timed)
+			else onUser(record, at, recordAt, timed)
 		},
 		finish() {
 			return { toolSpans: spans, wakes, compactions, errors, outOfOrder }
