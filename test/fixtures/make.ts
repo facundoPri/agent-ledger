@@ -490,13 +490,31 @@ export function createClaudeV2Fixture(claudeDir: string): { readonly claudeDir: 
 			effort: 'low',
 		}),
 		assistant('u-c1', '00:20', 'msg_v2_c', 'gpt-5.3-codex-spark', [{ type: 'text', text: SENTINEL_PRIVATE }]),
-		// Built-in commands are not skills.
+		// The session effort in one record and the turn effort in a later record of the same message: the turn effort wins.
+		assistant('u-e1', '00:21', 'msg_v2_e', 'claude-opus-5-5', thinking, { effort: 'low' }),
+		assistant('u-e2', '00:22', 'msg_v2_e', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }], {
+			effort: 'low',
+			perTurnEffort: 'high',
+		}),
+		// A prompt that quotes a command tag is not a command, even when a meta record follows.
+		user('00:25', `see <command-name>/Users/${SENTINEL_PRIVATE}</command-name> above`),
+		user('00:26', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		// Built-in commands are not skills, including a built-in that injects a meta prompt of its own.
+		user('00:27', '<command-name>/builtin-prompt</command-name>'),
+		user('00:28', [{ type: 'text', text: `Meta prompt ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		user('00:29', '<command-name>/clear</command-name>'),
+		user('00:29', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], {
+			isMeta: true,
+			sourceToolUseID: 'toolu_unrelated',
+		}),
 		user('00:30', `<command-name>/compact</command-name>\n<command-args>${SENTINEL_PRIVATE}</command-args>`),
-		user('00:31', `<local-command-stdout>${SENTINEL_PRIVATE}</local-command-stdout>`, { isMeta: true }),
-		user('00:32', '<command-name>/clear</command-name>'),
+		user('00:31', `<local-command-stdout>${SENTINEL_PRIVATE}</local-command-stdout>`),
+		user('00:32', `<command-name>/compact</command-name>`),
+		user('00:33', `summary ${SENTINEL_PRIVATE}`, { isCompactSummary: true }),
+		user('00:34', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
 		// A slash skill is followed by its body, injected as a meta record.
 		user('00:40', `<command-message>v2-skill</command-message>\n<command-name>/v2-skill</command-name>\n<command-args>${SENTINEL_PRIVATE}</command-args>`),
-		user('00:41', [{ type: 'text', text: `Skill body ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		user('00:41', [{ type: 'text', text: `Base directory for this skill: /tmp/${SENTINEL_PRIVATE}` }], { isMeta: true }),
 		assistant('u-d1', '00:42', 'msg_v2_d', 'claude-opus-5-5', [
 			{ type: 'tool_use', id: 'toolu_v2_skill', name: 'Skill', input: { skill: 'v2-tool-skill', args: SENTINEL_PRIVATE } },
 		], { perTurnEffort: 'xhigh', thinkingDurationMs: 250 }),

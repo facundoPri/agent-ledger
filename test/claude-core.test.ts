@@ -631,6 +631,7 @@ test('requests carry the turn effort and thinking time, and unknown when the tra
 		assert.equal(byId.get('msg_v2_b')?.effort, 'low')
 		assert.equal(byId.get('msg_v2_b')?.thinkingMs, undefined)
 		assert.equal(byId.get('msg_v2_c')?.effort, 'unknown')
+		assert.equal(byId.get('msg_v2_e')?.effort, 'high')
 		assert.equal(byId.get('msg_v2_d')?.effort, 'xhigh')
 		assert.equal(byId.get('msg_v2_d')?.thinkingMs, 250)
 	})
