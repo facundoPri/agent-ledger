@@ -21,7 +21,7 @@ export interface TimelineProps {
 
 /** Lanes for Model, Tools, Skills, You and Subagents, every subagent drawn, idle gaps folded. */
 export function Timeline({ detail: d, views, subagents, palette, unit, onCall, onGroup }: TimelineProps) {
-	const { lanes, markers, models } = useMemo(() => {
+	const { lanes, markers, models, anyFailed, anyYou } = useMemo(() => {
 		const roots = new Set(views.filter((v) => v.role !== 'subagent').map((v) => v.id))
 		const rowsOf = new Map(views.map((v) => [v.id, v.rows]))
 		const a = d.activity.rows
@@ -93,13 +93,13 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 		const markers: LaneMarker[] = (main === undefined ? [] : modelSwitches(d, main.rows))
 			.filter((m) => d.requests.rows.at[m.row] !== null)
 			.map((m) => ({ at: d.requests.rows.at[m.row]!, tip: <TipRow label="Model" value={`${m.from} → ${m.to}`} /> }))
-		return { lanes, markers, models: [...seen] }
+		return { lanes, markers, models: [...seen], anyFailed: tools.some((t) => t.color === STATUS.crit), anyYou: you.length > 0 }
 	}, [d, views, subagents, palette, unit, onCall, onGroup])
 	const legend: Series[] = [
 		...palette.order(models).map((m) => ({ key: m, label: m, color: palette.color(m), ring: palette.ring(m) })),
 		{ key: 'tool', label: 'tool call', color: TIME_KIND.tool.color },
-		{ key: 'failed', label: 'failed tool call', color: STATUS.crit },
-		{ key: 'you', label: 'waiting on you', color: TIME_KIND.wait.color },
+		...(anyFailed ? [{ key: 'failed', label: 'failed tool call', color: STATUS.crit }] : []),
+		...(anyYou ? [{ key: 'you', label: 'waiting on you', color: TIME_KIND.wait.color }] : []),
 	]
 	const sampled = d.spans.marks < d.spans.toolCalls || d.requests.merged
 	return (
