@@ -159,6 +159,8 @@ export interface SpanCarry {
 	/** Requests after the first read that still held the result: up to the next compaction or the end of the thread. */
 	readonly carried: number
 	readonly resultTokens: number
+	/** Carrying requests without a price, so their share of the result's context has no dollars. */
+	readonly carriedUnpriced: number
 	/** Estimated: result tokens times each carrying request's cache-read price. `null` when none of them has a price. */
 	readonly carryUsd: number | null
 }
@@ -199,13 +201,13 @@ export function spanCarries(
 		const calledBy = after > 0 ? after - 1 : null
 		const first = upperBound(times, span.end ?? span.start)
 		if (first >= requests.length) {
-			return { calledBy, firstReadBy: null, carried: 0, resultTokens: resultTokensOf(span, requests[calledBy ?? 0]?.model ?? ''), carryUsd: null }
+			return { calledBy, firstReadBy: null, carried: 0, resultTokens: resultTokensOf(span, requests[calledBy ?? 0]?.model ?? ''), carriedUnpriced: 0, carryUsd: null }
 		}
 		const end = segmentEnds[first]!
 		const resultTokens = resultTokensOf(span, requests[first]!.model)
-		const priced = pricedCount[end]! - pricedCount[first + 1]! > 0
-		const carryUsd = priced ? (resultTokens * (rateSum[end]! - rateSum[first + 1]!)) / 1e6 : null
-		return { calledBy, firstReadBy: first, carried: end - first - 1, resultTokens, carryUsd }
+		const pricedCarries = pricedCount[end]! - pricedCount[first + 1]!
+		const carryUsd = pricedCarries > 0 ? (resultTokens * (rateSum[end]! - rateSum[first + 1]!)) / 1e6 : null
+		return { calledBy, firstReadBy: first, carried: end - first - 1, resultTokens, carriedUnpriced: end - first - 1 - pricedCarries, carryUsd }
 	})
 }
 
@@ -953,7 +955,8 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			if (carry.carryUsd !== null) {
 				cell.contextUsd += carry.carryUsd
 				cell.contextPriced = true
-			} else cell.contextUnpricedTokens += carry.resultTokens * carry.carried
+			}
+			cell.contextUnpricedTokens += carry.resultTokens * carry.carriedUnpriced
 			sessionToolCalls.set(ti.sessionId, (sessionToolCalls.get(ti.sessionId) ?? 0) + 1)
 			if (ms !== null) {
 				cell.ms += ms

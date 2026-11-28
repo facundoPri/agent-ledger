@@ -225,6 +225,13 @@ describe('ToolsView', () => {
 		expect(html).not.toContain('no price')
 	})
 
+	test('a priced row whose dollars round to 0 reads <$0.01', () => {
+		const p = part([{ day: '2026-11-02', cls: 'ls', durations: [1], contextTokens: 10, contextUsd: 0 }])
+		const html = renderToString(<ToolsView part={p} today={day('2026-11-27')} filters={{ range: { from: day('2026-11-01'), to: day('2026-11-27') }, harnesses: new Set(['claude']), repo: { kind: 'all' }, unit: 'usd', priced: true }} />)
+		expect(html).toContain('&lt;$0.01')
+		expect(html).not.toContain('$0.00')
+	})
+
 	test('a row with no priced context says "no price" with its tokens', () => {
 		const html = render(['codex'], 'usd')
 		expect(html).toMatch(/no price · (<!-- -->)?[\d.]+K tok/)

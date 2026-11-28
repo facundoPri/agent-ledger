@@ -143,7 +143,7 @@ function SortToggle({ value, onChange }: { value: SortKey; onChange: (key: SortK
 	)
 }
 
-const WIDE_GRID = 'grid-cols-[minmax(150px,1.3fr)_minmax(60px,1fr)_76px_64px_64px_64px_56px_minmax(84px,auto)_88px]'
+const WIDE_GRID = 'grid-cols-[minmax(150px,1.3fr)_minmax(60px,1fr)_76px_64px_64px_64px_56px_minmax(84px,auto)_minmax(88px,auto)]'
 
 function WideHeader({ activity }: { activity: string }) {
 	return (
@@ -164,7 +164,7 @@ function WideHeader({ activity }: { activity: string }) {
 			</span>
 			<span className="text-right">Failed</span>
 			<span className="text-right">Context cost</span>
-			<span className="text-right">{activity}</span>
+			<span className="text-right whitespace-nowrap">{activity}</span>
 		</div>
 	)
 }
@@ -195,7 +195,7 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) 
 	)
 	// The whole line toggles, except a mark's own tooltip button inside it.
 	const onClick = (e: MouseEvent) => {
-		if ((e.target as Element).closest('[data-basis]') === null) onToggle()
+		if ((e.target as Element).closest('[data-basis], [role=tooltip]') === null) onToggle()
 	}
 	return (
 		<div role="listitem" className="border-b last:border-b-0">
@@ -227,7 +227,7 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) 
 						<Sr>Context cost </Sr>
 						<ContextCost row={row} unit={unit} />
 					</span>
-					<Activity days={row.activity} />
+					<Activity days={row.activity} label={activity} />
 				</div>
 				<div className="flex flex-col gap-1.5 py-2.5 text-[13px] tabular-nums min-[900px]:hidden">
 					<div className="flex items-baseline gap-3">
@@ -245,7 +245,7 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) 
 					</div>
 				</div>
 			</div>
-			{open && <Detail id={detailId} row={row} ceiling={ceiling} activity={activity} />}
+			{open && <Detail id={detailId} row={row} unit={unit} ceiling={ceiling} activity={activity} />}
 		</div>
 	)
 }
@@ -275,7 +275,7 @@ function ContextCost({ row, unit }: { row: ToolRow; unit: Unit }) {
 	const unpriced = row.contextUnpricedTokens > 0 ? ` Plus ${formatTokens(row.contextUnpricedTokens)} read by models without a price.` : ''
 	return (
 		<Basis kind="estimated" explain={`${CONTEXT_EXPLAIN}${unpriced}`}>
-			{row.contextUsd > 0 && row.contextUsd < 0.01 ? '<$0.01' : formatUsd(row.contextUsd)}
+			{row.contextUsd < 0.01 ? '<$0.01' : formatUsd(row.contextUsd)}
 		</Basis>
 	)
 }
@@ -293,13 +293,13 @@ function activityLabel(to: IsoDay, today: IsoDay): string {
 }
 
 /** Tool time per day; a day outside the range draws nothing, a day without calls draws a baseline tick. */
-function Activity({ days }: { days: readonly (number | null)[] }) {
+function Activity({ days, label }: { days: readonly (number | null)[]; label: string }) {
 	const w = 88
 	const h = 18
 	const step = w / days.length
 	const max = Math.max(1, ...days.map((d) => d ?? 0))
 	return (
-		<svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Tool time per day, last ${days.length} days`} className="justify-self-end">
+		<svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Tool time per day, ${label}`} className="justify-self-end">
 			{days.map((d, i) => {
 				if (d === null) return null
 				const bh = d > 0 ? Math.max(2, (d / max) * h) : 1
@@ -309,7 +309,7 @@ function Activity({ days }: { days: readonly (number | null)[] }) {
 	)
 }
 
-function Detail({ id, row, ceiling, activity }: { id: string; row: ToolRow; ceiling: boolean; activity: string }) {
+function Detail({ id, row, unit, ceiling, activity }: { id: string; row: ToolRow; unit: Unit; ceiling: boolean; activity: string }) {
 	const average = row.timed > 0 ? row.ms / row.timed : null
 	return (
 		<div id={id} className="flex flex-col gap-3 pb-3 pl-5 text-[13px]">
@@ -345,7 +345,7 @@ function Detail({ id, row, ceiling, activity }: { id: string; row: ToolRow; ceil
 				/>
 				{row.family === 'shell' && <Fact label="in chains" value={formatShare(row.chained, row.calls)} />}
 				{row.background > 0 && <Fact label={row.background === 1 ? 'background start' : 'background starts'} value={formatCount(row.background)} />}
-				{row.contextUnpricedTokens > 0 && row.contextUnpricedTokens < row.contextTokens && (
+				{unit === 'usd' && row.contextUnpricedTokens > 0 && row.contextUnpricedTokens < row.contextTokens && (
 					<Fact
 						label="context with no price"
 						value={
@@ -358,14 +358,14 @@ function Detail({ id, row, ceiling, activity }: { id: string; row: ToolRow; ceil
 				<span className="min-[900px]:hidden">p90 {approx(row.p90)}</span>
 			</div>
 			<div className="flex items-center gap-2 text-xs text-muted-foreground min-[900px]:hidden">
-				<Activity days={row.activity} />
+				<Activity days={row.activity} label={activity} />
 				<span>{activity}</span>
 			</div>
 			{row.slowest.length > 0 && (
 				<div className="flex flex-col gap-1">
 					<h3 className="text-xs font-medium text-muted-foreground">
 						<Basis kind="sample" explain="From the slow calls the ledger keeps: the 20 slowest of each day and the 5 slowest of each command per month.">
-							Slowest calls
+							Slowest calls · sample
 						</Basis>
 					</h3>
 					<ul className="flex max-w-[720px] flex-col">
@@ -392,7 +392,7 @@ function SlowCallRow({ call, cls }: { call: SlowCall; cls: string }) {
 		<li>
 			<a
 				href={routeHref({ kind: 'call', id: call.session, spanId: call.span })}
-				className="-mx-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 rounded-sm px-1.5 py-1 hover:bg-muted/60 min-[900px]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_72px]"
+				className="-mx-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 rounded-sm px-1.5 py-1 hover:bg-muted/60 min-[900px]:grid-cols-[minmax(0,14rem)_minmax(0,16rem)_72px]"
 			>
 				<span className="truncate font-mono text-[13px]">{call.shape ?? cls}</span>
 				<span className="text-right font-medium tabular-nums min-[900px]:order-last">{formatDuration(call.ms)}</span>

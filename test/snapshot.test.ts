@@ -237,6 +237,19 @@ test('tools: context carried by requests without a price stays apart in a cell t
 	assert.equal(tools.toolDaily.contextTokens[git], 2 * resultTokensOf(spans[0]!, 'claude-opus-5-5') + 2 * resultTokensOf(spans[1]!, 'unknown-model-x'))
 })
 
+test('tools: a result carried first by priced and then by unpriced requests counts the unpriced carries apart', () => {
+	const opus = 'claude-opus-5-5' as Request['model']
+	const unpriced = 'unknown-model-x' as Request['model']
+	const threads = [thread('a')]
+	const requests = [request('a', 0, T0, { model: opus }), request('a', 1, T0 + 2 * MIN, { model: opus }), request('a', 2, T0 + 3 * MIN, { model: opus }), request('a', 3, T0 + 4 * MIN, { model: unpriced })]
+	const spans = [span('a', 't1', T0 + 10_000, 2_000, { cls: 'git' })]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tokens = resultTokensOf(spans[0]!, 'claude-opus-5-5')
+	assert.equal(tools.toolDaily.contextTokens[0], 2 * tokens)
+	assert.equal(tools.toolDaily.contextUnpricedTokens[0], tokens, 'the last carry has no price')
+	assert.ok(tools.toolDaily.contextUsd[0]! > 0)
+})
+
 test('tools: sessions per cell, example shapes per class, and the shape of each slow call', () => {
 	const threads = [thread('a'), thread('b')]
 	const requests = [request('a', 0, T0), request('b', 0, T0 + MIN)]
