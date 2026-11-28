@@ -155,6 +155,37 @@ function toolNameOf(name: string): string {
 	return SAFE_TOOL_NAME.test(label) ? label : 'other'
 }
 
+const SAFE_MCP_TOOL_NAME = /^[A-Za-z0-9._:-]{1,128}$/
+
+/** `mcp__claude_ai_Linear__save_issue` becomes `save_issue`. The tool name is a name, never an argument. */
+function mcpToolOf(name: string): string | null {
+	if (extractMcpServerKey(name) === null) return null
+	const tool = name.split('__').slice(2).join('__')
+	return SAFE_MCP_TOOL_NAME.test(tool) ? tool : null
+}
+
+const HUMAN_APPROVAL_SOURCES: ReadonlySet<string> = new Set(['user_temporary', 'user_permanent'])
+
+/**
+ * A call a human approved just now carries `permissionDecision.source` of `user_temporary` or `user_permanent` and no
+ * `reasonType`. A decision with a `reasonType` came from a rule (also a rule the human saved earlier), a mode, a
+ * classifier or a hook, so nobody was asked and no wait is recorded. The transcript has no timestamp for the prompt, so
+ * the wait is the time from the call to its result and also holds the run time of the call. A call or a result without a
+ * timestamp of its own records nothing.
+ */
+function approveSpan(span: SpanDraft, decision: unknown, startedAt: number | undefined, answeredAt: number | null): void {
+	const facts = asObject(decision)
+	const source = asString(facts?.source)
+	if (facts?.decision !== 'accept' || source === null || !HUMAN_APPROVAL_SOURCES.has(source)) return
+	if (facts.reasonType !== undefined) return
+	// Both records need a timestamp of their own: a carried-over clock would invent the wait.
+	if (startedAt === undefined || answeredAt === null || answeredAt < startedAt) return
+	// Timestamps that ran backwards clamp the span, and a wait longer than the span cannot be true.
+	if (span.end === null || answeredAt - startedAt > span.end - span.start) return
+	span.permissionSource = source
+	span.permissionWaitMs = answeredAt - startedAt
+}
+
 function resultChars(content: unknown): number {
 	if (typeof content === 'string') return content.length
 	let chars = 0
@@ -182,6 +213,8 @@ function openSpan(thread: ThreadId, id: string, name: string, input: JsonObject,
 		subagentType: null,
 		subagentModel: null,
 	}
+	const mcpTool = mcpToolOf(name)
+	if (mcpTool !== null) span.mcpTool = mcpTool
 	if (name === 'Bash') {
 		const command = asString(input.command)
 		if (command !== null) {
@@ -238,6 +271,7 @@ export interface TimelineRecorder {
 export function createTimelineRecorder(thread: ThreadId, main: boolean): TimelineRecorder {
 	const spans: SpanDraft[] = []
 	const spanById = new Map<string, SpanDraft>()
+	const stampedStart = new Map<string, number>()
 	const wakes: Wake[] = []
 	const compactions: CompactionEvent[] = []
 	const errors: ErrorEvent[] = []
@@ -273,7 +307,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		}
 	}
 
-	const onAssistant = (record: JsonObject, at: number, timed: boolean) => {
+	const onAssistant = (record: JsonObject, at: number, recordAt: number | null, timed: boolean) => {
 		const message = asObject(record.message)
 		const messageId = asString(message?.id)
 		const started: string[] = []
@@ -285,6 +319,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			if (id === null || name === null || spanById.has(id)) continue
 			const span = openSpan(thread, id, name, asObject(block.input) ?? {}, at)
 			spanById.set(id, span)
+			if (recordAt !== null) stampedStart.set(id, recordAt)
 			spans.push(span)
 			started.push(id)
 		}
@@ -316,9 +351,10 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		}
 	}
 
-	const onUser = (record: JsonObject, at: number, timed: boolean) => {
+	const onUser = (record: JsonObject, at: number, recordAt: number | null, timed: boolean) => {
 		const content = asObject(record.message)?.content
 		let results = 0
+		const resultBlocks = asArray(content).filter((raw) => asObject(raw)?.type === 'tool_result').length
 		for (const raw of asArray(content)) {
 			const block = asObject(raw)
 			if (block === null || block.type !== 'tool_result') continue
@@ -329,7 +365,11 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			if (span === undefined) continue
 			span.resultChars = resultChars(block.content)
 			span.isError = block.is_error === true
-			if (span.end === null) span.end = Math.max(at, span.start)
+			if (span.end === null) {
+				span.end = Math.max(at, span.start)
+				// The decision sits on the record, not on a block, so it names a call only when the record carries one result.
+				if (resultBlocks === 1) approveSpan(span, record.permissionDecision, stampedStart.get(id), recordAt)
+			}
 			if (span.isError) addError(at, 'tool_error')
 			if (timed) pending.delete(id)
 		}
@@ -375,8 +415,8 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			}
 
 			const timed = main && record.isSidechain !== true
-			if (type === 'assistant') onAssistant(record, at, timed)
-			else onUser(record, at, timed)
+			if (type === 'assistant') onAssistant(record, at, recordAt, timed)
+			else onUser(record, at, recordAt, timed)
 		},
 		finish() {
 			return { toolSpans: spans, wakes, compactions, errors, outOfOrder }
