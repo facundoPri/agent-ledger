@@ -155,6 +155,29 @@ function toolNameOf(name: string): string {
 	return SAFE_TOOL_NAME.test(label) ? label : 'other'
 }
 
+/** `mcp__claude_ai_Linear__save_issue` becomes `save_issue`. The tool name is a name, never an argument. */
+function mcpToolOf(name: string): string | null {
+	if (extractMcpServerKey(name) === null) return null
+	const tool = name.split('__').slice(2).join('__')
+	return SAFE_TOOL_NAME.test(tool) ? tool : null
+}
+
+const HUMAN_APPROVAL_SOURCE = /^user_[a-z]+$/
+
+/**
+ * A call a human approved carries `permissionDecision.source` of `user_temporary` or `user_permanent`. A decision with a
+ * `reasonType` came from a rule, a mode, a classifier or a hook that already existed, so nobody waited. Without one, the
+ * prompt was live and the wait is the time from the call to its result. The transcript has no timestamp for the prompt,
+ * so that wait also holds the run time of the call.
+ */
+function approveSpan(span: SpanDraft, decision: unknown, at: number): void {
+	const facts = asObject(decision)
+	const source = asString(facts?.source)
+	if (facts?.decision !== 'accept' || source === null || !HUMAN_APPROVAL_SOURCE.test(source)) return
+	span.permissionSource = source
+	if (asString(facts.reasonType) === null) span.permissionWaitMs = Math.max(at - span.start, 0)
+}
+
 function resultChars(content: unknown): number {
 	if (typeof content === 'string') return content.length
 	let chars = 0
@@ -182,6 +205,8 @@ function openSpan(thread: ThreadId, id: string, name: string, input: JsonObject,
 		subagentType: null,
 		subagentModel: null,
 	}
+	const mcpTool = mcpToolOf(name)
+	if (mcpTool !== null) span.mcpTool = mcpTool
 	if (name === 'Bash') {
 		const command = asString(input.command)
 		if (command !== null) {
@@ -319,6 +344,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 	const onUser = (record: JsonObject, at: number, timed: boolean) => {
 		const content = asObject(record.message)?.content
 		let results = 0
+		const resultBlocks = asArray(content).filter((raw) => asObject(raw)?.type === 'tool_result').length
 		for (const raw of asArray(content)) {
 			const block = asObject(raw)
 			if (block === null || block.type !== 'tool_result') continue
@@ -329,7 +355,11 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			if (span === undefined) continue
 			span.resultChars = resultChars(block.content)
 			span.isError = block.is_error === true
-			if (span.end === null) span.end = Math.max(at, span.start)
+			if (span.end === null) {
+				span.end = Math.max(at, span.start)
+				// The decision sits on the record, not on a block, so it names a call only when the record carries one result.
+				if (resultBlocks === 1) approveSpan(span, record.permissionDecision, span.end)
+			}
 			if (span.isError) addError(at, 'tool_error')
 			if (timed) pending.delete(id)
 		}
