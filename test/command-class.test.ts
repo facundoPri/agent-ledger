@@ -39,7 +39,7 @@ test('git, gh, orca and runners keep their verbs in the class', () => {
 
 test('a command with nothing to classify is other, and a sh -c wrapper is looked through', () => {
 	assert.equal(cls(''), 'other')
-	assert.equal(cls('cd /x'), 'other')
+	assert.equal(cls('export A=1'), 'other')
 	assert.equal(cls('$(foo)'), 'other')
 	assert.equal(cls("bash -lc 'cd x && git log -n 3'"), 'git log')
 	assert.equal(cls('/bin/zsh -lc "rg needle src"'), 'rg')
@@ -226,4 +226,63 @@ test('a sh -c wrapper over the size cap is still looked through', () => {
 	const body = `rg needle ${'x'.repeat(30_000)}`
 	assert.equal(cls(`bash -lc '${body}'`), 'rg')
 	assert.equal(cls(`bash -lc "apply_patch <<'EOF'\n${'line\n'.repeat(5_000)}EOF"`), 'apply_patch')
+})
+
+test('a program held in a variable is the assigned word or the literal default', () => {
+	const cases: readonly (readonly [string, string])[] = [
+		['"${ORCA_CLI_COMMAND:-orca}" orchestration send --to x', 'orca orchestration'],
+		['${ORCA_CLI_COMMAND:-orca} terminal list', 'orca terminal'],
+		['${ORCA_CLI_COMMAND-orca} status', 'orca status'],
+		['cd /work/repo; "${ORCA_CLI_COMMAND:-orca}" worktree ps', 'orca worktree'],
+		['A=/path/to/cli; $A sub', 'cli'],
+		['A=/opt/bin/orca; "$A" terminal list', 'orca terminal'],
+		['A="/opt/bin/git" && ${A} status', 'git status'],
+		['export CLI=gh; "$CLI" pr view 3', 'gh pr'],
+		['CLI=${ORCA_CLI_COMMAND:-orca}; $CLI repo list', 'orca repo'],
+		['A=${B:-node}; B=bun; $B test', 'bun test'],
+		['A=/path/to/cli; B=$A; $B sub', 'cli'],
+	]
+	for (const [command, expected] of cases) assert.equal(cls(command), expected, command)
+	assert.deepEqual(classifyCommand('"${ORCA_CLI_COMMAND:-orca}" orchestration check --wait'), {
+		cls: 'orca orchestration',
+		chain: false,
+		shape: 'orca orchestration --wait',
+	})
+})
+
+test('a variable program that cannot be read stays other', () => {
+	const cases: readonly string[] = [
+		'$A sub',
+		'"$A" sub',
+		'${A:-$B} sub',
+		'${A:-two words} sub',
+		'A=$(command -v orca); $A sub',
+		'A="two words"; $A sub',
+		'A=$B; $A sub',
+		'A=x $A sub',
+		'$A=1',
+	]
+	for (const command of cases) assert.equal(cls(command), 'other', command)
+})
+
+test('cd and sleep alone get their own class; a real command after them still wins', () => {
+	assert.deepEqual(classifyCommand('cd /Users/private/project'), { cls: 'cd', chain: false, shape: 'cd' })
+	assert.deepEqual(classifyCommand('sleep 30'), { cls: 'sleep', chain: false, shape: 'sleep' })
+	assert.equal(cls('cd /x && cd ..'), 'cd')
+	assert.equal(cls('cd x; sleep 5'), 'cd')
+	assert.equal(cls('while true; do sleep 1; done'), 'sleep')
+	assert.equal(cls('/bin/sleep 2'), 'sleep')
+	assert.equal(cls('sleep 5 && bun test'), 'bun test')
+	assert.equal(cls('cd /x && git status'), 'git status')
+	assert.equal(cls('export A=1'), 'other')
+})
+
+test(`${SECRET}: a resolved variable program leaks only the program name`, () => {
+	for (const command of [`A=/Users/${SECRET}/bin/tool; $A --x=${SECRET}`, `"\${'$'}{X:-/opt/${SECRET}/tool}" run ${SECRET}`, `cd /${SECRET}`, `sleep ${SECRET}`]) {
+		const { cls: klass, shape } = classifyCommand(command)
+		assert.ok(!(shape ?? '').includes('/') && !(shape ?? '').toLowerCase().includes(SECRET.toLowerCase()), `shape leaked for ${command}`)
+		assert.ok(!klass.includes('/'), `cls has a path for ${command}`)
+	}
+	assert.equal(classifyCommand(`A=/Users/${SECRET}/bin/tool; $A --x=${SECRET}`).cls, 'tool')
+	assert.equal(classifyCommand(`sleep ${SECRET}`).shape, 'sleep')
 })
