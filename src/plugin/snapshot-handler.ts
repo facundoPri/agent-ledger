@@ -1,12 +1,13 @@
 // The v2 snapshot and session detail, on both sides of the thread split. The sync thread builds the snapshot once per
 // version and answers parts and sessions from it; the request thread keeps the last answer of each part and session and
 // never waits on a sync for them.
+import { createHash } from 'node:crypto'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan, Wake } from '../domain.ts'
 import type { PriceSnapshot } from '../engine/cost.ts'
 import { dedupeRequests } from '../engine/dedupe.ts'
 import { answerSession, buildSessionModel, type SessionAnswer, type SessionModel, type SessionQuery } from '../engine/session-detail.ts'
-import { buildSnapshot, dedupeFacts, SNAPSHOT_PARTS, ANSWER_MAX_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
+import { buildSnapshot, dedupeFacts, requestSubscriptions, SNAPSHOT_PARTS, ANSWER_MAX_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
 import type { PriceTable } from '../prices/load.ts'
 import type { CacheStore } from '../store.ts'
 import type { ClaudeSyncResult } from '../sync.ts'
@@ -55,6 +56,16 @@ export function oversizeParts(snapshot: Snapshot): string[] {
 		const bytes = Buffer.byteLength(JSON.stringify(snapshot.parts[name]))
 		return bytes >= ANSWER_MAX_BYTES ? [`${name} ${bytes} B`] : []
 	})
+}
+
+/**
+ * The part of the version that is not in the cache: the local day, the time zone, and the plans found on this machine.
+ * Only what changes a row counts. Activity timestamps move with every usage sample and would rebuild each tick.
+ */
+export function snapshotContext(day: string, timeZone: string, subscriptions: readonly SnapshotSubscription[]): string {
+	const plans = subscriptions.map(({ id, harness, label, limitBucket, kind, inactive }) => [id, harness, label, limitBucket, kind, inactive])
+	const routed = [...requestSubscriptions(subscriptions)].sort()
+	return createHash('sha256').update(JSON.stringify([day, timeZone, plans, routed])).digest('hex').slice(0, 12)
 }
 
 export interface PanelSnapshotOptions {
@@ -267,6 +278,24 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 		return fetch
 	}
 
+	/** Fetches behind a sync notify once each, however many handlers joined them. */
+	const notified = new WeakSet<Promise<boolean>>()
+	const notifyWhenChanged = (fetch: Promise<boolean>, cached: () => boolean): void => {
+		fetch.then(
+			(changed) => {
+				if (!changed || deps.disposed() || notified.has(fetch)) return
+				notified.add(fetch)
+				deps.notify()
+			},
+			() => {
+				// Nothing cached to show: have the panel ask again once idle, where the error answers.
+				if (cached() || deps.disposed() || notified.has(fetch)) return
+				notified.add(fetch)
+				deps.notify()
+			},
+		)
+	}
+
 	const sessionKey = (query: SessionQuery): string => `${query.id}\0${query.req ?? ''}\0${query.span ?? ''}`
 
 	const fetchSession = (query: SessionQuery): Promise<boolean> => {
@@ -285,12 +314,11 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 					// behind the sync (and notify) when the thread went busy, so no handler waits on a sync.
 					if (entry === undefined || entry.version !== reply.version) {
 						if (!deps.busy()) return run(null)
-						void run(null).then(
-							(changed) => {
-								if (changed && !deps.disposed()) deps.notify()
-							},
-							() => undefined,
-						)
+						const again = run(null).finally(() => {
+							if (sessionFetches.get(key) === again) sessionFetches.delete(key)
+						})
+						sessionFetches.set(key, again)
+						notifyWhenChanged(again, () => true)
 						return false
 					}
 					// Most recent last, so the session being read is the last one evicted.
@@ -306,7 +334,9 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 				sessions.set(key, { version: reply.version, answer: reply.answer, seq })
 				return entry?.version !== reply.version
 			})
-		const fetch = run(sessions.get(key)?.version ?? null).finally(() => sessionFetches.delete(key))
+		const fetch: Promise<boolean> = run(sessions.get(key)?.version ?? null).finally(() => {
+			if (sessionFetches.get(key) === fetch) sessionFetches.delete(key)
+		})
 		sessionFetches.set(key, fetch)
 		return fetch
 	}
@@ -322,15 +352,7 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 				return toErrorName(error)
 			}
 		}
-		void fetch().then(
-			(changed) => {
-				if (changed && !deps.disposed()) deps.notify()
-			},
-			() => {
-				// Nothing cached to show: have the panel ask again once idle, where the error answers.
-				if (!cached() && !deps.disposed()) deps.notify()
-			},
-		)
+		notifyWhenChanged(fetch(), cached)
 		return null
 	}
 

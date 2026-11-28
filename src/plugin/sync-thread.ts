@@ -1,5 +1,5 @@
 // The sync thread: owns the cache, the loaded corpus, and every view build, so the request thread never runs them.
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { isMainThread, parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { detectSubscriptions } from '../adapters/subscriptions.ts'
 import { syncCodexCache } from '../codex-sync.ts'
@@ -29,7 +29,7 @@ import {
 } from '../views.ts'
 import { loadWaitingFacts } from '../waiting.ts'
 import type { LedgerView, ViewName } from './protocol.ts'
-import { buildPanelSnapshot, indexSessions, oversizeParts, prepareCorpus, sessionAnswer, type SessionIndex, type SessionModels, type ThreadSnapshot } from './snapshot-handler.ts'
+import { buildPanelSnapshot, indexSessions, snapshotContext, oversizeParts, prepareCorpus, sessionAnswer, type SessionIndex, type SessionModels, type ThreadSnapshot } from './snapshot-handler.ts'
 
 export const SYNC_THREAD_ROLE = 'agent-ledger-sync'
 
@@ -379,7 +379,7 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 		const sources = readPlanSources(state.store, undefined)
 		const spend = state.spend ?? planSpend(full.threads, full.requests, prices.snapshots)
 		subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
-		const context = createHash('sha256').update(JSON.stringify([localDayKeyer()(started), timeZone, subscriptions])).digest('hex').slice(0, 12)
+		const context = snapshotContext(localDayKeyer()(started), timeZone, subscriptions)
 		version = `${state.epoch}:${identity ?? `g${state.generation}`}|${prices.version}|${context}`
 	} catch (error) {
 		return snapshotFailed(state, null, error, logs)
@@ -402,9 +402,11 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 
 /** The Ledger views still publish; the last snapshot keeps answering, or the error when there is none. */
 function snapshotFailed(state: ThreadState, version: string | null, error: unknown, logs: string[]): false {
-	state.snapshotError = toErrorName(error)
+	const errorName = toErrorName(error)
+	// A failure before the version is known repeats every tick: log it once, until it changes or a build succeeds.
+	if (version !== null || errorName !== state.snapshotError || state.failedVersion !== null) logs.push(`snapshot build failed (${errorName})`)
+	state.snapshotError = errorName
 	state.failedVersion = version
-	logs.push(`snapshot build failed (${state.snapshotError})`)
 	return false
 }
 

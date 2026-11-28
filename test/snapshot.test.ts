@@ -23,7 +23,7 @@ import {
 	type SnapshotInput,
 } from '../src/engine/snapshot.ts'
 import { ALL_TIME_RANGE } from '../src/engine/range.ts'
-import { registerSnapshotHandlers } from '../src/plugin/snapshot-handler.ts'
+import { registerSnapshotHandlers, snapshotContext } from '../src/plugin/snapshot-handler.ts'
 import { SYNC_THREAD_ROLE, type ThreadJob, type ThreadReply, type ThreadResponse } from '../src/plugin/sync-thread.ts'
 import { RolloutBuilder, UUID_A, writeRollout } from './fixtures/codex.ts'
 import { createClaudeFixture } from './fixtures/make.ts'
@@ -434,6 +434,47 @@ test('session handler: an answer evicted while the thread said it was current is
 	await h.release()
 	assert.deepEqual(await again, { status: 'ready', answer: answer('s0') })
 	assert.equal(h.state.calls.at(-1)!.known, null)
+})
+
+test('session handler: the evicted-answer re-ask during a sync runs behind it, once, and notifies when it lands', async () => {
+	const answer = (id: string) => ({ kind: 'session', id }) as never
+	const replies: Parameters<typeof handlerHarness>[0] = [
+		() => ({ seq: 1, reply: { type: 'session', version: 'v1', found: true, answer: answer('s0') } }),
+		(job) => ({ seq: 2, reply: { type: 'session', version: 'v1', found: true, answer: job.known === 'v1' ? null : answer('s0') } }),
+	]
+	for (let k = 1; k <= 24; k += 1) replies.push(() => ({ seq: 2 + k, reply: { type: 'session', version: 'v1', found: true, answer: answer(`s${k}`) } }))
+	replies.push((job) => ({ seq: 40, reply: { type: 'session', version: 'v1', found: true, answer: job.known === null ? answer('s0') : null } }))
+	const h = handlerHarness(replies)
+	const first = h.ask('session', { id: 's0' })
+	await h.release()
+	await first
+	const again = h.ask('session', { id: 's0' })
+	const others = Array.from({ length: 24 }, (_, k) => h.ask('session', { id: `s${k + 1}` }))
+	await new Promise((resolve) => setImmediate(resolve))
+	const [held, ...rest] = h.state.gates.splice(0)
+	for (const gate of rest) gate()
+	await Promise.all(others)
+	h.state.busy = true
+	held!()
+	assert.deepEqual(await again, { status: 'syncing', answer: null }, 'the handler does not wait on the re-ask during a sync')
+	const calls = h.state.calls.length
+	void h.ask('session', { id: 's0' })
+	await new Promise((resolve) => setImmediate(resolve))
+	assert.equal(h.state.calls.length, calls, 'a second ask joins the re-ask in flight')
+	await h.release()
+	assert.equal(h.state.notified, 1)
+	h.state.busy = false
+	assert.equal(h.state.calls.at(-1)!.known, null)
+})
+
+test('the snapshot version context ignores activity timestamps and moves with the day, the zone and the plans', () => {
+	const plan = { id: 'claude:x:default', harness: 'claude', label: 'Max 20x', limitBucket: 'default', kind: 'windows' as const, lastActivityAt: 1, inactive: false }
+	const base = snapshotContext('2026-11-28', 'UTC', [plan])
+	assert.equal(snapshotContext('2026-11-28', 'UTC', [{ ...plan, lastActivityAt: 999 }]), base)
+	assert.notEqual(snapshotContext('2026-11-29', 'UTC', [plan]), base)
+	assert.notEqual(snapshotContext('2026-11-28', 'America/Buenos_Aires', [plan]), base)
+	assert.notEqual(snapshotContext('2026-11-28', 'UTC', [{ ...plan, label: 'Pro' }]), base)
+	assert.notEqual(snapshotContext('2026-11-28', 'UTC', [{ ...plan, inactive: true }]), base)
 })
 
 test('tool calls from different harnesses that share an id both count', () => {
