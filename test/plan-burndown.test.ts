@@ -109,6 +109,49 @@ test('a quota rejection after the last sample pins the window whose reset it nam
 	assert.equal(beforeSample.current?.usedPercent, 70)
 })
 
+test('a window shows a reading only while it holds: fresh, or per request with no spend since; never an estimate', () => {
+	const reset = T0 + 5 * HOUR
+	const at = T0 + HOUR
+	const samples = [sample(300, at, 20, reset)]
+	const spend = [{ at: at + 20 * MIN, costUsd: 5 }]
+	assert.deepEqual(buildWindowBurndown(300, samples, spend, at + 14 * MIN, 2).reading, { usedPercent: 20, at, source: 'statusline' })
+	assert.equal(buildWindowBurndown(300, samples, spend, at + 30 * MIN, 2).reading, null, 'spend after a reading over 15 minutes old: no current reading')
+	assert.deepEqual(buildWindowBurndown(300, samples, [], at + 3 * HOUR, 2).reading, { usedPercent: 20, at, source: 'statusline' }, 'a statusline reading with no spend since still holds')
+	const polled = [{ ...samples[0]!, source: 'claude_json' as const }]
+	assert.equal(buildWindowBurndown(300, polled, [], at + 3 * HOUR, 2).reading, null, 'a polled reading never holds past 15 minutes')
+	const pinned = burndownOf(300, samples, indexSpend(spend), at + 3 * HOUR, null, [{ at: at + 2 * HOUR, resetsAt: reset }])
+	assert.deepEqual(pinned.reading, { usedPercent: 100, at: at + 2 * HOUR, source: 'quota_rejected' })
+})
+
+test('a reading that holds is the window state: status and projections follow it, not an estimate on top', () => {
+	const reset = T0 + 5 * HOUR
+	const at = T0 + HOUR
+	const w = buildWindowBurndown(300, [sample(300, at, 40, reset)], [{ at: at + 5 * MIN, costUsd: 15 }], at + 10 * MIN, 4)
+	assert.deepEqual(w.reading, { usedPercent: 40, at, source: 'statusline' })
+	assert.deepEqual(w.current, { at: at + 10 * MIN, usedPercent: 40, basis: 'exact' })
+	assert.notEqual(w.status, 'exhausted')
+	assert.equal(w.spentUsd, 15)
+})
+
+test('a Codex reading holds through Codex use: a sample is stored only when the value changes', () => {
+	const reset = T0 + 3 * DAY
+	const codex = { ...sample(10080, T0, 71, reset), provider: 'codex' as const, source: 'codex_rollout' as const }
+	const w = buildWindowBurndown(10080, [codex], spendEvery(T0, T0 + 3 * HOUR, 10 * MIN, 2), T0 + 3 * HOUR, 0.1)
+	assert.deepEqual(w.reading, { usedPercent: 71, at: T0, source: 'codex_rollout' })
+	assert.equal(w.current?.usedPercent, 71)
+})
+
+test('the case of #155: a three-day-old Claude app reading and heavy use since show no reading, and the 5 h window opens with the first use after its reset', () => {
+	const now = T0 + 3 * DAY
+	const weekReset = now + 2 * DAY
+	const old = [sample(300, T0, 0, T0 + 4 * HOUR), sample(10080, T0, 1, weekReset)].map((s) => ({ ...s, source: 'claude_json' as const }))
+	const spend = spendEvery(now - 3 * HOUR, now, 5 * MIN, 20)
+	const view = buildPlanView({ provider: 'claude', samples: old, spend: indexSpend(spend), nowMs: now })
+	assert.deepEqual([view.fiveHour.reading, view.weekly.reading], [null, null])
+	assert.deepEqual([view.fiveHour.startsAt, view.fiveHour.resetsAt], [now - 3 * HOUR + 5 * MIN, now + 2 * HOUR + 5 * MIN])
+	assert.equal(view.weekly.resetsAt, weekReset)
+})
+
 test('a 5 h rejection near the weekly reset pins only the 5 h window', () => {
 	const now = T0
 	const samples = [sample(300, now - 10 * MIN, 60, now + 20 * MIN), sample(10080, now - 10 * MIN, 55, now + 40 * MIN)]
@@ -214,6 +257,10 @@ test('5 h windows left counts windows by time and by the weekly percentage a ful
 	assert.equal(view.fiveHourAllowance?.weeklyPercentPerFiveHour, 10)
 	assert.equal(view.fiveHourAllowance?.byWeeklyBudget, 6)
 	assert.equal(view.fiveHourAllowance?.byTime, 1 + Math.ceil(17 / 5))
+	const later = now + 20 * MIN
+	const lateView = buildPlanView({ provider: 'claude', samples: [...fiveSeries, ...weekSeries], spend: indexSpend([...spend, { at: now + 5 * MIN, costUsd: 10 }]), nowMs: later })
+	assert.equal(lateView.weekly.reading, null)
+	assert.equal(lateView.fiveHourAllowance?.byWeeklyBudget, null, 'with no weekly reading, what is left of the week is unknown')
 })
 
 test('the outside-use share counts only intervals that have a rate', () => {

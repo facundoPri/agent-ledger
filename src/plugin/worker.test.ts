@@ -1656,7 +1656,7 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 	const latest = calls.at(-1)!
 	assert.match(latest.text ?? '', /^5h 92% · out \d\d:\d\d$/)
 	assert.equal(latest.tone, 'danger')
-	assert.match(latest.tooltip ?? '', /weekly 40% used \(exact\)/)
+	assert.match(latest.tooltip ?? '', /weekly 40% used, /)
 
 	const capped = await worker.request('plan', { capUsd: 300 })
 	assert.equal(capped.status, 'ready')

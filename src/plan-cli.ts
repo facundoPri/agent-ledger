@@ -7,6 +7,7 @@ import { buildBudgetView, type BudgetView } from './engine/budget.ts'
 import { priceRequest, type PriceSnapshot } from './engine/cost.ts'
 import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type SpendIndex, type SpendPoint, type WindowBurndown } from './engine/plan.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
+import { refreshClaudeUsageApi } from './adapters/claude-usage-api.ts'
 import { loadClaudeFromCache, type LoadClaudeFromCacheOptions, type SyncAllOptions } from './sync.ts'
 
 export interface PlanCliOptions extends SyncAllOptions, ClaudeAccountOptions, OpencodeAdapterOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
@@ -81,7 +82,7 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
 	return {
-		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageCacheSamples),
+		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageApiSamples, subscriptions.sources.usageCacheSamples),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		capUsd: cap.value,
@@ -111,6 +112,11 @@ export function localTimeZone(): string {
 }
 
 export async function loadPlanData(options: PlanCliOptions | undefined, nowMs: number): Promise<PlanData> {
+	// Off unless the owner turned it on; throttled across processes, and a failure falls back to the local readings.
+	// A run pointed at a synthetic Claude directory (a fixture) never reaches the owner's token, as in `readSubscriptionSources`.
+	const synthetic = options?.claudeDir !== undefined || process.env.AGENT_LEDGER_CLAUDE_DIR !== undefined
+	const namesLedgerHome = options?.ledgerHome !== undefined || process.env.AGENT_LEDGER_HOME !== undefined
+	if (!synthetic || namesLedgerHome) await refreshClaudeUsageApi({ ledgerHome: resolveLedgerHome(options), nowMs })
 	const synced = await loadClaudeFromCache({
 		...options,
 		includeCodex: true,
@@ -142,7 +148,7 @@ const num = (v: number | null, digits = 1) => (v === null ? 'null' : v.toFixed(d
 function formatWindow(w: WindowBurndown): string {
 	const used = w.current === null ? 'null' : `${num(w.current.usedPercent)}%`
 	return [
-		`${label(w)} status=${w.status} used=${used} basis=${w.current?.basis ?? 'null'} resets_at=${iso(w.resetsAt)}${w.resetsAt !== null && !w.resetKnown ? ' reset=estimated' : ''}`,
+		`${label(w)} status=${w.status} reading=${w.reading === null ? 'none' : `${num(w.reading.usedPercent)}%@${iso(w.reading.at)}`} used=${used} basis=${w.current?.basis ?? 'null'} resets_at=${iso(w.resetsAt)}${w.resetsAt !== null && !w.resetKnown ? ' reset=estimated' : ''}`,
 		`  pace_now=${num(w.pace.currentPctPerHour, 2)}%/h pace_avg=${num(w.pace.averagePctPerHour, 2)}%/h sustainable=${num(w.pace.sustainablePctPerHour, 2)}%/h usd_now=${num(w.pace.currentUsdPerHour, 2)}/h usd_avg=${num(w.pace.averageUsdPerHour, 2)}/h`,
 		`  exhausts_at=${iso(w.exhaustsAt)} projected_at_reset=${num(w.projectedAtResetPercent)}% avg_exhausts_at=${iso(w.averageExhaustsAt)} avg_projected_at_reset=${num(w.averageProjectedAtResetPercent)}% rate=${num(w.pctPerUsd, 3)}%/$ last_sample_at=${iso(w.lastSampleAt)}`,
 	].join('\n')

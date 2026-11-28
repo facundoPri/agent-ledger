@@ -14,7 +14,8 @@ import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { filterCorpusByWorkspace, type WorkspaceCorpus } from '../engine/workspace.ts'
 import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanData, type PlanSpend } from '../plan-cli.ts'
 import { loadPriceTable } from '../prices/load.ts'
-import { CacheStore } from '../store.ts'
+import { CacheStore, resolveLedgerHome } from '../store.ts'
+import { refreshClaudeUsageApi } from '../adapters/claude-usage-api.ts'
 import { loadClaudeFromCache, syncCache, syncOrca, type ClaudeSyncResult } from '../sync.ts'
 import {
 	buildCacheView,
@@ -262,6 +263,9 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 	try {
 		const cacheSync = await syncCache({ store: state.store, signal: controller.signal, includeJournal: true })
 		const codexSync = await syncCodex(state, controller.signal, logs)
+		// Off: one config read. Throttled: one state read, no lock. Due: at most 5 s on the Keychain and 10 s on the request.
+		const usageApi = process.env.AGENT_LEDGER_CLAUDE_DIR !== undefined && process.env.AGENT_LEDGER_HOME === undefined ? null : await refreshClaudeUsageApi({ ledgerHome: resolveLedgerHome(), signal: controller.signal })
+		if (usageApi?.kind === 'failed') logs.push(`claude usage api failed (${usageApi.code})`)
 		const nextIdentity = formatCacheIdentity(state.store)
 		const unchanged =
 			!force &&

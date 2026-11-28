@@ -1,4 +1,4 @@
-import type { WindowSample } from '../domain.ts'
+import type { WindowSample, WindowSampleSource } from '../domain.ts'
 
 /** API-equivalent spend of one request. Unpriced requests and replays never reach the engine. */
 export interface SpendPoint {
@@ -128,7 +128,21 @@ export interface WindowBurndown {
 	readonly averageProjectedAtResetPercent: number | null
 	/** Calibrated window percentage per API-equivalent dollar; null without enough intervals. */
 	readonly pctPerUsd: number | null
+	/** The provider's own reading of the open window when it still holds now, `null` when there is none (see `liveReading`). */
+	readonly reading: WindowReading | null
+	/** Local spend in the open window, `null` with no window open. */
+	readonly spentUsd: number | null
 }
+
+/** A reading of the open window that a view can show as the window's state, with no estimate added. */
+export interface WindowReading {
+	readonly usedPercent: number
+	readonly at: number
+	readonly source: WindowSampleSource
+}
+
+/** A reading younger than this is the window's state whatever was spent since. */
+export const READING_FRESH_MS = 15 * 60_000
 
 export interface FiveHourAllowance {
 	/** 5 h windows that can still open before the weekly reset, counting the open one. */
@@ -316,6 +330,8 @@ export function buildWindowBurndown(
 			averageExhaustsAt: null,
 			averageProjectedAtResetPercent: null,
 			pctPerUsd,
+			reading: null,
+			spentUsd: null,
 		}
 	}
 	const points: BurnPoint[] = []
@@ -331,8 +347,10 @@ export function buildWindowBurndown(
 	const anchor = points.at(-1)!
 	const opensWindow = !open.resetKnown && anchor === points[0]
 	const spendSince = spendBetween(spend, anchor.at, nowMs, opensWindow)
+	const reading = liveReading(open, rejection, spend, nowMs)
 	let current: BurnPoint
-	if (spendSince <= USD_EPSILON) current = { at: nowMs, usedPercent: anchor.usedPercent, basis: anchor.basis }
+	// A reading that holds is the window's state now: no estimate is added on top, so the status and the projections match it.
+	if (reading !== null || spendSince <= USD_EPSILON) current = { at: nowMs, usedPercent: anchor.usedPercent, basis: reading !== null ? 'exact' : anchor.basis }
 	else if (pctPerUsd === null) current = { at: nowMs, usedPercent: anchor.usedPercent, basis: 'held' }
 	else current = { at: nowMs, usedPercent: Math.min(100, anchor.usedPercent + pctPerUsd * spendSince), basis: 'estimated' }
 	if (current.at > anchor.at) points.push(current)
@@ -400,7 +418,28 @@ export function buildWindowBurndown(
 		averageExhaustsAt,
 		averageProjectedAtResetPercent,
 		pctPerUsd,
+		reading,
+		spentUsd: spendBetween(spend, open.startsAt, nowMs, true),
 	}
+}
+
+/**
+ * The newest reading of the open window, when it is still the window's state: a refusal (the window is full until it
+ * resets), a reading under 15 minutes old, a Codex reading (every Codex request reports the windows, and a sample is
+ * stored only when the value changes, so local spend after it re-reported the same value), or a statusline reading with
+ * no local spend after it (Orca and SDK sessions spend without drawing the statusline). Claude Code's cached usage is
+ * polled, so an old one may miss use elsewhere and never holds past 15 minutes.
+ */
+function liveReading(open: OpenWindow, rejection: QuotaRejection | undefined, spend: SpendIndex, nowMs: number): WindowReading | null {
+	if (rejection !== undefined) return { usedPercent: 100, at: rejection.at, source: 'quota_rejected' }
+	// The newest sample decides, whatever its source: an older reading that would still hold is superseded by a newer value.
+	const last = open.samples.filter((s) => s.at >= open.startsAt).at(-1)
+	if (last === undefined) return null
+	const reading = { usedPercent: last.usedPercent, at: last.at, source: last.source }
+	if (nowMs - last.at < READING_FRESH_MS) return reading
+	if (last.source === 'codex_rollout') return reading
+	if (last.source === 'statusline' && spendBetween(spend, last.at, nowMs) <= USD_EPSILON) return reading
+	return null
 }
 
 const FIVE_HOUR_MS = 300 * MINUTE_MS
@@ -482,7 +521,8 @@ function buildAllowance(
 	const openFiveEnd = fiveHour.resetsAt !== null && fiveHour.resetsAt > nowMs ? Math.min(fiveHour.resetsAt, weekly.resetsAt) : nowMs
 	const byTime = (fiveHour.resetsAt !== null ? 1 : 0) + Math.max(0, Math.ceil((weekly.resetsAt - openFiveEnd) / fiveLength))
 	const weeklyPercentPerFiveHour = fiveRate !== null && weekRate !== null && fiveRate > 0 ? (100 * weekRate) / fiveRate : null
-	const byWeeklyBudget = weeklyPercentPerFiveHour === null || weeklyPercentPerFiveHour <= 0 ? null : Math.max(0, 100 - weekly.current.usedPercent) / weeklyPercentPerFiveHour
+	// Only from a weekly reading that holds: with none, what is left of the week is unknown.
+	const byWeeklyBudget = weekly.reading === null || weeklyPercentPerFiveHour === null || weeklyPercentPerFiveHour <= 0 ? null : Math.max(0, 100 - weekly.reading.usedPercent) / weeklyPercentPerFiveHour
 	return { byTime, byWeeklyBudget, weeklyPercentPerFiveHour }
 }
 

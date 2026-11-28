@@ -9,9 +9,8 @@ export type StatusBarTone = 'neutral' | 'warning' | 'danger'
 /** The plan window the status bar names: an exhausted one first, then the earliest projected run-out, then the fullest. */
 export interface UrgentWindowSummary {
 	readonly label: '5h' | 'wk'
+	/** The provider's own reading (`WindowBurndown.reading`): a window without one is not named. */
 	readonly usedPercent: number
-	/** The reading is not the provider's own: `~` marks it. */
-	readonly estimated: boolean
 	readonly state: 'ok' | 'runs_out' | 'exhausted'
 	readonly exhaustsAt: number | null
 	/** Weekly only: the one projection that runs out when the other does not (`24 h` pace or window `avg`); null otherwise. */
@@ -39,7 +38,7 @@ export function windowRunOut(w: WindowBurndown): { at: number; pace: '24 h' | 'a
 
 export function pickUrgentWindow(plan: PlanView | null, nowMs: number, timeZone: string): UrgentWindowSummary | null {
 	if (plan === null) return null
-	const open = [plan.fiveHour, plan.weekly].filter((w) => w.current !== null)
+	const open = [plan.fiveHour, plan.weekly].filter((w) => w.reading !== null)
 	if (open.length === 0) return null
 	// Out, then a run-out at every pace the window projects, then a run-out at one weekly pace only, then on track.
 	const rank = (w: WindowBurndown) => {
@@ -51,15 +50,14 @@ export function pickUrgentWindow(plan: PlanView | null, nowMs: number, timeZone:
 		if (rank(w) !== rank(best)) return rank(w) > rank(best) ? w : best
 		if (rank(w) === 3) return w.windowMinutes > best.windowMinutes ? w : best
 		if (rank(w) > 0) return windowRunOut(w)!.at < windowRunOut(best)!.at ? w : best
-		return w.current!.usedPercent > best.current!.usedPercent ? w : best
+		return w.reading!.usedPercent > best.reading!.usedPercent ? w : best
 	})
 	const detail = [plan.fiveHour, plan.weekly].map((w) => describeWindow(w, nowMs, timeZone)).join('; ')
 	const left = plan.fiveHourAllowance?.byWeeklyBudget
 	const runOut = pick.status === 'exhausted' ? null : windowRunOut(pick)
 	return {
 		label: pick.windowMinutes === 300 ? '5h' : 'wk',
-		usedPercent: pick.current!.usedPercent,
-		estimated: pick.current!.basis !== 'exact',
+		usedPercent: pick.reading!.usedPercent,
 		state: pick.status === 'exhausted' ? 'exhausted' : runOut !== null ? 'runs_out' : 'ok',
 		exhaustsAt: runOut?.at ?? null,
 		pace: runOut?.pace ?? null,
@@ -71,14 +69,13 @@ export function pickUrgentWindow(plan: PlanView | null, nowMs: number, timeZone:
 function describeWindow(w: WindowBurndown, nowMs: number, timeZone: string): string {
 	const name = w.windowMinutes === 300 ? '5h' : 'weekly'
 	if (w.current === null) return `${name} idle`
-	const basis = w.current.basis === 'exact' ? 'exact' : w.current.basis === 'estimated' ? 'est.' : 'last reading'
-	const note = w.status === 'uncalibrated' ? ', no rate yet' : ''
-	const used = `${name} ${Math.round(w.current.usedPercent)}% used (${basis}${note})`
+	if (w.reading === null) return `${name} no current reading, resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
+	const used = `${name} ${Math.round(w.reading.usedPercent)}% used`
 	if (w.status === 'exhausted') return `${used}, out, resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
 	const reset = `resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
 	const projection = (label: string, pctPerHour: number | null, exhaustsAt: number | null, atReset: number | null): string | null => {
 		if (pctPerHour === null) return null
-		const end = exhaustsAt !== null ? `out ${formatClock(exhaustsAt, nowMs, timeZone)}` : atReset === null ? reset : `~${Math.max(0, Math.round(100 - atReset))}% left at reset`
+		const end = exhaustsAt !== null ? `out ${formatClock(exhaustsAt, nowMs, timeZone)}` : atReset === null ? reset : `${Math.max(0, Math.round(100 - atReset))}% left at reset`
 		return `${label} ${pctPerHour.toFixed(1)}%/h ${end}`
 	}
 	if (w.windowMinutes === 10080) {
@@ -283,7 +280,7 @@ function clampTooltip(text: string): string {
 }
 
 function urgentWindowPercent(w: UrgentWindowSummary): string {
-	return `${w.label} ${w.estimated ? '~' : ''}${Math.round(w.usedPercent)}%`
+	return `${w.label} ${Math.round(w.usedPercent)}%`
 }
 
 /** The run-out and exhausted texts replace today's spend; an on-track window keeps it. */

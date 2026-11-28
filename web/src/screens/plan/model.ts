@@ -158,41 +158,35 @@ export const weekStart = (day: IsoDay): IsoDay => addDays(day, -((parseDay(day).
 
 // ---------- limits ----------
 
-/** Where a window's reading came from. `codex`: Codex's own session logs. `estimated`: no reading, local spend only. */
-export type ReadingSource = 'statusline' | 'claude_json' | 'codex' | 'estimated'
-
-/**
- * A polled reading (Claude Code's cached usage) older than this is estimated as a whole: the account may have
- * been used elsewhere since. The statusline and Codex's logs write a reading with every request, so their age only
- * says no request ran since.
- */
-export const STALE_MS = 20 * 60_000
-const POLLED: ReadonlySet<ReadingSource> = new Set(['claude_json'])
-const staleOf = (source: ReadingSource, at: number | null, now: number): boolean => at === null || (POLLED.has(source) && now - at > STALE_MS)
+/** Where a window's reading came from. `codex`: Codex's own session logs. `estimated`: no reading at all. */
+export type ReadingSource = 'statusline' | 'usage_api' | 'claude_json' | 'codex' | 'estimated'
 
 export interface Reading {
 	readonly source: ReadingSource
 	/** Newest reading of either window, or null. */
 	readonly at: number | null
-	/** Older than `STALE_MS`: the whole meter is hatched and every number carries `~`. */
-	readonly stale: boolean
 }
 
-/** One meter of a windows row. */
-export interface Gauge {
-	readonly minutes: 300 | 10080
-	readonly window: WindowBurndown
-	/** No window open (reset, no use since): the meter is empty. */
-	readonly idle: boolean
-	readonly used: number
-	/** The part of `used` that a reading measured. The rest is estimated and hatched. */
-	readonly measured: number
-	readonly estimated: boolean
-	/** Where an even burn would be now, 0 to 100. */
-	readonly pace: number
-	readonly tone: 'ok' | 'warn' | 'crit'
-	readonly outcome: { kind: 'used-up'; resetsAt: number } | { kind: 'runs-out'; at: number } | { kind: 'at-reset'; percent: number } | { kind: 'resets'; at: number } | { kind: 'idle' }
-}
+/**
+ * One meter of a windows row. `reading`: the provider's own reading of the open window still holds
+ * (`WindowBurndown.reading`), shown as is. `none`: the window is open but no reading holds, so it shows no percent,
+ * only this machine's spend in it. `idle`: no window open (reset, no use since).
+ */
+export type Gauge =
+	| { readonly kind: 'idle'; readonly minutes: 300 | 10080; readonly window: WindowBurndown }
+	| {
+			readonly kind: 'reading'
+			readonly minutes: 300 | 10080
+			readonly window: WindowBurndown
+			readonly used: number
+			/** Where an even burn would be now, 0 to 100. */
+			readonly pace: number
+			readonly tone: 'ok' | 'warn' | 'crit'
+			readonly outcome: { kind: 'used-up'; resetsAt: number } | { kind: 'runs-out'; at: number } | { kind: 'at-reset'; percent: number } | { kind: 'resets'; at: number }
+	  }
+	| { readonly kind: 'none'; readonly minutes: 300 | 10080; readonly window: WindowBurndown; readonly resetsAt: number; readonly spentUsd: number | null }
+
+export type ReadingGauge = Extract<Gauge, { kind: 'reading' }>
 
 export type Subscription = PlanData['subscriptions'][number]
 
@@ -224,38 +218,37 @@ export interface Limits {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
-export function gaugeOf(window: WindowBurndown, stale: boolean, now: number): Gauge {
+export function gaugeOf(window: WindowBurndown, now: number): Gauge {
 	const minutes = window.windowMinutes
 	const open = window.current !== null && window.startsAt !== null && window.resetsAt !== null && window.resetsAt > now && window.status !== 'idle'
-	if (!open) return { minutes, window, idle: true, used: 0, measured: 0, estimated: false, pace: 0, tone: 'ok', outcome: { kind: 'idle' } }
-	const current = window.current!
-	const used = clamp(current.usedPercent, 0, 100)
-	const lastExact = window.points.findLast((p) => p.basis === 'exact')
-	const measured = stale ? 0 : current.basis === 'exact' ? used : clamp(lastExact?.usedPercent ?? 0, 0, used)
-	const estimated = stale || current.basis === 'estimated'
-	const pace = clamp(((now - window.startsAt!) / (window.resetsAt! - window.startsAt!)) * 100, 0, 100)
-	const outcome: Gauge['outcome'] =
+	if (!open) return { kind: 'idle', minutes, window }
+	const startsAt = window.startsAt!
+	const resetsAt = window.resetsAt!
+	if (window.reading === null) return { kind: 'none', minutes, window, resetsAt, spentUsd: window.spentUsd }
+	const used = clamp(window.reading.usedPercent, 0, 100)
+	const pace = clamp(((now - startsAt) / (resetsAt - startsAt)) * 100, 0, 100)
+	const outcome: ReadingGauge['outcome'] =
 		window.status === 'exhausted' || used >= 100
-			? { kind: 'used-up', resetsAt: window.resetsAt! }
+			? { kind: 'used-up', resetsAt }
 			: window.status === 'runs_out' && window.exhaustsAt !== null
 				? { kind: 'runs-out', at: window.exhaustsAt }
 				: window.projectedAtResetPercent !== null
 					? { kind: 'at-reset', percent: window.projectedAtResetPercent }
-					: { kind: 'resets', at: window.resetsAt! }
+					: { kind: 'resets', at: resetsAt }
 	const tone = outcome.kind === 'used-up' ? 'crit' : outcome.kind === 'runs-out' ? 'warn' : 'ok'
-	return { minutes, window, idle: false, used, measured, estimated, pace, tone, outcome }
+	return { kind: 'reading', minutes, window, used, pace, tone, outcome }
 }
 
-function readingOf(sub: Subscription, plan: PlanData, view: PlanView | null, now: number): Reading {
+function readingOf(sub: Subscription, plan: PlanData, view: PlanView | null): Reading {
 	if (sub.harness === 'claude') {
 		const ws = plan.windowsSource.claude
 		const pick = ws.fiveHourAt === null ? 'weekly' : ws.weeklyAt === null ? 'fiveHour' : ws.fiveHourAt >= ws.weeklyAt ? 'fiveHour' : 'weekly'
 		const at = pick === 'fiveHour' ? ws.fiveHourAt : ws.weeklyAt
 		const source = pick === 'fiveHour' ? ws.fiveHour : ws.weekly
-		return { source: at === null ? 'estimated' : source, at, stale: staleOf(source, at, now) }
+		return { source: at === null ? 'estimated' : source, at }
 	}
 	const at = view === null ? sub.lastWindowAt : Math.max(view.fiveHour.lastSampleAt ?? 0, view.weekly.lastSampleAt ?? 0) || sub.lastWindowAt
-	return { source: at === null ? 'estimated' : 'codex', at, stale: staleOf('codex', at, now) }
+	return { source: at === null ? 'estimated' : 'codex', at }
 }
 
 /** The plan view of a windows subscription: its harness's, for the bucket that harness's requests spend. */
@@ -299,8 +292,8 @@ export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: R
 	for (const sub of mine.filter((s) => !s.inactive)) {
 		if (sub.kind === 'windows') {
 			const view = viewOf(sub, plan, spending)
-			const reading = readingOf(sub, plan, view, now)
-			const gauges = view === null ? [] : [gaugeOf(view.fiveHour, reading.stale, now), gaugeOf(view.weekly, reading.stale, now)]
+			const reading = readingOf(sub, plan, view)
+			const gauges = view === null ? [] : [gaugeOf(view.fiveHour, now), gaugeOf(view.weekly, now)]
 			out.push({ kind: 'windows', sub, gauges, reading, view })
 		} else if (sub.kind === 'monthly') out.push({ kind: 'monthly', sub, month: monthOf(rows, sub.id, sub.capUsd ?? plan.budget.capUsd, today) })
 		else out.push({ kind: 'payg', sub, month: monthOf(rows, sub.id, null, today).spent })
@@ -315,7 +308,7 @@ export function urgency(row: LimitRow): number {
 	if (row.kind === 'windows')
 		return Math.max(
 			-1,
-			...row.gauges.map((g) => (g.idle ? -1 : g.outcome.kind === 'used-up' || g.outcome.kind === 'runs-out' ? 100 + g.used : g.outcome.kind === 'at-reset' ? g.outcome.percent : g.used)),
+			...row.gauges.map((g) => (g.kind !== 'reading' ? -1 : g.outcome.kind === 'used-up' || g.outcome.kind === 'runs-out' ? 100 + g.used : g.outcome.kind === 'at-reset' ? g.outcome.percent : g.used)),
 		)
 	if (row.kind === 'monthly' && row.month.capUsd !== null && row.month.capUsd > 0) return (row.month.projectedUsd / row.month.capUsd) * 100
 	return -1

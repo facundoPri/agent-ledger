@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { WindowSample } from '../domain.ts'
 
@@ -19,7 +19,7 @@ export const STATUSLINE_RETENTION_MS = 30 * DAY
 /** A statusline reading younger than this counts as fresh in `doctor`. */
 export const STATUSLINE_FRESH_MS = 15 * MINUTE
 
-export type ClaudeWindowsSource = 'statusline' | 'claude_json' | 'estimated'
+export type ClaudeWindowsSource = 'statusline' | 'usage_api' | 'claude_json' | 'estimated'
 
 export interface StatuslineWindowReading {
 	/** 0 to 100, as the statusline wrote it. */
@@ -53,6 +53,58 @@ export interface StatuslineLine {
 
 export function statuslineFile(ledgerHome: string): string {
 	return join(ledgerHome, STATUSLINE_FILENAME)
+}
+
+/** Why a statusline document gave no reading. Each one is written to the diagnostics file, so a silent exit leaves a trace. */
+export type NoReadingReason = 'empty' | 'not_json' | 'not_object' | 'no_rate_limits' | 'unreadable_rate_limits'
+
+/** Key names and value types of a document, never its values. */
+export type Shape = { readonly [key: string]: string | Shape }
+
+/** One statusline run that stored nothing: why, and the shape of what it got. Never a value from the document. */
+export interface StatuslineDiagnostic {
+	/** Epoch ms of the run. */
+	readonly at: number
+	/** Why the document held no reading, or `error` when the record itself failed. */
+	readonly reason: NoReadingReason | 'error'
+	readonly shape?: Shape
+	/** With `error`: the error's code or name, never its message (which can hold a path). */
+	readonly message?: string
+}
+
+export const STATUSLINE_DIAGNOSTICS_FILENAME = 'statusline-diagnostics.jsonl'
+
+export function statuslineDiagnosticsFile(ledgerHome: string): string {
+	return join(ledgerHome, STATUSLINE_DIAGNOSTICS_FILENAME)
+}
+
+/** The newest diagnostic, or `null` with none. Reads only the tail of the file. */
+export function lastStatuslineDiagnostic(ledgerHome: string): StatuslineDiagnostic | null {
+	const path = statuslineDiagnosticsFile(ledgerHome)
+	let fd: number
+	try {
+		fd = openSync(path, 'r')
+	} catch {
+		// Missing, or moved to `.1` by a rotation since: no diagnostic to report.
+		return null
+	}
+	try {
+		const size = fstatSync(fd).size
+		const length = Math.min(size, TAIL_BYTES)
+		const buffer = Buffer.alloc(length)
+		readSync(fd, buffer, 0, length, size - length)
+		for (const row of buffer.toString('utf8').split('\n').reverse()) {
+			try {
+				const raw: unknown = JSON.parse(row)
+				if (isRecord(raw) && finite(raw.at) && typeof raw.reason === 'string') return raw as unknown as StatuslineDiagnostic
+			} catch {
+				// A torn or cut row: try the one before it.
+			}
+		}
+		return null
+	} finally {
+		closeSync(fd)
+	}
 }
 
 const IDENTIFIER = /^[A-Za-z0-9_.:\-\[\]]{1,128}$/
@@ -195,13 +247,17 @@ export function statuslineSamples(lines: readonly StatuslineLine[], account: str
 	return [...byKey.values()].sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
 }
 
-/** On a tie in time the more direct source wins: the statusline, then Claude Code's own cache (`claude_json`). */
-const rank = (sample: WindowSample): number => (sample.source === 'statusline' ? 1 : 0)
+/** On a tie in time the more direct source wins: the statusline, then the usage API, then Claude Code's own cache (`claude_json`). */
+const rank = (sample: WindowSample): number => (sample.source === 'statusline' ? 2 : sample.source === 'usage_api' ? 1 : 0)
 
-/** Statusline and Claude Code cache readings as one series, oldest first. At the same instant the statusline sorts last. `null` when neither has one. */
-export function mergeClaudeSamples(statusline: readonly WindowSample[], usageCache: readonly WindowSample[]): readonly WindowSample[] | null {
-	if (statusline.length === 0 && usageCache.length === 0) return null
-	return [...usageCache, ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
+/**
+ * Every Claude reading as one series, oldest first, so the freshest reading of each window is its newest sample whatever
+ * its source. At the same instant the more direct source sorts last. `null` when no source has one.
+ */
+export function mergeClaudeSamples(...sources: readonly (readonly WindowSample[])[]): readonly WindowSample[] | null {
+	const all = sources.flat()
+	if (all.length === 0) return null
+	return all.sort((a, b) => a.at - b.at || rank(a) - rank(b))
 }
 
 export interface ClaudeWindowsSourceView {
@@ -224,7 +280,7 @@ export function claudeWindowsSource(samples: readonly WindowSample[] | null, now
 			if (newest === null || sample.at > newest.at || (sample.at === newest.at && rank(sample) >= rank(newest))) newest = sample
 		}
 		if (newest === null) return { source: 'estimated', at: null }
-		return { source: newest.source === 'statusline' ? 'statusline' : 'claude_json', at: newest.at }
+		return { source: newest.source === 'statusline' || newest.source === 'usage_api' ? newest.source : 'claude_json', at: newest.at }
 	}
 	const fiveHour = of(300)
 	const weekly = of(10080)
@@ -238,6 +294,8 @@ export interface StatuslineDoctor {
 	readonly lastReadingAt: number | null
 	readonly ageMs: number | null
 	readonly fresh: boolean
+	/** The newest run that stored nothing, so a statusline that runs without a reading is told from one that never runs. */
+	readonly lastSkip: { readonly at: number; readonly reason: StatuslineDiagnostic['reason'] } | null
 }
 
 export function readStatuslineDoctor(ledgerHome: string, nowMs: number): StatuslineDoctor {
@@ -250,7 +308,8 @@ export function readStatuslineDoctor(ledgerHome: string, nowMs: number): Statusl
 		lastReadingAt = all.at(-1)?.at ?? null
 	}
 	const ageMs = lastReadingAt === null ? null : Math.max(0, nowMs - lastReadingAt)
-	return { lines, lastReadingAt, ageMs, fresh: ageMs !== null && ageMs < STATUSLINE_FRESH_MS }
+	const skip = lastStatuslineDiagnostic(ledgerHome)
+	return { lines, lastReadingAt, ageMs, fresh: ageMs !== null && ageMs < STATUSLINE_FRESH_MS, lastSkip: skip === null ? null : { at: skip.at, reason: skip.reason } }
 }
 
 export function formatAge(ms: number): string {
@@ -262,6 +321,11 @@ export function formatAge(ms: number): string {
 
 export function withStatuslineDoctor(output: string, format: 'text' | 'json' | 'summary', stats: StatuslineDoctor): string {
 	if (format === 'json') return JSON.stringify({ ...(JSON.parse(output) as object), statusline: stats }, null, 2)
-	if (stats.lastReadingAt === null) return `${output}\nstatusline: no readings (run \`agent-ledger statusline install\`)`
-	return `${output}\nstatusline: last_reading=${new Date(stats.lastReadingAt).toISOString()} age=${formatAge(stats.ageMs!)} ${stats.fresh ? 'fresh' : 'stale'} lines=${stats.lines}`
+	// Every session's first draw comes before its first response and has no reading, so a skip older than the last reading is routine.
+	const skip = stats.lastSkip === null || (stats.lastReadingAt !== null && stats.lastSkip.at <= stats.lastReadingAt) ? '' : ` last_skip=${new Date(stats.lastSkip.at).toISOString()} reason=${stats.lastSkip.reason}`
+	if (stats.lastReadingAt === null)
+		return stats.lastSkip === null
+			? `${output}\nstatusline: no readings (run \`agent-ledger statusline install\`, then open an interactive claude session: Orca and SDK sessions do not run the statusline)`
+			: `${output}\nstatusline: no readings${skip} (see ${STATUSLINE_DIAGNOSTICS_FILENAME} in the ledger home)`
+	return `${output}\nstatusline: last_reading=${new Date(stats.lastReadingAt).toISOString()} age=${formatAge(stats.ageMs!)} ${stats.fresh ? 'fresh' : 'stale'} lines=${stats.lines}${skip}`
 }

@@ -11,6 +11,7 @@ import {
 	parseStatuslineLine,
 	readStatuslineDoctor,
 	readStatuslineLines,
+	statuslineDiagnosticsFile,
 	statuslineFile,
 	statuslineSamples,
 	withStatuslineDoctor,
@@ -29,7 +30,7 @@ import {
 	unwrapStatusLineCommand,
 	wrapStatusLineCommand,
 } from '../src/statusline-install.ts'
-import { buildRecordLine, HEARTBEAT_MS, recordStatusline, runStatuslineRecord, trimStatusline } from '../src/statusline-record.ts'
+import { DIAGNOSTICS_LIMIT_BYTES, HEARTBEAT_MS, parseRecordInput, recordStatusline, runStatuslineRecord, trimStatusline } from '../src/statusline-record.ts'
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
@@ -53,6 +54,16 @@ function statuslineDocument(rateLimits: unknown = { five_hour: { used_percentage
 		cost: { total_cost_usd: 1.5 },
 		rate_limits: rateLimits,
 	})
+}
+
+function buildRecordLine(stdin: string, nowMs: number): StatuslineLine | null {
+	const input = parseRecordInput(stdin, nowMs)
+	return input.kind === 'reading' ? input.line : null
+}
+
+function diagnostics(home: string): Record<string, unknown>[] {
+	const path = statuslineDiagnosticsFile(home)
+	return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map((row) => JSON.parse(row) as Record<string, unknown>) : []
 }
 
 function lineAt(at: number, five: number, seven = 40, resetBase = at): StatuslineLine {
@@ -92,6 +103,54 @@ test('a document with no readable window records nothing', () => {
 	assert.equal(buildRecordLine(statuslineDocument({ five_hour: { used_percentage: 140, resets_at: 1738425600 } }), NOW), null)
 })
 
+test('the document Claude Code 2.1.322 hands the statusline records both windows', () => {
+	// Shape captured from a real interactive session: rate_limits.five_hour and seven_day, percent 0 to 100, reset in epoch seconds.
+	const doc = { session_id: 'sess-0002', version: '2.1.322', model: { id: 'claude-haiku-5-5', display_name: 'Haiku 5.5' }, context_window: { used_percentage: 3 }, rate_limits: { five_hour: { used_percentage: 9, resets_at: 1795896000 }, seven_day: { used_percentage: 96, resets_at: 1796022000 } } }
+	const line = buildRecordLine(JSON.stringify(doc), NOW)!
+	assert.deepEqual(line.rate_limits, { five_hour: { used_percentage: 9, resets_at: 1795896000 }, seven_day: { used_percentage: 96, resets_at: 1796022000 } })
+})
+
+test('a document with no reading says why, with the shape of what it got and no value from it', () => {
+	assert.deepEqual(parseRecordInput('', NOW), { kind: 'no_reading', reason: 'empty', shape: null })
+	assert.deepEqual(parseRecordInput('{{', NOW), { kind: 'no_reading', reason: 'not_json', shape: null })
+	assert.deepEqual(parseRecordInput('[1]', NOW), { kind: 'no_reading', reason: 'not_object', shape: null })
+	const first = parseRecordInput(JSON.stringify({ session_id: 'sess-0001', cwd: '/private/work', model: { id: 'claude-opus-5-5' } }), NOW)
+	assert.deepEqual(first, { kind: 'no_reading', reason: 'no_rate_limits', shape: { session_id: 'string', cwd: 'string', model: 'object' } })
+	const noReset = parseRecordInput(statuslineDocument({ five_hour: { used_percentage: 40 } }), NOW)
+	assert.deepEqual(noReset, { kind: 'no_reading', reason: 'unreadable_rate_limits', shape: { five_hour: { used_percentage: 'number' } } })
+})
+
+test('a statusline run that stores nothing leaves one diagnostic line, which doctor reports', async () => {
+	await withTempDir(async (root) => {
+		const home = join(root, 'ledger')
+		assert.equal(await runStatuslineRecord({ ledgerHome: home, nowMs: NOW }, async () => statuslineDocument({ five_hour: { used_percentage: 40 } })), 0)
+		assert.deepEqual(diagnostics(home), [{ at: NOW, reason: 'unreadable_rate_limits', shape: { five_hour: { used_percentage: 'number' } } }])
+		assert.equal(statSync(statuslineDiagnosticsFile(home)).mode & 0o777, 0o600)
+		assert.ok(!existsSync(statuslineFile(home)), 'no reading, no statusline line')
+		const doctor = withStatuslineDoctor('status: ok', 'text', readStatuslineDoctor(home, NOW))
+		assert.equal(doctor, `status: ok\nstatusline: no readings last_skip=${new Date(NOW).toISOString()} reason=unreadable_rate_limits (see statusline-diagnostics.jsonl in the ledger home)`)
+		await runStatuslineRecord({ ledgerHome: home, nowMs: NOW + MINUTE }, async () => statuslineDocument())
+		assert.equal(diagnostics(home).length, 1, 'a reading writes no diagnostic')
+		assert.equal(readStatuslineLines(home).length, 1)
+		assert.doesNotMatch(withStatuslineDoctor('status: ok', 'text', readStatuslineDoctor(home, NOW + MINUTE)), /last_skip/, 'a skip before the last reading is routine')
+		appendFileSync(statuslineDiagnosticsFile(home), '{"at":1,"reas')
+		await runStatuslineRecord({ ledgerHome: home, nowMs: NOW + 2 * MINUTE }, async () => '{}')
+		const rows = readFileSync(statuslineDiagnosticsFile(home), 'utf8').trim().split('\n')
+		assert.deepEqual([rows.length, rows[1], JSON.parse(rows[2]!).reason], [3, '{"at":1,"reas', 'no_rate_limits'], 'a torn last line gets a newline before the next diagnostic')
+	})
+})
+
+test('the diagnostics file moves to .1 past its size limit', async () => {
+	await withTempDir(async (root) => {
+		const home = join(root, 'ledger')
+		mkdirSync(home, { recursive: true })
+		writeFileSync(statuslineDiagnosticsFile(home), 'x'.repeat(DIAGNOSTICS_LIMIT_BYTES + 1))
+		await runStatuslineRecord({ ledgerHome: home, nowMs: NOW }, async () => '')
+		assert.deepEqual(diagnostics(home), [{ at: NOW, reason: 'empty' }])
+		assert.equal(statSync(`${statuslineDiagnosticsFile(home)}.1`).size, DIAGNOSTICS_LIMIT_BYTES + 1)
+	})
+})
+
 test('one window absent still records the other', () => {
 	const line = buildRecordLine(statuslineDocument({ seven_day: { used_percentage: 12, resets_at: 1738857600 } }), NOW)!
 	assert.equal(line.rate_limits.five_hour, undefined)
@@ -119,7 +178,7 @@ test('record appends a 0600 file in a 0700 directory, skips an unchanged reading
 		assert.equal(await recordStatusline(changed, { ledgerHome: home, nowMs: NOW + MINUTE }), 'recorded')
 		assert.equal(await recordStatusline(changed, { ledgerHome: home, nowMs: NOW + MINUTE + HEARTBEAT_MS }), 'recorded')
 		assert.equal(readStatuslineLines(home).length, 3)
-		assert.equal(await recordStatusline('{}', { ledgerHome: home, nowMs: NOW }), 'no-reading')
+		assert.deepEqual(await recordStatusline('{}', { ledgerHome: home, nowMs: NOW }), { kind: 'no_reading', reason: 'no_rate_limits', shape: {} })
 		assert.equal(readdirSync(home).filter((name) => name.endsWith('.lock')).length, 0, 'the lock is released')
 	})
 })
@@ -162,7 +221,8 @@ test('the record command exits 0 on garbage, on empty input, on a failing stdin 
 			}),
 			0,
 		)
-		assert.ok(!existsSync(join(root, 'ok')), 'a failed read writes nothing')
+		assert.ok(!existsSync(statuslineFile(join(root, 'ok'))), 'a failed read records no reading')
+		assert.deepEqual(diagnostics(join(root, 'ok')), [{ at: diagnostics(join(root, 'ok'))[0]!.at, reason: 'error', message: 'Error' }])
 	})
 })
 
@@ -287,7 +347,10 @@ test('naming only a Claude directory never reads the statusline file of the defa
 test('doctor reports the age of the last reading, and says so when there is none', async () => {
 	await withTempDir((root) => {
 		const home = join(root, 'ledger')
-		assert.equal(withStatuslineDoctor('status: ok', 'text', readStatuslineDoctor(home, NOW)), 'status: ok\nstatusline: no readings (run `agent-ledger statusline install`)')
+		assert.equal(
+			withStatuslineDoctor('status: ok', 'text', readStatuslineDoctor(home, NOW)),
+			'status: ok\nstatusline: no readings (run `agent-ledger statusline install`, then open an interactive claude session: Orca and SDK sessions do not run the statusline)',
+		)
 		writeLines(home, [lineAt(NOW - 3 * MINUTE, 10), lineAt(NOW - 40 * MINUTE, 9)])
 		const text = withStatuslineDoctor('status: ok', 'text', readStatuslineDoctor(home, NOW))
 		assert.match(text, /statusline: last_reading=2026-11-28T11:57:00.000Z age=3m fresh lines=2/)

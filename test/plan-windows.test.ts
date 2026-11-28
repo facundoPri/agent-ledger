@@ -60,7 +60,7 @@ test('weekly projections: only the 24 h pace runs out, a warning that names it',
 	const bar = formatStatusBarPresentation({ synced: true, today, urgentWindow: pick, nowMs: NOW, timeZone: TZ })
 	assert.equal(bar.text, 'wk 50% · out Fri 18:00 (24 h)')
 	assert.equal(bar.tone, 'warning')
-	assert.match(bar.tooltip, /24 h pace 1\.7%\/h out Fri 18:00, avg 0\.5%\/h ~13% left at reset/)
+	assert.match(bar.tooltip, /24 h pace 1\.7%\/h out Fri 18:00, avg 0\.5%\/h 13% left at reset/)
 })
 
 test('weekly projections: only the window average runs out after a quiet day', () => {

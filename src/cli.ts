@@ -26,11 +26,12 @@ import { loadAntigravityDoctor } from './antigravity-doctor.ts'
 import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
-import { isValidCap, writeMonthlyCap } from './budget-config.ts'
+import { isValidCap, writeMonthlyCap, writeUsageApiEnabled } from './budget-config.ts'
 import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
 import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
 import { runStatuslineRecord } from './statusline-record.ts'
+import { formatUsageApiStatus, KEYCHAIN_FOREGROUND_TIMEOUT_MS, readUsageApiState, refreshClaudeUsageApi, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -145,6 +146,7 @@ export type CliCommand =
 	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget-set'; readonly capUsd: number | null }
+	| { readonly kind: 'claude-usage-api'; readonly action: 'enable' | 'disable' | 'status' }
 	| { readonly kind: 'statusline-record' }
 	| { readonly kind: 'statusline-install'; readonly action: 'install' | 'uninstall'; readonly dryRun: boolean }
 	| {
@@ -383,6 +385,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			return { kind: 'error', message: `Unknown option for windows: ${token}` }
 		}
 		return { kind: 'windows', provider, format: format ?? 'text' }
+	}
+
+	if (command === 'claude-usage-api') {
+		const [action, ...extra] = rest
+		if ((action === 'enable' || action === 'disable' || action === 'status') && extra.length === 0) return { kind: 'claude-usage-api', action }
+		return { kind: 'error', message: 'Expected: claude-usage-api enable | disable | status' }
 	}
 
 	if (command === 'budget') {
@@ -1492,6 +1500,7 @@ const USAGE = [
 	'  agent-ledger windows [--provider claude|codex] [--json|--summary]',
 	'  agent-ledger budget [--json|--summary]',
 	'  agent-ledger budget set <usd> | budget clear',
+	'  agent-ledger claude-usage-api enable | disable | status',
 	'  agent-ledger statusline install [--dry-run] | statusline uninstall [--dry-run]',
 	'  agent-ledger statusline record   (reads the Claude Code statusline JSON on stdin; the installed statusline runs it)',
 	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
@@ -1884,6 +1893,32 @@ export async function runCli(
 			} catch (error) {
 				if (!(error instanceof StatuslineInstallError)) throw error
 				io.stderr(error.message)
+				return 1
+			}
+		}
+		case 'claude-usage-api': {
+			const home = resolveLedgerHome(syncOptions)
+			try {
+				if (command.action === 'status') {
+					io.stdout(formatUsageApiStatus(usageApiEnabled(home), readUsageApiState(home), Date.now()))
+					return 0
+				}
+				if (command.action === 'disable') {
+					await writeUsageApiEnabled(home, false)
+					await resetUsageApiState(home)
+					io.stdout('claude usage api: off. Claude windows come from the statusline and Claude Code\'s cached usage only.')
+					return 0
+				}
+				await resetUsageApiState(home)
+				io.stdout(USAGE_API_ENABLE_NOTE)
+				// The first request runs here, in the foreground and before the config says on, so a Keychain dialog meets a
+				// person who can answer it and no background tick takes it first.
+				const first = await refreshClaudeUsageApi({ ledgerHome: home, keychainTimeoutMs: KEYCHAIN_FOREGROUND_TIMEOUT_MS, enabling: true })
+				await writeUsageApiEnabled(home, true)
+				io.stdout(first.kind === 'recorded' ? 'first reading: ok' : `first reading: ${first.kind === 'failed' || first.kind === 'stopped' ? first.code : first.kind} (see agent-ledger claude-usage-api status)`)
+				return 0
+			} catch (error) {
+				io.stderr(error instanceof Error ? error.message : String(error))
 				return 1
 			}
 		}
