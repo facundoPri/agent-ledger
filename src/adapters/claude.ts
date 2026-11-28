@@ -31,6 +31,8 @@ import {
 	type Wake,
 	type WorkRef,
 } from '../domain.ts'
+import { classifyCommand, type CommandShape } from '../engine/command-class.ts'
+import { branchKey } from '../engine/project.ts'
 import { createTimelineRecorder } from './claude-timeline.ts'
 import {
 	extractTicketKeyFromBranch,
@@ -117,6 +119,11 @@ interface RequestDraft {
 	cwd: string | null
 	nonThinkingOutputChars: number
 	readonly seenToolUseChars: Map<string, number>
+	turnEffort: string | null
+	sessionEffort: string | null
+	thinkingMs: number | null
+	/** Records already counted for thinking time. A transcript can repeat one record several times. */
+	readonly thinkingRecords: Set<string>
 }
 
 interface PendingAddition {
@@ -147,6 +154,11 @@ const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
 const VALID_SKILL_NAME_PATTERN = /^[A-Za-z0-9._:@/-]{1,128}$/
+const VALID_EFFORT_PATTERN = /^[a-z][a-z0-9_-]{0,15}$/
+const SLASH_COMMAND_PATTERN =
+	/^\s*(?:<command-message>[^<]{0,256}<\/command-message>\s*)?<command-name>\s*\/?([A-Za-z0-9._:@-][A-Za-z0-9._:@/-]{0,127})\s*<\/command-name>/
+const SKILL_BODY_MARKER = 'Base directory for this skill'
+const EFFORT_UNKNOWN = 'unknown'
 const TRAILING_SKILL_QUALIFIER_PATTERN = /^([A-Za-z0-9._:@/-]{1,128})\s+\([^)]+\)$/
 const PREFIX_MUTATION_SIGNAL_SET: ReadonlySet<string> = new Set(PREFIX_MUTATION_SIGNALS)
 const SAFE_BASH_KEY_PATTERN = /^[A-Za-z0-9._-]{1,32}$/
@@ -590,6 +602,34 @@ function sanitizeSkillName(raw: string): string | null {
 
 function isSupportedSkillName(name: string): boolean {
 	return VALID_SKILL_NAME_PATTERN.test(name)
+}
+
+function readEffortLevel(raw: unknown): string | null {
+	if (typeof raw !== 'string') return null
+	const level = raw.trim().toLowerCase()
+	return VALID_EFFORT_PATTERN.test(level) ? level : null
+}
+
+/** The name in a `<command-name>` tag of a user record, or null. Arguments and body text are never read. */
+function readSlashCommandName(content: unknown): string | null {
+	const head = firstText(content)
+	if (head === null) return null
+	const match = SLASH_COMMAND_PATTERN.exec(head.slice(0, 2048))
+	if (match === null) return null
+	const name = sanitizeSkillName(match[1]!)
+	return name !== null && isSupportedSkillName(name) ? name : null
+}
+
+function firstText(content: unknown): string | null {
+	if (typeof content === 'string') return content
+	if (!Array.isArray(content)) return null
+	const first = content.find((block) => isRecord(block) && block.type === 'text')
+	return isRecord(first) && typeof first.text === 'string' ? first.text : null
+}
+
+/** A skill started by a slash command injects its body as a meta record that opens with the skill marker. */
+function isSkillBody(content: unknown): boolean {
+	return firstText(content)?.startsWith(SKILL_BODY_MARKER) === true
 }
 
 export function parseSkillListingContent(content: string): readonly CatalogEntry[] {
@@ -1350,6 +1390,11 @@ export async function parseClaudeFile(
 	const fileCatalogs = new Map<string, Catalog>()
 	const skillInvocations: SkillInvocation[] = []
 	const seenSkillToolUseIds = new Set<string>()
+	// A slash command waits for the record that follows it: a skill's body is injected as meta, a built-in's is not.
+	let pendingSlashName: string | null = null
+	let pendingSlashSkills: string[] = []
+	const catalogSkillNames = new Set<string>()
+	const commandFacts = new Map<string, CommandShape>()
 	const catalogStats: MutableCatalogStats = {
 		listingsSeen: 0,
 		comparedListings: 0,
@@ -1489,6 +1534,8 @@ export async function parseClaudeFile(
 		if (parsed.type === 'system') {
 			if (parsed.subtype === 'compact_boundary') {
 				currentSegment += 1
+				pendingSlashName = null
+				pendingSlashSkills = []
 				// Pre-compaction additions that never entered a request do not carry into the new segment.
 				pendingAdditions = []
 			}
@@ -1558,6 +1605,7 @@ export async function parseClaudeFile(
 								entries: parseSkillListingContent(rawContent),
 							}
 							fileCatalogs.set(hash, catalog)
+							for (const entry of catalog.entries) catalogSkillNames.add(entry.name)
 						}
 						catalogStats.listingsSeen += 1
 						catalogStats.parsedEntries += catalog.entries.length
@@ -1622,6 +1670,10 @@ export async function parseClaudeFile(
 			if (!isRecord(message)) continue
 			const msgContent = message.content
 
+			if (parsed.isCompactSummary === true || parsed.isVisibleInTranscriptOnly === true) {
+				pendingSlashName = null
+			}
+
 			if (parsed.isCompactSummary === true) {
 				const measured = measureMessageTextChars(msgContent)
 				if (measured.chars > 0) {
@@ -1645,6 +1697,17 @@ export async function parseClaudeFile(
 
 			const isMeta = parsed.isMeta === true
 			const sourceToolUseId = asNonEmptyString(parsed.sourceToolUseID)
+			const slashName = readSlashCommandName(msgContent)
+			if (
+				pendingSlashName !== null &&
+				isMeta &&
+				sourceToolUseId === null &&
+				slashName === null &&
+				(isSkillBody(msgContent) || catalogSkillNames.has(pendingSlashName))
+			) {
+				pendingSlashSkills.push(pendingSlashName)
+			}
+			pendingSlashName = slashName
 			if (isMeta && sourceToolUseId !== null) {
 				const measured = measureMessageTextChars(msgContent)
 				if (measured.chars > 0 || measured.image) {
@@ -1726,6 +1789,7 @@ export async function parseClaudeFile(
 		}
 
 		if (parsed.type !== 'assistant') continue
+		pendingSlashName = null
 
 		const message = parsed.message
 		if (!isRecord(message)) continue
@@ -1773,6 +1837,7 @@ export async function parseClaudeFile(
 							const bash = extractBashProgramKey(rawCmd)
 							key = bash.key
 							piped = bash.piped
+							if (rawCmd.length > 0) commandFacts.set(toolId, classifyCommandSafely(rawCmd))
 						} else if (toolName.startsWith('mcp__')) {
 							key = extractMcpServerKey(toolName)
 						}
@@ -1832,8 +1897,20 @@ export async function parseClaudeFile(
 					seq,
 					name: inv.name,
 					toolUseId: inv.toolUseId,
+					via: 'tool',
 				})
 			}
+		}
+
+		const absorbRecordFacts = (draft: RequestDraft) => {
+			draft.turnEffort ??= readEffortLevel(parsed.perTurnEffort)
+			draft.sessionEffort ??= readEffortLevel(parsed.effort)
+			const thinkingMs = asOptionalNonNegativeNumber(parsed.thinkingDurationMs)
+			if (thinkingMs === null) return
+			const recordKey = asNonEmptyString(parsed.uuid) ?? `${asNonEmptyString(parsed.timestamp) ?? ''}\0${thinkingMs}`
+			if (draft.thinkingRecords.has(recordKey)) return
+			draft.thinkingRecords.add(recordKey)
+			draft.thinkingMs = (draft.thinkingMs ?? 0) + Math.round(thinkingMs)
 		}
 
 		const existing = draftsByMsgId.get(msgId)
@@ -1855,6 +1932,7 @@ export async function parseClaudeFile(
 			}
 			if (existing.cwd === null && cwd !== null) existing.cwd = cwd
 			addNonThinkingChars(existing)
+			absorbRecordFacts(existing)
 			recordSkillInvocations(existing.seq)
 		} else {
 			if (branch !== null) {
@@ -1865,6 +1943,10 @@ export async function parseClaudeFile(
 				}
 				currentRawBranch = branch
 			}
+			for (const name of pendingSlashSkills) {
+				skillInvocations.push({ thread: item.threadId, seq: nextSeq, name, toolUseId: null, via: 'slash' })
+			}
+			pendingSlashSkills = []
 			if (pendingPrefixSignals.size > 0) {
 				for (const signalName of pendingPrefixSignals) {
 					prefixMutations.push({
@@ -1898,8 +1980,13 @@ export async function parseClaudeFile(
 				cwd,
 				nonThinkingOutputChars: 0,
 				seenToolUseChars: new Map(),
+				turnEffort: null,
+				sessionEffort: null,
+				thinkingMs: null,
+				thinkingRecords: new Set(),
 			}
 			addNonThinkingChars(draft)
+			absorbRecordFacts(draft)
 			recordSkillInvocations(draft.seq)
 			draftsByMsgId.set(msgId, draft)
 			nextSeq += 1
@@ -1950,12 +2037,14 @@ export async function parseClaudeFile(
 			tokens: draft.tokens,
 			usageTrust: draft.usageTrust,
 			skill: draft.skill,
-			// Raw branch slugs may carry private text; only normalized ticket keys survive as Evidence.
-			branch: null,
+			// Raw branch slugs may carry private text; the request keeps a hash and Evidence keeps normalized ticket keys.
+			branch: draft.rawBranch === null ? null : branchKey(draft.rawBranch),
 			cwd: draft.cwd,
 			replayOf: null,
 			window: null,
 			nonThinkingOutputChars: draft.nonThinkingOutputChars,
+			effort: draft.turnEffort ?? draft.sessionEffort ?? EFFORT_UNKNOWN,
+			...(draft.thinkingMs === null ? {} : { thinkingMs: draft.thinkingMs }),
 		})
 	}
 	if (activeBranch !== null) {
@@ -2001,8 +2090,37 @@ export async function parseClaudeFile(
 		prefixMutations,
 		evidence,
 		costStates,
-		timeline: timeline.finish(),
+		timeline: withCommandFacts(timeline.finish(), commandFacts),
 		parseErrors,
+	}
+}
+
+function classifyCommandSafely(command: string): CommandShape {
+	try {
+		return classifyCommand(command)
+	} catch {
+		return { cls: 'other', chain: false, shape: null }
+	}
+}
+
+/** Adds the class, chain flag and shape of each Bash call to its span. The command text itself is never kept. */
+function withCommandFacts(
+	facts: TimelineFacts,
+	commands: ReadonlyMap<string, CommandShape>,
+): TimelineFacts {
+	if (commands.size === 0) return facts
+	return {
+		...facts,
+		toolSpans: facts.toolSpans.map((span) => {
+			const command = commands.get(span.toolUseId)
+			if (command === undefined) return span
+			return {
+				...span,
+				cls: command.cls,
+				chain: command.chain,
+				...(command.shape === null ? {} : { shape: command.shape }),
+			}
+		}),
 	}
 }
 

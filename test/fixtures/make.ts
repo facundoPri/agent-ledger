@@ -415,6 +415,136 @@ export function createClaudeFixture(
 	}
 }
 
+export const V2_FIXTURE_COMMANDS = {
+	chained: `cd /tmp/${SENTINEL_PRIVATE}-dir && git diff --stat ${SENTINEL_PRIVATE}/secret.ts | wc -l`,
+	plain: `echo ${SENTINEL_PRIVATE}`,
+} as const
+
+export const V2_FIXTURE_BRANCH = `${SENTINEL_PRIVATE}/raw-branch-slug`
+
+/** A transcript with the v2 Claude facts: effort, thinking time, Bash commands, slash commands. All text is synthetic. */
+export function createClaudeV2Fixture(claudeDir: string): { readonly claudeDir: string } {
+	const projectDir = join(claudeDir, 'projects', 'proj-v2')
+	mkdirSync(projectDir, { recursive: true })
+
+	const usage = { input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 }
+	const base = { sessionId: 'sess-v2-001', cwd: '/tmp/synthetic-v2-workspace', gitBranch: V2_FIXTURE_BRANCH }
+	const assistant = (
+		uuid: string,
+		time: string,
+		id: string,
+		model: string,
+		content: readonly unknown[],
+		extra: Record<string, unknown> = {},
+	) =>
+		JSON.stringify({
+			...base,
+			type: 'assistant',
+			uuid,
+			timestamp: `2026-11-24T11:${time}.000Z`,
+			message: { id, type: 'message', role: 'assistant', model, content, usage },
+			...extra,
+		})
+	const user = (time: string, content: unknown, extra: Record<string, unknown> = {}) =>
+		JSON.stringify({
+			...base,
+			type: 'user',
+			timestamp: `2026-11-24T11:${time}.000Z`,
+			message: { role: 'user', content },
+			...extra,
+		})
+	const thinking = [{ type: 'thinking', thinking: SENTINEL_PRIVATE }]
+	const dupe = assistant('u-a1', '00:01', 'msg_v2_a', 'claude-opus-5-5', thinking, {
+		effort: 'high',
+		perTurnEffort: 'medium',
+		thinkingDurationMs: 6066,
+	})
+
+	const lines = [
+		user('00:00', SENTINEL_PRIVATE),
+		// Per-turn effort wins over the session effort. Records of one message add up, and a repeated record counts once.
+		dupe,
+		dupe,
+		assistant('u-a2', '00:02', 'msg_v2_a', 'claude-opus-5-5', thinking, {
+			effort: 'high',
+			perTurnEffort: 'medium',
+			thinkingDurationMs: 1,
+		}),
+		assistant(
+			'u-a3',
+			'00:03',
+			'msg_v2_a',
+			'claude-opus-5-5',
+			[
+				{ type: 'tool_use', id: 'toolu_v2_chain', name: 'Bash', input: { command: V2_FIXTURE_COMMANDS.chained } },
+				{ type: 'tool_use', id: 'toolu_v2_plain', name: 'Bash', input: { command: V2_FIXTURE_COMMANDS.plain } },
+			],
+			{ effort: 'high', perTurnEffort: 'medium' },
+		),
+		user('00:04', [
+			{ type: 'tool_result', tool_use_id: 'toolu_v2_chain', content: SENTINEL_PRIVATE },
+			{ type: 'tool_result', tool_use_id: 'toolu_v2_plain', content: SENTINEL_PRIVATE },
+		]),
+		// Session effort only, then a record with neither field.
+		assistant('u-b1', '00:10', 'msg_v2_b', 'claude-sonnet-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }], {
+			effort: 'low',
+		}),
+		assistant('u-c1', '00:20', 'msg_v2_c', 'gpt-5.3-codex-spark', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// The session effort in one record and the turn effort in a later record of the same message: the turn effort wins.
+		assistant('u-e1', '00:21', 'msg_v2_e', 'claude-opus-5-5', thinking, { effort: 'low' }),
+		assistant('u-e2', '00:22', 'msg_v2_e', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }], {
+			effort: 'low',
+			perTurnEffort: 'high',
+		}),
+		// A prompt that quotes a command tag is not a command, even when a meta record follows.
+		user('00:25', `see <command-name>/Users/${SENTINEL_PRIVATE}</command-name> above`),
+		user('00:26', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		// Built-in commands are not skills, including a built-in that injects a meta prompt of its own.
+		user('00:27', '<command-name>/builtin-prompt</command-name>'),
+		user('00:28', [{ type: 'text', text: `Meta prompt ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		user('00:29', '<command-name>/clear</command-name>'),
+		user('00:29', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], {
+			isMeta: true,
+			sourceToolUseID: 'toolu_unrelated',
+		}),
+		user('00:30', `<command-name>/compact</command-name>\n<command-args>${SENTINEL_PRIVATE}</command-args>`),
+		user('00:31', `<local-command-stdout>${SENTINEL_PRIVATE}</local-command-stdout>`),
+		user('00:32', `<command-name>/compact</command-name>`),
+		user('00:33', `summary ${SENTINEL_PRIVATE}`, { isCompactSummary: true }),
+		user('00:34', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		// A slash skill is followed by its body, injected as a meta record.
+		user('00:40', `<command-message>v2-skill</command-message>\n<command-name>/v2-skill</command-name>\n<command-args>${SENTINEL_PRIVATE}</command-args>`),
+		user('00:41', [{ type: 'text', text: `Base directory for this skill: /tmp/${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		assistant('u-d1', '00:42', 'msg_v2_d', 'claude-opus-5-5', [
+			{ type: 'tool_use', id: 'toolu_v2_skill', name: 'Skill', input: { skill: 'v2-tool-skill', args: SENTINEL_PRIVATE } },
+		], { perTurnEffort: 'xhigh', thinkingDurationMs: 250 }),
+		// A flushed slash skill is not repeated by later requests.
+		assistant('u-f1', '00:50', 'msg_v2_f', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// A skill listed in the catalog counts without the body marker.
+		JSON.stringify({
+			...base,
+			type: 'attachment',
+			timestamp: '2026-11-24T11:00:55.000Z',
+			attachment: { type: 'skill_listing', content: `- v2-catalog-skill: ${SENTINEL_PRIVATE} description` },
+		}),
+		user('00:56', '<command-name>/v2-catalog-skill</command-name>'),
+		user('00:57', [{ type: 'text', text: `Meta body ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		assistant('u-g1', '00:58', 'msg_v2_g', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// A slash skill pending when the context is compacted belongs to no later request.
+		user('01:00', '<command-name>/v2-compacted-skill</command-name>'),
+		user('01:01', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		JSON.stringify({ ...base, type: 'system', subtype: 'compact_boundary', timestamp: '2026-11-24T11:01:02.000Z' }),
+		assistant('u-h1', '01:03', 'msg_v2_h', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// A meta record after an assistant reply does not start a skill.
+		user('01:10', '<command-name>/v2-late-skill</command-name>'),
+		assistant('u-i1', '01:11', 'msg_v2_i', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		user('01:12', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		assistant('u-j1', '01:13', 'msg_v2_j', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+	]
+	writeFileSync(join(projectDir, 'sess-v2-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+	return { claudeDir }
+}
+
 export interface CacheBreakFixtureInfo {
 	readonly claudeDir: string
 	readonly ids: {
