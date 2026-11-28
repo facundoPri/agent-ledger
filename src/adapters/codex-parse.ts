@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { classifyCommand } from '../engine/command-class.ts'
 import { extractBashProgramKey } from './claude.ts'
 
 // P7: one Codex rollout record in, one typed event out. A parser keeps lengths, names, ids, classes, and times only.
@@ -38,8 +39,13 @@ export interface CodexRateWindow {
 export interface CodexTokenCount {
 	readonly total: CodexUsage | null
 	readonly last: CodexUsage | null
+	/** Empty when the record's `primary` and `secondary` are both missing: such a reading carries no window. */
 	readonly windows: readonly CodexRateWindow[]
 	readonly planType: string | null
+	/** The rate limit the reading belongs to (`codex`, ...). */
+	readonly limitId: string | null
+	/** The `credits` block as JSON text: `has_credits`, `unlimited` and `balance` only. */
+	readonly creditsJson: string | null
 }
 
 export interface CodexSessionMeta {
@@ -64,6 +70,10 @@ export interface ShellFacts {
 	readonly program: string
 	readonly sub?: string
 	readonly sleepSec: number | null
+	/** Command class, chain flag and shape from the shared classifier (`src/engine/command-class.ts`). */
+	readonly cls: string
+	readonly chain: boolean
+	readonly shape: string | null
 }
 
 export type CodexUserClass = 'dispatch' | 'orca_message' | 'human' | 'system'
@@ -89,7 +99,7 @@ export interface CallFacts {
 
 export type CodexEvent =
 	| { kind: 'meta'; at: number; meta: CodexSessionMeta }
-	| { kind: 'turn_context'; at: number; model: string | null }
+	| { kind: 'turn_context'; at: number; model: string | null; effort: string | null }
 	| { kind: 'turn_start'; at: number; trigger: string | null }
 	| { kind: 'turn_end'; at: number; aborted: boolean; errorCode: string | null; resetClock: ClockTime | null }
 	| { kind: 'usage_record'; at: number; usage: CodexUsage }
@@ -130,6 +140,23 @@ function parseRateWindow(value: unknown): CodexRateWindow | null {
 	return { minutes, usedPct, resetsAt: resetsAt * 1000 }
 }
 
+/** Only the three named fields of the credits block are kept; anything else in it is dropped. */
+function creditsJsonOf(value: unknown): string | null {
+	if (!isRec(value)) return null
+	const hasCredits = typeof value.has_credits === 'boolean' ? value.has_credits : null
+	const unlimited = typeof value.unlimited === 'boolean' ? value.unlimited : null
+	// A balance is a number written as text; anything else is not a balance and is not stored.
+	const balance = typeof value.balance === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.balance) ? value.balance : null
+	if (hasCredits === null && unlimited === null && balance === null) return null
+	return JSON.stringify({ has_credits: hasCredits, unlimited, balance })
+}
+
+/** Limit ids and plan names are short identifiers; anything else in those fields is not stored. */
+function identifier(value: unknown): string | null {
+	const text = str(value)
+	return text !== null && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(text) ? text : null
+}
+
 export function parseTokenCount(payload: Rec): CodexTokenCount {
 	const info = isRec(payload.info) ? payload.info : null
 	const limits = isRec(payload.rate_limits) ? payload.rate_limits : null
@@ -138,7 +165,9 @@ export function parseTokenCount(payload: Rec): CodexTokenCount {
 		total: parseUsage(info?.total_token_usage),
 		last: parseUsage(info?.last_token_usage),
 		windows: windows.filter((window): window is CodexRateWindow => window !== null),
-		planType: str(limits?.plan_type),
+		planType: identifier(limits?.plan_type),
+		limitId: identifier(limits?.limit_id),
+		creditsJson: creditsJsonOf(limits?.credits),
 	}
 }
 
@@ -210,7 +239,8 @@ export function shellScriptOf(command: readonly string[]): string {
 	if (command.length === 3 && shell !== undefined && SHELL_WRAPPER.test(shell) && /^-\w*c$/.test(flag ?? '') && script !== undefined) {
 		return script
 	}
-	return command.join(' ')
+	// Words with spaces or shell characters are quoted, so a literal `a|b` argument is not read as a pipe.
+	return command.map((word) => (/^[\w./:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)).join(' ')
 }
 
 function subcommandWords(script: string, program: string): string | undefined {
@@ -242,7 +272,8 @@ export function parseShellScript(script: string): ShellFacts {
 	const program = extractBashProgramKey(script).key
 	const sleepSec = maxSleepSec(script)
 	const sub = SUBCOMMAND_PROGRAMS.has(program) ? subcommandWords(script, program) : undefined
-	return sub === undefined ? { program, sleepSec } : { program, sub, sleepSec }
+	const { cls, chain, shape } = classifyCommand(script)
+	return sub === undefined ? { program, sleepSec, cls, chain, shape } : { program, sub, sleepSec, cls, chain, shape }
 }
 
 /** First match wins. `playwright` is last because its patterns also appear in CDP and CLI-driven code. */
@@ -294,7 +325,7 @@ export function parseCall(payload: Rec): { callId: string; call: CallFacts } | n
 	let shell: ShellFacts | null = null
 	// Browser signals read the decoded command: in the raw JSON a newline is `\n`, which hides a word boundary.
 	let code = input
-	if (SHELL_CALLS.has(name)) {
+	if (server === null && SHELL_CALLS.has(name)) {
 		const cmd = args?.cmd ?? args?.command
 		const script = typeof cmd === 'string' ? cmd : Array.isArray(cmd) ? shellScriptOf(cmd.map(String)) : null
 		if (script !== null) {
@@ -453,7 +484,7 @@ const PARSERS: Readonly<Record<string, Parser>> = {
 		const meta = parseSessionMeta(payload)
 		return meta === null ? null : { kind: 'meta', at, meta }
 	},
-	turn_context: (payload, at) => ({ kind: 'turn_context', at, model: str(payload.model) }),
+	turn_context: (payload, at) => ({ kind: 'turn_context', at, model: str(payload.model), effort: str(payload.effort) }),
 	'event_msg/task_started': (payload, at) => ({
 		kind: 'turn_start',
 		at,

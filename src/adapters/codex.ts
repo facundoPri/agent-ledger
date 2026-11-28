@@ -183,6 +183,9 @@ interface Reading {
 	readonly usedPct: number
 	readonly resetsAt: number
 	readonly at: number
+	readonly limitId: string | null
+	readonly planType: string | null
+	readonly creditsJson: string | null
 }
 
 interface Folded {
@@ -209,6 +212,8 @@ interface Folded {
 
 interface Cursor {
 	model: string | null
+	/** The `effort` of the latest `turn_context`. Real rollouts do not repeat `turn_context` in every turn (resetting per turn left 2.4 % of requests unknown, against 0.3 % when it carries), so a turn without one keeps the last. */
+	effort: string
 	prevTotal: CodexUsage | null
 	pendingUsage: { at: number; usage: CodexUsage }[]
 	drafts: Map<string, CallDraft>
@@ -240,6 +245,13 @@ const ERROR_KINDS: Readonly<Record<string, ErrorKind>> = {
 const SAME_WINDOW_TOLERANCE_MS = 15 * 60_000
 const WINDOW_MINUTES: ReadonlySet<number> = new Set([300, 10080])
 const ACCOUNT = 'codex'
+/** A level is a short word. Anything else is not stored: it could be text. */
+const EFFORT_WORD = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/
+
+/** The effort as the harness wrote it (`low` to `ultra`, and whatever it adds later); `unknown` when the record has none. */
+export function normalizeEffort(raw: string | null): string {
+	return raw !== null && EFFORT_WORD.test(raw) ? raw : 'unknown'
+}
 
 function emptyTokens(): TokenCounts {
 	return { uncached: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, reasoning: 0 }
@@ -259,6 +271,15 @@ type Handlers = {
 	[K in CodexEvent['kind']]: (state: Folded, cursor: Cursor, event: Extract<CodexEvent, { kind: K }>, ordinal: number, replay: boolean) => void
 }
 
+/** The v2 fields of a window sample: each is present only when the record said it. */
+function planFacts(facts: { limitId: string | null; planType: string | null; creditsJson: string | null }): Pick<WindowSample, 'limitId' | 'planType' | 'creditsJson'> {
+	return {
+		...(facts.limitId === null ? {} : { limitId: facts.limitId }),
+		...(facts.planType === null ? {} : { planType: facts.planType }),
+		...(facts.creditsJson === null ? {} : { creditsJson: facts.creditsJson }),
+	}
+}
+
 function seqNow(state: Folded): number {
 	return state.requests.length
 }
@@ -271,6 +292,7 @@ const HANDLERS: Handlers = {
 	meta: () => {},
 	turn_context: (state, cursor, event) => {
 		cursor.model = event.model ?? cursor.model
+		cursor.effort = normalizeEffort(event.effort)
 		const turn = state.turns.at(-1)
 		if (turn !== undefined) turn.model = cursor.model
 	},
@@ -301,14 +323,14 @@ const HANDLERS: Handlers = {
 		cursor.pendingUsage.push({ at: event.at, usage: event.usage })
 	},
 	token_count: (state, cursor, event, ordinal, replay) => {
-		const { total, last, windows, planType } = event.count
+		const { total, last, windows, planType, limitId, creditsJson } = event.count
 		if (!replay) state.planType = planType ?? state.planType
 		const repeated = total !== null && cursor.prevTotal !== null && sameUsage(cursor.prevTotal, total)
 		const record = (at: number): void => {
 			if (replay) return
 			for (const window of windows) {
 				if (!WINDOW_MINUTES.has(window.minutes)) continue
-				state.readings.push({ minutes: window.minutes, usedPct: window.usedPct, resetsAt: window.resetsAt, at })
+				state.readings.push({ minutes: window.minutes, usedPct: window.usedPct, resetsAt: window.resetsAt, at, limitId, planType, creditsJson })
 			}
 		}
 		if (total === null || last === null || repeated) {
@@ -333,6 +355,7 @@ const HANDLERS: Handlers = {
 							usedPercent: window.usedPct,
 							resetsAt: window.resetsAt,
 							source: 'codex_rollout',
+							...planFacts({ limitId, planType, creditsJson }),
 						}),
 					)
 					.sort((a, b) => a.windowMinutes - b.windowMinutes)[0] ?? null)
@@ -351,6 +374,7 @@ const HANDLERS: Handlers = {
 			cwd: state.cwd,
 			replayOf: replay ? replayMarker(state.meta.parentThreadId) : null,
 			window: sample,
+			effort: cursor.effort,
 		})
 		cursor.lastPrompt = last.input
 	},
@@ -421,20 +445,37 @@ function dispatchEvent(state: Folded, cursor: Cursor, event: CodexEvent, ordinal
 // ---------- tool spans ----------
 
 const WINDOW_SLACK_MS = 100
+const MAX_OVERLAP_LOOKBACK = 32
 
 function attachByTime<T extends { start: number; end: number }>(drafts: readonly CallDraft[], items: readonly T[]): Map<CallDraft, T[]> {
 	const attached = new Map<CallDraft, T[]>()
-	for (const item of items) {
+	// The index of the last draft that started at or before `limit`.
+	const lastStartedBy = (limit: number): number => {
 		let low = 0
 		let high = drafts.length - 1
 		let found = -1
 		while (low <= high) {
 			const mid = (low + high) >> 1
-			if (drafts[mid]!.start <= item.start + WINDOW_SLACK_MS) {
+			if (drafts[mid]!.start <= limit) {
 				found = mid
 				low = mid + 1
 			} else high = mid - 1
 		}
+		return found
+	}
+	for (const item of items) {
+		// A call that was already running when the item started owns it; the slack only catches an item stamped just before its call.
+		// Calls can overlap, so look back past a call that had already ended. A call that never ended owns nothing by this rule:
+		// the item may belong to the call that follows it.
+		let owner = -1
+		for (let at = lastStartedBy(item.start), back = 0; at !== -1 && back < MAX_OVERLAP_LOOKBACK; at -= 1, back += 1) {
+			const end = drafts[at]!.end
+			if (end !== null && item.start <= end && item.end <= end + WINDOW_SLACK_MS) {
+				owner = at
+				break
+			}
+		}
+		const found = owner !== -1 ? owner : lastStartedBy(item.start + WINDOW_SLACK_MS)
 		const draft = found === -1 ? undefined : drafts[found]
 		if (draft === undefined || item.start < draft.start - WINDOW_SLACK_MS) continue
 		if (draft.end !== null && item.end > draft.end + WINDOW_SLACK_MS) continue
@@ -455,6 +496,8 @@ function buildToolSpans(state: Folded): ToolSpan[] {
 		const dominant = inner.reduce<(typeof inner)[number] | null>((best, item) => (best === null || item.end - item.start > best.end - best.start ? item : best), null)
 		const shell: ShellFacts | null = draft.call.shell ?? dominant?.shell ?? null
 		const onlyMcp = inner.length === 0 && innerMcp.length > 0 && draft.call.tool === draft.call.name
+		// A call that carries its own command is one command; a wrapper that ran several is a chain.
+		const chained = shell !== null && (shell.chain || (draft.call.shell === null && inner.length > 1))
 		const browser = draft.call.browserVia !== null || innerMcp.some((item) => BROWSER_MCP_SERVERS.has(item.server))
 		const span: ToolSpan = {
 			thread,
@@ -470,6 +513,7 @@ function buildToolSpans(state: Folded): ToolSpan[] {
 			isError: draft.header === 'failed' || innerMcp.some((item) => item.isError),
 			subagentType: null,
 			subagentModel: null,
+			...(shell === null ? {} : { cls: shell.cls, chain: chained, ...(shell.shape === null ? {} : { shape: shell.shape }) }),
 		}
 		return browser ? { ...span, browser: true } : span
 	})
@@ -509,7 +553,7 @@ export function foldCodexRollout(sourcePath: string, rollout: string | readonly 
 	let state: Folded | null = null
 	// A fork can open with its parent's `session_meta`; the thread is the one the file name says, when a record says so too.
 	const ownMeta = fileSessionId !== undefined && hasOwnMeta(typeof rollout === 'string' ? eachLine(rollout) : rollout, fileSessionId)
-	const cursor: Cursor = { model: null, prevTotal: null, pendingUsage: [], drafts: new Map(), lastPrompt: 0, seenCatalog: false }
+	const cursor: Cursor = { model: null, effort: 'unknown', prevTotal: null, pendingUsage: [], drafts: new Map(), lastPrompt: 0, seenCatalog: false }
 	const parseErrors: ParseErrorRecord[] = []
 	let previousAt = 0
 	let index = -1
@@ -604,13 +648,14 @@ function assemble(sourcePath: string, state: Folded, parseErrors: ParseErrorReco
 	for (const hit of hits) errors.push({ thread, at: hit.at, kind: 'quota_rejected', resetsAtMs: hit.resetsAtMs })
 	errors.sort((a, b) => a.at - b.at)
 
-	// One WindowSample row per change of a window's reading; unchanged repeats add nothing.
+	// One WindowSample row per change of a window's reading; unchanged repeats add nothing. Each limit has its own windows.
 	const windowSamples: WindowSample[] = []
-	const lastReading = new Map<number, Reading>()
+	const lastReading = new Map<string, Reading>()
 	for (const reading of state.readings) {
-		const previous = lastReading.get(reading.minutes)
-		if (previous !== undefined && previous.usedPct === reading.usedPct && previous.resetsAt === reading.resetsAt) continue
-		lastReading.set(reading.minutes, reading)
+		const key = `${reading.limitId ?? ''}:${reading.minutes}`
+		const previous = lastReading.get(key)
+		if (previous !== undefined && previous.usedPct === reading.usedPct && previous.resetsAt === reading.resetsAt && previous.planType === reading.planType && previous.creditsJson === reading.creditsJson) continue
+		lastReading.set(key, reading)
 		windowSamples.push({
 			provider: 'codex',
 			account: ACCOUNT,
@@ -619,6 +664,7 @@ function assemble(sourcePath: string, state: Folded, parseErrors: ParseErrorReco
 			usedPercent: reading.usedPct,
 			resetsAt: reading.resetsAt,
 			source: 'codex_rollout',
+			...planFacts(reading),
 		})
 	}
 
