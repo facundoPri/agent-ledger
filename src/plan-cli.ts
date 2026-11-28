@@ -1,5 +1,4 @@
 import { claudeWindowsSource, formatAge, mergeClaudeSamples, type ClaudeWindowsSourceView } from './adapters/claude-statusline.ts'
-import { readClaudeUsageCache } from './adapters/claude-usage-cache.ts'
 import type { OpencodeAdapterOptions } from './adapters/opencode.ts'
 import { detectSubscriptions, readSubscriptionSources, type ClaudeAccountOptions, type Subscription, type SubscriptionSources } from './adapters/subscriptions.ts'
 import { readMonthlyCap } from './budget-config.ts'
@@ -40,7 +39,7 @@ export interface PlanSources {
 	readonly codexSamples: readonly WindowSample[]
 	readonly claudeRejections: readonly QuotaRejection[]
 	readonly capUsd: number | null
-	/** What the subscription list is built from: the Claude login, the statusline and opencode. */
+	/** What the subscription list is built from: the Claude login, the statusline, Claude Code's cache and opencode. */
 	readonly subscriptionSources: SubscriptionSources
 	/** A source that failed to read: the other views still build. */
 	readonly errors: PlanErrors
@@ -81,10 +80,8 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	}
 	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
-	// Claude Code's own cached usage answer, for the current login only. A file that cannot be read is already named by `errors.subscriptions`.
-	const usageCache = attempt(() => readClaudeUsageCache(options, options?.nowMs ?? Date.now())).value?.samples ?? []
 	return {
-		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, usageCache),
+		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageCacheSamples),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		capUsd: cap.value,

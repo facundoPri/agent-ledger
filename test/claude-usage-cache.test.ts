@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { claudeWindowsSource, mergeClaudeSamples } from '../src/adapters/claude-statusline.ts'
+import { detectSubscriptions } from '../src/adapters/subscriptions.ts'
 import { parseClaudeUsageCache, readClaudeUsageCache, readClaudeUsageCacheDoctor, withClaudeUsageCacheDoctor } from '../src/adapters/claude-usage-cache.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { formatPlanView, readPlanSources } from '../src/plan-cli.ts'
@@ -136,7 +137,7 @@ test('per window the freshest reading wins, and on a tie the statusline beats th
 
 // ---------- plan, windows and doctor ----------
 
-test('with Claude Code closed and no statusline, the windows come from the cache and show its age', async () => {
+test('with Claude Code closed and no statusline, the windows come from the cache, show its age, and the plan stays a windows plan', async () => {
 	await withClaudeFile(claudeJson(), async (claudeJsonPath, root) => {
 		mkdirSync(join(root, 'home'))
 		const options = { claudeJsonPath, ledgerHome: join(root, 'home'), nowMs: NOW, opencodeDir: join(root, 'no-oc') }
@@ -149,6 +150,8 @@ test('with Claude Code closed and no statusline, the windows come from the cache
 				sources.claudeSamples!.map((s) => s.source),
 				['claude_json', 'claude_json'],
 			)
+			const plans = detectSubscriptions({ nowMs: NOW, sources: sources.subscriptionSources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
+			assert.deepEqual(plans.map((plan) => [plan.harness, plan.kind, plan.windows]), [['claude', 'windows', [300, 10080]]])
 			const view = buildPlanView({ provider: 'claude', samples: sources.claudeSamples!, spend: indexSpend([]), rejections: [], nowMs: NOW })
 			const text = formatPlanView(view, 'claude', 'summary', claudeWindowsSource(sources.claudeSamples, NOW))
 			assert.match(text, /source_5h=claude_json age_5h=3\.0d source_weekly=claude_json age_weekly=3\.0d/)
