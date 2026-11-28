@@ -163,6 +163,8 @@ export interface UsageApiOptions {
 	readonly signal?: AbortSignal
 	/** How long the Keychain read may wait: short in a tick, long when a person runs `enable`. */
 	readonly keychainTimeoutMs?: number
+	/** `enable` asks once before the config says on, so no background tick can take that first request. */
+	readonly enabling?: boolean
 }
 
 /**
@@ -182,7 +184,7 @@ async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 	const home = options.ledgerHome
 	const nowMs = options.nowMs ?? Date.now()
 	const clock = () => options.nowMs ?? Date.now()
-	if (!usageApiEnabled(home)) return { kind: 'disabled' }
+	if (options.enabling !== true && !usageApiEnabled(home)) return { kind: 'disabled' }
 	// Most ticks land inside the throttle: answered from the state file without taking the lock.
 	const seen = readUsageApiState(home, nowMs)
 	if (seen.stopped !== null) return { kind: 'stopped', code: seen.stopped }
@@ -248,9 +250,12 @@ async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 		})
 		return { kind: 'failed', code }
 	}
-	const held = await settle((state) => ({ ...state, failures: 0, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, lastOkAt: nowMs }))
+	const held = await settle((state) => {
+		// Under the state lock and only while the slot is held, so the reading and `lastOkAt` land together or not at all.
+		recordReading(home, line)
+		return { ...state, failures: 0, nextAt: clock() + USAGE_API_MIN_INTERVAL_MS, lastOkAt: nowMs }
+	})
 	if (!held) return { kind: 'disabled' }
-	recordReading(home, line)
 	return { kind: 'recorded', at: nowMs }
 }
 
@@ -299,7 +304,7 @@ function writeState(ledgerHome: string, state: UsageApiState): void {
 /**
  * Keeps one line per distinct reading, stamped when it was first seen; `seen_at` on the newest line says when it was last
  * confirmed, so a flat reading still proves it is current without a line every five minutes. Past 64 KB only the last
- * 8 days are kept. The file is rewritten through a private temp file and `rename()`; the slot makes this the only writer.
+ * 8 days are kept. The file is rewritten through a private temp file and `rename()`, under the state lock.
  */
 function recordReading(ledgerHome: string, line: UsageApiLine): void {
 	const path = join(ledgerHome, USAGE_API_READINGS_FILENAME)

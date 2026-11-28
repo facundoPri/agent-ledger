@@ -1903,15 +1903,18 @@ export async function runCli(
 					io.stdout(formatUsageApiStatus(usageApiEnabled(home), readUsageApiState(home), Date.now()))
 					return 0
 				}
-				await writeUsageApiEnabled(home, command.action === 'enable')
-				await resetUsageApiState(home)
 				if (command.action === 'disable') {
+					await writeUsageApiEnabled(home, false)
+					await resetUsageApiState(home)
 					io.stdout('claude usage api: off. Claude windows come from the statusline and Claude Code\'s cached usage only.')
 					return 0
 				}
+				await resetUsageApiState(home)
 				io.stdout(USAGE_API_ENABLE_NOTE)
-				// The first request runs here, in the foreground, so a Keychain dialog meets a person who can answer it.
-				const first = await refreshClaudeUsageApi({ ledgerHome: home, keychainTimeoutMs: KEYCHAIN_FOREGROUND_TIMEOUT_MS })
+				// The first request runs here, in the foreground and before the config says on, so a Keychain dialog meets a
+				// person who can answer it and no background tick takes it first.
+				const first = await refreshClaudeUsageApi({ ledgerHome: home, keychainTimeoutMs: KEYCHAIN_FOREGROUND_TIMEOUT_MS, enabling: true })
+				await writeUsageApiEnabled(home, true)
 				io.stdout(first.kind === 'recorded' ? 'first reading: ok' : `first reading: ${first.kind === 'failed' || first.kind === 'stopped' ? first.code : first.kind} (see agent-ledger claude-usage-api status)`)
 				return 0
 			} catch (error) {
