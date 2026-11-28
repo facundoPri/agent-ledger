@@ -109,16 +109,23 @@ const MAX_FLAGS = 3
 const MAX_SHAPE_LENGTH = 60
 const WRAPPED_SHELL = /^\s*(?:\S*\/)?(?:ba|z|da)?sh\s+-\w*c\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*$/
 const PLAIN_WORD = /^[A-Za-z0-9_.\/+-]+$/
+/** `$A`, `${A}` and `${A:-orca}`: a variable word, with its literal default when it has one. Never `${A:-$B}` or a default with text. */
+const VARIABLE_WORD = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?-([A-Za-z0-9_.\/+-]+))?\})$/
+/** Builtins that get their own class when nothing else runs: a bare `cd` or `sleep` is not an unknown command. */
+const STANDALONE = new Set(['cd', 'sleep'])
+/** Skipped builtins that run code of their own: with one of them present, a bare `cd` is not the whole story, so the class stays `other`. */
+const RUNS_CODE = new Set(['source', '.', 'trap'])
 
 /**
- * Text with quoted strings and escapes reduced to what the classifier may read. A quoted word of plain characters keeps
- * its text (`"/usr/bin/git" status` still runs git); any other quoted text becomes `""`, so operators inside it count for nothing.
+ * Text with quoted strings and escapes reduced to what the classifier may read. A quoted word of plain characters or a
+ * lone variable keeps its text (`"/usr/bin/git" status` still runs git, `"${CLI:-orca}" status` runs orca); any other
+ * quoted text becomes `""`, so operators inside it count for nothing.
  */
 function stripQuotes(command: string): string {
 	return command
 		.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_match, double: string | undefined, single: string | undefined) => {
 			const inner = double ?? single ?? ''
-			return PLAIN_WORD.test(inner) ? inner : '""'
+			return PLAIN_WORD.test(inner) || VARIABLE_WORD.test(inner) ? inner : '""'
 		})
 		.replace(/\\\n/g, ' ')
 		.replace(/\\(\S)/g, (_match, char: string) => (/[A-Za-z0-9]/.test(char) ? char : '_'))
@@ -146,8 +153,25 @@ function stripHeredocs(command: string): string {
 	return command.replace(/(<<(?!<)-?\s*(['"]?)([^\s'"<>|&;]+)\2[^\n]*\n)[\s\S]*?\n\s*\3(?=\n|$)/g, '$1')
 }
 
-function programOf(raw: string): string {
-	if (raw.startsWith('$')) return 'other'
+type Variables = ReadonlyMap<string, string>
+
+/** The text a variable word stands for: an earlier assignment in the same command, else its literal default. */
+function resolveVariable(raw: string, variables: Variables): string | null {
+	const match = VARIABLE_WORD.exec(raw)
+	if (match === null) return null
+	const name = (match[1] ?? match[2])!
+	return variables.get(name) ?? match[3] ?? null
+}
+
+function programOf(raw: string, variables: Variables): string {
+	if (raw.startsWith('$')) {
+		const value = resolveVariable(raw, variables)
+		// One level only: a value that is itself a variable stays unresolved.
+		if (value === null || value.startsWith('$')) return 'other'
+		// A value that is not a name (`1`, `1.2`) is not a program either.
+		const program = programOf(value, variables)
+		return /^[a-z]/.test(program) ? program : 'other'
+	}
 	const base = raw.replace(/^["'`(]+|["'`)]+$/g, '').split('/').pop()!.toLowerCase()
 	if (!/^[a-z0-9][a-z0-9_.+-]{0,31}$/.test(base)) return 'other'
 	if (/\.(?:sh|ts|tsx|js|mjs|cjs|py|rb|pl|mts)$/.test(base)) return 'script'
@@ -207,14 +231,48 @@ function argumentsOf(program: string, rest: readonly string[]): string[] {
 	return args
 }
 
+/**
+ * What a segment of bare assignments (`A=/x/cli`, `export A=cli`) leaves in the variables. An assignment in front of a
+ * command (`A=x cmd`) is that command's environment and is not recorded. Only a plain word or a variable default is kept.
+ */
+function recordAssignments(tokens: readonly string[], variables: Map<string, string>): void {
+	if (tokens[0] === 'unset') {
+		for (const name of tokens.slice(1)) variables.delete(name)
+		return
+	}
+	const words = tokens[0] === 'export' ? tokens.slice(1) : tokens
+	if (words.length === 0 || !words.every((word) => ENV_ASSIGNMENT.test(word))) return
+	for (const word of words) {
+		const split = word.indexOf('=')
+		const name = word.slice(0, split)
+		const value = word.slice(split + 1)
+		const resolved = VARIABLE_WORD.test(value) ? resolveVariable(value, variables) : value
+		// A value that cannot be read replaces the old one: the earlier word no longer stands for the variable.
+		if (resolved !== null && PLAIN_WORD.test(resolved)) variables.set(name, resolved)
+		else variables.delete(name)
+	}
+}
+
 function classifyFirst(stripped: string): { cls: string; shape: string | null } {
+	const variables = new Map<string, string>()
+	let standalone: string | null = null
+	let runsCode = false
 	for (const tokens of segmentsOf(stripped)) {
 		const at = commandIndex(tokens)
-		if (at === -1) continue
+		if (at === -1) {
+			recordAssignments(tokens, variables)
+			continue
+		}
 		const raw = tokens[at]!
-		if (SKIPPED.has(raw) || raw.startsWith('#')) continue
-		const program = programOf(raw)
-		if (SKIPPED.has(program)) continue
+		if (raw.startsWith('#')) continue
+		const program = programOf(raw, variables)
+		if (SKIPPED.has(raw) || SKIPPED.has(program)) {
+			const name = SKIPPED.has(raw) ? raw : program
+			if (STANDALONE.has(name)) standalone ??= name
+			else if (RUNS_CODE.has(name)) runsCode = true
+			if (name === 'export' || name === 'unset') recordAssignments(tokens, variables)
+			continue
+		}
 		const args = argumentsOf(program, tokens.slice(at + 1))
 		const words = args.filter((arg) => !arg.startsWith('-')).filter((word) => SUBCOMMAND_WORD.test(word))
 		const firstWord = args.find((arg) => !arg.startsWith('-'))
@@ -252,11 +310,13 @@ function classifyFirst(stripped: string): { cls: string; shape: string | null } 
 		const shape = [...parts, ...flags].filter((part): part is string => part !== null).join(' ')
 		return { cls, shape: shape.slice(0, MAX_SHAPE_LENGTH) }
 	}
-	return { cls: 'other', shape: null }
+	const only = runsCode ? null : standalone
+	return { cls: only ?? 'other', shape: only }
 }
 
 /**
- * Classifies one shell command. Skips `cd`, `export`, assignments and loops to find the first real program; `browser`
+ * Classifies one shell command. Skips `cd`, `export`, assignments and loops to find the first real program; a program held in a
+ * variable is the assigned word or the literal default (`${CLI:-orca}`). `cd` or `sleep` alone is its own class. `browser`
  * for ego-browser, agent-browser, playwright and puppeteer. A `sh -c '...'` wrapper is looked through once.
  */
 export function classifyCommand(command: string): CommandShape {
