@@ -2,7 +2,7 @@ export type Brand<T, B extends string> = T & { readonly __brand: B }
 export type ThreadId = Brand<string, 'ThreadId'>
 export type RequestId = Brand<string, 'RequestId'>
 export type ModelId = Brand<string, 'ModelId'>
-export type Provider = 'claude' | 'codex' | 'gemini'
+export type Provider = 'claude' | 'codex' | 'gemini' | 'opencode' | 'pi'
 export type SourceProvider =
 	| Provider
 	| 'orca_journal'
@@ -135,12 +135,18 @@ export interface Catalog {
 	readonly entries: readonly CatalogEntry[]
 }
 
+export const SKILL_VIAS = ['tool', 'slash'] as const
+
+export type SkillVia = (typeof SKILL_VIAS)[number]
+
 /** FACT. One explicit Skill tool invocation captured from an assistant tool_use block. */
 export interface SkillInvocation {
 	readonly thread: ThreadId
 	readonly seq: number
 	readonly name: string
 	readonly toolUseId: string | null
+	/** v2. How the skill started: the Skill tool, or a slash command. Absent until an adapter sets it. */
+	readonly via?: SkillVia
 }
 
 /** FACT. Per-file parser verification counts for skill_listing attachments vs attachment.names[]. */
@@ -188,13 +194,26 @@ export interface WindowSample {
 	readonly at: number
 	readonly usedPercent: number
 	readonly resetsAt: number
-	readonly source: 'codex_rollout' | 'codexbar' | 'quota_rejected'
+	readonly source: WindowSampleSource
+	/** v2. The rate limit this sample belongs to. Absent until an adapter sets it. */
+	readonly limitId?: string
+	/** v2. The plan the account was on when the sample was taken. */
+	readonly planType?: string
+	/** v2. The credits block of the reading, as JSON text. */
+	readonly creditsJson?: string
 }
+
+export type WindowSampleSource = 'codex_rollout' | 'codexbar' | 'statusline' | 'quota_rejected'
 
 export interface ThreadParent {
 	readonly thread: ThreadId
 	readonly toolUseId: string
 }
+
+export const REPO_RESOLUTIONS = ['git', 'orca-path', 'none'] as const
+
+/** Which step of the repo chain matched. `none` means the session ran outside any repo (Others). */
+export type RepoResolution = (typeof REPO_RESOLUTIONS)[number]
 
 export interface Thread {
 	readonly id: ThreadId
@@ -205,6 +224,11 @@ export interface Thread {
 	readonly source: string
 	readonly startedAt: number
 	readonly file: string
+	/** v2. The repo the session ran in. Absent until the repo resolver sets it. */
+	readonly repoKey?: string
+	readonly repoResolution?: RepoResolution
+	/** v2. The worktree the session ran in. */
+	readonly worktree?: string
 }
 
 export interface Request {
@@ -222,6 +246,10 @@ export interface Request {
 	readonly replayOf: RequestId | null
 	readonly window: WindowSample | null
 	readonly nonThinkingOutputChars?: number
+	/** v2. Reasoning level recorded for this request, as the harness wrote it (`unknown` when it did not). */
+	readonly effort?: string
+	/** v2. Time spent thinking, in milliseconds. */
+	readonly thinkingMs?: number
 }
 
 export interface CostStateObservation {
@@ -526,6 +554,18 @@ export interface ToolSpan {
 	readonly subagentModel: string | null
 	/** P7. Present and true when the call drives a browser or the desktop. Absent otherwise. */
 	readonly browser?: boolean
+	/** v2. Command class of a shell call (`git`, `test`, `browser`, ...). */
+	readonly cls?: string
+	/** v2. The tool name of an MCP call, without the server prefix. */
+	readonly mcpTool?: string
+	/** v2. True when the command chains calls with `&&`, `;` or `|`. */
+	readonly chain?: boolean
+	/** v2. Program, subcommand and flags of the call. Never arguments or paths. */
+	readonly shape?: string
+	/** v2. Who approved a call that waited for permission. */
+	readonly permissionSource?: string
+	/** v2. Milliseconds the call waited for that approval. */
+	readonly permissionWaitMs?: number
 }
 
 /** FACT. The record that started a turn after a wait. `detail` names the classification rule. */
