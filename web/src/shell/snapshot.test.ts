@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest'
 import { DEFAULT_FILTERS, type Filters, type IsoDay } from './filters'
 import { formatTokens } from './format'
-import { activeHarnesses, hasPrice, repoSpend, resolveFilters, type ShellSnapshot } from './snapshot'
+import type { CorePart } from '../../../src/engine/snapshot.ts'
+import { activeHarnesses, hasPrice, repoSpend, resolveFilters, shellSnapshotFromCore, type ShellSnapshot } from './snapshot'
 
 const day = (d: string) => d as IsoDay
 const snapshot: ShellSnapshot = {
@@ -93,5 +94,57 @@ describe('prices', () => {
 		expect(hasPrice(snapshot, november, new Set(['codex']), { kind: 'all' })).toBe(false)
 		expect(hasPrice(snapshot, november, both, { kind: 'repo', id: 'codex-only' })).toBe(false)
 		expect(hasPrice(snapshot, november, both, { kind: 'others' })).toBe(true)
+	})
+})
+
+describe('shellSnapshotFromCore', () => {
+	test('sums the core rows by day, harness and repo, keeps no price as null and names subscriptions', () => {
+		const core = {
+			part: 'core',
+			version: 'v',
+			builtAt: 1_000,
+			timeZone: 'UTC',
+			dims: { day: ['2026-11-04'], harness: ['claude', 'codex'], subscription: [null], model: ['a', 'b'], effort: ['high'], role: ['main'], repo: ['big', null] },
+			daily: {
+				day: [0, 0, 0, 0],
+				harness: [0, 0, 1, 0],
+				subscription: [0, 0, 0, 0],
+				model: [0, 1, 1, 1],
+				effort: [0, 0, 0, 0],
+				role: [0, 0, 0, 0],
+				repo: [0, 0, 1, 0],
+				requests: [1, 1, 1, 1],
+				uncached: [10, 20, 5, 7],
+				cacheRead: [100, 0, 0, 0],
+				cacheWrite: [0, 0, 0, 0],
+				output: [1, 2, 3, 0],
+				usd: [1.5, 2, null, null],
+				unpriced: [0, 0, 1, 1],
+			},
+			subscriptions: [{ id: 'claude:x:default', harness: 'claude', label: 'Max 20x', limitBucket: 'default', kind: 'windows', lastActivityAt: 1, inactive: false }],
+			coverage: [],
+			priceWarnings: [],
+		} satisfies CorePart
+		const shell = shellSnapshotFromCore(core)
+		expect(shell.asOf).toBe(1_000)
+		expect(shell.harnesses).toEqual([
+			{ id: 'claude', label: 'Claude', subscriptions: ['Max 20x'] },
+			{ id: 'codex', label: 'Codex', subscriptions: [] },
+		])
+		expect(shell.repoDays).toEqual([
+			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: 3.5, tokens: 133 },
+			{ day: '2026-11-04', harness: 'codex', repo: null, usd: null, tokens: 8 },
+			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: null, tokens: 7 },
+		])
+	})
+
+	test('a row with some unpriced requests counts as unpriced, never as a partial dollar sum', () => {
+		const daily = { day: [0, 0], harness: [0, 0], subscription: [0, 0], model: [0, 0], effort: [0, 0], role: [0, 0], repo: [0, 0], requests: [1, 3], uncached: [10, 20], cacheRead: [0, 0], cacheWrite: [0, 0], output: [0, 0], usd: [1, 2], unpriced: [0, 1] }
+		const dims = { day: ['2026-11-04'], harness: ['claude'], subscription: [null], model: ['a'], effort: ['high'], role: ['main'], repo: ['big'] }
+		const core = { part: 'core', version: 'v', builtAt: 1, timeZone: 'UTC', dims, daily, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
+		expect(shellSnapshotFromCore(core).repoDays).toEqual([
+			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: 1, tokens: 10 },
+			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: null, tokens: 20 },
+		])
 	})
 })

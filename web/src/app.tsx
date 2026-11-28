@@ -3,7 +3,8 @@ import { host } from '@/orca'
 import { isoDay, parseFilters, type Filters } from '@/shell/filters'
 import { useRoute } from '@/shell/route'
 import { Shell } from '@/shell/shell'
-import { fixtureSnapshot } from '@/shell/snapshot'
+import { shellSnapshotFromCore } from '@/shell/snapshot'
+import { useCorePart } from '@/shell/use-core'
 
 const FILTERS_KEY = 'ui:filters'
 
@@ -37,8 +38,8 @@ function Ledger({ initial }: { initial: Filters }) {
 		}
 	}, [])
 	const [filters, setFilters] = useState(initial)
-	// The snapshot endpoint (W1-f) replaces this sample.
-	const snapshot = useMemo(() => fixtureSnapshot(Date.now()), [])
+	const core = useCorePart()
+	const snapshot = useMemo(() => (core.kind === 'ready' ? shellSnapshotFromCore(core.core) : null), [core])
 	const onFilters = useCallback((patch: Partial<Filters>) => setFilters((prev) => ({ ...prev, ...patch })), [])
 	const saved = useRef(initial)
 	useEffect(() => {
@@ -46,5 +47,8 @@ function Ledger({ initial }: { initial: Filters }) {
 		saved.current = filters
 		void host.storage.set(FILTERS_KEY, filters as never).catch(() => undefined)
 	}, [filters])
-	return <Shell route={route} filters={filters} today={today} snapshot={snapshot} sample onFilters={onFilters} />
+	if (snapshot === null) {
+		return <p className="p-4 text-sm text-muted-foreground">{core.kind === 'error' ? `The ledger could not be read (${core.errorName}).` : 'Reading the ledger…'}</p>
+	}
+	return <Shell route={route} filters={filters} today={today} snapshot={snapshot} onFilters={onFilters} />
 }

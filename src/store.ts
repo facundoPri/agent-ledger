@@ -111,7 +111,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 8
+export const CACHE_SCHEMA_VERSION = 9
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1200,7 +1200,7 @@ export interface LoadClaudeDataOptions {
 	/** P3. Off by default: the facts run to tens of thousands of rows. */
 	readonly includeTimeline?: boolean
 	/** P7. Which provider's rows to load. Defaults to `claude`. */
-	readonly provider?: 'claude' | 'codex'
+	readonly provider?: 'claude' | 'codex' | 'opencode'
 	readonly includeEvidence?: boolean
 	readonly includeDispatches?: boolean
 }

@@ -1,4 +1,13 @@
-import type { PlanRequestInput, PlanResponse, ViewRequestInput, ViewResponse } from '../../src/plugin/protocol.ts'
+import type {
+	PlanRequestInput,
+	PlanResponse,
+	SessionRequestInput,
+	SessionResponse,
+	SnapshotRequestInput,
+	SnapshotResponse,
+	ViewRequestInput,
+	ViewResponse,
+} from '../../src/plugin/protocol.ts'
 
 export interface Disposable {
 	dispose(): void
@@ -7,6 +16,8 @@ export interface Disposable {
 export interface Requests {
 	view: { input: ViewRequestInput; output: ViewResponse }
 	plan: { input: PlanRequestInput; output: PlanResponse }
+	snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }
+	session: { input: SessionRequestInput; output: SessionResponse }
 }
 
 export type PanelEvent = 'ledger.changed' | 'plan.changed'

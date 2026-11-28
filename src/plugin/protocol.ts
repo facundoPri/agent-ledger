@@ -1,4 +1,6 @@
 import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
+import type { SessionAnswer } from '../engine/session-detail.ts'
+import type { SnapshotPart, SnapshotPartName } from '../engine/snapshot.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { RuntimeProbe } from '../runtime.ts'
@@ -73,6 +75,35 @@ export type PlanResponse =
 	| { readonly status: 'ready'; readonly plan: PlanData; readonly timeZone: string }
 	| { readonly status: 'error'; readonly errorName: string; readonly plan: PlanData | null; readonly timeZone: string }
 
+/** `snapshot` request: one part. With the `version` the panel holds, an equal version answers `unchanged` and no data. */
+export interface SnapshotRequestInput {
+	readonly part: SnapshotPartName
+	readonly version?: string | null
+}
+
+/**
+ * `syncing` answers the last part built while a sync runs, or none yet; `ledger.changed` follows when a newer one lands.
+ * `unchanged` means the panel's `version` is still current: keep the part it holds.
+ */
+export type SnapshotResponse =
+	| { readonly status: 'ready' | 'syncing'; readonly version: string; readonly unchanged: false; readonly part: SnapshotPart }
+	| { readonly status: 'ready' | 'syncing'; readonly version: string; readonly unchanged: true; readonly part: null }
+	| { readonly status: 'syncing'; readonly version: null; readonly unchanged: false; readonly part: null }
+	| { readonly status: 'error'; readonly errorName: string; readonly version: string | null; readonly unchanged: false; readonly part: SnapshotPart | null }
+
+/** `session` request: the detail of one session, or with `req` or `span` one request or one tool call in full. */
+export interface SessionRequestInput {
+	readonly id: string
+	readonly req?: string
+	readonly span?: string
+}
+
+export type SessionResponse =
+	| { readonly status: 'ready' | 'syncing'; readonly answer: SessionAnswer }
+	| { readonly status: 'syncing'; readonly answer: null }
+	| { readonly status: 'not_found'; readonly answer: null }
+	| { readonly status: 'error'; readonly errorName: string; readonly answer: SessionAnswer | null }
+
 export interface LedgerChangedEvent {
 	readonly updatedAt: number
 }
@@ -82,6 +113,8 @@ declare module 'orca' {
 		'ledger.ping': { output: RuntimeProbe }
 		view: { input: ViewRequestInput; output: ViewResponse }
 		plan: { input: PlanRequestInput; output: PlanResponse }
+		snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }
+		session: { input: SessionRequestInput; output: SessionResponse }
 	}
 
 	interface PluginPanelEvents {

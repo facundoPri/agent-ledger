@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { Addition, ModelId, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan } from '../src/domain.ts'
+import { parsePriceSnapshot } from '../src/engine/cost.ts'
+import { buildSessionAnswer, type RequestDetail, type SessionDetail, type SessionDetailInput, type SpanDetail } from '../src/engine/session-detail.ts'
+import { ANSWER_MAX_BYTES } from '../src/engine/snapshot.ts'
+
+const T0 = Date.UTC(2026, 10, 20, 12)
+const MIN = 60_000
+
+const PRICES = [
+	parsePriceSnapshot({ asOf: '2026-01-01', source: 'test', models: { 'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 } } }),
+]
+
+function tokens(partial: Partial<TokenCounts> = {}): TokenCounts {
+	return { uncached: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, reasoning: 0, ...partial }
+}
+
+function thread(id: string, partial: Partial<Thread> = {}): Thread {
+	return { id: id as ThreadId, provider: 'claude', sessionId: id, parent: null, agentType: null, source: 'main', startedAt: T0, file: `${id}.jsonl`, ...partial }
+}
+
+function request(threadId: string, seq: number, at: number, partial: Partial<Request> = {}): Request {
+	return {
+		id: `${threadId}:${seq}` as RequestId,
+		thread: threadId as ThreadId,
+		seq,
+		segment: 0,
+		at,
+		model: 'claude-opus-5-5' as ModelId,
+		tokens: tokens({ uncached: 1_000, output: 100 }),
+		usageTrust: 'exact',
+		skill: null,
+		branch: null,
+		cwd: null,
+		replayOf: null,
+		window: null,
+		effort: 'high',
+		...partial,
+	}
+}
+
+function span(threadId: string, id: string, start: number, ms: number | null, partial: Partial<ToolSpan> = {}): ToolSpan {
+	return { thread: threadId as ThreadId, toolUseId: id, tool: 'Bash', program: null, sub: null, start, end: ms === null ? null : start + ms, background: false, resultChars: 3_600, isError: false, subagentType: null, subagentModel: null, ...partial }
+}
+
+function input(partial: Partial<SessionDetailInput>): SessionDetailInput {
+	return {
+		sessionId: 's',
+		threads: [thread('s')],
+		codexThreads: [],
+		requests: [],
+		additions: [],
+		prefixMutations: [],
+		timeline: { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+		snapshots: PRICES,
+		version: 'v1',
+		...partial,
+	}
+}
+
+const detail = (i: SessionDetailInput) => buildSessionAnswer(i, { id: i.sessionId }) as SessionDetail
+
+/** A main thread whose cache expires after an hour away, then compacts, plus one subagent. */
+function claudeSession(): SessionDetailInput {
+	const prefix = 50_000
+	const requests: Request[] = [
+		request('s', 0, T0, { tokens: tokens({ uncached: 100, cacheWrite5m: prefix }) }),
+		request('s', 1, T0 + MIN, { tokens: tokens({ uncached: 100, cacheRead: prefix, cacheWrite5m: 2_000 }) }),
+		// 70 minutes away: the 5 minute cache expired, the whole prefix is written again.
+		request('s', 2, T0 + 71 * MIN, { tokens: tokens({ uncached: 100, cacheWrite5m: prefix + 2_000 }) }),
+		// A compaction starts a new segment: its rewrite is not a rebuild.
+		request('s', 3, T0 + 72 * MIN, { segment: 1, tokens: tokens({ uncached: 100, cacheWrite5m: 8_000 }) }),
+		request('sub', 0, T0 + 2 * MIN, { tokens: tokens({ uncached: 100, cacheWrite5m: 9_000 }) }),
+	]
+	const additions: Addition[] = [
+		{ thread: 's' as ThreadId, seq: 1, kind: 'tool_result', name: 'Bash', key: null, toolUseId: 't1', chars: 3_600, callChars: 0, image: false, persisted: false },
+		{ thread: 's' as ThreadId, seq: 1, kind: 'user', name: null, key: null, toolUseId: null, chars: 1_200, callChars: 0, image: false, persisted: false },
+	]
+	const spans: ToolSpan[] = [span('s', 't1', T0 + 10_000, 5_000, { cls: 'git', shape: 'git diff --stat', chain: true, permissionSource: 'user', permissionWaitMs: 4_000 })]
+	return input({
+		threads: [thread('s'), thread('sub', { sessionId: 's', source: 'subagent', agentType: 'general-purpose', parent: { thread: 's' as ThreadId, toolUseId: 'x' } })],
+		requests,
+		additions,
+		timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+	})
+}
+
+test('one row per request with its break, and rebuilds split by cause with compactions apart', () => {
+	const d = detail(claudeSession())
+	assert.equal(d.requests.total, 5)
+	assert.equal(d.requests.rows.id.length, 5)
+	assert.equal(d.requests.merged, false)
+	assert.equal(d.totals.breaks.afterIdle.count, 1)
+	assert.equal(d.totals.breaks.afterCompaction.count, 1)
+	assert.equal(d.totals.breaks.rebuilds, 1, 'a compaction is not a rebuild')
+	assert.ok((d.totals.breaks.afterIdle.usd ?? 0) > 0)
+	assert.equal(d.totals.compactions, 1)
+	const idle = d.requests.rows.id.indexOf('s:2')
+	assert.equal(d.requests.dims.cause[d.requests.rows.breakCause[idle]!], 'ttl_expiry')
+	assert.equal(d.requests.rows.gapMs[idle], 70 * MIN)
+	assert.equal(d.requests.rows.breakKind[idle], 'full')
+	assert.equal(d.totals.cacheRead, 50_000)
+	assert.equal(d.totals.breakAnalysis, true)
+	const main = d.threads.find((t) => t.role === 'main')!
+	const sub = d.threads.find((t) => t.role === 'subagent')!
+	assert.equal(main.requests, 4)
+	assert.equal(main.rebuilds, 1)
+	assert.equal(sub.label, 'general-purpose')
+	assert.equal(d.threads[0], main, 'main first')
+})
+
+test('tokens added since the previous request are split by source and scaled to the prompt growth', () => {
+	const d = detail(claudeSession())
+	const row = d.requests.rows.id.indexOf('s:1')
+	const { tool_result, user } = d.requests.rows.added
+	const growth = 100 + 50_000 + 2_000 - (100 + 50_000)
+	assert.ok(Math.abs(tool_result[row]! + user[row]! - growth) <= 1)
+	assert.ok(tool_result[row]! > user[row]!)
+})
+
+test('request and tool call drill-downs answer in full', () => {
+	const i = claudeSession()
+	const req = buildSessionAnswer(i, { id: 's', req: 's:2' }) as RequestDetail
+	assert.equal(req.kind, 'request')
+	assert.equal(req.break?.cause, 'ttl_expiry')
+	assert.equal(req.prev, 's:1')
+	assert.equal(req.prevRebuild, null)
+	const first = buildSessionAnswer(i, { id: 's', req: 's:0' }) as RequestDetail
+	assert.deepEqual(first.called, ['t1'])
+	assert.equal(first.nextRebuild, 's:2')
+	const read = buildSessionAnswer(i, { id: 's', req: 's:1' }) as RequestDetail
+	assert.deepEqual(read.readFirst, ['t1'])
+	assert.equal(read.additions.length, 2)
+	const call = buildSessionAnswer(i, { id: 's', span: 't1' }) as SpanDetail
+	assert.equal(call.kind, 'span')
+	assert.equal(call.shape, 'git diff --stat')
+	assert.equal(call.calledBy, 's:0')
+	assert.equal(call.firstReadBy, 's:1')
+	assert.equal(call.carriedBy, 1, 'carried by the requests after the first read, until the compaction')
+	assert.equal(call.permissionWaitMs, 4_000)
+	assert.equal(call.chained, true)
+	assert.equal(buildSessionAnswer(i, { id: 's', span: 'nope' }), null)
+})
+
+test('spans merge per time bucket and every call is counted', () => {
+	const spans: ToolSpan[] = []
+	for (let k = 0; k < 6_180; k += 1) spans.push(span('s', `t${k}`, T0 + k * 2_000, 900, { cls: k % 3 === 0 ? 'test' : 'git' }))
+	const d = detail(input({ requests: [request('s', 0, T0)], timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
+	assert.equal(d.spans.toolCalls, 6_180)
+	assert.ok(d.spans.marks < 6_180 && d.spans.marks <= 2 * 1_500, `${d.spans.marks} marks`)
+	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 6_180)
+})
+
+test('a session too large for 1 MiB merges request rows and keeps the largest single prompt', () => {
+	const requests: Request[] = []
+	for (let k = 0; k < 30_000; k += 1) {
+		requests.push(request('s', k, T0 + k * 1_000, { tokens: tokens({ uncached: 10, cacheRead: k === 777 ? 900_000 : 1_000 + k, output: 5 }) }))
+	}
+	const d = detail(input({ requests }))
+	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES)
+	assert.equal(d.requests.merged, true)
+	assert.equal(d.requests.total, 30_000)
+	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 30_000)
+	assert.equal(Math.max(...d.requests.rows.maxPrompt), 900_010, 'the largest prompt, not a sum')
+	assert.ok(d.requests.rows.maxPrompt.every((p) => p <= 900_010))
+})
+
+test('a merged row with an unpriced request has no dollar sum', () => {
+	const requests: Request[] = []
+	for (let k = 0; k < 30_000; k += 1) requests.push(request('s', k, T0 + k * 1_000, { model: (k === 1 ? 'unknown-model' : 'claude-opus-5-5') as ModelId }))
+	const d = detail(input({ requests }))
+	assert.equal(d.requests.merged, true)
+	assert.equal(d.requests.rows.usd[0], null, 'the first group holds the unpriced request')
+	assert.ok(d.requests.rows.usd.slice(1).every((usd) => usd !== null))
+	assert.equal(d.totals.unpriced, 1)
+})
+
+test('a session with many threads and tool classes still fits under 1 MiB', () => {
+	const threads = [thread('s'), ...Array.from({ length: 40 }, (_, k) => thread(`sub${k}`, { sessionId: 's', source: 'subagent', parent: { thread: 's' as ThreadId, toolUseId: `x${k}` } }))]
+	const requests: Request[] = []
+	const spans: ToolSpan[] = []
+	threads.forEach((t, k) => {
+		for (let r = 0; r < 100; r += 1) requests.push(request(t.id, r, T0 + (k * 100 + r) * 10_000))
+		for (let c = 0; c < 1_000; c += 1) spans.push(span(t.id, `${t.id}-t${c}`, T0 + (k * 1_000 + c) * 1_000, 500, { cls: `cls${c % 12}` }))
+	})
+	const d = detail(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
+	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(d))} bytes`)
+	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 41_000, 'every call is still counted')
+	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 4_100)
+})
+
+test('Codex: no break analysis; a prompt drop is a context reset flagged as a compaction; times interpolate', () => {
+	const threads = [thread('c', { provider: 'codex', sessionId: 'c', source: 'cli' })]
+	const requests = [
+		request('c', 0, T0 + 2 * MIN, { tokens: tokens({ uncached: 1_000, cacheRead: 90_000 }) }),
+		request('c', 1, T0 + 5 * MIN, { tokens: tokens({ uncached: 1_000, cacheRead: 95_000 }) }),
+		request('c', 2, T0 + 5 * MIN, { tokens: tokens({ uncached: 1_000, cacheRead: 3_000 }) }),
+	]
+	const d = detail(input({ sessionId: 'c', threads, requests, timeline: { toolSpans: [], wakes: [{ thread: 'c' as ThreadId, at: T0 + 3 * MIN, source: 'human', detail: 'user:human' }], compactions: [], errors: [], outOfOrder: 0 } }))
+	assert.equal(d.totals.breakAnalysis, false)
+	assert.equal(d.totals.breaks.rebuilds, 0)
+	assert.equal(d.totals.compactions, 1)
+	assert.deepEqual(d.requests.rows.timeBasis.map((b) => d.requests.timeBases[b]), ['own', 'interpolated', 'interpolated'])
+	assert.equal(d.requests.rows.at[1], T0 + 4 * MIN)
+})

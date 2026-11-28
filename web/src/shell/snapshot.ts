@@ -1,3 +1,4 @@
+import type { CorePart } from '../../../src/engine/snapshot.ts'
 import { inRange, isoDay, resolveRange, type DayRange, type Filters, type IsoDay, type RepoFilter, type Unit } from './filters'
 
 export interface Harness {
@@ -110,7 +111,36 @@ export function repoLabel(filter: RepoFilter): string {
 	return filter.kind === 'all' ? 'All repos' : filter.kind === 'others' ? 'Others' : filter.id
 }
 
-/** Synthetic data so the shell renders before the snapshot endpoint (W1-f) exists. Same numbers for the same day. */
+const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', pi: 'Pi' }
+
+/**
+ * What the shell reads, from the snapshot's `core` part: days summed over model, effort, role and subscription.
+ * Rows with any unpriced request stay apart as their own `usd: null` cell, so a dollar sum never hides unpriced tokens.
+ */
+export function shellSnapshotFromCore(core: CorePart): ShellSnapshot {
+	const { daily, dims } = core
+	const cells = new Map<string, { day: IsoDay; harness: string; repo: string | null; usd: number | null; tokens: number }>()
+	for (let i = 0; i < daily.day.length; i += 1) {
+		const day = dims.day[daily.day[i]!]! as IsoDay
+		const harness = dims.harness[daily.harness[i]!]!
+		const repo = dims.repo[daily.repo[i]!]!
+		// A row with any unpriced request counts as unpriced: its partial sum would read as the whole.
+		const usd = daily.unpriced[i]! > 0 ? null : daily.usd[i]!
+		const key = `${day}|${harness}|${repo ?? ''}|${usd === null ? 'unpriced' : 'priced'}`
+		const cell = cells.get(key) ?? { day, harness, repo, usd: usd === null ? null : 0, tokens: 0 }
+		cell.tokens += daily.uncached[i]! + daily.cacheRead[i]! + daily.cacheWrite[i]! + daily.output[i]!
+		if (usd !== null) cell.usd = (cell.usd ?? 0) + usd
+		cells.set(key, cell)
+	}
+	const harnesses: Harness[] = dims.harness.map((id) => ({
+		id,
+		label: Object.hasOwn(HARNESS_LABEL, id) ? HARNESS_LABEL[id]! : id,
+		subscriptions: core.subscriptions.filter((s) => s.harness === id).map((s) => s.label),
+	}))
+	return { asOf: core.builtAt, harnesses, repoDays: [...cells.values()] }
+}
+
+/** Synthetic data for the shell's tests. Same numbers for the same day. */
 export function fixtureSnapshot(now: number): ShellSnapshot {
 	const today = isoDay(new Date(now))
 	const harnesses: Harness[] = [
