@@ -28,23 +28,29 @@ describe('Plan', () => {
 		expect(t).toContain('Not shown, no activity in 30 days: opencode')
 	})
 
-	test('a stale Claude app reading names its source and age, marks every number estimated, and says how to install the statusline', () => {
-		const html = render()
-		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, Claude app 40m ago/)
-		expect(html).toContain('run agent-ledger statusline install')
-		expect(text(html)).toMatch(/5 h ~\d+%/)
+	test('a 40-minute-old Claude app reading shows no percent: no current reading, the spend and the reset, and how to get a reading', () => {
+		const html = render({ harnesses: ['claude'] })
+		const t = text(html).split('Acme')[0]!
+		expect(html).toMatch(/data-basis="missing"[^>]*>no current reading/)
+		expect(html).toContain('the last reading, from Claude app, is 40m old'.replace('the', 'The'))
+		expect(html).toContain('open claude in a terminal')
+		expect(t).toMatch(/5 h \$[\d,.]+ spent here – resets/)
+		expect(t).not.toMatch(/\d+%/)
+		expect(t).not.toMatch(/~|estimated/)
 	})
 
-	test('with no reading at all the Claude row shows no meter and no number, only the estimate mark', () => {
+	test('with no reading at all the Claude row shows no meter and no number', () => {
 		const html = render({ scenario: 'no-readings', harnesses: ['claude'] })
-		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, no reading/)
+		expect(html).toMatch(/data-basis="missing"[^>]*>no reading/)
 		expect(text(html)).not.toMatch(/5 h ~?\d+%/)
 	})
 
-	test('a fresh statusline reading carries no estimate mark', () => {
+	test('a fresh statusline reading shows plain numbers, with the source in small text', () => {
 		const t = text(render({ scenario: 'statusline', harnesses: ['claude'] }))
 		expect(t).toMatch(/statusline, 3m ago/)
-		expect(t).toMatch(/5 h \d+%/)
+		expect(t).toMatch(/5 h 12%/)
+		expect(t).toMatch(/Week 66%/)
+		expect(t).not.toMatch(/~\d|estimated/)
 	})
 
 	test('wide: the burndown of the most committed subscription is open, with Total | By model', () => {

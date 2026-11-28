@@ -29,6 +29,7 @@ function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
 		averageExhaustsAt: null,
 		averageProjectedAtResetPercent: null,
 		pctPerUsd: 0.22,
+		reading: { usedPercent: 35, at: NOW - 10 * MIN, source: 'statusline' },
 		...overrides,
 	}
 }
@@ -62,20 +63,31 @@ describe('burndown', () => {
 })
 
 describe('gauges', () => {
+	const reading = (g: ReturnType<typeof gaugeOf>) => {
+		if (g.kind !== 'reading') throw new Error(`expected a reading gauge, got ${g.kind}`)
+		return g
+	}
 	test('outcome by status: used up, runs out, at reset, or idle', () => {
-		expect(gaugeOf(windowOf({ status: 'exhausted', current: { at: NOW, usedPercent: 100, basis: 'exact' } }), false, NOW).outcome).toEqual({ kind: 'used-up', resetsAt: NOW + 3 * HOUR_MS })
-		const out = gaugeOf(windowOf({ status: 'runs_out', exhaustsAt: NOW + HOUR_MS }), false, NOW)
+		expect(reading(gaugeOf(windowOf({ status: 'exhausted', current: { at: NOW, usedPercent: 100, basis: 'exact' }, reading: { usedPercent: 100, at: NOW, source: 'statusline' } }), NOW)).outcome).toEqual({ kind: 'used-up', resetsAt: NOW + 3 * HOUR_MS })
+		const out = reading(gaugeOf(windowOf({ status: 'runs_out', exhaustsAt: NOW + HOUR_MS }), NOW))
 		expect(out.outcome).toEqual({ kind: 'runs-out', at: NOW + HOUR_MS })
 		expect(out.tone).toBe('warn')
-		expect(gaugeOf(windowOf(), false, NOW).outcome).toEqual({ kind: 'at-reset', percent: 70 })
-		expect(gaugeOf(windowOf({ status: 'idle', current: null, startsAt: null, resetsAt: null }), false, NOW).idle).toBe(true)
+		expect(reading(gaugeOf(windowOf(), NOW)).outcome).toEqual({ kind: 'at-reset', percent: 70 })
+		expect(gaugeOf(windowOf({ status: 'idle', current: null, startsAt: null, resetsAt: null }), NOW).kind).toBe('idle')
 	})
 
-	test('the measured part ends at the last exact reading; a stale account hatches the whole meter', () => {
-		const g = gaugeOf(windowOf(), false, NOW)
-		expect([g.used, g.measured, g.estimated]).toEqual([40, 35, true])
-		expect(gaugeOf(windowOf(), true, NOW).measured).toBe(0)
-		expect(gaugeOf(windowOf({ current: { at: NOW, usedPercent: 40, basis: 'exact' } }), false, NOW).estimated).toBe(false)
+	test('a gauge shows the reading itself, never an estimate on top, and draws it to now as measured', () => {
+		const g = reading(gaugeOf(windowOf(), NOW))
+		expect(g.used).toBe(35)
+		expect(g.window.points.every((p) => p.basis === 'exact')).toBe(true)
+		expect(burndownOf(g.window, NOW)!.left).toBe(65)
+		expect(burndownOf(g.window, NOW)!.estimated).toHaveLength(0)
+	})
+
+	test('with no reading that holds, a gauge has no percent: only the spend in the window and its reset', () => {
+		const g = gaugeOf(windowOf({ reading: null }), NOW)
+		expect(g).toMatchObject({ kind: 'none', resetsAt: NOW + 3 * HOUR_MS, spentUsd: 180 })
+		expect('used' in g).toBe(false)
 	})
 })
 
@@ -91,16 +103,16 @@ describe('limits', () => {
 		expect(codex.rows.map((r) => r.sub.harness)).toEqual(['codex'])
 	})
 
-	test('a polled Claude reading over 20 minutes old is stale; Codex readings never are', () => {
-		const f = planFixture(NOW, 'full')
-		const l = limitsOf(f.plan, coreRows(f.core), new Set(['claude', 'codex']), spendingSubscriptions(f.core), '2026-11-26' as IsoDay, NOW)
-		const claude = l.rows.find((r) => r.sub.harness === 'claude' && r.kind === 'windows')!
-		const codex = l.rows.find((r) => r.sub.harness === 'codex')!
-		expect(claude.kind === 'windows' && claude.reading).toMatchObject({ source: 'claude_json', stale: true })
-		expect(codex.kind === 'windows' && codex.reading).toMatchObject({ source: 'codex', stale: false })
-		const fresh = planFixture(NOW, 'statusline')
-		const s = limitsOf(fresh.plan, coreRows(fresh.core), new Set(['claude']), spendingSubscriptions(fresh.core), '2026-11-26' as IsoDay, NOW)
-		expect(s.rows[0]!.kind === 'windows' && s.rows[0]!.reading).toMatchObject({ source: 'statusline', stale: false })
+	test('a 40-minute-old Claude app reading gives gauges with no percent; fresh Codex and statusline readings give percents', () => {
+		const kinds = (scenario: 'full' | 'statusline', harness: string) => {
+			const f = planFixture(NOW, scenario)
+			const l = limitsOf(f.plan, coreRows(f.core), new Set(['claude', 'codex']), spendingSubscriptions(f.core), '2026-11-26' as IsoDay, NOW)
+			const r = l.rows.find((x) => x.sub.harness === harness && x.kind === 'windows')!
+			return r.kind === 'windows' ? { source: r.reading.source, gauges: r.gauges.map((g) => g.kind) } : null
+		}
+		expect(kinds('full', 'claude')).toEqual({ source: 'claude_json', gauges: ['none', 'none'] })
+		expect(kinds('full', 'codex')).toEqual({ source: 'codex', gauges: ['reading', 'reading'] })
+		expect(kinds('statusline', 'claude')).toEqual({ source: 'statusline', gauges: ['reading', 'reading'] })
 	})
 
 	test('a month: spend of its own subscription, the 7-day pace to month end, and the day the cap runs out', () => {

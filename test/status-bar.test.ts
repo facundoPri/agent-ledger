@@ -9,7 +9,7 @@ const NOW = Date.UTC(2026, 10, 26, 15)
 const TZ = 'UTC'
 
 function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
-	return {
+	const w: Omit<WindowBurndown, 'reading'> = {
 		windowMinutes: 300,
 		status: 'on_track',
 		startsAt: NOW - 2 * HOUR,
@@ -30,6 +30,8 @@ function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
 		pctPerUsd: 0.22,
 		...overrides,
 	}
+	const reading = w.current === null ? null : { usedPercent: w.current.usedPercent, at: w.current.at, source: 'statusline' as const }
+	return { ...w, reading: 'reading' in overrides ? overrides.reading! : reading }
 }
 
 function planOf(fiveHour: WindowBurndown, weekly: WindowBurndown = windowOf({ windowMinutes: 10080, current: { at: NOW, usedPercent: 30, basis: 'exact' }, resetsAt: NOW + 3 * 24 * HOUR, startsAt: NOW - 4 * 24 * HOUR })): PlanView {
@@ -86,10 +88,10 @@ const today: TodaySpendSummary = {
 test('the status bar names a window that runs out, with its time, and warns', () => {
 	const plan = planOf(windowOf({ status: 'runs_out', exhaustsAt: NOW + 2 * HOUR + 40 * MIN }))
 	const bar = formatStatusBarPresentation({ synced: true, today, urgentWindow: pickUrgentWindow(plan, NOW, TZ), nowMs: NOW, timeZone: TZ })
-	assert.equal(bar.text, '5h ~40% · out 17:40')
+	assert.equal(bar.text, '5h 40% · out 17:40')
 	assert.equal(bar.tone, 'warning')
 	assert.equal(bar.icon, 'warning')
-	assert.match(bar.tooltip, /5h 40% used \(est\.\), out 17:40 at 10\.0%\/h; weekly 30% used \(exact\)/)
+	assert.match(bar.tooltip, /5h 40% used, out 17:40 at 10\.0%\/h; weekly 30% used, /)
 	assert.match(bar.tooltip, /≈3\.5 full 5h windows left/)
 })
 
@@ -149,9 +151,17 @@ test('an exhausted weekly window outranks a 5 h run-out, and the earlier run-out
 
 test('an on-track window keeps today\'s spend, and no plan keeps the old text', () => {
 	const bar = formatStatusBarPresentation({ synced: true, today, urgentWindow: pickUrgentWindow(planOf(windowOf()), NOW, TZ), nowMs: NOW, timeZone: TZ })
-	assert.equal(bar.text, '5h ~40% · $38 today')
+	assert.equal(bar.text, '5h 40% · $38 today')
 	assert.equal(bar.icon, 'gauge')
 	assert.equal(formatStatusBarPresentation({ synced: true, today, urgentWindow: pickUrgentWindow(null, NOW, TZ) }).text, '$38 today')
 	const idle = planOf(windowOf({ status: 'idle', current: null, startsAt: null, resetsAt: null, points: [] }), windowOf({ windowMinutes: 10080, current: null, status: 'idle', startsAt: null, resetsAt: null, points: [] }))
 	assert.equal(pickUrgentWindow(idle, NOW, TZ), null)
+})
+
+test('a window with no current reading is never named, and the tooltip says so instead of a percent', () => {
+	const plan = planOf(windowOf({ reading: null, status: 'uncalibrated', current: { at: NOW, usedPercent: 0, basis: 'held' } }), weekOf({ reading: null }))
+	assert.equal(pickUrgentWindow(plan, NOW, TZ), null)
+	const one = pickUrgentWindow(planOf(windowOf({ reading: null }), weekOf()), NOW, TZ)!
+	assert.equal(one.label, 'wk')
+	assert.match(one.detail, /^5h no current reading, resets 18:00; weekly 50% used/)
 })

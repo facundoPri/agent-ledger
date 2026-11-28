@@ -109,6 +109,31 @@ test('a quota rejection after the last sample pins the window whose reset it nam
 	assert.equal(beforeSample.current?.usedPercent, 70)
 })
 
+test('a window shows a reading only while it holds: fresh, or per request with no spend since; never an estimate', () => {
+	const reset = T0 + 5 * HOUR
+	const at = T0 + HOUR
+	const samples = [sample(300, at, 20, reset)]
+	const spend = [{ at: at + 20 * MIN, costUsd: 5 }]
+	assert.deepEqual(buildWindowBurndown(300, samples, spend, at + 14 * MIN, 2).reading, { usedPercent: 20, at, source: 'statusline' })
+	assert.equal(buildWindowBurndown(300, samples, spend, at + 30 * MIN, 2).reading, null, 'spend after a reading over 15 minutes old: no current reading')
+	assert.deepEqual(buildWindowBurndown(300, samples, [], at + 3 * HOUR, 2).reading, { usedPercent: 20, at, source: 'statusline' }, 'a statusline reading with no spend since still holds')
+	const polled = [{ ...samples[0]!, source: 'claude_json' as const }]
+	assert.equal(buildWindowBurndown(300, polled, [], at + 3 * HOUR, 2).reading, null, 'a polled reading never holds past 15 minutes')
+	const pinned = burndownOf(300, samples, indexSpend(spend), at + 3 * HOUR, null, [{ at: at + 2 * HOUR, resetsAt: reset }])
+	assert.deepEqual(pinned.reading, { usedPercent: 100, at: at + 2 * HOUR, source: 'quota_rejected' })
+})
+
+test('the case of #155: a three-day-old Claude app reading and heavy use since show no reading, and the 5 h window opens with the first use after its reset', () => {
+	const now = T0 + 3 * DAY
+	const weekReset = now + 2 * DAY
+	const old = [sample(300, T0, 0, T0 + 4 * HOUR), sample(10080, T0, 1, weekReset)].map((s) => ({ ...s, source: 'claude_json' as const }))
+	const spend = spendEvery(now - 3 * HOUR, now, 5 * MIN, 20)
+	const view = buildPlanView({ provider: 'claude', samples: old, spend: indexSpend(spend), nowMs: now })
+	assert.deepEqual([view.fiveHour.reading, view.weekly.reading], [null, null])
+	assert.deepEqual([view.fiveHour.startsAt, view.fiveHour.resetsAt], [now - 3 * HOUR + 5 * MIN, now + 2 * HOUR + 5 * MIN])
+	assert.equal(view.weekly.resetsAt, weekReset)
+})
+
 test('a 5 h rejection near the weekly reset pins only the 5 h window', () => {
 	const now = T0
 	const samples = [sample(300, now - 10 * MIN, 60, now + 20 * MIN), sample(10080, now - 10 * MIN, 55, now + 40 * MIN)]
