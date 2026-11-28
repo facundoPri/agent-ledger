@@ -1,4 +1,4 @@
-import type { WindowSample } from '../domain.ts'
+import type { WindowSample, WindowSampleSource } from '../domain.ts'
 
 /** API-equivalent spend of one request. Unpriced requests and replays never reach the engine. */
 export interface SpendPoint {
@@ -128,7 +128,21 @@ export interface WindowBurndown {
 	readonly averageProjectedAtResetPercent: number | null
 	/** Calibrated window percentage per API-equivalent dollar; null without enough intervals. */
 	readonly pctPerUsd: number | null
+	/** The provider's own reading of the open window when it still holds now, `null` when there is none (see `liveReading`). */
+	readonly reading: WindowReading | null
 }
+
+/** A reading of the open window that a view can show as the window's state, with no estimate added. */
+export interface WindowReading {
+	readonly usedPercent: number
+	readonly at: number
+	readonly source: WindowSampleSource
+}
+
+/** A reading younger than this is the window's state whatever was spent since. */
+export const READING_FRESH_MS = 15 * 60_000
+/** Sources that write a reading with every request they see, so with no local spend since, an old one still holds. */
+const PER_REQUEST: ReadonlySet<WindowSampleSource> = new Set(['statusline', 'codex_rollout'])
 
 export interface FiveHourAllowance {
 	/** 5 h windows that can still open before the weekly reset, counting the open one. */
@@ -316,6 +330,7 @@ export function buildWindowBurndown(
 			averageExhaustsAt: null,
 			averageProjectedAtResetPercent: null,
 			pctPerUsd,
+			reading: null,
 		}
 	}
 	const points: BurnPoint[] = []
@@ -400,7 +415,23 @@ export function buildWindowBurndown(
 		averageExhaustsAt,
 		averageProjectedAtResetPercent,
 		pctPerUsd,
+		reading: liveReading(open, rejection, spend, nowMs),
 	}
+}
+
+/**
+ * The newest reading of the open window, when it is still the window's state: a refusal (the window is full until it
+ * resets), a reading under 15 minutes old, or a reading from a source that writes one per request with no local spend
+ * after it. Claude Code's cached usage is polled, so an old one may miss use elsewhere and never holds past 15 minutes.
+ */
+function liveReading(open: OpenWindow, rejection: QuotaRejection | undefined, spend: SpendIndex, nowMs: number): WindowReading | null {
+	if (rejection !== undefined) return { usedPercent: 100, at: rejection.at, source: 'quota_rejected' }
+	const last = open.samples.filter((s) => s.at >= open.startsAt).at(-1)
+	if (last === undefined) return null
+	const reading = { usedPercent: last.usedPercent, at: last.at, source: last.source }
+	if (nowMs - last.at < READING_FRESH_MS) return reading
+	if (PER_REQUEST.has(last.source) && spendBetween(spend, last.at, nowMs) <= USD_EPSILON) return reading
+	return null
 }
 
 const FIVE_HOUR_MS = 300 * MINUTE_MS

@@ -1,6 +1,7 @@
 // Synthetic Plan inputs for the tests and the dev page (demo.html). Every number is made up; same output for the same `now`.
 import type { CorePart, HourlyPart, SessionsPart, SnapshotSubscription } from '../../../../src/engine/snapshot.ts'
-import type { FiveHourWindow, PlanView, WindowBurndown } from '../../../../src/engine/plan.ts'
+import { READING_FRESH_MS, type FiveHourWindow, type PlanView, type WindowBurndown } from '../../../../src/engine/plan.ts'
+import type { WindowSampleSource } from '../../../../src/domain.ts'
 import type { PlanData } from '../../../../src/plan-cli.ts'
 import type { Subscription } from './model'
 import { DAY_MS, HOUR_MS } from './time'
@@ -121,7 +122,7 @@ function sumBy(source: readonly Cell[], key: (c: Cell) => string, at: (c: Cell) 
 	return [...out].map(([k, c]) => ({ key: k.split('|')[0]!, c }))
 }
 
-function burndown(minutes: 300 | 10080, now: number, opts: { used: number; elapsed: number; exactUntil: number; perHour: number; resetIn: number; status?: WindowBurndown['status'] }): WindowBurndown {
+function burndown(minutes: 300 | 10080, now: number, source: WindowSampleSource, opts: { used: number; elapsed: number; exactUntil: number; perHour: number; resetIn: number; status?: WindowBurndown['status'] }): WindowBurndown {
 	const span = minutes * 60_000
 	const startsAt = now - opts.elapsed
 	const resetsAt = startsAt + span
@@ -146,12 +147,13 @@ function burndown(minutes: 300 | 10080, now: number, opts: { used: number; elaps
 		current,
 		lastSampleAt: opts.exactUntil,
 		points,
-		pace: { currentPctPerHour: opts.perHour, averagePctPerHour: opts.used / ((now - startsAt) / HOUR_MS), sustainablePctPerHour: (100 - opts.used) / hoursLeft, currentUsdPerHour: null, averageUsdPerHour: null },
+		pace: { currentPctPerHour: opts.perHour, averagePctPerHour: opts.used / ((now - startsAt) / HOUR_MS), sustainablePctPerHour: (100 - opts.used) / hoursLeft, currentUsdPerHour: null, averageUsdPerHour: minutes === 300 ? 30 : 12 },
 		exhaustsAt: runsOut ? now + ((100 - opts.used) / opts.perHour) * HOUR_MS : null,
 		projectedAtResetPercent: runsOut ? null : Math.round(projected),
 		averageExhaustsAt: null,
 		averageProjectedAtResetPercent: null,
 		pctPerUsd: 0.2,
+		reading: now - opts.exactUntil < READING_FRESH_MS ? { usedPercent: current.basis === 'exact' ? opts.used : points.findLast((p) => p.basis === 'exact')!.usedPercent, at: opts.exactUntil, source } : null,
 	}
 }
 
@@ -169,9 +171,9 @@ function fiveHourWindows(weekly: WindowBurndown, now: number): FiveHourWindow[] 
 	return out
 }
 
-function view(provider: 'claude' | 'codex', now: number, fiveExactUntil: number, weeklyExactUntil: number, five: { used: number; perHour: number }, week: { used: number; perHour: number }): PlanView {
-	const fiveHour = burndown(300, now, { ...five, elapsed: 2.6 * HOUR_MS, exactUntil: fiveExactUntil, resetIn: 2.4 * HOUR_MS })
-	const weekly = burndown(10080, now, { ...week, elapsed: 4.6 * DAY_MS, exactUntil: weeklyExactUntil, resetIn: 2.4 * DAY_MS })
+function view(provider: 'claude' | 'codex', source: WindowSampleSource, now: number, fiveExactUntil: number, weeklyExactUntil: number, five: { used: number; perHour: number }, week: { used: number; perHour: number }): PlanView {
+	const fiveHour = burndown(300, now, source, { ...five, elapsed: 2.6 * HOUR_MS, exactUntil: fiveExactUntil, resetIn: 2.4 * HOUR_MS })
+	const weekly = burndown(10080, now, source, { ...week, elapsed: 4.6 * DAY_MS, exactUntil: weeklyExactUntil, resetIn: 2.4 * DAY_MS })
 	return { provider, generatedAt: now, fiveHour, weekly, fiveHourAllowance: null, outsideUseShare: null, calibrationIntervals: { fiveHour: 10, weekly: 10 }, fiveHourWindows: fiveHourWindows(weekly, now) }
 }
 
@@ -203,8 +205,8 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 				]
 	subscriptions.push(...subs.map(({ id, harness, label, limitBucket, kind, lastActivityAt, inactive }): SnapshotSubscription => ({ id, harness, label, limitBucket, kind, lastActivityAt, inactive })))
 	const claudeAt = scenario === 'statusline' ? now - 3 * 60_000 : scenario === 'no-readings' ? null : stale
-	const claude = scenario === 'monthly' || claudeAt === null ? null : view('claude', now, scenario === 'statusline' ? now : stale, scenario === 'statusline' ? now : stale, { used: 12, perHour: 14 }, { used: 66, perHour: 0.9 })
-	const codex = scenario === 'monthly' ? null : view('codex', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
+	const claude = scenario === 'monthly' || claudeAt === null ? null : view('claude', scenario === 'statusline' ? 'statusline' : 'claude_json', now, scenario === 'statusline' ? now : stale, scenario === 'statusline' ? now : stale, { used: 12, perHour: 14 }, { used: 66, perHour: 0.9 })
+	const codex = scenario === 'monthly' ? null : view('codex', 'codex_rollout', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
 	const source = scenario === 'statusline' ? 'statusline' : claudeAt === null ? 'estimated' : 'claude_json'
 	const plan: PlanData = {
 		claude,

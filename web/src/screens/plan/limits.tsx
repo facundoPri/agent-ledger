@@ -9,7 +9,7 @@ import type { IsoDay, RepoFilter } from '@/shell/filters'
 import { formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import type { FiveHourWindow } from '../../../../src/engine/plan.ts'
-import { allocate, allocatedText, burndownOf, monthName, priced, stripShares, tokensByModel, type Gauge, type HourRow, type LimitRow, type Limits, type MonthState, type Reading, type Subscription } from './model'
+import { allocate, allocatedText, burndownOf, monthName, priced, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type MonthState, type Reading, type Subscription } from './model'
 import { DAY_MS, HOUR_MS, clock, dayClock, duration, localMidnight, timeTicks } from './time'
 import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
 
@@ -31,15 +31,19 @@ export interface LimitsProps {
 
 const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', claude_json: 'Claude app', codex: 'Codex', estimated: 'no reading' }
 
-/** A Claude account without a live statusline reading can get one: the hint ends the estimate's explanation. */
-const INSTALL_HINT = ' For a reading with every request, run agent-ledger statusline install.'
+/** How each harness gets a reading of its windows: the hint ends the explanation of a missing one. */
+const READING_HINT: Readonly<Record<string, string>> = {
+	claude:
+		' Claude Code reports the limits only to the statusline of an interactive claude session, not to Orca or SDK sessions. Run agent-ledger statusline install once, then open claude in a terminal.',
+	codex: ' Codex reports them with each request.',
+}
 
 const subName = (sub: Subscription): string => {
 	const h = harnessLabel(sub.harness)
 	return sub.label.toLowerCase().includes(h.toLowerCase()) ? sub.label : `${h} ${sub.label}`
 }
 
-const hasDetail = (row: LimitRow): boolean => (row.kind === 'windows' ? row.gauges.some((g) => !g.idle) : row.kind === 'monthly' && row.month.capUsd !== null && priced(row.month.spent))
+const hasDetail = (row: LimitRow): boolean => (row.kind === 'windows' ? row.gauges.some((g) => g.kind === 'reading') : row.kind === 'monthly' && row.month.capUsd !== null && priced(row.month.spent))
 
 export function LimitsSection({ limits, hours, palette, repo, today, now, timeZone, wide, errorName, held }: LimitsProps) {
 	const [picked, setPicked] = useState<string | null | undefined>(undefined)
@@ -135,24 +139,19 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 	}
 	const r = row.reading
 	const source = SOURCE[r.source]
-	const hint = row.sub.harness === 'claude' && r.source !== 'statusline' ? INSTALL_HINT : ''
-	if (r.at === null && row.gauges.length === 0)
-		return (
-			<Basis kind="estimated" explain={`No reading of this account's windows yet, so there is nothing to show.${hint}`}>
-				estimated, no reading
-			</Basis>
-		)
+	const hint = READING_HINT[row.sub.harness] ?? ''
 	if (r.at === null)
 		return (
-			<Basis kind="estimated" explain={`No reading of this account's windows yet. The meters show this machine's spend only.${hint}`}>
-				estimated, no reading
+			<Basis kind="missing" explain={`No reading of this account's windows yet, so no percent is shown.${hint}`}>
+				no reading
 			</Basis>
 		)
 	const age = duration(now - r.at)
-	if (r.stale)
+	const open = row.gauges.filter((g) => g.kind !== 'idle')
+	if (open.length > 0 && open.every((g) => g.kind === 'none'))
 		return (
-			<Basis kind="estimated" explain={`The last reading, from ${source}, is ${age} old. The meters add this machine's spend since then; use on other machines is not seen.${hint}`}>
-				estimated, {source} {age} ago
+			<Basis kind="missing" explain={`The last reading, from ${source}, is ${age} old, and the account was used since, so no percent is shown.${hint}`}>
+				no current reading
 			</Basis>
 		)
 	return (
@@ -166,24 +165,40 @@ const WarnIcon = () => <TriangleAlertIcon aria-label="warning" className="size-3
 
 function GaugeLine({ g, now, timeZone }: { g: Gauge; now: number; timeZone: string }) {
 	const name = g.minutes === 300 ? '5 h' : 'Week'
-	const est = g.estimated ? '~' : ''
+	const label = <span className="text-xs text-muted-foreground">{name}</span>
+	if (g.kind === 'idle')
+		return (
+			<>
+				{label}
+				<Meter used={0} label={`${name} window, not started`} />
+				<span className="text-right text-[13px] font-semibold tabular-nums">–</span>
+				<span className="text-right text-xs text-muted-foreground tabular-nums">not started</span>
+			</>
+		)
+	if (g.kind === 'none')
+		return (
+			<>
+				{label}
+				<span className="truncate text-xs text-muted-foreground tabular-nums">{g.spentUsd === null ? 'no current reading' : `${formatUsd(g.spentUsd)} spent here`}</span>
+				<span className="text-right text-[13px] font-semibold tabular-nums">–</span>
+				<span className="text-right text-xs text-muted-foreground tabular-nums">resets {clock(g.resetsAt, now, timeZone)}</span>
+			</>
+		)
 	const o = g.outcome
 	return (
 		<>
-			<span className="text-xs text-muted-foreground">{name}</span>
-			{g.idle ? <Meter used={0} label={`${name} window, not started`} /> : <Meter used={g.used} measured={g.measured} pace={g.pace} tone={g.tone} stale={g.estimated && g.measured === 0 && g.used > 0} label={`${name} window used`} />}
-			<span className="text-right text-[13px] font-semibold tabular-nums">{g.idle ? '–' : `${est}${Math.round(g.used)}%`}</span>
+			{label}
+			<Meter used={g.used} pace={g.pace} tone={g.tone} label={`${name} window used`} />
+			<span className="text-right text-[13px] font-semibold tabular-nums">{Math.round(g.used)}%</span>
 			<span className="text-right text-xs text-muted-foreground tabular-nums">
-				{o.kind === 'idle' && 'not started'}
 				{o.kind === 'used-up' && <span className="font-medium text-foreground">used up, resets {clock(o.resetsAt, now, timeZone)}</span>}
 				{o.kind === 'runs-out' && (
 					<span className="inline-flex items-center gap-1 font-medium text-foreground">
 						<WarnIcon />
-						out by {est}
-						{clock(o.at, now, timeZone)}
+						out by {clock(o.at, now, timeZone)}
 					</span>
 				)}
-				{o.kind === 'at-reset' && `→ ${est}${Math.round(o.percent)}% at reset`}
+				{o.kind === 'at-reset' && `→ ${Math.round(o.percent)}% at reset`}
 				{o.kind === 'resets' && `resets ${clock(o.at, now, timeZone)}`}
 			</span>
 		</>
@@ -249,8 +264,8 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 	const byModel = colorBy === 'model' && hours !== null
 	const accent = harnessColor(row.sub.harness)
 	const color = byModel ? 'var(--chart-n2)' : accent
-	const open = row.gauges.filter((g) => !g.idle)
-	const anyEstimate = open.some((g) => g.estimated || g.window.points.some((p) => p.basis !== 'exact'))
+	const open = row.gauges.filter((g): g is ReadingGauge => g.kind === 'reading')
+	const anyEstimate = open.some((g) => g.window.points.some((p) => p.basis !== 'exact'))
 	const fiveHourWindows = row.view?.fiveHourWindows ?? []
 	return (
 		<div className="min-w-0">
@@ -293,12 +308,11 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 	)
 }
 
-function WindowChart({ g, subId, color, byModel, hours, palette, fiveHourWindows, now, timeZone, wide }: { g: Gauge; subId: string; color: string; byModel: boolean; hours: readonly HourRow[] | null; palette: ModelPalette; fiveHourWindows: readonly FiveHourWindow[]; now: number; timeZone: string; wide: boolean }) {
+function WindowChart({ g, subId, color, byModel, hours, palette, fiveHourWindows, now, timeZone, wide }: { g: ReadingGauge; subId: string; color: string; byModel: boolean; hours: readonly HourRow[] | null; palette: ModelPalette; fiveHourWindows: readonly FiveHourWindow[]; now: number; timeZone: string; wide: boolean }) {
 	const frame = useChartFrame()
 	const b = burndownOf(g.window, now)
 	if (b === null) return null
 	const five = g.minutes === 300
-	const est = g.estimated ? '~' : ''
 	const lines: TimeLine[] = [
 		{ key: 'measured', points: b.measured, basis: 'measured', color, area: true },
 		...(b.estimated.length > 1 ? [{ key: 'estimated', points: b.estimated, basis: 'estimated' as const, color }] : []),
@@ -340,11 +354,11 @@ function WindowChart({ g, subId, color, byModel, hours, palette, fiveHourWindows
 					xTicks={xTicks}
 					yTicks={[0, 50, 100].map((t) => ({ at: t, label: `${t}%` }))}
 					gap={{ x: b.now, from: b.evenLeft, to: b.left, tone: 'ok' }}
-					callout={{ x: b.now, y: b.left, text: `${est}${Math.round(b.left)}% left, ${paceText}` }}
+					callout={{ x: b.now, y: b.left, text: `${Math.round(b.left)}% left, ${paceText}` }}
 					strip={strip}
 					hover={hover}
 					height={wide ? 190 : 160}
-					label={`${five ? '5 h' : 'Weekly'} window: ${est}${Math.round(b.left)}% left, ${paceText}`}
+					label={`${five ? '5 h' : 'Weekly'} window: ${Math.round(b.left)}% left, ${paceText}`}
 					width={frame.width}
 				/>
 			)}
@@ -402,7 +416,7 @@ function splitTip(title: string, tokens: ReadonlyMap<string, number>, used: numb
  * per hour of the measured stretch, its height that hour's tokens against the busiest hour. A bar with no hourly rows
  * stays grey, so a gap in the rows never reads as no use.
  */
-function modelStrip(g: Gauge, x0: number, x1: number, subId: string, hours: readonly HourRow[], palette: ModelPalette, windows: readonly FiveHourWindow[], now: number, timeZone: string): StripBar[] {
+function modelStrip(g: ReadingGauge, x0: number, x1: number, subId: string, hours: readonly HourRow[], palette: ModelPalette, windows: readonly FiveHourWindow[], now: number, timeZone: string): StripBar[] {
 	if (g.minutes === 10080) {
 		const shares = stripShares(windows)
 		return windows.map((w, i) => {
