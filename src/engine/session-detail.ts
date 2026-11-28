@@ -581,7 +581,8 @@ function buildActivity(models: readonly ThreadModel[], threadDict: Dict<string>,
 			let last = -1
 			for (const slice of model.slices.filter((s) => s.state === want).sort((a, b) => a.start - b.start)) {
 				const ms = slice.end - slice.start
-				if (last !== -1 && slice.start - rows.end[last]! < bucketMs) {
+				// Merge within one bucket of the mark's start, so a run of close turns never grows into one solid mark.
+				if (last !== -1 && slice.start - rows.start[last]! < bucketMs) {
 					rows.end[last] = Math.max(rows.end[last]!, slice.end)
 					rows.ms[last] = rows.ms[last]! + ms
 					continue
@@ -693,7 +694,7 @@ export function answerSession(session: SessionModel, query: SessionQuery): Sessi
 		breakAnalysis: !codex,
 		time: timeSplit(
 			models.flatMap((model) => model.slices),
-			new Set(models.filter((model) => model.role === 'main').map((model) => model.thread.id)),
+			new Set(models.filter((model) => model.thread.parent === null).map((model) => model.thread.id)),
 		),
 	}
 	const threadDict = new Dict<string>()

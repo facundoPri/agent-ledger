@@ -109,7 +109,7 @@ export interface TimeSplit {
 	readonly toolMs: number
 	/** Main-thread waits up to `IDLE_AFTER_MS` while nothing else ran. */
 	readonly waitMs: number
-	/** Main-thread waits over `IDLE_AFTER_MS` while nothing else ran. */
+	/** Main-thread waits over `IDLE_AFTER_MS` (measured after taking out other threads' work) while nothing else ran. */
 	readonly idleMs: number
 }
 
@@ -139,10 +139,15 @@ export function timeSplit(slices: readonly Slice[], mainThreads: ReadonlySet<Thr
 	const of = (pick: (slice: Slice) => boolean) => mergeIntervals(slices.filter(pick).map((slice) => ({ start: slice.start, end: slice.end })))
 	const tool = of((slice) => slice.state === 'tool')
 	const active = of((slice) => slice.state !== 'wait_input')
-	const mainWait = (idle: boolean) =>
-		subtract(of((slice) => slice.state === 'wait_input' && mainThreads.has(slice.thread) && slice.end - slice.start > IDLE_AFTER_MS === idle), active)
+	// A wait is idle by what is left of it once other threads' work is taken out.
+	const waits = { short: [] as Interval[], idle: [] as Interval[] }
+	for (const slice of slices) {
+		if (slice.state !== 'wait_input' || !mainThreads.has(slice.thread)) continue
+		const left = subtract([{ start: slice.start, end: slice.end }], active)
+		;(lengthOf(left) > IDLE_AFTER_MS ? waits.idle : waits.short).push(...left)
+	}
 	const toolMs = lengthOf(tool)
 	const activeMs = lengthOf(active)
-	const idle = mainWait(true)
-	return { activeMs, modelMs: activeMs - toolMs, toolMs, waitMs: lengthOf(subtract(mainWait(false), idle)), idleMs: lengthOf(idle) }
+	const idle = mergeIntervals(waits.idle)
+	return { activeMs, modelMs: activeMs - toolMs, toolMs, waitMs: lengthOf(subtract(mergeIntervals(waits.short), idle)), idleMs: lengthOf(idle) }
 }

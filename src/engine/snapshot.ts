@@ -1145,7 +1145,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			memberIds.flatMap((id) => spansByThread.get(id) ?? []),
 			memberIds.flatMap((id) => wakesByThread.get(id) ?? []),
 		)
-		sessionCols.activeMs.push(timeSplit(slices, new Set(members.filter((ti) => ti.role === 'main').map((ti) => ti.thread.id))).activeMs)
+		sessionCols.activeMs.push(timeSplit(slices, new Set(members.filter((ti) => ti.thread.parent === null).map((ti) => ti.thread.id))).activeMs)
 		const toolTotal = toolMs === undefined ? 0 : [...toolMs.values()].reduce((acc, ms) => acc + ms, 0)
 		sessionCols.classes.push(
 			toolMs === undefined || toolTotal === 0
