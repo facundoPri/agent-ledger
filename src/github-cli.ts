@@ -97,7 +97,9 @@ export function parsePrsArgs(rest: readonly string[], nowMs: number): GithubCliC
 
 export function formatGithubSync(result: GithubSyncResult, format: CliOutputFormat): string {
 	if (format === 'json') return JSON.stringify(result, null, 2)
-	return result.repos.map((entry) => `github_repo: ${entry.repo} fetched=${entry.fetched} unchanged=${entry.unchanged}`).join('\n')
+	return result.repos
+		.map((entry) => `github_repo: ${entry.repo} fetched=${entry.fetched} unchanged=${entry.unchanged}${entry.error === undefined ? '' : ` error=${entry.error}`}`)
+		.join('\n')
 }
 
 export interface GithubCommandIo {
@@ -115,8 +117,10 @@ export async function runSyncGithub(
 ): Promise<number> {
 	const ledgerHome = resolveLedgerHome(options)
 	try {
-		// Refuse before any sync or network call when a repo is not listed in config.json.
-		resolveSyncRepos(readGithubRepos(ledgerHome), command.repos)
+		// Refuse before any sync or network call when config.json overrides the list and omits a repo. Without an
+		// override the list comes from the synced sessions, and `syncGithub` refuses before its first call.
+		const configured = readGithubRepos(ledgerHome)
+		if (configured.length > 0) resolveSyncRepos(configured, command.repos)
 	} catch (error) {
 		if (error instanceof GithubConfigError) {
 			io.stderr(error.message)
@@ -125,13 +129,21 @@ export async function runSyncGithub(
 		throw error
 	}
 	await syncAll({ ...options, rebuild: false })
-	const result = await syncGithub({
-		...options,
-		repos: command.repos,
-		sinceMs: command.range.sinceMs ?? 0,
-	})
-	io.stdout(formatGithubSync(result, command.format))
-	return 0
+	try {
+		const result = await syncGithub({
+			...options,
+			repos: command.repos,
+			sinceMs: command.range.sinceMs ?? 0,
+		})
+		io.stdout(formatGithubSync(result, command.format))
+		return 0
+	} catch (error) {
+		if (error instanceof GithubConfigError) {
+			io.stderr(error.message)
+			return 2
+		}
+		throw error
+	}
 }
 
 async function readItemLinks(options: JournalOptions): Promise<readonly PrItemLinkInput[]> {

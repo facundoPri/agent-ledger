@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { Evidence, Request, Thread, ThreadId, WorkRef } from '../domain.ts'
+import type { GitIdentity } from '../engine/project.ts'
 import { extractTicketRefsFromCommitMessage } from '../engine/work.ts'
 import { normalizePathPrefix } from '../engine/workspace.ts'
 
@@ -114,18 +116,166 @@ function isUnsupportedSinceAsFilterError(error: unknown): boolean {
 
 let sinceAsFilterSupported: boolean | null = null
 
-export async function readGitHeadSha(
-	cwd: string,
-	signal?: AbortSignal,
-): Promise<
+// ---------- repo identity and head cache (no `git` process) ----------
+
+interface GitLocation {
+	/** The working tree that holds the `.git` entry. */
+	readonly root: string
+	/** `.git` itself, or the directory a `.git` file points at. Holds `HEAD` of this worktree. */
+	readonly gitDir: string
+	/** The shared git dir: holds `config`, `refs/`, `packed-refs`. Equals `gitDir` for a main checkout. */
+	readonly commonDir: string
+}
+
+function readTextOrNull(path: string): string | null {
+	try {
+		return readFileSync(path, 'utf8')
+	} catch {
+		return null
+	}
+}
+
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory()
+	} catch {
+		return false
+	}
+}
+
+/** Walks up from `cwd` to the nearest `.git` entry, as `git` does. Null when `cwd` is missing or in no repo. */
+function locateGit(cwd: string): GitLocation | null {
+	if (!isDirectory(cwd)) return null
+	let dir = realpathSync(cwd)
+	for (;;) {
+		const dotGit = join(dir, '.git')
+		let info
+		try {
+			info = statSync(dotGit)
+		} catch {
+			info = null
+		}
+		if (info?.isDirectory() === true) return { root: dir, gitDir: dotGit, commonDir: dotGit }
+		if (info?.isFile() === true) {
+			const pointer = /^gitdir:\s*(.+)$/m.exec(readTextOrNull(dotGit) ?? '')?.[1]?.trim()
+			if (pointer === undefined) return null
+			const gitDir = resolve(dir, pointer)
+			if (!isDirectory(gitDir)) return null
+			const common = readTextOrNull(join(gitDir, 'commondir'))?.trim()
+			return { root: dir, gitDir, commonDir: common === undefined || common === '' ? gitDir : resolve(gitDir, common) }
+		}
+		const parent = dirname(dir)
+		if (parent === dir) return null
+		dir = parent
+	}
+}
+
+/** A git config value: a quoted string, or text up to an unquoted `#` or `;` comment. */
+function configValue(raw: string): string {
+	const text = raw.trim()
+	if (text.startsWith('"')) {
+		const end = text.indexOf('"', 1)
+		return end === -1 ? text.slice(1) : text.slice(1, end)
+	}
+	return text.replace(/\s+[#;].*$/, '').trim()
+}
+
+/** URL of `origin`, else of the first remote, from a git config file. */
+export function parseRemoteUrl(config: string): string | null {
+	const urls = new Map<string, string>()
+	let remote: string | null = null
+	for (const raw of config.split(/\r?\n/)) {
+		const line = raw.trim()
+		const section = /^\[(.+)\]/.exec(line)
+		if (section !== null) {
+			remote = /^remote\s+"(.+)"$/i.exec(section[1]!)?.[1] ?? null
+			continue
+		}
+		const url = remote === null ? null : /^url\s*=\s*(.+)$/i.exec(line)?.[1]
+		if (remote !== null && url !== null && url !== undefined && !urls.has(remote)) urls.set(remote, configValue(url))
+	}
+	return urls.get('origin') ?? urls.values().next().value ?? null
+}
+
+/**
+ * Which repo holds `cwd`, read from `.git` and its config. Spawns nothing. A `cwd` that is gone but sat inside a hidden
+ * folder of a repo (`.claude/worktrees/x`, `.local/wt/x`: a deleted linked worktree) answers with that repo and
+ * `linked: true`. A deleted ordinary subfolder answers with the repo and no worktree. Null outside any repo.
+ */
+export function readGitIdentity(cwd: string): GitIdentity | null {
+	let from = resolve(cwd)
+	while (!isDirectory(from)) {
+		const parent = dirname(from)
+		if (parent === from) return null
+		from = parent
+	}
+	const location = locateGit(from)
+	if (location === null) return null
+	const remoteUrl = parseRemoteUrl(readTextOrNull(join(location.commonDir, 'config')) ?? '')
+	const commonRoot = basename(location.commonDir) === '.git' ? dirname(location.commonDir) : location.commonDir
+	const gone = from !== resolve(cwd)
+	const hiddenWorktreeDir = gone && /^\.[^/]/.test(relative(location.root, resolve(cwd)))
+	return {
+		root: hiddenWorktreeDir ? resolve(cwd) : location.root,
+		commonRoot,
+		remoteUrl,
+		linked: hiddenWorktreeDir || location.commonDir !== location.gitDir,
+	}
+}
+
+function statStamp(path: string): string {
+	try {
+		const info = statSync(path)
+		return `${info.mtimeMs}:${info.size}`
+	} catch {
+		return '-'
+	}
+}
+
+/**
+ * Changes whenever the commit that `HEAD` names can change: `HEAD` itself (branch switch), the ref it points at
+ * (a new commit on the same branch), `packed-refs`, `shallow` and the reftable list. Only `stat` calls, no `git`.
+ */
+function headStamp(location: GitLocation): string {
+	const stamps = [statStamp(join(location.gitDir, 'HEAD'))]
+	let ref = /^ref:\s*(.+)$/m.exec(readTextOrNull(join(location.gitDir, 'HEAD')) ?? '')?.[1]?.trim() ?? null
+	// A ref can itself name another ref; follow the chain so a commit on the final one changes the stamp.
+	for (let hops = 0; ref !== null && hops < 5; hops += 1) {
+		const path = join(location.commonDir, ref)
+		stamps.push(statStamp(path))
+		ref = /^ref:\s*(.+)$/m.exec(readTextOrNull(path) ?? '')?.[1]?.trim() ?? null
+	}
+	stamps.push(
+		statStamp(join(location.commonDir, 'packed-refs')),
+		statStamp(join(location.commonDir, 'shallow')),
+		statStamp(join(location.commonDir, 'reftable', 'tables.list')),
+	)
+	return stamps.join('|')
+}
+
+type GitHeadResult =
 	| { readonly status: 'ok'; readonly head: string; readonly shallowTag: string }
 	| { readonly status: 'benign_skip' }
 	| { readonly status: 'incomplete' }
-> {
+
+/** Settled `readGitHeadSha` answers by cwd. A tick with no changed repo finds every entry current and spawns no `git`. */
+const headCache = new Map<string, { readonly stamp: string; readonly result: Exclude<GitHeadResult, { status: 'incomplete' }> }>()
+
+export async function readGitHeadSha(cwd: string, signal?: AbortSignal): Promise<GitHeadResult> {
 	if (signal?.aborted) return { status: 'incomplete' }
 	const dirStatus = await checkExistingDirectory(cwd)
 	if (dirStatus !== 'ok') return { status: dirStatus }
+	const location = locateGit(cwd)
+	if (location === null) return { status: 'benign_skip' }
+	const stamp = headStamp(location)
+	const cached = headCache.get(cwd)
+	if (cached !== undefined && cached.stamp === stamp) return cached.result
+	const result = await spawnGitHeadSha(cwd, signal)
+	if (result.status !== 'incomplete') headCache.set(cwd, { stamp, result })
+	return result
+}
 
+async function spawnGitHeadSha(cwd: string, signal?: AbortSignal): Promise<GitHeadResult> {
 	try {
 		const { stdout } = await execFileAsync('git', ['rev-parse', '--git-path', 'shallow', 'HEAD^{commit}'], {
 			cwd,

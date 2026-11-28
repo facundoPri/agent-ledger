@@ -1018,6 +1018,8 @@ test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter s
 				const present = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name)
 				for (const column of columns) {
 					assert.ok(present.includes(column), `${table}.${column} exists`)
+					// FAC-439: every thread gets a resolution, `none` for a session outside any repo.
+					if (table === 'thread' && column === 'repo_resolution') continue
 					const filled = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IS NOT NULL`).get() as { n: number }
 					assert.equal(filled.n, 0, `${table}.${column} is NULL after a rebuild`)
 				}

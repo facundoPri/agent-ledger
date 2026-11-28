@@ -18,6 +18,7 @@ import {
 	type ThreadCwdSpan,
 } from './adapters/git.ts'
 import {
+	resolveOrcaDir,
 	deriveOrcaJournalEvidence,
 	deriveWorktreeMetaEvidence,
 	readOrcaWorktreeMeta,
@@ -44,7 +45,9 @@ import type {
 } from './domain.ts'
 import type { PriceSnapshot } from './engine/cost.ts'
 import { dedupeRequests } from './engine/dedupe.ts'
+import { dominantCwd, type RepoRef } from './engine/project.ts'
 import { loadPriceSnapshots } from './prices/load.ts'
+import { createRepoResolver, readRepoRoots } from './repo-roots.ts'
 import { antigravityEnabled, syncAntigravity } from './sync-antigravity.ts'
 import {
 	appendOrcaJournalFromSnapshot,
@@ -57,6 +60,7 @@ import {
 	readOrcaJournal,
 	type CacheBatchWriter,
 	type CacheClaudeStats,
+	type CacheClaudeFileInput,
 	type CacheStoreOptions,
 	type DiscoveredJournalFile,
 	type JournalOptions,
@@ -326,6 +330,54 @@ function findStaleGitCwds(
 	return { cwdsToScan, activeGitPaths, hasRemovedPaths }
 }
 
+type RepoResolver = (cwd: string | null) => RepoRef
+
+function createSyncRepoResolver(options?: SyncCacheOptions): RepoResolver {
+	try {
+		return createRepoResolver(readRepoRoots(resolveOrcaDir(options)))
+	} catch {
+		return createRepoResolver([])
+	}
+}
+
+function repoFieldsOf(ref: RepoRef): Pick<Thread, 'repoKey' | 'repoResolution' | 'worktree'> {
+	return {
+		...(ref.key === null ? {} : { repoKey: ref.key }),
+		repoResolution: ref.resolution,
+		...(ref.worktree === null ? {} : { worktree: ref.worktree }),
+	}
+}
+
+/** The parsed file with the repo of its thread filled in from the cwd that holds most of its requests. */
+function withRepo(parsed: CacheClaudeFileInput, resolveRepoOf: RepoResolver): CacheClaudeFileInput {
+	return { ...parsed, thread: { ...parsed.thread, ...repoFieldsOf(resolveRepoOf(dominantCwd(parsed.requests))) } }
+}
+
+/** Source files whose cached thread holds a repo that differs from what the chain says now, so they are parsed again. */
+function findRepoStaleFiles(
+	hints: { readonly threads: readonly Thread[]; readonly requests: readonly Request[] },
+	resolveRepoOf: RepoResolver,
+): Set<string> {
+	const cwdsByThread = new Map<string, { cwd: string | null }[]>()
+	for (const request of hints.requests) {
+		const rows = cwdsByThread.get(request.thread) ?? []
+		rows.push({ cwd: request.cwd })
+		cwdsByThread.set(request.thread, rows)
+	}
+	const stale = new Set<string>()
+	for (const thread of hints.threads) {
+		const want = repoFieldsOf(resolveRepoOf(dominantCwd(cwdsByThread.get(thread.id) ?? [])))
+		if (
+			thread.repoKey !== want.repoKey ||
+			thread.repoResolution !== want.repoResolution ||
+			thread.worktree !== want.worktree
+		) {
+			stale.add(thread.file)
+		}
+	}
+	return stale
+}
+
 function isClaudeFileUnchanged(
 	discovered: DiscoveredClaudeFile,
 	cached: SourceFileRecord | undefined,
@@ -397,6 +449,7 @@ async function runFullRebuild(
 	options?: SyncCacheOptions,
 ): Promise<CacheSyncResult> {
 	const signal = options?.signal
+	const resolveRepoOf = createSyncRepoResolver(options)
 	let parsedFiles = 0
 	let journalFilesSynced = 0
 
@@ -409,8 +462,9 @@ async function runFullRebuild(
 				throwIfAborted(signal)
 				const parsed = await parseClaudeFile(discoveredClaude[i]!, signal)
 				if (parsed !== null) {
-					writer.replaceClaudeFile(parsed)
-					allThreads.push(parsed.thread)
+					const enriched = withRepo(parsed, resolveRepoOf)
+					writer.replaceClaudeFile(enriched)
+					allThreads.push(enriched.thread)
 					for (const req of parsed.requests) {
 						allRequests.push(req)
 					}
@@ -710,7 +764,9 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 			cachedWorktree,
 		)
 
+		const resolveRepoOf = createSyncRepoResolver(options)
 		let initialGitStale = true
+		let initialRepoStale = false
 		if (
 			initialDiff.changed.length === 0 &&
 			initialDiff.removedPaths.length === 0 &&
@@ -735,6 +791,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 				}
 				throw error
 			}
+			initialRepoStale = findRepoStaleFiles(initialHints, resolveRepoOf).size > 0
 			const initialSpansByCwd = groupThreadSpansByCwd(initialHints.threads, initialHints.requests)
 			const initialGitRevs = await computeGitRevisionsByCwd(initialSpansByCwd, options?.signal)
 			throwIfAborted(options?.signal)
@@ -748,7 +805,8 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 			!initialJournalChanged &&
 			!initialOrcaEvidenceStale &&
 			!initialWorktreeStale &&
-			!initialGitStale
+			!initialGitStale &&
+			!initialRepoStale
 		) {
 			let stats: CacheClaudeStats
 			try {
@@ -800,19 +858,27 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 
 				const freshClaude = writer.getSourceFiles('claude')
 				const freshDiff = diffClaudeFiles(lockedClaude, freshClaude)
-				filesUnchanged = freshDiff.unchangedCount
+				// Resolved under the lock, so an answer that went stale while this sync waited is never written.
+				const resolveRepoLocked = createSyncRepoResolver(options)
+				const repoStale = findRepoStaleFiles(writer.loadThreadAndRequestHints(), resolveRepoLocked)
+				const changedPaths = new Set(freshDiff.changed.map((file) => file.relPath))
+				const claudeToParse = [
+					...freshDiff.changed,
+					...lockedClaude.filter((file) => repoStale.has(file.relPath) && !changedPaths.has(file.relPath)),
+				]
+				filesUnchanged = freshDiff.unchangedCount - (claudeToParse.length - freshDiff.changed.length)
 
 				const vanishedPaths: string[] = []
-				for (let i = 0; i < freshDiff.changed.length; i += 1) {
+				for (let i = 0; i < claudeToParse.length; i += 1) {
 					throwIfAborted(options?.signal)
-					const item = freshDiff.changed[i]!
+					const item = claudeToParse[i]!
 					const parsed = await parseClaudeFile(item, options?.signal)
 					if (parsed === null) {
 						if (freshClaude.has(item.relPath)) {
 							vanishedPaths.push(item.relPath)
 						}
 					} else {
-						writer.replaceClaudeFile(parsed)
+						writer.replaceClaudeFile(withRepo(parsed, resolveRepoLocked))
 						filesChanged += 1
 					}
 					if ((i + 1) % 16 === 0) {

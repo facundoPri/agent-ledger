@@ -544,3 +544,107 @@ test('each detail fetch records its own observation time', async () => {
 	assert.equal(fetched.length, 1)
 	assert.equal(fetched[0]!.observedAt, 1010)
 })
+
+function addSessionIn(harness: Harness, sessionId: string, cwd: string): void {
+	const dir = join(harness.claudeDir, 'projects', `proj-${sessionId}`)
+	mkdirSync(dir, { recursive: true })
+	const line = JSON.stringify({
+		parentUuid: null,
+		type: 'assistant',
+		sessionId,
+		cwd,
+		timestamp: '2026-11-24T10:00:00.000Z',
+		message: {
+			id: `msg_${sessionId}`,
+			type: 'message',
+			role: 'assistant',
+			model: 'claude-opus-5-5',
+			content: [{ type: 'text', text: 'ok' }],
+			usage: { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 0, output_tokens: 5 },
+		},
+	})
+	writeFileSync(join(dir, `${sessionId}.jsonl`), `${line}\n`)
+}
+
+function fakeCheckout(root: string, name: string, remote: string): string {
+	const dir = join(root, name)
+	mkdirSync(join(dir, '.git'), { recursive: true })
+	writeFileSync(join(dir, '.git', 'config'), `[remote "origin"]\n\turl = ${remote}\n`)
+	return dir
+}
+
+test('the GitHub repo list comes from sessions in repos with a github.com remote, and config.json overrides it', async () => {
+	const harness = createHarness([])
+	const root = rootOf(harness)
+	addSessionIn(harness, 'res-a', fakeCheckout(root, 'a', 'git@github.com:owner/resolved-a.git'))
+	addSessionIn(harness, 'res-b', fakeCheckout(root, 'b', 'https://github.com/owner/resolved-b'))
+	addSessionIn(harness, 'res-c', fakeCheckout(root, 'c', 'git@gitlab.example.com:team/elsewhere.git'))
+	const gh = async (args: readonly string[]): Promise<string> => {
+		const isList = args.some((arg) => arg.includes('pullRequests('))
+		return readFileSync(join(root, isList ? 'list.json' : 'detail.json'), 'utf8')
+	}
+	await syncAll(harness.options)
+
+	const resolved = await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh })
+	assert.deepEqual(resolved.repos.map((entry) => entry.repo), ['owner/resolved-a', 'owner/resolved-b'])
+	const one = await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh, repos: ['owner/resolved-b'] })
+	assert.deepEqual(one.repos.map((entry) => entry.repo), ['owner/resolved-b'])
+	await assert.rejects(syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh, repos: ['owner/not-a-session-repo'] }), GithubConfigError)
+
+	writeFileSync(join(harness.home, 'config.json'), JSON.stringify({ github: { repos: ['owner/pinned'] } }))
+	const pinned = await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh })
+	assert.deepEqual(pinned.repos.map((entry) => entry.repo), ['owner/pinned'])
+	await assert.rejects(syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh, repos: ['owner/resolved-a'] }), GithubConfigError)
+})
+
+test('a resolved repo that gh cannot read is reported and skipped, while a pinned repo that fails stops the sync', async () => {
+	const harness = createHarness([])
+	const root = rootOf(harness)
+	addSessionIn(harness, 'res-a', fakeCheckout(root, 'a', 'git@github.com:owner/no-access.git'))
+	addSessionIn(harness, 'res-b', fakeCheckout(root, 'b', 'git@github.com:owner/fine.git'))
+	const gh = async (args: readonly string[]): Promise<string> => {
+		if (args.some((arg) => arg.includes('no-access'))) throw new Error('gh: Could not resolve to a Repository')
+		const isList = args.some((arg) => arg.includes('pullRequests('))
+		return readFileSync(join(root, isList ? 'list.json' : 'detail.json'), 'utf8')
+	}
+	await syncAll(harness.options)
+	const result = await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh })
+	assert.equal(result.repos.length, 2)
+	assert.match(result.repos.find((entry) => entry.repo === 'owner/no-access')!.error ?? '', /Could not resolve/)
+	assert.equal(result.repos.find((entry) => entry.repo === 'owner/fine')!.error, undefined)
+
+	writeFileSync(join(harness.home, 'config.json'), JSON.stringify({ github: { repos: ['owner/no-access'] } }))
+	await assert.rejects(syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh }), /Could not resolve/)
+})
+
+test('sync --github with no session repo and no config exits 2 without a gh call', async () => {
+	const harness = createHarness([])
+	const result = await capture(['sync', '--github'], harness)
+	assert.equal(result.code, 2)
+	assert.match(result.stderr, /github\.com remote/)
+	assert.equal(existsSync(harness.callLog), false)
+})
+
+test('a requested repo matches the discovered one without regard to case, and a foreign GH_HOST stops discovery', async () => {
+	const harness = createHarness([])
+	const root = rootOf(harness)
+	addSessionIn(harness, 'res-a', fakeCheckout(root, 'a', 'git@github.com:Owner/Mixed-Case.git'))
+	const gh = async (args: readonly string[]): Promise<string> => {
+		const isList = args.some((arg) => arg.includes('pullRequests('))
+		return readFileSync(join(root, isList ? 'list.json' : 'detail.json'), 'utf8')
+	}
+	await syncAll(harness.options)
+	const result = await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh, repos: ['owner/mixed-case'] })
+	assert.deepEqual(result.repos.map((entry) => entry.repo), ['Owner/Mixed-Case'])
+
+	const previous = process.env.GH_HOST
+	process.env.GH_HOST = 'ghe.example.com'
+	try {
+		await assert.rejects(syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh }), /GH_HOST is ghe\.example\.com/)
+		writeFileSync(join(harness.home, 'config.json'), JSON.stringify({ github: { repos: ['owner/pinned'] } }))
+		assert.deepEqual((await syncGithub({ ledgerHome: harness.home, sinceMs: 0, gh })).repos.map((entry) => entry.repo), ['owner/pinned'])
+	} finally {
+		if (previous === undefined) delete process.env.GH_HOST
+		else process.env.GH_HOST = previous
+	}
+})
