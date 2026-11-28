@@ -118,7 +118,7 @@ test('single-addition step gets exact tokens and multi-addition step splits by c
 	// Step 1: P(1) = 13,500 -> appended(1) = 13,500 - 10,000 - 500 = 3,000 (single tool_result with 6,000 chars -> fitted ratio = 2.0)
 	// Step 2: P(2) = 18,500 (O(1) = 1,000) -> appended(2) = 18,500 - 13,500 - 1,000 = 4,000
 	//         Two tool_results: 6,000 chars and 2,000 chars -> 3:1 split -> 3,000 and 1,000 (allocated)
-	// Step 3: partial usageTrust (gpt-5.6-sol) -> excluded from ratio fit, receives estimated tokens
+	// Step 3: partial usageTrust (gpt-5.3-codex-spark, not on the price page) -> excluded from ratio fit, receives estimated tokens
 	const requests: Request[] = [
 		makeRequest({
 			id: 'r0',
@@ -153,7 +153,7 @@ test('single-addition step gets exact tokens and multi-addition step splits by c
 			thread: 't-alloc',
 			seq: 3,
 			at: baseAt + 90_000,
-			model: 'gpt-5.6-sol',
+			model: 'gpt-5.3-codex-spark',
 			usageTrust: 'partial',
 			uncached: 20_000,
 			output: 100,

@@ -1,3 +1,5 @@
+import type { ModelId } from '../../src/domain.ts'
+import { selectModelSnapshot } from '../../src/engine/cost.ts'
 import { loadPriceSnapshots } from '../../src/prices/load.ts'
 import { argValue, coverageNote, DEFAULT_REPORT_SINCE, isMainModule, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
 import type {
@@ -438,7 +440,7 @@ interface PriceCard {
 
 function priceCardFor(model: string): PriceCard | null {
 	const snapshots = loadPriceSnapshots()
-	return snapshots.length === 0 ? null : (snapshots[snapshots.length - 1].models[model] ?? null)
+	return selectModelSnapshot(snapshots, Number.POSITIVE_INFINITY, model as ModelId)?.models[model] ?? null
 }
 
 interface TierUsd {
