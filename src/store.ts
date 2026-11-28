@@ -51,9 +51,11 @@ import {
 	type ProviderSessionRef,
 	type PullRequest,
 	type Request,
+	type RepoResolution,
 	type RequestId,
 	type SkillCatalogStats,
 	type SkillInvocation,
+	type SkillVia,
 	type SourceFileRecord,
 	type SourceProvider,
 	type Thread,
@@ -109,7 +111,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 6
+export const CACHE_SCHEMA_VERSION = 7
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1279,7 +1281,10 @@ CREATE TABLE thread (
 	agent_type TEXT,
 	source TEXT NOT NULL,
 	started_at INTEGER NOT NULL,
-	file TEXT NOT NULL
+	file TEXT NOT NULL,
+	repo_key TEXT,
+	repo_resolution TEXT,
+	worktree TEXT
 );
 CREATE INDEX idx_thread_source_path ON thread(source_path);
 CREATE INDEX idx_thread_provider ON thread(provider);
@@ -1310,6 +1315,8 @@ CREATE TABLE request (
 	window_used_percent REAL,
 	window_resets_at INTEGER,
 	window_source TEXT,
+	effort TEXT,
+	thinking_ms INTEGER,
 	PRIMARY KEY (thread, seq)
 );
 CREATE INDEX idx_request_id ON request(id);
@@ -1365,6 +1372,7 @@ CREATE TABLE skill_invocation (
 	seq INTEGER NOT NULL,
 	name TEXT NOT NULL,
 	tool_use_id TEXT,
+	via TEXT,
 	PRIMARY KEY (thread, ord)
 );
 
@@ -1384,6 +1392,12 @@ CREATE TABLE tool_span (
 	subagent_type TEXT,
 	subagent_model TEXT,
 	browser INTEGER NOT NULL DEFAULT 0,
+	cls TEXT,
+	mcp_tool TEXT,
+	chain INTEGER,
+	shape TEXT,
+	permission_source TEXT,
+	permission_wait_ms INTEGER,
 	PRIMARY KEY (thread, ord)
 );
 
@@ -1485,6 +1499,9 @@ CREATE TABLE window_sample (
 	used_percent REAL NOT NULL,
 	resets_at INTEGER NOT NULL,
 	source TEXT NOT NULL,
+	limit_id TEXT,
+	plan_type TEXT,
+	credits_json TEXT,
 	PRIMARY KEY (source_path, ord)
 );
 CREATE INDEX idx_window_sample_lookup ON window_sample(provider, account, window_minutes, at);
@@ -1709,8 +1726,8 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 		insertThread: db.prepare(`
 			INSERT INTO thread (
 				id, source_path, provider, session_id, parent_thread, parent_tool_use_id,
-				agent_type, source, started_at, file
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				agent_type, source, started_at, file, repo_key, repo_resolution, worktree
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		insertRequest: db.prepare(`
 			INSERT INTO request (
@@ -1718,8 +1735,8 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 				uncached, cache_read, cache_write_5m, cache_write_1h, output, reasoning,
 				usage_trust, skill, branch, cwd, replay_of, non_thinking_output_chars,
 				window_provider, window_account, window_minutes, window_at,
-				window_used_percent, window_resets_at, window_source
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				window_used_percent, window_resets_at, window_source, effort, thinking_ms
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		insertAddition: db.prepare(`
 			INSERT INTO addition (
@@ -1738,7 +1755,7 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 			'INSERT INTO prefix_mutation (thread, ord, seq, signal) VALUES (?, ?, ?, ?)',
 		),
 		insertSkillInvocation: db.prepare(
-			'INSERT INTO skill_invocation (thread, ord, seq, name, tool_use_id) VALUES (?, ?, ?, ?, ?)',
+			'INSERT INTO skill_invocation (thread, ord, seq, name, tool_use_id, via) VALUES (?, ?, ?, ?, ?, ?)',
 		),
 		insertCostState: db.prepare(`
 			INSERT INTO cost_state (
@@ -1750,8 +1767,9 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 		insertToolSpan: db.prepare(`
 			INSERT INTO tool_span (
 				thread, ord, tool_use_id, tool, program, sub, start_at, end_at,
-				background, result_chars, is_error, subagent_type, subagent_model, browser
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				background, result_chars, is_error, subagent_type, subagent_model, browser,
+				cls, mcp_tool, chain, shape, permission_source, permission_wait_ms
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		insertWake: db.prepare('INSERT INTO wake (thread, ord, at, source, detail) VALUES (?, ?, ?, ?, ?)'),
 		insertCompaction: db.prepare(
@@ -1776,8 +1794,8 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 		insertWindowSample: db.prepare(`
 			INSERT INTO window_sample (
 				source_path, ord, provider, account, window_minutes,
-				at, used_percent, resets_at, source
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				at, used_percent, resets_at, source, limit_id, plan_type, credits_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		deleteJournalSourceFiles: db.prepare("DELETE FROM source_file WHERE provider = 'orca_journal'"),
 		deleteAllDispatches: db.prepare('DELETE FROM dispatch'),
@@ -1832,6 +1850,27 @@ function querySourceFilesFromDb(
 	return map
 }
 
+/** v2 columns are nullable. A NULL reads back as an absent field, so a row an adapter never set matches one written before v2. */
+function optionalText<K extends string>(key: K, value: unknown): Partial<Record<K, string>> {
+	return typeof value === 'string' ? ({ [key]: value } as Record<K, string>) : {}
+}
+
+function optionalNumber<K extends string>(key: K, value: unknown): Partial<Record<K, number>> {
+	return typeof value === 'number' ? ({ [key]: value } as Record<K, number>) : {}
+}
+
+function threadV2Fields(row: Record<string, unknown>): Pick<Thread, 'repoKey' | 'repoResolution' | 'worktree'> {
+	return {
+		...optionalText('repoKey', row.repo_key),
+		...(optionalText('repoResolution', row.repo_resolution) as { repoResolution?: RepoResolution }),
+		...optionalText('worktree', row.worktree),
+	}
+}
+
+function requestV2Fields(row: Record<string, unknown>): Pick<Request, 'effort' | 'thinkingMs'> {
+	return { ...optionalText('effort', row.effort), ...optionalNumber('thinkingMs', row.thinking_ms) }
+}
+
 const EMPTY_TIMELINE: TimelineFacts = { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 }
 
 function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): TimelineFacts {
@@ -1843,6 +1882,12 @@ function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): Tim
 	).map(
 		(row): ToolSpan => ({
 			...((row.browser as number) === 1 ? { browser: true } : {}),
+			...optionalText('cls', row.cls),
+			...optionalText('mcpTool', row.mcp_tool),
+			...(row.chain === null ? {} : { chain: (row.chain as number) === 1 }),
+			...optionalText('shape', row.shape),
+			...optionalText('permissionSource', row.permission_source),
+			...optionalNumber('permissionWaitMs', row.permission_wait_ms),
 			thread: row.thread as ThreadId,
 			toolUseId: row.tool_use_id as string,
 			tool: row.tool as string,
@@ -1927,6 +1972,7 @@ function queryThreadAndRequestHintsFromDb(db: DatabaseSync): {
 			source: row.source as string,
 			startedAt: row.started_at as number,
 			file: row.file as string,
+			...threadV2Fields(row),
 		}
 	})
 
@@ -2038,6 +2084,9 @@ function createBatchWriter(
 					input.thread.source,
 					input.thread.startedAt,
 					input.thread.file,
+					input.thread.repoKey ?? null,
+					input.thread.repoResolution ?? null,
+					input.thread.worktree ?? null,
 				)
 
 				for (const req of input.requests) {
@@ -2068,6 +2117,8 @@ function createBatchWriter(
 						win?.usedPercent ?? null,
 						win?.resetsAt ?? null,
 						win?.source ?? null,
+						req.effort ?? null,
+						req.thinkingMs ?? null,
 					)
 				}
 
@@ -2108,7 +2159,7 @@ function createBatchWriter(
 
 				for (let ord = 0; ord < input.skillInvocations.length; ord += 1) {
 					const inv = input.skillInvocations[ord]!
-					stmts.insertSkillInvocation.run(inv.thread, ord, inv.seq, inv.name, inv.toolUseId)
+					stmts.insertSkillInvocation.run(inv.thread, ord, inv.seq, inv.name, inv.toolUseId, inv.via ?? null)
 				}
 
 				for (let ord = 0; ord < input.costStates.length; ord += 1) {
@@ -2148,6 +2199,12 @@ function createBatchWriter(
 						span.subagentType,
 						span.subagentModel,
 						span.browser === true ? 1 : 0,
+						span.cls ?? null,
+						span.mcpTool ?? null,
+						span.chain === undefined ? null : span.chain ? 1 : 0,
+						span.shape ?? null,
+						span.permissionSource ?? null,
+						span.permissionWaitMs ?? null,
 					)
 				}
 				for (let ord = 0; ord < timeline.wakes.length; ord += 1) {
@@ -2217,6 +2274,9 @@ function createBatchWriter(
 							ws.usedPercent,
 							ws.resetsAt,
 							ws.source,
+							ws.limitId ?? null,
+							ws.planType ?? null,
+							ws.creditsJson ?? null,
 						)
 					}
 				}
@@ -2736,6 +2796,7 @@ export class CacheStore {
 						source: row.source as string,
 						startedAt: row.started_at as number,
 						file: row.file as string,
+						...threadV2Fields(row),
 					}
 				})
 				.sort((a, b) => a.file.localeCompare(b.file))
@@ -2799,6 +2860,7 @@ export class CacheStore {
 					replayOf: (row.replay_of as RequestId | null) ?? null,
 					window: win,
 					...(nonThinking !== null ? { nonThinkingOutputChars: nonThinking } : {}),
+					...requestV2Fields(row),
 				})
 			}
 			const requests: Request[] = []
@@ -2953,13 +3015,13 @@ export class CacheStore {
 				const invBuckets: SkillInvocation[][] = Array.from({ length: threads.length }, () => [])
 				const invRows = db
 					.prepare(`
-						SELECT s.thread, s.seq, s.name, s.tool_use_id
+						SELECT s.thread, s.seq, s.name, s.tool_use_id, s.via
 						FROM skill_invocation s
 						JOIN thread t ON t.id = s.thread
 						WHERE t.provider = '${provider}'
 						ORDER BY s.thread ASC, s.ord ASC
 					`)
-					.all() as { thread: ThreadId; seq: number; name: string; tool_use_id: string | null }[]
+					.all() as { thread: ThreadId; seq: number; name: string; tool_use_id: string | null; via: SkillVia | null }[]
 				for (const row of invRows) {
 					const bucketIdx = threadIndexById.get(row.thread)
 					if (bucketIdx === undefined) continue
@@ -2968,6 +3030,7 @@ export class CacheStore {
 						seq: row.seq,
 						name: row.name,
 						toolUseId: row.tool_use_id,
+						...(row.via === null ? {} : { via: row.via }),
 					})
 				}
 				for (const bucket of invBuckets) {
@@ -3135,6 +3198,7 @@ export class CacheStore {
 					source: row.source as string,
 					startedAt: row.started_at as number,
 					file: row.file as string,
+					...threadV2Fields(row),
 				}),
 			)
 			const requests = (
@@ -3166,6 +3230,7 @@ export class CacheStore {
 					cwd: (row.cwd as string | null) ?? null,
 					replayOf: null,
 					window: null,
+					...requestV2Fields(row),
 				}),
 			)
 			return {
@@ -3219,7 +3284,7 @@ export class CacheStore {
 		return this.withReadSnapshot((db) => {
 			const rows = db
 				.prepare(
-					'SELECT provider, account, window_minutes, at, used_percent, resets_at, source FROM window_sample ORDER BY at ASC',
+					'SELECT provider, account, window_minutes, at, used_percent, resets_at, source, limit_id, plan_type, credits_json FROM window_sample ORDER BY at ASC',
 				)
 				.all() as Record<string, unknown>[]
 			return rows.map((row): WindowSample => ({
@@ -3230,6 +3295,9 @@ export class CacheStore {
 				usedPercent: row.used_percent as number,
 				resetsAt: row.resets_at as number,
 				source: row.source as WindowSample['source'],
+				...optionalText('limitId', row.limit_id),
+				...optionalText('planType', row.plan_type),
+				...optionalText('creditsJson', row.credits_json),
 			}))
 		})
 	}

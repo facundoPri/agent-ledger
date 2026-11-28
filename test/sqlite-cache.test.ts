@@ -16,7 +16,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { runCli } from '../src/cli.ts'
-import { CACHE_SCHEMA_VERSION, CacheStore, resolveCacheDbPath } from '../src/store.ts'
+import type { ModelId, RequestId, ThreadId } from '../src/domain.ts'
+import { CACHE_SCHEMA_VERSION, CacheStore, type CacheClaudeFileInput, resolveCacheDbPath } from '../src/store.ts'
 import { syncAll, syncCache } from '../src/sync.ts'
 import {
 	createCacheBreakFixture,
@@ -899,6 +900,209 @@ test('handles empty Claude directory and concurrent incremental sync + atomic re
 			assert.equal(reader.loadClaudeData({ includeAdditions: false }).threads.length, 4)
 		} finally {
 			reader.close()
+		}
+	})
+})
+
+const V2_COLUMNS = {
+	thread: ['repo_key', 'repo_resolution', 'worktree'],
+	request: ['effort', 'thinking_ms'],
+	tool_span: ['cls', 'mcp_tool', 'chain', 'shape', 'permission_source', 'permission_wait_ms'],
+	skill_invocation: ['via'],
+	window_sample: ['limit_id', 'plan_type', 'credits_json'],
+} as const
+
+const ZERO_STATS = {
+	listingsSeen: 0,
+	comparedListings: 0,
+	parsedEntries: 0,
+	expectedNames: 0,
+	comparedEntries: 0,
+	mismatchedListings: 0,
+	mismatchedEntries: 0,
+}
+
+function syntheticFile(path: string, thread: ThreadId, v2: boolean): CacheClaudeFileInput {
+	const request = {
+		id: `r-${path}` as RequestId,
+		thread,
+		seq: 0,
+		segment: 0,
+		at: 1_000,
+		model: 'claude-synthetic' as ModelId,
+		tokens: { uncached: 1, cacheRead: 2, cacheWrite5m: 3, cacheWrite1h: 4, output: 5, reasoning: 0 },
+		usageTrust: 'exact' as const,
+		skill: null,
+		branch: null,
+		cwd: null,
+		replayOf: null,
+		window: null,
+	}
+	const span = {
+		thread,
+		toolUseId: `tu-${path}`,
+		tool: 'Bash',
+		program: 'git',
+		sub: 'status',
+		start: 1_000,
+		end: 1_500,
+		background: false,
+		resultChars: 10,
+		isError: false,
+		subagentType: null,
+		subagentModel: null,
+	}
+	const sample = {
+		provider: 'codex' as const,
+		account: 'acct',
+		windowMinutes: 300 as const,
+		at: 1_000,
+		usedPercent: 12.5,
+		resetsAt: 9_000,
+		source: 'codex_rollout' as const,
+	}
+	return {
+		sourcePath: path,
+		size: 1,
+		mtimeMs: 1,
+		metaSize: null,
+		metaMtimeMs: null,
+		thread: {
+			id: thread,
+			provider: 'claude',
+			sessionId: `s-${path}`,
+			parent: null,
+			agentType: null,
+			source: 'main',
+			startedAt: 1_000,
+			file: path,
+			...(v2 ? { repoKey: 'repo-a', repoResolution: 'git' as const, worktree: 'wt-a' } : {}),
+		},
+		requests: [v2 ? { ...request, effort: 'xhigh', thinkingMs: 2_500 } : request],
+		additions: [],
+		catalogs: [],
+		skillInvocations: [{ thread, seq: 0, name: 'synthetic-skill', toolUseId: null, ...(v2 ? { via: 'slash' as const } : {}) }],
+		catalogStats: ZERO_STATS,
+		prefixMutations: [],
+		costStates: [],
+		timeline: {
+			toolSpans: [
+				v2
+					? { ...span, cls: 'vcs', mcpTool: 'save_issue', chain: false, shape: 'git status --short', permissionSource: 'human', permissionWaitMs: 4_200 }
+					: span,
+				...(v2 ? [{ ...span, toolUseId: `tu2-${path}`, chain: true }] : []),
+			],
+			wakes: [],
+			compactions: [],
+			errors: [],
+			outOfOrder: 0,
+		},
+		parseErrors: [],
+		windowSamples: [
+			v2 ? { ...sample, source: 'statusline' as const, limitId: 'limit-1', planType: 'plus', creditsJson: '{"balance":"1"}' } : sample,
+		],
+	}
+}
+
+test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter sets it', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const db = new DatabaseSync(resolveCacheDbPath({ ledgerHome }), { readOnly: true })
+		try {
+			const version = db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version: number }
+			assert.equal(version.version, CACHE_SCHEMA_VERSION)
+			for (const [table, columns] of Object.entries(V2_COLUMNS)) {
+				const present = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name)
+				for (const column of columns) {
+					assert.ok(present.includes(column), `${table}.${column} exists`)
+					const filled = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IS NOT NULL`).get() as { n: number }
+					assert.equal(filled.n, 0, `${table}.${column} is NULL after a rebuild`)
+				}
+			}
+			const rows = db.prepare('SELECT COUNT(*) AS n FROM request').get() as { n: number }
+			assert.ok(rows.n > 0, 'the fixture wrote requests')
+		} finally {
+			db.close()
+		}
+	})
+})
+
+test('a cache written at the previous schema version rebuilds with the v2 columns', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const dbPath = resolveCacheDbPath({ ledgerHome })
+		const old = new DatabaseSync(dbPath)
+		try {
+			old.exec('ALTER TABLE thread DROP COLUMN repo_key; ALTER TABLE request DROP COLUMN effort')
+			old.exec(`UPDATE schema_version SET version = ${CACHE_SCHEMA_VERSION - 1} WHERE id = 1`)
+		} finally {
+			old.close()
+		}
+		const result = await syncCache({ claudeDir, ledgerHome })
+		assert.equal(result.mode, 'schema_rebuild')
+		const db = new DatabaseSync(dbPath, { readOnly: true })
+		try {
+			assert.doesNotThrow(() => db.prepare('SELECT repo_key FROM thread').all())
+			assert.doesNotThrow(() => db.prepare('SELECT effort FROM request').all())
+		} finally {
+			db.close()
+		}
+	})
+})
+
+test('the store writes the v2 fields an adapter sets and reads them back; unset fields stay absent', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		mkdirSync(claudeDir)
+		const store = new CacheStore({ ledgerHome: join(root, 'ledger-home') })
+		try {
+			await syncCache({ store, claudeDir, includeJournal: false })
+			await store.withWriteLock(async (writer) => {
+				writer.replaceClaudeFile(syntheticFile('with-v2', 'thread-v2' as ThreadId, true))
+				writer.replaceClaudeFile(syntheticFile('without-v2', 'thread-plain' as ThreadId, false))
+			})
+			const data = store.loadClaudeData({ includeTimeline: true })
+			const byThread = <T extends { readonly thread: ThreadId }>(rows: readonly T[], id: string) =>
+				rows.filter((row) => row.thread === id)
+			const thread = data.threads.find((t) => t.id === 'thread-v2')!
+			assert.equal(thread.repoKey, 'repo-a')
+			assert.equal(thread.repoResolution, 'git')
+			assert.equal(thread.worktree, 'wt-a')
+			assert.equal(byThread(data.requests, 'thread-v2')[0]!.effort, 'xhigh')
+			assert.equal(byThread(data.requests, 'thread-v2')[0]!.thinkingMs, 2_500)
+			assert.deepEqual(
+				byThread(data.skillInvocations, 'thread-v2').map((s) => s.via),
+				['slash'],
+			)
+			const span = byThread(data.timeline.toolSpans, 'thread-v2')[0]!
+			assert.equal(span.cls, 'vcs')
+			assert.equal(span.mcpTool, 'save_issue')
+			assert.equal(span.chain, false)
+			assert.equal(byThread(data.timeline.toolSpans, 'thread-v2')[1]!.chain, true)
+			assert.equal(span.shape, 'git status --short')
+			assert.equal(span.permissionSource, 'human')
+			assert.equal(span.permissionWaitMs, 4_200)
+			const sample = store.loadWindowSamples().find((s) => s.source === 'statusline')!
+			assert.equal(sample.limitId, 'limit-1')
+			assert.equal(sample.planType, 'plus')
+			assert.equal(sample.creditsJson, '{"balance":"1"}')
+
+			const plain = data.threads.find((t) => t.id === 'thread-plain')!
+			for (const key of ['repoKey', 'repoResolution', 'worktree']) assert.ok(!(key in plain), `thread.${key} absent`)
+			for (const key of ['effort', 'thinkingMs']) assert.ok(!(key in byThread(data.requests, 'thread-plain')[0]!), `request.${key} absent`)
+			assert.ok(!('via' in byThread(data.skillInvocations, 'thread-plain')[0]!), 'skill.via absent')
+			const plainSpan = byThread(data.timeline.toolSpans, 'thread-plain')[0]!
+			for (const key of ['cls', 'mcpTool', 'chain', 'shape', 'permissionSource', 'permissionWaitMs']) assert.ok(!(key in plainSpan), `span.${key} absent`)
+			const plainSample = store.loadWindowSamples().find((s) => s.source === 'codex_rollout')!
+			for (const key of ['limitId', 'planType', 'creditsJson']) assert.ok(!(key in plainSample), `sample.${key} absent`)
+		} finally {
+			store.close()
 		}
 	})
 })

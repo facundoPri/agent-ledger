@@ -35,7 +35,7 @@ agent-ledger's journaled copy of one Orca dispatch row, with its worker and coor
 _Avoid_: Job, task (an Orca task is the work a dispatch carries out)
 
 **Window sample**:
-One reading of a plan window's used percentage at a time, from Codex `rate_limits`, CodexBar history, or a quota rejection.
+One reading of a plan window's used percentage at a time, from Codex `rate_limits`, CodexBar history, the Claude statusline, or a quota rejection. It can also carry the rate limit id, the plan type, and the credits block of the reading.
 _Avoid_: Quota snapshot, usage reading
 
 **Window burndown**:
@@ -73,6 +73,42 @@ _Avoid_: Turn, step, Segment (a Segment is the run of Requests between two compa
 **Wake source**:
 The class of the record that started a turn after a wait: `human`, `dispatch`, `orca_message`, `task_notification`, `scheduled`, `system`, or `unknown`.
 _Avoid_: Trigger, cause
+
+**Repo**:
+The git repository a session ran in, identified by the git common dir and its remote, or by the Orca `workspaces/<repo>/<worktree>` path when the worktree is gone. A Thread stores it as `repo_key`, and `repo_resolution` says which step matched: `git`, `orca-path`, or `none`. Replaces "workspace" in filters.
+_Avoid_: Workspace, project, folder, directory (a worktree is one checkout of a repo and does not split it)
+
+**Others**:
+Sessions outside any repo, such as general orchestrators. A Thread whose `repo_resolution` is `none`.
+_Avoid_: Unknown, uncategorized
+
+**Harness**:
+The agent program that ran a session: Claude Code, Codex, Antigravity, opencode, or pi. A GPT model run inside Claude Code belongs to the Claude harness but does not spend the Claude subscription. `Thread.provider` names the harness.
+_Avoid_: Provider (in screens and filters), tool, client
+
+**Subscription**:
+A plan found on this machine for one harness and one account. It has plan windows, a monthly cost, or pay per token.
+_Avoid_: Account (an account is who owns the plan), license
+
+**Effort**:
+The reasoning level recorded on one Request: `low`, `medium`, `high`, `xhigh`, and for Codex also `max` and `ultra`, or `unknown` when the transcript has none. The raw value is stored as the harness wrote it.
+_Avoid_: Reasoning level, thinking budget (thinking time is `thinking_ms`, a separate fact)
+
+**Role**:
+What a Thread was for: main agent, subagent, workflow, auto-review, or automation.
+_Avoid_: Type (`agentType` is the subagent type the harness names), kind
+
+**Cache break**:
+A Request that wrote cache for a prefix it should have read, with its cause (TTL expiry, compaction, model change, prefix change, or unexplained) and the estimated dollars lost.
+_Avoid_: Cache miss (a miss is a Request that read nothing), invalidation
+
+**Context history**:
+The prompt size of each Request of one Thread, in order, with the part that did not come from cache, and the Cache breaks, compactions, and model changes marked between them. It is derived on read from Requests and stores no content.
+_Avoid_: Transcript, conversation log, context chart
+
+**Drill-down**:
+The detail of one Request or one tool call, opened from a Session.
+_Avoid_: Detail page, inspector
 
 ## Tokens and money
 
