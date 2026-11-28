@@ -823,7 +823,8 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		timeZone: input.timeZone,
 		dims: { day: dayDict.values, ...daily.dims },
 		daily: dailyCols,
-		subscriptions: input.subscriptions,
+		// The declared fields only: the version hashes what changes a row, and a plan's windows would bloat `core`.
+		subscriptions: input.subscriptions.map(({ id, harness, label, limitBucket, kind, lastActivityAt, inactive }) => ({ id, harness, label, limitBucket, kind, lastActivityAt, inactive })),
 		coverage: [...coverage].map(([harness, c]) => ({
 			harness,
 			requests: c.requests,

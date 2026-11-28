@@ -253,7 +253,8 @@ function createMinimalClaudeFixture(
 	writeFileSync(join(projectDir, `${sessionId}.jsonl`), `${lines.join('\n')}\n`, 'utf8')
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+// The first tick also syncs Codex and builds the snapshot; on a loaded machine it has run past 2 s. A real hang still fails.
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
 	const deadline = Date.now() + timeoutMs
 	while (!predicate()) {
 		if (Date.now() >= deadline) {

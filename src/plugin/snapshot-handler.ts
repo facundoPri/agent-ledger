@@ -293,7 +293,7 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 				notified.add(fetch)
 				deps.notify()
 			},
-		)
+		).catch(() => undefined)
 	}
 
 	const sessionKey = (query: SessionQuery): string => `${query.id}\0${query.req ?? ''}\0${query.span ?? ''}`
@@ -318,7 +318,7 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 							if (sessionFetches.get(key) === again) sessionFetches.delete(key)
 						})
 						sessionFetches.set(key, again)
-						notifyWhenChanged(again, () => true)
+						notifyWhenChanged(again, () => sessions.has(key))
 						return false
 					}
 					// Most recent last, so the session being read is the last one evicted.
