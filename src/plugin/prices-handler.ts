@@ -137,7 +137,7 @@ export function applyPriceChange(overrides: PriceOverrides, snapshots: readonly 
 }
 
 /** The file form `parsePriceOverrides` reads back. Keys sorted, so equal overrides write equal bytes. */
-export function serializePriceOverrides(overrides: PriceOverrides): string {
+export function serializePriceOverrides(overrides: PriceOverrides, extra: ExtraKeys = {}): string {
 	const tiers = (t: TierOverrides) =>
 		Object.fromEntries(OVERRIDE_TIERS.flatMap((tier) => (t[tier] === undefined ? [] : [[tier, { usdPerMTok: t[tier]!.usdPerMTok, setAt: t[tier]!.setAt }]])))
 	const models = Object.fromEntries(
@@ -149,24 +149,26 @@ export function serializePriceOverrides(overrides: PriceOverrides): string {
 				return [model, { ...tiers(entry.tiers), ...large }]
 			}),
 	)
-	return `${JSON.stringify({ version: PRICE_OVERRIDES_FILE_VERSION, models }, null, '\t')}\n`
+	return `${JSON.stringify({ ...extra, version: PRICE_OVERRIDES_FILE_VERSION, models }, null, '\t')}\n`
 }
 
+/** Keys of the file the loader does not read (a `$schema`, a comment): kept as written on every rewrite. */
+type ExtraKeys = Readonly<Record<string, unknown>>
+
 /** Strict, unlike the loader: an edit must never replace a file the owner hand-wrote and got wrong. */
-function readOverridesStrict(path: string): { overrides: PriceOverrides } {
+function readOverridesStrict(path: string): { overrides: PriceOverrides; extra: ExtraKeys } {
 	let text: string
 	try {
 		text = readFileSync(path, 'utf8')
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { overrides: Object.create(null) as PriceOverrides }
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { overrides: Object.create(null) as PriceOverrides, extra: {} }
 		throw new PriceOverridesFileError('PriceOverridesUnreadable', `cannot read ${basename(path)} (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
 	}
 	try {
 		const raw = JSON.parse(text) as unknown
-		// The loader ignores other top-level keys; a rewrite would drop them, so the file is refused instead.
-		const extra = typeof raw === 'object' && raw !== null ? Object.keys(raw).filter((key) => key !== 'version' && key !== 'models') : []
-		if (extra.length > 0) throw new Error(`unknown key "${extra[0]}"`)
-		return { overrides: parsePriceOverrides(raw) }
+		const overrides = parsePriceOverrides(raw)
+		const extra = Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([key]) => key !== 'version' && key !== 'models'))
+		return { overrides, extra }
 	} catch (error) {
 		throw new PriceOverridesFileError('PriceOverridesMalformed', `${basename(path)} is malformed (${error instanceof SyntaxError ? 'not valid JSON' : (error as Error).message})`)
 	}
@@ -180,11 +182,11 @@ export async function writePriceChange(path: string, snapshots: readonly PriceSn
 	const dir = dirname(path)
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	return withFileLock(`${path}.lock`, () => {
-		const { overrides } = readOverridesStrict(path)
+		const { overrides, extra } = readOverridesStrict(path)
 		const next = applyPriceChange(overrides, snapshots, change, new Date(nowMs).toISOString())
-		const body = serializePriceOverrides(next)
+		const body = serializePriceOverrides(next, extra)
 		// Compared as overrides, not bytes: a hand-formatted file that this change leaves equal is not rewritten.
-		if (body === serializePriceOverrides(overrides)) return false
+		if (body === serializePriceOverrides(overrides, extra)) return false
 		const temp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
 		try {
 			writeFileSync(temp, body, { mode: 0o600, flag: 'wx' })

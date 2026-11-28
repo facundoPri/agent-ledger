@@ -153,10 +153,12 @@ test('a hand-formatted file is left alone by a change that changes nothing, and 
 		assert.equal(await writePriceChange(path, table, edit('claude-opus-5-5', 'input', null), NOW), false)
 		assert.equal(readFileSync(path, 'utf8'), compact)
 
-		const noted = JSON.stringify({ version: 1, note: 'keep me', models: {} })
-		writeFileSync(path, noted)
-		await assert.rejects(writePriceChange(path, table, edit('gemini-3-pro', 'input', 2), NOW), { name: 'PriceOverridesMalformed' })
-		assert.equal(readFileSync(path, 'utf8'), noted)
+		writeFileSync(path, JSON.stringify({ $schema: 'x', version: 1, note: 'keep me', models: {} }))
+		assert.equal(await writePriceChange(path, table, edit('gemini-3-pro', 'input', 2), NOW), true)
+		const kept = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+		assert.equal(kept.note, 'keep me')
+		assert.equal(kept.$schema, 'x')
+		assert.equal(readFile(path)['gemini-3-pro']?.tiers.input?.usdPerMTok, 2)
 	}))
 
 test('any model id the loader accepts can be edited and reset; control characters cannot', () => {

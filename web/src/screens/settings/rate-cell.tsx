@@ -36,7 +36,8 @@ export function RateCellView({ cell, label, disabled, onSave }: { cell: RateCell
 			done.current = false
 		} else if (mode.kind === 'view' && refocus.current) {
 			refocus.current = false
-			button.current?.focus()
+			// Only when nothing else took focus while the save ran.
+			if (document.activeElement === null || document.activeElement === document.body) button.current?.focus()
 		}
 	}, [mode.kind])
 
@@ -87,7 +88,7 @@ export function RateCellView({ cell, label, disabled, onSave }: { cell: RateCell
 					spellCheck={false}
 					value={mode.draft}
 					placeholder={cell.table === null ? '' : formatRate(cell.table)}
-					onChange={(e) => setMode({ ...mode, draft: e.target.value, error: null })}
+					onChange={(e) => setMode({ ...mode, draft: e.target.value, error: null, failed: false })}
 					onFocus={(e) => e.currentTarget.select()}
 					onBlur={() => void commit(mode, 'blur')}
 					onKeyDown={(e) => {

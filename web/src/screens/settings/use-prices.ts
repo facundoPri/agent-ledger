@@ -16,6 +16,8 @@ export type PricesState =
 
 export type SaveOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string }
 
+const REBUILD_WAIT_MS = 120_000
+
 const FILE_ERRORS: Readonly<Record<string, string>> = {
 	PriceOverridesMalformed: 'prices.local.json is malformed',
 	PriceOverridesUnreadable: 'prices.local.json cannot be read',
@@ -57,6 +59,14 @@ export function usePrices(): { state: PricesState; save: (edit: PriceEdit) => Pr
 			return { ok: false, message: error instanceof Error && error.message !== '' ? error.message : `Not saved (${name})` }
 		}
 	}, [])
+
+	// A rebuild that fails or never runs must not leave the cost column dimmed: give it two minutes.
+	const savedAt = state.kind === 'ready' ? state.savedAt : null
+	useEffect(() => {
+		if (savedAt === null) return
+		const timer = setTimeout(() => setState((prev) => (prev.kind === 'ready' && prev.savedAt === savedAt ? { ...prev, savedAt: null } : prev)), REBUILD_WAIT_MS)
+		return () => clearTimeout(timer)
+	}, [savedAt])
 
 	useEffect(() => {
 		live.current = true

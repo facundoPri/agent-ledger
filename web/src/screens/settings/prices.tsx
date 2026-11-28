@@ -60,8 +60,7 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 	const ctx: RowContext = {
 		unit,
 		max: Math.max(0, ...rows.map((r) => (unit === 'usd' ? (r.use.usd ?? 0) : r.use.tokens))),
-		// Only after a save here, and only until a snapshot built after it arrives: a failed rebuild or a file edited
-		// elsewhere never leaves the column dimmed.
+		// Only after a save here, until a snapshot built after it arrives or two minutes pass (`usePrices`).
 		recomputing: prices.savedAt !== null && core.builtAt < prices.savedAt && !snapshotPricedWith(core.version, prices.version),
 		locked: prices.warnings.some((w) => Object.hasOwn(FILE_WARNINGS, w)),
 		palette: modelPalette(rows.map((r) => ({ model: r.model, tokens: r.use.tokens, priced: r.use.usd !== null }))),
@@ -120,7 +119,7 @@ function UseValue({ use, ctx }: { use: Use; ctx: RowContext }) {
 	const amount = ctx.unit === 'usd' ? (use.usd ?? 0) : use.tokens
 	const share = ctx.max > 0 ? amount / ctx.max : 0
 	let label: ReactNode
-	if (use.tokens === 0) label = <span className="text-muted-foreground" title="No use in this filter">–</span>
+	if (use.tokens === 0) label = <span className="text-xs text-muted-foreground">no use</span>
 	else if (ctx.unit === 'tokens') label = formatTokens(use.tokens)
 	else if (use.usd === null)
 		label = (
@@ -158,21 +157,36 @@ function Source({ row, ctx }: { row: ModelRow; ctx: RowContext }) {
 		) : (
 			<span className="rounded-full bg-muted px-1.5 text-[11px] leading-4 text-muted-foreground">promo until {formatDay(row.promoUntil)}</span>
 		)
+	const derived = [...row.cells, ...(row.longCells ?? [])].some((c) => c.derived)
+	// Some rates set by hand, but the model's requests still use a tier with no price: it stays unpriced.
+	const incomplete = row.editedAt !== null && row.use.tokens > 0 && row.use.usd === null
 	return (
 		<span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-			{row.editedAt !== null ? (
+			{row.editedAt !== null && (
 				<span className="inline-flex items-center gap-1 text-foreground">
 					<span aria-hidden className="size-1.5 rounded-full bg-foreground" />
 					edited {formatDay(row.editedAt)}
 				</span>
-			) : row.source === null ? (
-				<Basis kind="noPrice" explain="No table lists this model: tap a rate to price it">
-					no price
+			)}
+			{incomplete ? (
+				<Basis kind="noPrice" explain="Its requests still use a rate with no price: set the empty ones to price it">
+					incomplete
 				</Basis>
+			) : row.source === null ? (
+				row.editedAt === null && (
+					<Basis kind="noPrice" explain="No table lists this model: tap a rate to price it">
+						no price
+					</Basis>
+				)
 			) : (
 				<span className="truncate" title={row.source}>
 					{sourceLabel(row.source)}, {formatDay(row.asOf!)}
 				</span>
+			)}
+			{derived && (
+				<Basis kind="estimated" explain="Rates marked ~ are not listed by the source: derived from the model's input rate">
+					estimated
+				</Basis>
 			)}
 			{promo}
 		</span>
@@ -184,9 +198,9 @@ function ResetButton({ row, ctx }: { row: ModelRow; ctx: RowContext }) {
 	const [error, setError] = useState<string | null>(null)
 	if (row.editedAt === null) return null
 	return (
-		<span className="inline-flex items-center gap-1.5">
+		<span className="relative inline-flex">
 			{error !== null && (
-				<span role="alert" className="text-[11px] text-[var(--chart-crit)]">
+				<span role="alert" className="absolute top-full right-0 z-10 mt-0.5 rounded-sm bg-background px-1 text-[11px] leading-4 whitespace-nowrap text-[var(--chart-crit)]">
 					{error}
 				</span>
 			)}
@@ -279,10 +293,10 @@ function WideTable({ groups, ctx, harnessLabel }: { groups: readonly HarnessGrou
 										<Rate row={row} cell={cell} ctx={ctx} label={RATE_COLUMNS[i]!.label} />
 									</td>
 								))}
-								<td className="py-1.5 pl-4" rowSpan={row.longCells === null ? 1 : 2}>
+								<td className="py-2 pl-4 align-top" rowSpan={row.longCells === null ? 1 : 2}>
 									<Source row={row} ctx={ctx} />
 								</td>
-								<td className="py-1.5 text-right" rowSpan={row.longCells === null ? 1 : 2}>
+								<td className="py-1 text-right align-top" rowSpan={row.longCells === null ? 1 : 2}>
 									<ResetButton row={row} ctx={ctx} />
 								</td>
 							</tr>
