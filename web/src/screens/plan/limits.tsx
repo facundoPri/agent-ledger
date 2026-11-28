@@ -139,7 +139,7 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 	if (r.at === null && row.gauges.length === 0)
 		return (
 			<Basis kind="estimated" explain={`No reading of this account's windows yet, so there is nothing to show.${hint}`}>
-				no reading
+				estimated, no reading
 			</Basis>
 		)
 	if (r.at === null)

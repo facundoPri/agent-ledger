@@ -254,14 +254,14 @@ const indent = (text: string) => text.split('\n').map((line) => `  ${line}`)
 /** What `install` would change, read before anything is written. */
 function formatInstallPreview(result: StatuslineInstallResult, statuslinePath: string | undefined): string {
 	return [
-		`dry run, nothing written. \`agent-ledger statusline install\` would ${result.outcome === 'installed' ? 'install' : 'update'} the statusline tee in ${result.settingsPath}.`,
-		'it changes one key, statusLine.command; every other setting stays as it is.',
+		`dry run, nothing written. \`agent-ledger statusline install\` would ${result.outcome === 'installed' ? 'install' : 'update'} the statusline wrapper in ${result.settingsPath}.`,
+		'it changes one setting, statusLine (its command, plus type when the setting is new); every other setting stays as it is.',
 		...(result.hadStatusLine ? ['your statusline command runs unchanged inside the new one and prints the same line:', ...indent(result.original)] : ['no statusline is set now: the prompt line stays empty.']),
 		`each statusline update also hands the same input, in the background, to:`,
 		...indent(result.recordCommand ?? ''),
 		'that command runs the cli.ts of this checkout: install from the checkout you keep, and run install again after moving it.',
 		`it appends the 5 h and weekly readings to ${statuslinePath ?? 'statusline.jsonl in the ledger home'} (AGENT_LEDGER_HOME in Claude Code's environment moves it).`,
-		...(!result.hadFile ? [`${result.settingsPath} does not exist yet; it is created with only that key.`] : result.backupPath !== null ? [`the file as it is now is copied to ${result.backupPath} first.`] : []),
+		...(!result.hadFile ? [`${result.settingsPath} does not exist yet; it is created with only that setting.`] : result.backupPath !== null ? [`the file as it is now is copied to ${result.backupPath} first.`] : []),
 		'the new command:',
 		...indent(result.command ?? ''),
 		'install with: agent-ledger statusline install. undo later with: agent-ledger statusline uninstall',

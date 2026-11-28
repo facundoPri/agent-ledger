@@ -37,7 +37,7 @@ describe('Plan', () => {
 
 	test('with no reading at all the Claude row shows no meter and no number, only the estimate mark', () => {
 		const html = render({ scenario: 'no-readings', harnesses: ['claude'] })
-		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?no reading/)
+		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, no reading/)
 		expect(text(html)).not.toMatch(/5 h ~?\d+%/)
 	})
 
