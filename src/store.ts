@@ -3364,11 +3364,31 @@ export class CacheStore {
 		}
 	}
 
+	/** Without `replaceNewer` (an explicit --rebuild), a cache at a newer schema than this code stays as it is. */
+	private assertNotNewer(replaceNewer: boolean): void {
+		if (replaceNewer) return
+		let db: DatabaseSync
+		try {
+			db = new DatabaseSync(this.dbPath, { readOnly: true })
+		} catch {
+			return
+		}
+		try {
+			db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`)
+			const version = readSchemaVersionFromDb(db)
+			if (version !== null && version > CACHE_SCHEMA_VERSION) throw new CacheSchemaNewerError(version, CACHE_SCHEMA_VERSION)
+		} finally {
+			db.close()
+		}
+	}
+
 	async rebuildWith(
 		populate: (writer: CacheBatchWriter) => Promise<void> | void,
-		options?: { readonly signal?: AbortSignal },
+		options?: { readonly signal?: AbortSignal; readonly replaceNewer?: boolean },
 	): Promise<void> {
 		ensureLedgerHomeDir(this.ledgerHome)
+		// Checked before the build to skip the work, and again under the lock because another process may publish meanwhile.
+		this.assertNotNewer(options?.replaceNewer === true)
 		const nonce = randomBytes(6).toString('hex')
 		const tmpPath = join(this.ledgerHome, `${CACHE_TMP_PREFIX}${process.pid}.${nonce}`)
 		let tmpDb: DatabaseSync | null = null
@@ -3405,6 +3425,7 @@ export class CacheStore {
 			const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs)
 			try {
 				await verifyLockOwnership(lock)
+				this.assertNotNewer(options?.replaceNewer === true)
 				if (options?.signal?.aborted) {
 					const abortError = new Error('Cache rebuild aborted')
 					abortError.name = 'AbortError'
