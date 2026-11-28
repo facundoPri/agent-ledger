@@ -150,7 +150,7 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 	const open = row.gauges.filter((g) => g.kind !== 'idle')
 	if (open.length > 0 && open.every((g) => g.kind === 'none'))
 		return (
-			<Basis kind="missing" explain={`The last reading, from ${source}, is ${age} old, and the account was used since, so no percent is shown.${hint}`}>
+			<Basis kind="missing" explain={`The last reading, from ${source}, is ${age} old, and the account may have been used since, so no percent is shown.${hint}`}>
 				no current reading
 			</Basis>
 		)

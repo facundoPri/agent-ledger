@@ -432,6 +432,7 @@ export function buildWindowBurndown(
  */
 function liveReading(open: OpenWindow, rejection: QuotaRejection | undefined, spend: SpendIndex, nowMs: number): WindowReading | null {
 	if (rejection !== undefined) return { usedPercent: 100, at: rejection.at, source: 'quota_rejected' }
+	// The newest sample decides, whatever its source: an older reading that would still hold is superseded by a newer value.
 	const last = open.samples.filter((s) => s.at >= open.startsAt).at(-1)
 	if (last === undefined) return null
 	const reading = { usedPercent: last.usedPercent, at: last.at, source: last.source }
@@ -520,7 +521,8 @@ function buildAllowance(
 	const openFiveEnd = fiveHour.resetsAt !== null && fiveHour.resetsAt > nowMs ? Math.min(fiveHour.resetsAt, weekly.resetsAt) : nowMs
 	const byTime = (fiveHour.resetsAt !== null ? 1 : 0) + Math.max(0, Math.ceil((weekly.resetsAt - openFiveEnd) / fiveLength))
 	const weeklyPercentPerFiveHour = fiveRate !== null && weekRate !== null && fiveRate > 0 ? (100 * weekRate) / fiveRate : null
-	const byWeeklyBudget = weeklyPercentPerFiveHour === null || weeklyPercentPerFiveHour <= 0 ? null : Math.max(0, 100 - weekly.current.usedPercent) / weeklyPercentPerFiveHour
+	// Only from a weekly reading that holds: with none, what is left of the week is unknown.
+	const byWeeklyBudget = weekly.reading === null || weeklyPercentPerFiveHour === null || weeklyPercentPerFiveHour <= 0 ? null : Math.max(0, 100 - weekly.reading.usedPercent) / weeklyPercentPerFiveHour
 	return { byTime, byWeeklyBudget, weeklyPercentPerFiveHour }
 }
 

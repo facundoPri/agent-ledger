@@ -32,7 +32,7 @@ describe('Plan', () => {
 		const html = render({ harnesses: ['claude'] })
 		const t = text(html).split('Acme')[0]!
 		expect(html).toMatch(/data-basis="missing"[^>]*>no current reading/)
-		expect(html).toContain('the last reading, from Claude app, is 40m old'.replace('the', 'The'))
+		expect(html).toContain('The last reading, from Claude app, is 40m old')
 		expect(html).toContain('open claude in a terminal')
 		expect(t).toMatch(/5 h \$[\d,.]+ spent here – resets/)
 		expect(t).not.toMatch(/\d+%/)

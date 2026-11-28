@@ -166,3 +166,4 @@ test('a window with no current reading is never named, and the tooltip says so i
 	assert.equal(one.label, 'wk')
 	assert.match(one.detail, /^5h no current reading, resets 18:00; weekly 50% used/)
 })
+

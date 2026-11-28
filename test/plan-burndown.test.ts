@@ -257,6 +257,10 @@ test('5 h windows left counts windows by time and by the weekly percentage a ful
 	assert.equal(view.fiveHourAllowance?.weeklyPercentPerFiveHour, 10)
 	assert.equal(view.fiveHourAllowance?.byWeeklyBudget, 6)
 	assert.equal(view.fiveHourAllowance?.byTime, 1 + Math.ceil(17 / 5))
+	const later = now + 20 * MIN
+	const lateView = buildPlanView({ provider: 'claude', samples: [...fiveSeries, ...weekSeries], spend: indexSpend([...spend, { at: now + 5 * MIN, costUsd: 10 }]), nowMs: later })
+	assert.equal(lateView.weekly.reading, null)
+	assert.equal(lateView.fiveHourAllowance?.byWeeklyBudget, null, 'with no weekly reading, what is left of the week is unknown')
 })
 
 test('the outside-use share counts only intervals that have a rate', () => {
