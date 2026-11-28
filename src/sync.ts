@@ -53,6 +53,7 @@ import {
 	appendOrcaJournalFromSnapshot,
 	CACHE_SCHEMA_VERSION,
 	CacheSchemaMismatchError,
+	CacheSchemaNewerError,
 	CacheStore,
 	discoverJournalFiles,
 	projectDispatches,
@@ -448,6 +449,12 @@ async function runFullRebuild(
 	started: number,
 	options?: SyncCacheOptions,
 ): Promise<CacheSyncResult> {
+	if (mode === 'schema_rebuild') {
+		const state = store.inspect()
+		if (state.kind === 'schema_mismatch' && state.foundVersion !== null && state.foundVersion > CACHE_SCHEMA_VERSION) {
+			throw new CacheSchemaNewerError(state.foundVersion, CACHE_SCHEMA_VERSION)
+		}
+	}
 	const signal = options?.signal
 	const resolveRepoOf = createSyncRepoResolver(options)
 	let parsedFiles = 0

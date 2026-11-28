@@ -2484,6 +2484,19 @@ export class CacheSchemaMismatchError extends Error {
 	}
 }
 
+/** The cache on disk is at a newer schema than this code: an older process must not rebuild it down. */
+export class CacheSchemaNewerError extends Error {
+	readonly foundVersion: number
+	readonly supportedVersion: number
+
+	constructor(foundVersion: number, supportedVersion: number) {
+		super(`Cache schema version ${foundVersion} is newer than ${supportedVersion}; update agent-ledger or run --rebuild`)
+		this.name = 'CacheSchemaNewerError'
+		this.foundVersion = foundVersion
+		this.supportedVersion = supportedVersion
+	}
+}
+
 export class CacheStore {
 	readonly ledgerHome: string
 	readonly dbPath: string
