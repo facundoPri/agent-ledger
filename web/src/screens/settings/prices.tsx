@@ -293,10 +293,10 @@ function WideTable({ groups, ctx, harnessLabel }: { groups: readonly HarnessGrou
 										<Rate row={row} cell={cell} ctx={ctx} label={RATE_COLUMNS[i]!.label} />
 									</td>
 								))}
-								<td className="py-2 pl-4 align-top" rowSpan={row.longCells === null ? 1 : 2}>
+								<td className={cn('pl-4', row.longCells === null ? 'py-1.5' : 'py-2 align-top')} rowSpan={row.longCells === null ? 1 : 2}>
 									<Source row={row} ctx={ctx} />
 								</td>
-								<td className="py-1 text-right align-top" rowSpan={row.longCells === null ? 1 : 2}>
+								<td className={cn('text-right', row.longCells === null ? 'py-1.5' : 'py-1 align-top')} rowSpan={row.longCells === null ? 1 : 2}>
 									<ResetButton row={row} ctx={ctx} />
 								</td>
 							</tr>
