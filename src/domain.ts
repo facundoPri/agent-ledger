@@ -195,7 +195,7 @@ export interface WindowSample {
 	readonly usedPercent: number
 	readonly resetsAt: number
 	readonly source: WindowSampleSource
-	/** v2. The rate limit this sample belongs to. Absent until an adapter sets it. */
+	/** v2. The rate limit this sample belongs to. Absent until an adapter sets it. The `limitId`, `planType` and `creditsJson` fields persist on `window_sample` rows only; a `Request.window` read back from the cache does not carry them. */
 	readonly limitId?: string
 	/** v2. The plan the account was on when the sample was taken. */
 	readonly planType?: string
