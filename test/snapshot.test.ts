@@ -225,6 +225,33 @@ test('tools: calls, time, failures, chains and context cost by class; background
 	assert.equal(tools.dims.session[tools.slowest.session[0]!], 'a')
 })
 
+test('tools: sessions per cell, example shapes per class, and the shape of each slow call', () => {
+	const threads = [thread('a'), thread('b')]
+	const requests = [request('a', 0, T0), request('b', 0, T0 + MIN)]
+	const spans = [
+		span('a', 't1', T0 + 10_000, 9_000, { cls: 'bun test', shape: 'bun run typecheck' }),
+		span('a', 't2', T0 + 20_000, 1_000, { cls: 'bun test', shape: 'bun test -t' }),
+		span('b', 't3', T0 + 70_000, 2_000, { cls: 'bun test', shape: 'bun test -t' }),
+		span('b', 't4', T0 + 80_000, 3_000, { cls: 'bun test', shape: 'bun test' }),
+		span('b', 't5', T0 + 90_000, 500, { cls: 'sed' }),
+	]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const bun = tools.dims.cls.indexOf('bun test')
+	const sed = tools.dims.cls.indexOf('sed')
+	assert.equal(tools.toolDaily.sessions[tools.toolDaily.cls.indexOf(bun)], 2)
+	assert.equal(tools.toolDaily.sessions[tools.toolDaily.cls.indexOf(sed)], 1)
+	assert.deepEqual(
+		tools.dims.clsShapes[bun]!.map((i) => tools.dims.shape[i]),
+		['bun test -t', 'bun run typecheck'],
+		'the most called shape first; a shape equal to its class is not an example',
+	)
+	assert.deepEqual(tools.dims.clsShapes[sed], [])
+	const slow = (span: string) => tools.slowest.shape[tools.slowest.span.indexOf(span)]!
+	assert.equal(tools.dims.shape[slow('t1')], 'bun run typecheck')
+	assert.equal(slow('t4'), -1)
+	assert.equal(slow('t5'), -1)
+})
+
 test('skills: invocations and runs of consecutive requests with an active-window histogram', () => {
 	const threads = [thread('a')]
 	const requests = [

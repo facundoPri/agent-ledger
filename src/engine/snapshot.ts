@@ -32,6 +32,8 @@ export const SLOWEST_PER_DAY = 20
 export const SLOWEST_PER_CLASS_MONTH = 5
 /** A tool class counts as run by a session when it took at least this share of the session's tool time. */
 export const SESSION_CLASS_MIN_SHARE = 0.1
+/** Command shapes kept per class as examples, the most called first. */
+export const SHAPES_PER_CLASS = 5
 
 /** 16 log-2 buckets of call or run duration. Bucket `i < 15` holds durations under `DURATION_BUCKET_UPPER_MS[i]`. */
 export const DURATION_BUCKETS = 16
@@ -428,6 +430,10 @@ export interface ToolsPart extends PartBase<'tools'> {
 		/** Family of each class, aligned with `cls`. */
 		readonly family: ToolFamily[]
 		readonly session: string[]
+		/** Command shapes (program, subcommand and flag names; never arguments or paths). */
+		readonly shape: string[]
+		/** Aligned with `cls`: up to `SHAPES_PER_CLASS` shapes of the class over all time, the most called first. A shape equal to its class is left out. */
+		readonly clsShapes: number[][]
 	}
 	readonly toolDaily: {
 		readonly day: number[]
@@ -441,6 +447,8 @@ export interface ToolsPart extends PartBase<'tools'> {
 		readonly errors: number[]
 		readonly chained: number[]
 		readonly background: number[]
+		/** Distinct sessions with a call in the cell. A session has one harness and one repo, so only a sum over days can count it twice. */
+		readonly sessions: number[]
 		/** Estimated: result tokens carried by later requests. */
 		readonly contextTokens: number[]
 		readonly contextUsd: (number | null)[]
@@ -456,6 +464,8 @@ export interface ToolsPart extends PartBase<'tools'> {
 		readonly ms: number[]
 		readonly session: number[]
 		readonly span: string[]
+		/** `dims.shape` index, or -1 when the call has no shape beyond its class. */
+		readonly shape: number[]
 	}
 }
 
@@ -862,7 +872,9 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 
 	// tools
 	const rates = cacheReadRates(input.snapshots)
-	const tDims = { day: new Dict<string>(), harness: new Dict<string>(), repo: new Dict<string | null>(), cls: new Dict<string>(), session: new Dict<string>() }
+	const tDims = { day: new Dict<string>(), harness: new Dict<string>(), repo: new Dict<string | null>(), cls: new Dict<string>(), session: new Dict<string>(), shape: new Dict<string>() }
+	const shapeCalls = new Map<number, Map<string, number>>()
+	const shapeOf = (span: ToolSpan, cls: number): string | null => (span.shape === undefined || span.shape === tDims.cls.values[cls] ? null : span.shape)
 	const families: ToolFamily[] = []
 	const clsId = (span: ToolSpan) => {
 		const { cls, family } = toolClassOf(span)
@@ -885,9 +897,10 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		contextUsd: number
 		contextPriced: boolean
 		hist: number[]
+		sessions: Set<string>
 	}
 	const toolCells = new Map<string, ToolCell>()
-	type SlowCall = { ms: number; day: number; harness: number; repo: number; cls: number; span: string }
+	type SlowCall = { ms: number; day: number; harness: number; repo: number; cls: number; span: string; shape: string | null }
 	const slowGroups = new Map<string, { keep: number; calls: SlowCall[] }>()
 	const keepSlow = (group: string, keep: number, call: SlowCall) => {
 		let entry = slowGroups.get(group)
@@ -917,10 +930,17 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			const key = `${day}|${harness}|${repo}|${cls}`
 			let cell = toolCells.get(key)
 			if (cell === undefined) {
-				cell = { day, harness, repo, cls, calls: 0, ms: 0, timed: 0, errors: 0, chained: 0, background: 0, contextTokens: 0, contextUsd: 0, contextPriced: false, hist: new Array<number>(DURATION_BUCKETS).fill(0) }
+				cell = { day, harness, repo, cls, calls: 0, ms: 0, timed: 0, errors: 0, chained: 0, background: 0, contextTokens: 0, contextUsd: 0, contextPriced: false, hist: new Array<number>(DURATION_BUCKETS).fill(0), sessions: new Set() }
 				toolCells.set(key, cell)
 			}
 			const ms = spanMs(span)
+			const shape = shapeOf(span, cls)
+			if (shape !== null) {
+				const counts = shapeCalls.get(cls) ?? new Map<string, number>()
+				counts.set(shape, (counts.get(shape) ?? 0) + 1)
+				shapeCalls.set(cls, counts)
+			}
+			cell.sessions.add(ti.sessionId)
 			cell.calls += 1
 			if (span.isError) cell.errors += 1
 			if (span.chain === true) cell.chained += 1
@@ -938,14 +958,14 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 				const perSession = sessionToolMs.get(ti.sessionId) ?? new Map<number, number>()
 				perSession.set(cls, (perSession.get(cls) ?? 0) + ms)
 				sessionToolMs.set(ti.sessionId, perSession)
-				const call: SlowCall = { ms, day, harness, repo, cls, span: span.toolUseId }
+				const call: SlowCall = { ms, day, harness, repo, cls, span: span.toolUseId, shape }
 				keepSlow(`d${day}`, SLOWEST_PER_DAY, call)
 				keepSlow(`c${cls}|${dayOf(span.start).slice(0, 7)}`, SLOWEST_PER_CLASS_MONTH, call)
 				slowSession.set(call, ti.sessionId)
 			}
 		}
 	}
-	const toolDaily: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], contextTokens: [], contextUsd: [], hist: [] }
+	const toolDaily: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], hist: [] }
 	for (const cell of toolCells.values()) {
 		toolDaily.day.push(cell.day)
 		toolDaily.harness.push(cell.harness)
@@ -957,12 +977,19 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		toolDaily.errors.push(cell.errors)
 		toolDaily.chained.push(cell.chained)
 		toolDaily.background.push(cell.background)
+		toolDaily.sessions.push(cell.sessions.size)
 		toolDaily.contextTokens.push(cell.contextTokens)
 		// Estimated, so four decimals carry all it says.
 		toolDaily.contextUsd.push(cell.contextPriced ? Math.round(cell.contextUsd * 1e4) / 1e4 : null)
 		toolDaily.hist.push(sparseHistogram(cell.hist))
 	}
-	const slowest: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [] }
+	const clsShapes = tDims.cls.values.map((_, cls) =>
+		[...(shapeCalls.get(cls) ?? [])]
+			.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+			.slice(0, SHAPES_PER_CLASS)
+			.map(([shape]) => tDims.shape.id(shape)),
+	)
+	const slowest: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
 	const kept = new Set<SlowCall>()
 	for (const { keep, calls } of slowGroups.values()) for (const call of calls.sort((a, b) => b.ms - a.ms).slice(0, keep)) kept.add(call)
 	for (const call of [...kept].sort((a, b) => b.ms - a.ms)) {
@@ -973,11 +1000,12 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		slowest.ms.push(call.ms)
 		slowest.session.push(tDims.session.id(slowSession.get(call)!))
 		slowest.span.push(call.span)
+		slowest.shape.push(call.shape === null ? -1 : tDims.shape.id(call.shape))
 	}
 	const tools: ToolsPart = {
 		part: 'tools',
 		...base,
-		dims: { day: tDims.day.values, harness: tDims.harness.values, repo: tDims.repo.values, cls: tDims.cls.values, family: families, session: tDims.session.values },
+		dims: { day: tDims.day.values, harness: tDims.harness.values, repo: tDims.repo.values, cls: tDims.cls.values, family: families, session: tDims.session.values, shape: tDims.shape.values, clsShapes },
 		toolDaily,
 		slowest,
 	}
