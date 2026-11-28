@@ -85,6 +85,20 @@ Three held: hatching as the only estimated texture, "Where it went" trimmed to w
 
 Sonnet read the final screenshots. It found no overflow, no $0 for missing prices and nothing private in the real-data screenshots. It found color semantics and dark-mode legibility problems: the estimated state rendered as a pale solid instead of hatching, Codex's weekly value missing its `~`, model and harness colors sharing hues, near-invisible bar segments in dark, and greys meaning four things across screens. These went into one fix round with round 3's findings. The QA could not see every file (an image request limit), so a second pass ran after the fixes on contact sheets (four variants of a scene tiled in one image), and read all 38. It confirmed most fixes and found that some screenshots came from an older build (the same estimated bar hatched in one and solid in another), that the Codex-only wide scene was not filtered, that model colors changed hue between light and dark, and that a session's "Active" did not add up with its time split. A second short fix round and a full re-shoot from one build followed.
 
+## After approval: owner answers and round 3b
+
+The owner approved the design on 2026-11-27 and answered the open questions the same day (v2-screens.md, "Owner answers of 2026-11-27"), then added feedback that closed the design: no Models dropdown, fewer subtitles, models inside the Plan windows, three Usage views and one model palette. The moderator researched the GPT API prices from OpenAI's official page, extended the data contract (one row per request, cache totals, tool call details), had Sonnet regenerate both snapshots and the Opus implementer build the new material, then ran a short round 3 with the Fable debater on that material only.
+
+**Round 3b.** Fable attacked the new material with real data and counted 30 promises: 11 kept, 7 kept with a defect, 3 broken, 9 not verifiable. Everything high severity only showed on real data:
+- The context chart drew sums of merged requests (10.6M "context" in one column) in 8 of the 28 largest sessions.
+- 251 of 257 "unexplained" cache breaks were Codex, which never writes cache; its prompt drops are context resets. Codex rows also had no time per request.
+- "~$X lost" was 88 % TTL expiry, 135 of 291 after an hour or more away (the cost of coming back), and counted compactions as breaks.
+- Three real sessions were the same transcript under three ids. The cause was the prototype's generator, which skipped the ledger's request deduplication (resumed transcripts copy their history: 2,735 requests, $222.76). The ledger was right; the data ground truth's $6,059 for Claude included the copies, and the deduplicated figure is $5,836.
+
+The medium findings changed the design: the three greys could not separate read, write and uncached at 96 to 99 % hit rates; a third of the breaks sat in subagent threads the screen did not point to; the request axis hid the idle gap that explains a rebuild; the Models sub-row rule opened 4 of 5 models and changed with the `$ | Tokens` switch; opus against fable failed color-blind separation outside stacked charts. Each finding became a change in the prototype and an acceptance line in the tickets.
+
+**Lesson.** The same as round 3: run the attack on real data first. Fixtures had one session with three tidy breaks; real data had 663 breaks, most of them not what the label said.
+
 ## Cost and value of each step
 
 Tokens and wall time are each subagent's own counters; resumed agents report cumulative tokens.
@@ -100,6 +114,9 @@ Tokens and wall time are each subagent's own counters; resumed agents report cum
 | Visual QA, Sonnet | 208k | 7 min | Medium. Color and dark-mode defects nobody else saw; partial coverage |
 | Visual QA 2, Sonnet | 236k | 3 min | High. Contact sheets gave full coverage; caught screenshots from mixed builds before they reached the doc |
 | Two fix rounds (implementer) | about 260k more | 22 min and more | Needed: turned round 3 and both QA passes into the screenshots in this PR |
+| After approval: data (Sonnet), two passes | 370k and 176k | 5 and 11 min | High. Request rows, cache totals, tool call details; found that the prototype skipped the ledger's deduplication |
+| After approval: implementer (Opus), two passes | 290k and 69k more | 33 and 18 min | Needed: the owner's new material, then every round 3b fix |
+| Round 3b, Fable | 248k | 12 min | Highest of the second pass: 5 high-severity defects, all only visible on real data |
 
 ## What to change next time
 
