@@ -95,8 +95,8 @@ function HarnessName({ id, label }: { id: string | null; label: string }) {
 	)
 }
 
-function ModelDot({ model, palette, noPrice }: { model: string; palette: ModelPalette; noPrice: boolean }) {
-	if (noPrice) return <span aria-hidden className="size-2.5 shrink-0 rounded-full border border-dotted border-muted-foreground" />
+/** The model's color, as on every screen; the row's Cost and Source say when it has no price. */
+function ModelDot({ model, palette }: { model: string; palette: ModelPalette }) {
 	if (palette.ring(model)) return <span aria-hidden className="size-2.5 shrink-0 rounded-full border-[1.5px] border-[var(--chart-ring)]" />
 	return <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: palette.color(model) }} />
 }
@@ -104,7 +104,7 @@ function ModelDot({ model, palette, noPrice }: { model: string; palette: ModelPa
 function ModelName({ row, palette }: { row: ModelRow; palette: ModelPalette }) {
 	return (
 		<span className="flex min-w-0 items-center gap-2">
-			<ModelDot model={row.model} palette={palette} noPrice={row.noPrice} />
+			<ModelDot model={row.model} palette={palette} />
 			<span className="truncate font-medium" title={row.model}>
 				{row.model}
 			</span>

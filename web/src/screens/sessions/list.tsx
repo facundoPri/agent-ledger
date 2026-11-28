@@ -16,7 +16,7 @@ export function Ranking({ rows, unit, selected, total }: { rows: readonly Sessio
 	const max = Math.max(...rows.map((r) => rankValue(r, unit)), 1)
 	return (
 		<section aria-label="Sessions by spend">
-			<SectionTitle aside={<Chip title="A session counts whole, every day it ran, when any of it falls in the range. Plan and Models count only the days in the range.">whole sessions</Chip>}>
+			<SectionTitle aside={<Chip title="A session counts whole, every day it ran, when any of it falls in the range. Plan and Models count only the days in the range.">whole</Chip>}>
 				Sessions by {unit === 'usd' ? 'spend' : 'tokens'}{' '}
 				<Count>
 					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} unpriced={total.unpriced} unpricedTokens={total.unpricedTokens} />
