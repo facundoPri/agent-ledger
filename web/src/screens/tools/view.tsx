@@ -143,7 +143,7 @@ function SortToggle({ value, onChange }: { value: SortKey; onChange: (key: SortK
 	)
 }
 
-const WIDE_GRID = 'grid-cols-[minmax(150px,1.3fr)_minmax(60px,1fr)_76px_64px_64px_64px_56px_minmax(84px,auto)_minmax(88px,auto)]'
+const WIDE_GRID = 'grid-cols-[minmax(150px,1.3fr)_minmax(60px,1fr)_76px_64px_64px_64px_56px_136px_104px]'
 
 function WideHeader({ activity }: { activity: string }) {
 	return (
