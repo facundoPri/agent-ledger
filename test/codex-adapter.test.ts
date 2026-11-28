@@ -201,6 +201,11 @@ test('sentinel: rollout text, tool output, and shell commands never reach a stor
 		b.raw('response_item', { type: 'agent_message', role: 'assistant', content: [{ text: `${SENTINEL_PRIVATE} agent` }] }, 1)
 		b.call(2, 'c1', 'exec_command', { cmd: `echo ${SENTINEL_PRIVATE} && git log` })
 		b.callOutput(3, 'c1', `${SENTINEL_PRIVATE} output`)
+		b.call(3, 'c1b', 'exec_command', { cmd: `cd /${SENTINEL_PRIVATE} && git commit -m ${SENTINEL_PRIVATE} --author=${SENTINEL_PRIVATE} && bun run ${SENTINEL_PRIVATE}-script` })
+		b.callOutput(3, 'c1b', 'ok')
+		b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'c1c', input: `await tools.exec_command({ cmd: "curl -p${SENTINEL_PRIVATE} https://${SENTINEL_PRIVATE}.example" })` }, 3)
+		b.raw('event_msg', { type: 'item_completed', started_at_ms: b.baseMs + 3000, completed_at_ms: b.baseMs + 3100, item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', `curl -p${SENTINEL_PRIVATE} https://${SENTINEL_PRIVATE}.example`], exit_code: 0 } }, 3)
+		b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'c1c', output: 'Script completed' }, 3)
 		b.raw('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c2', input: `*** Add File: ${SENTINEL_PRIVATE}.txt` }, 4)
 		b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'c2', output: [{ type: 'input_text', text: `${SENTINEL_PRIVATE} patched` }] }, 5)
 		b.raw('response_item', { type: 'message', role: 'developer', content: [{ type: 'input_text', text: `<skills_instructions>\n- alpha: ${SENTINEL_PRIVATE}\n</skills_instructions>` }] }, 5)
@@ -210,6 +215,15 @@ test('sentinel: rollout text, tool output, and shell commands never reach a stor
 		const parsed = await parseCodexFile({ fullPath: path, relPath: 'sessions/x.jsonl.zst', sessionId: UUID_A, size: 1, mtimeMs: 1 })
 		assert.ok(parsed !== null)
 		assert.ok(!JSON.stringify(parsed).includes(SENTINEL_PRIVATE))
+		const spans = parsed.timeline.toolSpans.filter((span) => span.cls !== undefined)
+		assert.deepEqual(
+			spans.map((span) => [span.toolUseId, span.cls, span.shape]),
+			[
+				['c1', 'echo', 'echo'],
+				['c1b', 'git commit', 'git commit -m --author'],
+				['c1c', 'curl', 'curl'],
+			],
+		)
 
 		const home = join(root, 'ledger')
 		const store = new CacheStore({ ledgerHome: home })
@@ -254,7 +268,8 @@ test('sync is incremental, stores facts, keeps Claude loaders free of Codex rows
 		const first = new RolloutBuilder(UUID_A).meta(0).turn(1)
 		first.call(2, 'c1', 'exec_command', { cmd: `node x.mjs <<EOF\npage.goto('u')\nEOF` })
 		first.callOutput(3, 'c1', 'done')
-		first.request(4, { input: 100, cached: 50, output: 5 }, { fivePct: 7, weekPct: 2 })
+		first.raw('turn_context', { model: 'gpt-synthetic-1', effort: 'high' }, 3)
+		first.request(4, { input: 100, cached: 50, output: 5 }, { fivePct: 7, weekPct: 2, limitId: 'codex', credits: { has_credits: true, unlimited: false, balance: '5' } })
 		first.complete(5, { code: 'usage_limit_exceeded', message: 'Try again at 5:58 PM.' })
 		const path = writeRollout(sessions, UUID_A, first.text())
 		writeRollout(sessions, UUID_B, new RolloutBuilder(UUID_B).meta(0).turn(1).request(2, { input: 10, cached: 0, output: 1 }).text())
@@ -277,6 +292,16 @@ test('sync is incremental, stores facts, keeps Claude loaders free of Codex rows
 			assert.equal(codex.timeline.toolSpans.filter((span) => span.browser === true).length, 1)
 			assert.equal(codex.timeline.errors.filter((error) => error.kind === 'quota_rejected').length, 1)
 			assert.equal(store.loadWindowSamples().filter((sample) => sample.source === 'codex_rollout').length, 2)
+			assert.deepEqual(codex.requests.map((request) => request.effort).sort(), ['high', 'unknown'])
+			const stored = codex.timeline.toolSpans.find((span) => span.toolUseId === 'c1')!
+			assert.deepEqual([stored.cls, stored.shape, stored.chain], ['node', 'node', false])
+			assert.deepEqual(
+				store.loadWindowSamples().filter((sample) => sample.limitId === 'codex').map((sample) => [sample.planType, sample.creditsJson]),
+				[
+					['plus', '{"has_credits":true,"unlimited":false,"balance":"5"}'],
+					['plus', '{"has_credits":true,"unlimited":false,"balance":"5"}'],
+				],
+			)
 			const facts = store.loadCodexThreads().find((row) => row.thread === UUID_A)!
 			assert.equal(facts.oneShot, true)
 			assert.equal(facts.planType, 'plus')
@@ -451,4 +476,100 @@ test('a patch that edits a browser test, or a grep for the word playwright, is n
 	b.call(4, 'h1', 'exec_command', { cmd: "apply_patch <<'EOF'\n*** Update File: a.test.ts\n+await page.goto('x')\nEOF" })
 	const spans = fold(b).timeline.toolSpans
 	assert.deepEqual(spans.map((span) => span.browser === true), [false, false, false])
+})
+
+test('request.effort follows each turn_context; max and ultra stay, anything else or nothing is unknown', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0)
+	const turn = (sec: number, effort: unknown): void => {
+		b.raw('event_msg', { type: 'task_started', turn_attribution: { turn_trigger: 'composer' } }, sec)
+		b.raw('turn_context', { model: 'gpt-synthetic-1', ...(effort === undefined ? {} : { effort }) }, sec)
+		b.request(sec + 1, { input: 10, cached: 0, output: 1 })
+	}
+	turn(1, 'low')
+	turn(3, 'XHigh')
+	turn(5, 'max')
+	turn(7, 'ultra')
+	turn(9, undefined)
+	turn(11, 'warp-speed')
+	turn(13, 42)
+	assert.deepEqual(
+		fold(b).requests.map((request) => request.effort),
+		['low', 'xhigh', 'max', 'ultra', 'unknown', 'unknown', 'unknown'],
+	)
+})
+
+test('window samples carry limit id, plan type and credits; the source stays codex_rollout', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	const credits = { has_credits: true, unlimited: false, balance: '12.5', note: SENTINEL_PRIVATE }
+	b.request(2, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: 'codex', credits })
+	b.request(3, { input: 10, cached: 0, output: 1 }, { fivePct: 6, weekPct: 1, limitId: 'codex', credits, planType: 'prolite' })
+	const { windowSamples, requests } = fold(b)
+	assert.deepEqual(
+		windowSamples.map((sample) => [sample.windowMinutes, sample.usedPercent, sample.limitId, sample.planType, sample.source]),
+		[
+			[300, 5, 'codex', 'plus', 'codex_rollout'],
+			[10080, 1, 'codex', 'plus', 'codex_rollout'],
+			[300, 6, 'codex', 'prolite', 'codex_rollout'],
+			[10080, 1, 'codex', 'prolite', 'codex_rollout'],
+		],
+	)
+	// Only the three named credit fields are kept.
+	assert.equal(windowSamples[0]!.creditsJson, '{"has_credits":true,"unlimited":false,"balance":"12.5"}')
+	assert.equal(requests[0]!.window!.limitId, 'codex')
+})
+
+test('a reading without primary and secondary stores no window, and a second limit keeps its own series', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.request(2, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: 'codex' })
+	b.request(3, { input: 10, cached: 0, output: 1 }, { fivePct: 40, weekPct: 9, limitId: 'codex_other' })
+	b.request(4, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: 'codex' })
+	b.request(5, { input: 10, cached: 0, output: 1 }, { fivePct: 0, weekPct: 0, limitId: 'premium', windows: 'none', credits: { has_credits: false, unlimited: false, balance: '0' } })
+	const { windowSamples, requests } = fold(b)
+	assert.equal(requests.length, 4)
+	assert.equal(requests[3]!.window, null)
+	assert.deepEqual(
+		windowSamples.map((sample) => [sample.limitId, sample.windowMinutes, sample.usedPercent]),
+		[
+			['codex', 300, 5],
+			['codex', 10080, 1],
+			['codex_other', 300, 40],
+			['codex_other', 10080, 9],
+		],
+	)
+})
+
+test('shell calls get a class, a chain flag and a shape: direct, inside the exec wrapper, and with several commands', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.call(2, 'c1', 'exec_command', { cmd: 'cd /work && git diff --stat -- src' })
+	b.callOutput(3, 'c1', 'x')
+	b.call(4, 'c2', 'exec_command', { cmd: 'bun test -t' })
+	b.callOutput(5, 'c2', 'x')
+	// The code-mode wrapper carries JavaScript; its commands arrive as CommandExecution items.
+	const item = (sec: number, command: string, ms = 200): void => {
+		b.raw('event_msg', { type: 'item_completed', started_at_ms: b.baseMs + sec * 1000, completed_at_ms: b.baseMs + sec * 1000 + ms, item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', command], exit_code: 0 } }, sec)
+	}
+	b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'c3', input: 'await tools.exec_command({})' }, 6)
+	item(6, 'rg needle src')
+	b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'c3', output: 'Script completed' }, 7)
+	b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'c4', input: 'await tools.exec_command({}); await tools.exec_command({})' }, 8)
+	item(8, 'ls', 100)
+	item(9, 'npm run build && echo done', 600)
+	b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'c4', output: 'Script completed' }, 10)
+	// A script that ran no shell command has no class.
+	b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'c5', input: 'await tools.view_image({})' }, 11)
+	b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'c5', output: 'Script completed' }, 12)
+	b.raw('response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c6', input: '*** Begin Patch' }, 13)
+	b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'c6', output: 'ok' }, 14)
+	const spans = fold(b).timeline.toolSpans
+	assert.deepEqual(
+		spans.map((span) => [span.toolUseId, span.cls, span.shape, span.chain]),
+		[
+			['c1', 'git diff', 'git diff --stat', true],
+			['c2', 'bun test', 'bun test -t', false],
+			['c3', 'rg', 'rg', false],
+			['c4', 'npm build', 'npm run', true],
+			['c5', undefined, undefined, undefined],
+			['c6', undefined, undefined, undefined],
+		],
+	)
 })

@@ -27,6 +27,12 @@ export interface RateReading {
 	readonly fivePct: number
 	readonly weekPct: number
 	readonly resetsAtSec?: number
+	/** v2 fields of the `rate_limits` record. */
+	readonly limitId?: string
+	readonly planType?: string
+	readonly credits?: Record<string, unknown>
+	/** `none` writes the record with `primary` and `secondary` null, as a limit without windows does. */
+	readonly windows?: 'both' | 'none'
 }
 
 export class RolloutBuilder {
@@ -105,9 +111,11 @@ export class RolloutBuilder {
 					? {}
 					: {
 							rate_limits: {
-								plan_type: 'plus',
-								primary: { used_percent: rate.fivePct, window_minutes: 300, resets_at: reset },
-								secondary: { used_percent: rate.weekPct, window_minutes: 10080, resets_at: reset + 6 * 86_400 },
+								...(rate.limitId === undefined ? {} : { limit_id: rate.limitId }),
+								plan_type: rate.planType ?? 'plus',
+								primary: rate.windows === 'none' ? null : { used_percent: rate.fivePct, window_minutes: 300, resets_at: reset },
+								secondary: rate.windows === 'none' ? null : { used_percent: rate.weekPct, window_minutes: 10080, resets_at: reset + 6 * 86_400 },
+								...(rate.credits === undefined ? {} : { credits: rate.credits }),
 							},
 						}),
 			},

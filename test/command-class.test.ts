@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { classifyCommand } from '../src/engine/command-class.ts'
+
+const SECRET = 'SENTINEL-PRIVATE'
+
+function cls(command: string): string {
+	return classifyCommand(command).cls
+}
+
+test('cd, export, assignments and loops are skipped to reach the first real program', () => {
+	assert.equal(cls('cd /work/repo && git status'), 'git status')
+	assert.equal(cls('export A=1; B=2 bun test'), 'bun test')
+	assert.equal(cls('for f in a b; do sed -n 1p $f; done'), 'sed')
+	assert.equal(cls('while read x; do grep -c y z; done'), 'grep')
+	assert.equal(cls('if [ -f x ]; then npm install; fi'), 'npm install')
+	assert.equal(cls('env FOO=1 timeout 30 python3 -c "print(1)"'), 'python3')
+})
+
+test('browser programs are one class, also through npx and node', () => {
+	assert.equal(cls('ego-browser open page'), 'browser')
+	assert.equal(cls('agent-browser click'), 'browser')
+	assert.equal(cls('playwright test'), 'browser')
+	assert.equal(cls('npx playwright test'), 'browser')
+	assert.equal(cls('node playwright.js'), 'node')
+})
+
+test('git, gh, orca and runners keep their verbs in the class', () => {
+	assert.equal(cls('git -C /somewhere diff --stat'), 'git diff')
+	assert.equal(cls('gh pr view 12 --json state'), 'gh pr')
+	assert.equal(cls('orca terminal send'), 'orca terminal')
+	assert.equal(cls('bun run typecheck'), 'bun test')
+	assert.equal(cls('npm run build'), 'npm build')
+	assert.equal(cls('npx tsc --noEmit'), 'npm test')
+	assert.equal(cls('npx prettier --write x'), 'npx')
+	assert.equal(cls('python3.12 x.py'), 'python3')
+	assert.equal(cls('./scripts/deploy.sh --prod'), 'script')
+})
+
+test('a command with nothing to classify is other, and a sh -c wrapper is looked through', () => {
+	assert.equal(cls(''), 'other')
+	assert.equal(cls('cd /x'), 'other')
+	assert.equal(cls('$(foo)'), 'foo')
+	assert.equal(cls("bash -lc 'cd x && git log -n 3'"), 'git log')
+	assert.equal(cls('/bin/zsh -lc "rg needle src"'), 'rg')
+})
+
+test('chain is && , || , ; or | outside quotes and heredocs', () => {
+	assert.equal(classifyCommand('git status').chain, false)
+	assert.equal(classifyCommand('cd x && git status').chain, true)
+	assert.equal(classifyCommand('a || b').chain, true)
+	assert.equal(classifyCommand('a; b').chain, true)
+	assert.equal(classifyCommand('ls | wc -l').chain, true)
+	assert.equal(classifyCommand('echo "a && b; c | d"').chain, false)
+	assert.equal(classifyCommand("git commit -m 'x; y'").chain, false)
+	assert.equal(classifyCommand('cat <<EOF\na && b; c | d\nEOF').chain, false)
+	assert.equal(classifyCommand('cmd 2>&1').chain, false)
+})
+
+test('shape keeps program, subcommand and flag names only', () => {
+	assert.equal(classifyCommand('git diff --stat -- src/a.ts').shape, 'git diff --stat')
+	assert.equal(classifyCommand('bun run typecheck').shape, 'bun run typecheck')
+	assert.equal(classifyCommand('bun test -t').shape, 'bun test -t')
+	assert.equal(classifyCommand('npm install left-pad').shape, 'npm install')
+	assert.equal(classifyCommand('gh pr view 12 --json state').shape, 'gh pr view --json')
+	assert.equal(classifyCommand('sed -n 1,5p file').shape, 'sed -n')
+	assert.equal(classifyCommand('').shape, null)
+})
+
+test(`${SECRET}: no path, argument, script name, package name, flag value or quoted text reaches cls or shape`, () => {
+	const commands = [
+		`cat /Users/${SECRET}/notes.md`,
+		`git commit -m "${SECRET}"`,
+		`git commit -m ${SECRET}`,
+		`curl --header=${SECRET} https://${SECRET}.example/x`,
+		`mysql -p${SECRET}`,
+		`npm run ${SECRET}-script`,
+		`npx ${SECRET}-package --yes`,
+		`make ${SECRET}-target`,
+		`echo ${SECRET}`,
+		`cd /${SECRET} && bun test ${SECRET}`,
+		`python3 - <<EOF\nprint("${SECRET}")\nEOF`,
+		`bash -c "git log --author=${SECRET}"`,
+		`foo --token=${SECRET} -p${SECRET}`,
+		`FOO=${SECRET} node ${SECRET}.js`,
+	]
+	for (const command of commands) {
+		const { cls: klass, shape } = classifyCommand(command)
+		assert.ok(!klass.includes(SECRET) && !klass.toLowerCase().includes(SECRET.toLowerCase()), `cls leaked for ${command}`)
+		assert.ok(!(shape ?? '').toLowerCase().includes(SECRET.toLowerCase()), `shape leaked for ${command}`)
+		assert.ok(!(shape ?? '').includes('/'), `shape has a path for ${command}`)
+	}
+})
