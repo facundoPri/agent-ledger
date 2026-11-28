@@ -1,0 +1,118 @@
+import { inRange, isoDay, resolveRange, type DayRange, type Filters, type IsoDay, type RepoFilter, type Unit } from './filters'
+
+export interface Harness {
+	readonly id: string
+	readonly label: string
+	readonly subscriptions: readonly string[]
+}
+
+/** One day of one harness in one repo. `repo` null is Others (no repo). `usd` null means no price. */
+export interface RepoDay {
+	readonly day: IsoDay
+	readonly harness: string
+	readonly repo: string | null
+	readonly usd: number | null
+	readonly tokens: number
+}
+
+/** What the shell reads: the harness list, spend by repo and day, and when the data was read. */
+export interface ShellSnapshot {
+	readonly asOf: number
+	readonly harnesses: readonly Harness[]
+	readonly repoDays: readonly RepoDay[]
+}
+
+/** Fixed hues that hold in light and dark (v2-screens.md, "Colors"). */
+export const HARNESS_COLOR: Readonly<Record<string, string>> = {
+	claude: '#e2682f',
+	codex: '#3d7ff5',
+	gemini: '#14a3a0',
+	opencode: '#8c8a1c',
+	pi: '#d9467a',
+}
+
+export const harnessColor = (id: string): string => HARNESS_COLOR[id] ?? 'var(--muted-foreground)'
+
+export function todayOf(snapshot: ShellSnapshot): IsoDay {
+	return isoDay(new Date(snapshot.asOf))
+}
+
+/** Harnesses with any request in the 30 days up to `today`. */
+export function activeHarnesses(snapshot: ShellSnapshot, today: IsoDay): ReadonlySet<string> {
+	const window = resolveRange({ kind: 'preset', preset: '30d' }, today)
+	return new Set(snapshot.repoDays.filter((r) => r.tokens > 0 && inRange(r.day, window)).map((r) => r.harness))
+}
+
+export function selectedHarnesses(snapshot: ShellSnapshot, filters: Filters, today: IsoDay): ReadonlySet<string> {
+	if (filters.harnesses === null) return activeHarnesses(snapshot, today)
+	const known = new Set(snapshot.harnesses.map((h) => h.id))
+	return new Set(filters.harnesses.filter((id) => known.has(id)))
+}
+
+export interface RepoSpend {
+	readonly repo: RepoFilter
+	readonly label: string
+	readonly usd: number
+	readonly unpricedTokens: number
+	readonly tokens: number
+}
+
+/** Spend per repo in the range for the chosen harnesses, largest first, Others last. Repos with no tokens drop out. */
+export function repoSpend(snapshot: ShellSnapshot, range: DayRange, harnesses: ReadonlySet<string>, unit: Unit): readonly RepoSpend[] {
+	const by = new Map<string | null, { usd: number; unpricedTokens: number; tokens: number }>()
+	for (const r of snapshot.repoDays) {
+		if (!harnesses.has(r.harness) || !inRange(r.day, range)) continue
+		const acc = by.get(r.repo) ?? { usd: 0, unpricedTokens: 0, tokens: 0 }
+		acc.tokens += r.tokens
+		if (r.usd === null) acc.unpricedTokens += r.tokens
+		else acc.usd += r.usd
+		by.set(r.repo, acc)
+	}
+	const key = (s: { usd: number; tokens: number }) => (unit === 'usd' ? s.usd : s.tokens)
+	const repos = [...by]
+		.filter((entry): entry is [string, { usd: number; unpricedTokens: number; tokens: number }] => entry[0] !== null && entry[1].tokens > 0)
+		.sort((a, b) => key(b[1]) - key(a[1]) || b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]))
+		.map(([id, s]): RepoSpend => ({ repo: { kind: 'repo', id }, label: id, ...s }))
+	const others = by.get(null)
+	return others !== undefined && others.tokens > 0 ? [...repos, { repo: { kind: 'others' }, label: 'Others outside any repo', ...others }] : repos
+}
+
+/** Whether anything in the range, harnesses and repo carries a price. When nothing does, `$` is off. */
+export function hasPrice(snapshot: ShellSnapshot, range: DayRange, harnesses: ReadonlySet<string>, repo: RepoFilter): boolean {
+	return snapshot.repoDays.some((r) => r.usd !== null && r.usd > 0 && harnesses.has(r.harness) && inRange(r.day, range) && repoMatches(r.repo, repo))
+}
+
+const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filter.kind === 'all' ? true : filter.kind === 'others' ? repo === null : repo === filter.id)
+
+export function repoLabel(filter: RepoFilter): string {
+	return filter.kind === 'all' ? 'All repos' : filter.kind === 'others' ? 'Others' : filter.id
+}
+
+/** Synthetic data so the shell renders before the snapshot endpoint (W1-f) exists. Same numbers for the same day. */
+export function fixtureSnapshot(now: number): ShellSnapshot {
+	const today = isoDay(new Date(now))
+	const harnesses: Harness[] = [
+		{ id: 'claude', label: 'Claude', subscriptions: ['Claude Max 20x', 'Example Team (Claude Team)'] },
+		{ id: 'codex', label: 'Codex', subscriptions: ['Codex Plus'] },
+		{ id: 'opencode', label: 'opencode', subscriptions: [] },
+	]
+	const repos: (string | null)[] = ['agent-ledger', 'notes-app', 'website', 'infra-scripts', null]
+	const weight = [1, 0.55, 0.3, 0.12, 0.1]
+	let seed = 7
+	const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646
+	const repoDays: RepoDay[] = []
+	const start = new Date(now)
+	for (let back = 120; back >= 0; back -= 1) {
+		const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() - back)
+		const day = isoDay(date)
+		const busy = date.getDay() === 0 || date.getDay() === 6 ? 0.2 : 1
+		repos.forEach((repo, i) => {
+			const claude = Math.round(rand() * busy * weight[i]! * 3_000_000)
+			if (claude > 0) repoDays.push({ day, harness: 'claude', repo, usd: Math.round(claude * 0.000_045 * 100) / 100, tokens: claude })
+			const codex = Math.round(rand() * busy * weight[i]! * 1_500_000)
+			if (codex > 0 && i !== 3) repoDays.push({ day, harness: 'codex', repo, usd: null, tokens: codex })
+		})
+		if (back > 60 && back % 9 === 0) repoDays.push({ day, harness: 'opencode', repo: 'notes-app', usd: null, tokens: Math.round(rand() * 400_000) })
+	}
+	return { asOf: now, harnesses, repoDays: repoDays.filter((r) => r.day <= today) }
+}

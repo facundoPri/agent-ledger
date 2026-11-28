@@ -1,0 +1,78 @@
+// Server rendering of the whole shell: each route shows its title, and nothing of the v1 panel is left.
+import { renderToString } from 'react-dom/server'
+import { describe, expect, test, vi } from 'vitest'
+import { Basis } from './basis'
+import { DEFAULT_FILTERS, type Filters } from './filters'
+import { parseHash } from './route'
+import { Shell } from './shell'
+import { fixtureSnapshot } from './snapshot'
+
+// The v1 plan cards talk to the host at import time; the shell only needs to place them.
+vi.mock('@/views/plan', () => ({ PlanPanel: ({ provider }: { provider: string }) => <div data-plan-provider={provider} /> }))
+
+const snapshot = fixtureSnapshot(new Date(2026, 10, 27, 15).getTime())
+const render = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} snapshot={snapshot} sample onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+const title = (html: string) => /<h1[^>]*>(.*?)<\/h1>/.exec(html)?.[1]
+
+describe('shell', () => {
+	test.each([
+		['#plan', 'Plan'],
+		['#models', 'Models'],
+		['#sessions', 'Sessions'],
+		['#tools', 'Tools'],
+		['#repos', 'Repos'],
+		['#settings', 'Settings'],
+		['#sessions/s1', 'Session s1'],
+		['#sessions/s1/req/4', 'Request 4'],
+		['#sessions/s1/call/sp2', 'Tool call sp2'],
+	])('%s renders the title %s with fixtures', (hash, expected) => {
+		expect(title(render(hash))).toBe(expected)
+	})
+
+	test('one navigation row with the five screens, the current one marked', () => {
+		const html = render('#tools')
+		const links = [...html.matchAll(/<a href="#\w+"([^>]*)>(\w+)<\/a>/g)].map((m) => [m[2], m[1]!.includes('aria-current="page"')])
+		expect(links.slice(0, 5)).toEqual([
+			['Plan', false],
+			['Models', false],
+			['Sessions', false],
+			['Tools', true],
+			['Repos', false],
+		])
+	})
+
+	test('no v1 screens, refresh button, menu or export', () => {
+		const html = render('#plan')
+		for (const gone of ['Waste', 'Cache', 'Tickets', 'Refresh', 'aria-label="More"', 'Export']) expect(html).not.toContain(gone)
+	})
+
+	test('footer holds freshness, the sample mark and a Settings link', () => {
+		const html = render('#models')
+		expect(html).toMatch(/Data as of Nov 27, 15:00/)
+		expect(html).toContain('data-basis="sample"')
+		expect(html).toMatch(/<a href="#settings"[^>]*>Settings/)
+	})
+
+	test('$ is disabled when nothing in the filter has a price, and the screen gets tokens', () => {
+		const codexOnly = { ...DEFAULT_FILTERS, harnesses: ['codex'] }
+		const html = render('#models', codexOnly)
+		expect(html).toMatch(/<button[^>]*aria-checked="false"[^>]*aria-label="Dollars"[^>]*disabled=""/)
+		expect(html).toContain('Nothing in this filter has a price')
+		expect(render('#models')).not.toContain('Nothing in this filter has a price')
+	})
+
+	test('Plan shows the Codex cards only when Codex is the only harness', () => {
+		expect(render('#plan')).toContain('data-plan-provider="claude"')
+		expect(render('#plan', { ...DEFAULT_FILTERS, harnesses: ['codex'] })).toContain('data-plan-provider="codex"')
+	})
+
+	test('a Basis mark needs its explanation', () => {
+		// @ts-expect-error explain is required
+		const missing = <Basis kind="estimated">12%</Basis>
+		expect(missing).toBeTruthy()
+		const html = renderToString(<Basis kind="estimated" explain="From the last read, 6 h old.">12%</Basis>)
+		expect(html).toMatch(/aria-describedby="([^"]+)"/)
+		expect(html).toContain('role="tooltip"')
+		expect(html).toContain('From the last read, 6 h old.')
+	})
+})
