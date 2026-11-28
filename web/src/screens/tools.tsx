@@ -1,10 +1,14 @@
+import { useMemo } from 'react'
+import { unpackTools } from '../../../src/engine/snapshot.ts'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { ToolsView } from './tools/view'
 
 export function ToolsScreen({ filters, today }: ScreenProps) {
 	const state = useSnapshotPart('tools')
-	if (state.kind === 'ready') return <ToolsView part={state.part} filters={filters} today={today} />
+	const packed = state.kind === 'ready' ? state.part : null
+	const data = useMemo(() => (packed === null ? null : unpackTools(packed)), [packed])
+	if (data !== null) return <ToolsView part={data} filters={filters} today={today} />
 	return (
 		<div className="flex flex-col gap-3">
 			<ScreenTitle>Time in tools</ScreenTitle>

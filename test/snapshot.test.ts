@@ -11,6 +11,12 @@ import { branchKey } from '../src/engine/project.ts'
 import {
 	addHistogram,
 	ANSWER_MAX_BYTES,
+	answerSize,
+	packInts,
+	packTools,
+	PART_BUDGET_BYTES,
+	unpackInts,
+	unpackTools,
 	buildSnapshot,
 	DURATION_BUCKETS,
 	durationBucket,
@@ -20,6 +26,8 @@ import {
 	SNAPSHOT_PARTS,
 	sparseHistogram,
 	type CorePart,
+	type SparseHistogram,
+	type ToolsData,
 	type SnapshotInput,
 } from '../src/engine/snapshot.ts'
 import { ALL_TIME_RANGE } from '../src/engine/range.ts'
@@ -134,9 +142,10 @@ test('a fork counts its copied tool calls and skill runs once', () => {
 		{ thread: 'b' as ThreadId, seq: 0, name: 'tdd', toolUseId: 'toolu_s' },
 		{ thread: 'b' as ThreadId, seq: 1, name: 'grill', toolUseId: null, via: 'slash' as const },
 	]
-	const { tools, skills, sessions } = buildSnapshot(
+	const { tools: packed, skills, sessions } = buildSnapshot(
 		input({ threads, requests: deduped.requests, skillInvocations, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }),
 	).parts
+	const tools = unpackTools(packed)
 	assert.equal(sum(tools.toolDaily.calls), 2)
 	assert.deepEqual([...tools.slowest.span].sort(), ['toolu_1', 'toolu_2'])
 	assert.equal(sum(skills.skillDaily.invocations), 1, 'the copied Skill call and the slash run on a replayed request drop')
@@ -203,7 +212,7 @@ test('tools: calls, time, failures, chains and context cost by class; background
 		span('a', 't3', T0 + 30_000, null, { cls: 'git', background: true }),
 		span('a', 't4', T0 + 40_000, 500, { tool: 'mcp:claude_ai_Linear', mcpTool: 'save_issue' }),
 	]
-	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tools = unpackTools(buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts.tools)
 	const git = tools.toolDaily.cls.findIndex((c) => tools.dims.cls[c] === 'git')
 	assert.equal(tools.toolDaily.calls[git], 3)
 	assert.equal(tools.toolDaily.ms[git], 6_000)
@@ -230,7 +239,7 @@ test('tools: context carried by requests without a price stays apart in a cell t
 	const later = (id: string, model: Request['model']) => [request(id, 0, T0, { model }), request(id, 1, T0 + 2 * MIN, { model }), request(id, 2, T0 + 3 * MIN, { model }), request(id, 3, T0 + 4 * MIN, { model })]
 	const requests = [...later('a', 'claude-opus-5-5' as Request['model']), ...later('b', 'unknown-model-x' as Request['model'])]
 	const spans = [span('a', 't1', T0 + 10_000, 2_000, { cls: 'git' }), span('b', 't2', T0 + 10_000, 2_000, { cls: 'git' })]
-	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tools = unpackTools(buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts.tools)
 	const git = tools.toolDaily.cls.findIndex((c) => tools.dims.cls[c] === 'git')
 	assert.ok(tools.toolDaily.contextUsd[git]! > 0)
 	assert.equal(tools.toolDaily.contextUnpricedTokens[git], 2 * resultTokensOf(spans[1]!, 'unknown-model-x'))
@@ -243,7 +252,7 @@ test('tools: a result carried first by priced and then by unpriced requests coun
 	const threads = [thread('a')]
 	const requests = [request('a', 0, T0, { model: opus }), request('a', 1, T0 + 2 * MIN, { model: opus }), request('a', 2, T0 + 3 * MIN, { model: opus }), request('a', 3, T0 + 4 * MIN, { model: unpriced })]
 	const spans = [span('a', 't1', T0 + 10_000, 2_000, { cls: 'git' })]
-	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tools = unpackTools(buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts.tools)
 	const tokens = resultTokensOf(spans[0]!, 'claude-opus-5-5')
 	assert.equal(tools.toolDaily.contextTokens[0], 2 * tokens)
 	assert.equal(tools.toolDaily.contextUnpricedTokens[0], tokens, 'the last carry has no price')
@@ -260,7 +269,7 @@ test('tools: sessions per cell, example shapes per class, and the shape of each 
 		span('b', 't4', T0 + 80_000, 3_000, { cls: 'bun test', shape: 'bun test' }),
 		span('b', 't5', T0 + 90_000, 500, { cls: 'sed' }),
 	]
-	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tools = unpackTools(buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts.tools)
 	const bun = tools.dims.cls.indexOf('bun test')
 	const sed = tools.dims.cls.indexOf('sed')
 	assert.equal(tools.toolDaily.sessions[tools.toolDaily.cls.indexOf(bun)], 2)
@@ -374,7 +383,7 @@ test('sessions: active time, repo resolution, classes with at least 10 % of tool
 	assert.equal(s.unpricedTokens[s.id.indexOf('b')], 0)
 })
 
-test('each part stays under 1 MiB on a corpus the size of this Mac (synthetic)', () => {
+test('each part stays under the part budget, as Orca measures it, on a corpus the size of this Mac (synthetic)', () => {
 	const threads: Thread[] = []
 	const requests: Request[] = []
 	const spans: ToolSpan[] = []
@@ -394,9 +403,96 @@ test('each part stays under 1 MiB on a corpus the size of this Mac (synthetic)',
 	}
 	const snapshot = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes, compactions: [], errors: [], outOfOrder: 0 }, builtAt: T0 }))
 	for (const name of SNAPSHOT_PARTS) {
-		const bytes = Buffer.byteLength(JSON.stringify(snapshot.parts[name]))
-		assert.ok(bytes < ANSWER_MAX_BYTES, `${name} is ${bytes} bytes`)
+		const size = answerSize(snapshot.parts[name])
+		assert.ok(size < PART_BUDGET_BYTES, `${name} is ${size} bytes`)
 	}
+})
+
+test('answerSize counts an answer the way Orca does before refusing it as too_large', () => {
+	assert.equal(answerSize(null), 1)
+	assert.equal(answerSize(true), 1)
+	assert.equal(answerSize(12.5), 8)
+	assert.equal(answerSize('héllo'), 6, 'UTF-8 bytes')
+	assert.equal(answerSize([1, 2]), 8 + 2 * (4 + 8))
+	assert.equal(answerSize({ ab: 1, c: 'x' }), 4 + 2 + 8 + (4 + 1 + 1))
+	assert.equal(answerSize([[], []], 3), 3 * 8 + 2 * 4, 'three arrays fit a limit of three')
+	assert.equal(answerSize([[], [], []], 3), Infinity, 'more arrays and objects than Orca accepts')
+	assert.ok(answerSize(Array.from({ length: 1_000 }, (_, i) => i)) > 3 * JSON.stringify(Array.from({ length: 1_000 }, (_, i) => i)).length)
+})
+
+test('packed integer columns round-trip, nulls included', () => {
+	assert.equal(packInts([0, 35, 36, null, 1_234_567]), '0,z,10,-,qglj')
+	assert.deepEqual(unpackInts('0,z,10,-,qglj'), [0, 35, 36, null, 1_234_567])
+	assert.deepEqual(unpackInts(packInts([])), [])
+	assert.deepEqual(unpackInts(packInts([null])), [null])
+})
+
+/**
+ * A tools part shaped like this Mac's in November 2026 (synthetic): 8,000 class-day cells over 123 days, 543 classes,
+ * 780 sessions, 5,000 slowest calls, with values skewed the way real counts are (a median far below the maximum).
+ */
+function heavyTools(): ToolsData {
+	const rows = 8_000
+	const slow = 5_000
+	let seed = 1
+	const rand = () => {
+		seed = (seed * 48_271) % 2_147_483_647
+		return seed / 2_147_483_647
+	}
+	/** An integer up to `max` whose median is about `median`. */
+	const skewed = (median: number, max: number) => Math.floor(max * rand() ** (Math.log(median / max) / Math.log(0.5)))
+	const col = <T = number>(n: number, f: (i: number) => T) => Array.from({ length: n }, (_, i) => f(i))
+	return {
+		part: 'tools',
+		version: 'v1',
+		builtAt: T0,
+		dims: {
+			day: col(123, (i) => `2026-${String(7 + Math.floor(i / 28)).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`),
+			harness: ['claude-code', 'codex'],
+			repo: col(21, (i) => `owner/repo-${i}`),
+			cls: col(543, (i) => `class-${i}`.padEnd(1 + skewed(8, 60), 'x')),
+			family: col(543, () => 'shell'),
+			session: col(780, (i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`),
+			shape: col(995, (i) => `command-${i}`.padEnd(5 + skewed(12, 53), ' ')),
+			clsShapes: col(543, (i) => col(i % 6, (k) => (i + k) % 995)),
+		},
+		toolDaily: {
+			day: col(rows, (i) => Math.floor((i * 123) / rows)),
+			harness: col(rows, () => (rand() < 0.3 ? 1 : 0)),
+			repo: col(rows, () => skewed(3, 20)),
+			cls: col(rows, () => skewed(60, 542)),
+			calls: col(rows, () => 1 + skewed(2, 2_729)),
+			ms: col(rows, () => skewed(4_978, 176_744_018)),
+			timed: col(rows, () => skewed(3, 2_729)),
+			errors: col(rows, () => (rand() < 0.2 ? skewed(1, 187) : 0)),
+			chained: col(rows, () => skewed(1, 1_213)),
+			background: col(rows, () => (rand() < 0.05 ? skewed(1, 223) : 0)),
+			sessions: col(rows, () => 1 + skewed(1, 120)),
+			contextTokens: col(rows, () => skewed(45_240, 216_923_942)),
+			contextUsd: col<number | null>(rows, () => (rand() < 0.03 ? null : skewed(102, 866_698) / 1e4)),
+			contextUnpricedTokens: col(rows, () => (rand() < 0.03 ? skewed(45_240, 2_000_000) : 0)),
+			hist: col<SparseHistogram>(rows, () => col(2 * (1 + skewed(2, 14)), (k) => (k % 2 === 0 ? k : 1 + skewed(4, 2_502)))),
+		},
+		slowest: {
+			day: col(slow, (i) => Math.floor((i * 123) / slow)),
+			harness: col(slow, () => (rand() < 0.3 ? 1 : 0)),
+			repo: col(slow, () => skewed(3, 20)),
+			cls: col(slow, () => skewed(60, 542)),
+			ms: col(slow, () => skewed(6_440, 176_744_018)),
+			session: col(slow, () => skewed(100, 779)),
+			span: col(slow, (i) => `toolu_01${String(i).padStart(22, 'A')}`),
+			shape: col(slow, () => (rand() < 0.3 ? -1 : skewed(100, 994))),
+		},
+	}
+}
+
+test('a heavy tools part packs under the part budget and unpacks to the same columns', () => {
+	const data = heavyTools()
+	assert.ok(answerSize(data) > ANSWER_MAX_BYTES, 'unpacked, Orca refuses it')
+	const part = packTools(data)
+	const size = answerSize(part)
+	assert.ok(size < PART_BUDGET_BYTES, `tools is ${size} bytes`)
+	assert.deepEqual(unpackTools(part), data)
 })
 
 // ---------- the request thread's handler ----------
@@ -571,7 +667,7 @@ test('tool calls from different harnesses that share an id both count', () => {
 	const threads = [thread('a'), thread('c', { provider: 'codex', sessionId: 'c', source: 'cli' })]
 	const requests = [request('a', 0, T0), request('c', 0, T0)]
 	const spans = [span('a', 'call_1', T0 + 1_000, 500), span('c', 'call_1', T0 + 1_000, 500)]
-	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tools = unpackTools(buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts.tools)
 	assert.equal(sum(tools.toolDaily.calls), 2)
 })
 

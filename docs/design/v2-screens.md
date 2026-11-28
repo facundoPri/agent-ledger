@@ -257,7 +257,7 @@ The CLI keeps what a screen uses or what agents and the process tools call. The 
 3. Rollups carry tokens; dollars are computed when the snapshot is built from the current price table, so no stored row carries a stale price. This answers design §7's rejection of stored rollups.
 4. The panel asks for each snapshot part once per version and filters in memory. Session spans come on demand.
 
-**Snapshot contract.** Parts, each under 1 MiB, columnar with dictionary-coded dimensions:
+**Snapshot contract.** Parts, each under 800 KiB as Orca measures an answer (`answerSize` in `src/engine/snapshot.ts`: 12 bytes per number in an array, not JSON bytes; Orca refuses an answer over 1 MiB), columnar with dictionary-coded dimensions. `tools` travels with its columns packed into strings (`packTools`, `unpackTools`):
 
 | Part | Content | Used by |
 |---|---|---|

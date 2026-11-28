@@ -1,4 +1,4 @@
-import { DURATION_BUCKET_UPPER_MS, DURATION_BUCKETS, durationBucket, sparseHistogram, type ToolFamily, type ToolsPart } from '../../../../src/engine/snapshot.ts'
+import { DURATION_BUCKET_UPPER_MS, DURATION_BUCKETS, durationBucket, sparseHistogram, type ToolFamily, type ToolsData } from '../../../../src/engine/snapshot.ts'
 import { isoDay, type IsoDay } from '@/shell/filters'
 
 interface ClassSpec {
@@ -45,7 +45,7 @@ const REPO_WEIGHT = [1, 0.5, 0.25, 0.15]
 const DAYS = 60
 
 /** Synthetic `tools` part for tests and the demo page. Same numbers for the same `today`. */
-export function fixtureToolsPart(today: IsoDay): ToolsPart {
+export function fixtureToolsPart(today: IsoDay): ToolsData {
 	let seed = 11
 	const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646
 	const [y, m, d] = today.split('-').map(Number) as [number, number, number]
@@ -54,8 +54,8 @@ export function fixtureToolsPart(today: IsoDay): ToolsPart {
 	const shapeDict: string[] = []
 	const shapeId = (s: string) => (shapeDict.includes(s) ? shapeDict.indexOf(s) : shapeDict.push(s) - 1)
 	const sessions: string[] = []
-	const t: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
-	const slow: (ToolsPart['slowest'] extends infer S ? { [K in keyof S]: S[K] extends (infer E)[] ? E : never } : never)[] = []
+	const t: ToolsData['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
+	const slow: (ToolsData['slowest'] extends infer S ? { [K in keyof S]: S[K] extends (infer E)[] ? E : never } : never)[] = []
 	days.forEach((day, di) => {
 		const date = new Date(y, m - 1, d - (DAYS - 1 - di))
 		const busy = date.getDay() === 0 || date.getDay() === 6 ? 0.25 : 1
@@ -98,7 +98,7 @@ export function fixtureToolsPart(today: IsoDay): ToolsPart {
 		})
 	})
 	slow.sort((a, b) => b.ms - a.ms)
-	const slowest: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
+	const slowest: ToolsData['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
 	for (const s of slow) for (const k of Object.keys(slowest) as (keyof typeof slowest)[]) (slowest[k] as unknown[]).push(s[k])
 	return {
 		part: 'tools',

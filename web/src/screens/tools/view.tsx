@@ -1,6 +1,6 @@
 import { ChevronRightIcon } from 'lucide-react'
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
-import type { ToolFamily, ToolsPart } from '../../../../src/engine/snapshot.ts'
+import type { ToolFamily, ToolsData } from '../../../../src/engine/snapshot.ts'
 import { Legend } from '@/charts/base'
 import { NEUTRAL } from '@/charts/palette'
 import { SegmentedBar } from '@/charts/segmented-bar'
@@ -34,7 +34,7 @@ const CONTEXT_EXPLAIN = 'Estimated: what re-reading this tool’s results cost i
 const SESSIONS_EXPLAIN = 'Counted per day: a session that runs over several days counts once on each.'
 
 export interface ToolsViewProps {
-	readonly part: ToolsPart
+	readonly part: ToolsData
 	readonly filters: ResolvedFilters
 	readonly today: IsoDay
 }

@@ -7,7 +7,7 @@ import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan
 import type { PriceSnapshot } from '../engine/cost.ts'
 import { dedupeRequests } from '../engine/dedupe.ts'
 import { answerSession, buildSessionModel, type SessionAnswer, type SessionModel, type SessionQuery } from '../engine/session-detail.ts'
-import { buildSnapshot, dedupeFacts, requestSubscriptions, SNAPSHOT_PARTS, ANSWER_MAX_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
+import { buildSnapshot, dedupeFacts, requestSubscriptions, SNAPSHOT_PARTS, answerSize, PART_BUDGET_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
 import type { PriceTable } from '../prices/load.ts'
 import type { CacheStore } from '../store.ts'
 import type { ClaudeSyncResult } from '../sync.ts'
@@ -50,11 +50,11 @@ export function prepareCorpus(store: CacheStore, loaded: ClaudeSyncResult): Clau
 	}
 }
 
-/** Parts at or over Orca's answer limit, with their size. Empty when every part fits. */
+/** Parts at or over the part budget, with their size as Orca measures it. Empty when every part fits. */
 export function oversizeParts(snapshot: Snapshot): string[] {
 	return SNAPSHOT_PARTS.flatMap((name) => {
-		const bytes = Buffer.byteLength(JSON.stringify(snapshot.parts[name]))
-		return bytes >= ANSWER_MAX_BYTES ? [`${name} ${bytes} B`] : []
+		const size = answerSize(snapshot.parts[name])
+		return size >= PART_BUDGET_BYTES ? [`${name} ${size} B`] : []
 	})
 }
 

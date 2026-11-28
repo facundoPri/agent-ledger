@@ -24,11 +24,58 @@ import { buildSlices, timeSplit } from './slices.ts'
 export const SNAPSHOT_PARTS = ['core', 'hourly', 'tools', 'skills', 'repos', 'sessions'] as const
 export type SnapshotPartName = (typeof SNAPSHOT_PARTS)[number]
 
-/** Orca answers at most 1 MiB per request; every part and every `session` answer stays under it. */
+/** Orca answers at most 1 MiB per request, measured by `answerSize`; every part and every `session` answer stays under it. */
 export const ANSWER_MAX_BYTES = 1024 * 1024
+/** What one snapshot part may weigh in `answerSize`, so the data can grow for a while before it reaches the limit. */
+export const PART_BUDGET_BYTES = 800 * 1024
+
+const utf8 = new TextEncoder()
+
+/**
+ * The size Orca counts for a plugin answer before refusing it as `too_large`: 8 bytes per number, 1 per boolean or
+ * null, a string's UTF-8 bytes, 8 per array plus 4 per element, and 4 plus the key's bytes per object key. Orca also
+ * refuses more than 10,000 arrays and objects; this returns `Infinity` then. A number costs 12 bytes in an array,
+ * about three times its JSON, which is why large columns travel packed into strings (`packInts`).
+ */
+export function answerSize(value: unknown, maxObjects = 10_000): number {
+	let size = 0
+	let objects = 0
+	const walk = (v: unknown): void => {
+		if (v === null || v === undefined || typeof v === 'boolean') size += 1
+		else if (typeof v === 'number') size += 8
+		else if (typeof v === 'string') size += utf8.encode(v).byteLength
+		else if (typeof v === 'object') {
+			objects += 1
+			if (Array.isArray(v)) {
+				size += 8
+				for (const x of v) {
+					size += 4
+					walk(x)
+				}
+			} else {
+				for (const [key, x] of Object.entries(v)) {
+					size += 4 + utf8.encode(key).byteLength
+					walk(x)
+				}
+			}
+		}
+	}
+	walk(value)
+	return objects > maxObjects ? Infinity : size
+}
+
+/** Integers as base-36 text joined by commas; `null` is `-`, so an empty string is always an empty column. */
+export function packInts(values: readonly (number | null)[]): string {
+	return values.map((v) => (v === null ? '-' : Math.round(v).toString(36))).join(',')
+}
+
+export function unpackInts(packed: string): (number | null)[] {
+	if (packed === '') return []
+	return packed.split(',').map((v) => (v === '-' ? null : parseInt(v, 36)))
+}
 export const HOURLY_DAYS = 90
-/** The slowest calls kept: the 20 of each day, and the 5 of each class and calendar month. */
-export const SLOWEST_PER_DAY = 20
+/** The slowest calls kept: the 10 of each day, and the 5 of each class and calendar month. */
+export const SLOWEST_PER_DAY = 10
 export const SLOWEST_PER_CLASS_MONTH = 5
 /** A tool class counts as run by a session when it took at least this share of the session's tool time. */
 export const SESSION_CLASS_MIN_SHARE = 0.1
@@ -423,7 +470,8 @@ export interface HourlyPart extends PartBase<'hourly'> {
 	readonly hourly: UsageColumns & { readonly hour: number[] }
 }
 
-export interface ToolsPart extends PartBase<'tools'> {
+/** The `tools` part as the panel reads it, after `unpackTools`. */
+export interface ToolsData extends PartBase<'tools'> {
 	readonly dims: {
 		readonly day: string[]
 		readonly harness: string[]
@@ -460,7 +508,7 @@ export interface ToolsPart extends PartBase<'tools'> {
 		/** Durations of the timed calls; sum rows with `addHistogram`. */
 		readonly hist: SparseHistogram[]
 	}
-	/** The 20 slowest calls of each day and the 5 slowest of each class and month: filter by range and take the top 50. */
+	/** The 10 slowest calls of each day and the 5 slowest of each class and month: filter by range and take the top 50. */
 	readonly slowest: {
 		readonly day: number[]
 		readonly harness: number[]
@@ -471,6 +519,59 @@ export interface ToolsPart extends PartBase<'tools'> {
 		readonly span: string[]
 		/** `dims.shape` index, or -1 when the call has no shape beyond its class. */
 		readonly shape: number[]
+	}
+}
+
+type Packed<T> = { readonly [K in keyof T]: string }
+
+/**
+ * The `tools` part as it travels: `ToolsData` with every column packed by `packInts`, `contextUsd` in ten-thousandths
+ * of a dollar, `hist` as each row's sparse histogram with entries joined by `.` and rows by `,`, and the span ids
+ * joined by `,` (tool call ids never hold one). Unpacked, the
+ * columns would cost about three times their JSON in `answerSize` and pass Orca's limit.
+ */
+export interface ToolsPart extends PartBase<'tools'> {
+	readonly dims: ToolsData['dims']
+	readonly toolDaily: Packed<ToolsData['toolDaily']>
+	readonly slowest: Packed<ToolsData['slowest']>
+}
+
+const USD_UNITS = 1e4
+
+export function packTools(data: ToolsData): ToolsPart {
+	const { hist, contextUsd, ...ints } = data.toolDaily
+	const { span, ...slowInts } = data.slowest
+	const packAll = <T extends Record<string, readonly (number | null)[]>>(cols: T) => Object.fromEntries(Object.entries(cols).map(([k, v]) => [k, packInts(v)])) as Packed<T>
+	return {
+		part: 'tools',
+		version: data.version,
+		builtAt: data.builtAt,
+		dims: data.dims,
+		toolDaily: {
+			...packAll(ints),
+			contextUsd: packInts(contextUsd.map((usd) => (usd === null ? null : usd * USD_UNITS))),
+			hist: hist.map((h) => h.map((n) => n.toString(36)).join('.')).join(','),
+		},
+		slowest: { ...packAll(slowInts), span: span.join(',') },
+	}
+}
+
+export function unpackTools(part: ToolsPart): ToolsData {
+	const { hist, contextUsd, ...ints } = part.toolDaily
+	const { span, ...slowInts } = part.slowest
+	const ints0 = (packed: string) => unpackInts(packed).map((v) => v ?? 0)
+	const unpackAll = <K extends string>(cols: Record<K, string>) => Object.fromEntries(Object.entries<string>(cols).map(([k, v]) => [k, ints0(v)])) as Record<K, number[]>
+	return {
+		part: 'tools',
+		version: part.version,
+		builtAt: part.builtAt,
+		dims: part.dims,
+		toolDaily: {
+			...unpackAll(ints),
+			contextUsd: unpackInts(contextUsd).map((v) => (v === null ? null : v / USD_UNITS)),
+			hist: hist === '' ? [] : hist.split(',').map((h) => (h === '' ? [] : h.split('.').map((n) => parseInt(n, 36)))),
+		},
+		slowest: { ...unpackAll(slowInts), span: span === '' ? [] : span.split(',') },
 	}
 }
 
@@ -972,7 +1073,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			}
 		}
 	}
-	const toolDaily: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
+	const toolDaily: ToolsData['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
 	for (const cell of toolCells.values()) {
 		toolDaily.day.push(cell.day)
 		toolDaily.harness.push(cell.harness)
@@ -997,7 +1098,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			.slice(0, SHAPES_PER_CLASS)
 			.map(([shape]) => tDims.shape.id(shape)),
 	)
-	const slowest: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
+	const slowest: ToolsData['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
 	const kept = new Set<SlowCall>()
 	for (const { keep, calls } of slowGroups.values()) for (const call of calls.sort((a, b) => b.ms - a.ms).slice(0, keep)) kept.add(call)
 	for (const call of [...kept].sort((a, b) => b.ms - a.ms)) {
@@ -1010,13 +1111,13 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		slowest.span.push(call.span)
 		slowest.shape.push(call.shape === null ? -1 : tDims.shape.id(call.shape))
 	}
-	const tools: ToolsPart = {
+	const tools = packTools({
 		part: 'tools',
 		...base,
 		dims: { day: tDims.day.values, harness: tDims.harness.values, repo: tDims.repo.values, cls: tDims.cls.values, family: families, session: tDims.session.values, shape: tDims.shape.values, clsShapes },
 		toolDaily,
 		slowest,
-	}
+	})
 
 	// skills
 	const sDims = { day: new Dict<string>(), harness: new Dict<string>(), repo: new Dict<string | null>(), skill: new Dict<string>() }
