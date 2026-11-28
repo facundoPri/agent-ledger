@@ -155,27 +155,30 @@ function toolNameOf(name: string): string {
 	return SAFE_TOOL_NAME.test(label) ? label : 'other'
 }
 
+const SAFE_MCP_TOOL_NAME = /^[A-Za-z0-9._:-]{1,128}$/
+
 /** `mcp__claude_ai_Linear__save_issue` becomes `save_issue`. The tool name is a name, never an argument. */
 function mcpToolOf(name: string): string | null {
 	if (extractMcpServerKey(name) === null) return null
 	const tool = name.split('__').slice(2).join('__')
-	return SAFE_TOOL_NAME.test(tool) ? tool : null
+	return SAFE_MCP_TOOL_NAME.test(tool) ? tool : null
 }
 
-const HUMAN_APPROVAL_SOURCE = /^user_[a-z]+$/
+const HUMAN_APPROVAL_SOURCES: ReadonlySet<string> = new Set(['user_temporary', 'user_permanent'])
 
 /**
- * A call a human approved carries `permissionDecision.source` of `user_temporary` or `user_permanent`. A decision with a
- * `reasonType` came from a rule, a mode, a classifier or a hook that already existed, so nobody waited. Without one, the
- * prompt was live and the wait is the time from the call to its result. The transcript has no timestamp for the prompt,
- * so that wait also holds the run time of the call.
+ * A call a human approved just now carries `permissionDecision.source` of `user_temporary` or `user_permanent` and no
+ * `reasonType`. A decision with a `reasonType` came from a rule (also a rule the human saved earlier), a mode, a
+ * classifier or a hook, so nobody was asked and no wait is recorded. The transcript has no timestamp for the prompt, so
+ * the wait is the time from the call to its result and also holds the run time of the call.
  */
 function approveSpan(span: SpanDraft, decision: unknown, at: number): void {
 	const facts = asObject(decision)
 	const source = asString(facts?.source)
-	if (facts?.decision !== 'accept' || source === null || !HUMAN_APPROVAL_SOURCE.test(source)) return
+	if (facts?.decision !== 'accept' || source === null || !HUMAN_APPROVAL_SOURCES.has(source)) return
+	if (facts.reasonType !== undefined) return
 	span.permissionSource = source
-	if (asString(facts.reasonType) === null) span.permissionWaitMs = Math.max(at - span.start, 0)
+	span.permissionWaitMs = Math.max(at - span.start, 0)
 }
 
 function resultChars(content: unknown): number {

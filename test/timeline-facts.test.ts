@@ -134,12 +134,13 @@ test('an MCP span keeps the tool name beside the server label, and nothing else 
 				toolUse('toolu_nested', 'mcp__srv__group__do_it', {}),
 				toolUse('toolu_odd', 'mcp__srv__bad tool!', {}),
 				toolUse('toolu_bare', 'mcp__srv', {}),
+				toolUse('toolu_long', `mcp__claude_ai_Linear__${'t'.repeat(100)}`, {}),
 				toolUse('toolu_plain', 'Read', {}),
 			],
 			{},
 			'tool_use',
 		),
-		results(2, ['toolu_linear', 'toolu_nested', 'toolu_odd', 'toolu_bare', 'toolu_plain'].map((id) => toolResult(id, 'ok'))),
+		results(2, ['toolu_linear', 'toolu_nested', 'toolu_odd', 'toolu_bare', 'toolu_long', 'toolu_plain'].map((id) => toolResult(id, 'ok'))),
 	])
 	const byId = new Map(facts.toolSpans.map((span) => [span.toolUseId, span]))
 	assert.equal(byId.get('toolu_linear')!.tool, 'mcp:claude_ai_Linear')
@@ -147,11 +148,12 @@ test('an MCP span keeps the tool name beside the server label, and nothing else 
 	assert.equal(byId.get('toolu_nested')!.mcpTool, 'group__do_it')
 	assert.equal(byId.get('toolu_odd')!.mcpTool, undefined)
 	assert.equal(byId.get('toolu_bare')!.mcpTool, undefined)
+	assert.equal(byId.get('toolu_long')!.mcpTool, 't'.repeat(100))
 	assert.equal(byId.get('toolu_plain')!.mcpTool, undefined)
 	assert.ok(!JSON.stringify(facts).includes(SENTINEL_PRIVATE))
 })
 
-test('a call a human approved keeps its source, and the wait only when the prompt was live', async () => {
+test('a call a human approved just now keeps its source and wait, and a rule, a mode, a hook or a forged source keeps neither', async () => {
 	const decide = (id: string, sec: number, decision: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
 		...results(sec, [toolResult(id, 'ok')]),
 		permissionDecision: decision,
@@ -162,13 +164,14 @@ test('a call a human approved keeps its source, and the wait only when the promp
 		assistant(
 			1,
 			'msg_1',
-			['live', 'session_rule', 'saved_rule', 'classifier', 'hook', 'rejected', 'user_rejected', 'none', 'two'].map((name) => toolUse(`toolu_${name}`, 'Bash', { command: 'ls' })),
+			['live', 'session_rule', 'saved_rule', 'forged', 'classifier', 'hook', 'rejected', 'user_rejected', 'none', 'two'].map((name) => toolUse(`toolu_${name}`, 'Bash', { command: 'ls' })),
 			{},
 			'tool_use',
 		),
 		decide('toolu_live', 31, { decision: 'accept', source: 'user_temporary', grantScope: 'once', reasonCode: 'unknown' }),
 		decide('toolu_session_rule', 3, { decision: 'accept', source: 'user_temporary', reasonType: 'rule', ruleSource: 'session' }),
 		decide('toolu_saved_rule', 4, { decision: 'accept', source: 'user_permanent', reasonType: 'rule', ruleSource: 'userSettings' }),
+		decide('toolu_forged', 5, { decision: 'accept', source: 'user_reject' }),
 		decide('toolu_classifier', 5, { decision: 'accept', source: 'config', reasonType: 'classifier' }),
 		decide('toolu_hook', 6, { decision: 'accept', source: 'hook', reasonType: 'hook' }),
 		decide('toolu_rejected', 7, { decision: 'reject', source: 'config', reasonType: 'classifier' }),
@@ -183,12 +186,7 @@ test('a call a human approved keeps its source, and the wait only when the promp
 	const live = byId.get('toolu_live')!
 	assert.equal(live.permissionSource, 'user_temporary')
 	assert.equal(live.permissionWaitMs, 30_000)
-	const sessionRule = byId.get('toolu_session_rule')!
-	assert.equal(sessionRule.permissionSource, 'user_temporary')
-	assert.equal(sessionRule.permissionWaitMs, undefined)
-	assert.equal(byId.get('toolu_saved_rule')!.permissionSource, 'user_permanent')
-	assert.equal(byId.get('toolu_saved_rule')!.permissionWaitMs, undefined)
-	for (const id of ['toolu_classifier', 'toolu_hook', 'toolu_rejected', 'toolu_user_rejected', 'toolu_none', 'toolu_two']) {
+	for (const id of ['toolu_session_rule', 'toolu_saved_rule', 'toolu_forged', 'toolu_classifier', 'toolu_hook', 'toolu_rejected', 'toolu_user_rejected', 'toolu_none', 'toolu_two']) {
 		const span = byId.get(id)!
 		assert.equal(span.permissionSource, undefined, id)
 		assert.equal(span.permissionWaitMs, undefined, id)
