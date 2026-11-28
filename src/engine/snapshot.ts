@@ -34,7 +34,8 @@ const utf8 = new TextEncoder()
 /**
  * The size Orca counts for a plugin answer before refusing it as `too_large`: 8 bytes per number, 1 per boolean or
  * null, a string's UTF-8 bytes, 8 per array plus 4 per element, and 4 plus the key's bytes per object key. Orca also
- * refuses more than 10,000 arrays and objects; this returns `Infinity` then. A number costs 12 bytes in an array,
+ * refuses more than 10,000 arrays and objects, root included; this returns `Infinity` then. Read from Orca's request
+ * handler (`app.asar`, November 2026): if Orca changes it, re-read it there. A number costs 12 bytes in an array,
  * about three times its JSON, which is why large columns travel packed into strings (`packInts`).
  */
 export function answerSize(value: unknown, maxObjects = 10_000): number {
@@ -64,9 +65,20 @@ export function answerSize(value: unknown, maxObjects = 10_000): number {
 	return objects > maxObjects ? Infinity : size
 }
 
-/** Integers as base-36 text joined by commas; `null` is `-`, so an empty string is always an empty column. */
+/** Integers as base-36 text joined by commas; `null` is `-`, so an empty string is always an empty column. Throws on `NaN` or an infinity. */
 export function packInts(values: readonly (number | null)[]): string {
-	return values.map((v) => (v === null ? '-' : Math.round(v).toString(36))).join(',')
+	return values
+		.map((v) => {
+			if (v === null) return '-'
+			if (!Number.isFinite(v)) throw new RangeError(`cannot pack ${v}`)
+			return Math.round(v).toString(36)
+		})
+		.join(',')
+}
+
+/** Splits a column joined by `,` into exactly `rows` entries: a lone empty row and an empty column both encode as `''`. */
+function splitRows(packed: string, rows: number): string[] {
+	return rows === 0 ? [] : packed.split(',')
 }
 
 export function unpackInts(packed: string): (number | null)[] {
@@ -527,7 +539,7 @@ type Packed<T> = { readonly [K in keyof T]: string }
 /**
  * The `tools` part as it travels: `ToolsData` with every column packed by `packInts`, `contextUsd` in ten-thousandths
  * of a dollar, `hist` as each row's sparse histogram with entries joined by `.` and rows by `,`, and the span ids
- * joined by `,` (tool call ids never hold one). Unpacked, the
+ * joined by `,` (an empty id or one holding `,` throws). `unpackTools` throws when a column's length differs. Unpacked, the
  * columns would cost about three times their JSON in `answerSize` and pass Orca's limit.
  */
 export interface ToolsPart extends PartBase<'tools'> {
@@ -550,29 +562,48 @@ export function packTools(data: ToolsData): ToolsPart {
 		toolDaily: {
 			...packAll(ints),
 			contextUsd: packInts(contextUsd.map((usd) => (usd === null ? null : usd * USD_UNITS))),
-			hist: hist.map((h) => h.map((n) => n.toString(36)).join('.')).join(','),
+			hist: hist.map((h) => packInts(h).replaceAll(',', '.')).join(','),
 		},
-		slowest: { ...packAll(slowInts), span: span.join(',') },
+		slowest: {
+			...packAll(slowInts),
+			span: span
+				.map((id) => {
+					if (id === '' || id.includes(',')) throw new RangeError(`cannot pack span id ${JSON.stringify(id)}`)
+					return id
+				})
+				.join(','),
+		},
 	}
 }
 
 export function unpackTools(part: ToolsPart): ToolsData {
-	const { hist, contextUsd, ...ints } = part.toolDaily
+	const { hist, contextUsd, ...intCols } = part.toolDaily
 	const { span, ...slowInts } = part.slowest
-	const ints0 = (packed: string) => unpackInts(packed).map((v) => v ?? 0)
-	const unpackAll = <K extends string>(cols: Record<K, string>) => Object.fromEntries(Object.entries<string>(cols).map(([k, v]) => [k, ints0(v)])) as Record<K, number[]>
-	return {
+	const ints = (packed: string) =>
+		unpackInts(packed).map((v) => {
+			if (v === null) throw new RangeError('a null in an integer column of the tools part')
+			return v
+		})
+	const unpackAll = <K extends string>(cols: Record<K, string>) => Object.fromEntries(Object.entries<string>(cols).map(([k, v]) => [k, ints(v)])) as Record<K, number[]>
+	const daily = unpackAll(intCols)
+	const slow = unpackAll(slowInts)
+	const data: ToolsData = {
 		part: 'tools',
 		version: part.version,
 		builtAt: part.builtAt,
 		dims: part.dims,
 		toolDaily: {
-			...unpackAll(ints),
+			...daily,
 			contextUsd: unpackInts(contextUsd).map((v) => (v === null ? null : v / USD_UNITS)),
-			hist: hist === '' ? [] : hist.split(',').map((h) => (h === '' ? [] : h.split('.').map((n) => parseInt(n, 36)))),
+			hist: splitRows(hist, daily.day.length).map((h) => (h === '' ? [] : ints(h.replaceAll('.', ',')))),
 		},
-		slowest: { ...unpackAll(slowInts), span: span === '' ? [] : span.split(',') },
+		slowest: { ...slow, span: splitRows(span, slow.day.length) },
 	}
+	for (const [group, cols] of [['toolDaily', data.toolDaily], ['slowest', data.slowest]] as const) {
+		const rows = cols.day.length
+		for (const [name, col] of Object.entries(cols)) if ((col as unknown[]).length !== rows) throw new RangeError(`tools ${group}.${name} has ${(col as unknown[]).length} rows, not ${rows}`)
+	}
+	return data
 }
 
 export interface SkillsPart extends PartBase<'skills'> {

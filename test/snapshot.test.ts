@@ -486,6 +486,26 @@ function heavyTools(): ToolsData {
 	}
 }
 
+test('a one-row tools part keeps an empty histogram, and bad values throw instead of packing wrong', () => {
+	const data = heavyTools()
+	const one = <T,>(col: readonly T[]) => col.slice(0, 1)
+	const single: ToolsData = {
+		...data,
+		toolDaily: { ...(Object.fromEntries(Object.entries(data.toolDaily).map(([k, v]) => [k, one(v as unknown[])])) as unknown as ToolsData['toolDaily']), hist: [[]] },
+		slowest: { ...data.slowest, day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] },
+	}
+	assert.deepEqual(unpackTools(packTools(single)), single)
+	assert.throws(() => packInts([Number.NaN]), RangeError)
+	assert.throws(() => packInts([Infinity]), RangeError)
+	const withSpan = (span: string) => ({ ...single, slowest: { day: [0], harness: [0], repo: [0], cls: [0], ms: [1], session: [0], span: [span], shape: [-1] } })
+	assert.deepEqual(unpackTools(packTools(withSpan('toolu_1'))).slowest.span, ['toolu_1'])
+	assert.throws(() => packTools(withSpan('a,b')), RangeError)
+	assert.throws(() => packTools(withSpan('')), RangeError)
+	const packed = packTools(single)
+	assert.throws(() => unpackTools({ ...packed, toolDaily: { ...packed.toolDaily, calls: '1,2' } }), RangeError, 'a column longer than the others')
+	assert.throws(() => unpackTools({ ...packed, toolDaily: { ...packed.toolDaily, calls: '-' } }), RangeError, 'a null in an integer column')
+})
+
 test('a heavy tools part packs under the part budget and unpacks to the same columns', () => {
 	const data = heavyTools()
 	assert.ok(answerSize(data) > ANSWER_MAX_BYTES, 'unpacked, Orca refuses it')
