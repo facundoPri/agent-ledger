@@ -57,12 +57,12 @@ El flujo de trabajo actual está en la sección "Tickets" de `AGENTS.md`.
 | FAC-439 | #85 | agent-ledger v2 W1-d: Repo and worktree per session | Done | cerrado (completed) |  | #76 |
 | FAC-440 | #86 | agent-ledger v2 W1-f: Snapshot endpoint and session detail | Done | cerrado (completed) |  | #76 |
 | FAC-441 | #87 | agent-ledger v2 W1-e: Subscriptions found on this machine | Done | cerrado (completed) |  | #76 |
-| FAC-442 | #88 | agent-ledger v2 W2-a: Plan screen | In Review | abierto |  | #76 |
+| FAC-442 | #88 | agent-ledger v2 W2-a: Plan screen | Done | cerrado (completed) |  | #76 |
 | FAC-443 | #89 | agent-ledger v2 W2-b: Models screen | Done | cerrado (completed) |  | #76 |
 | FAC-444 | #90 | agent-ledger v2 W2-c: Sessions screen with cache history and drill-downs | In Review | abierto |  | #76 |
-| FAC-445 | #91 | agent-ledger v2 W2-d: Tools screen | In Progress | abierto |  | #76 |
+| FAC-445 | #91 | agent-ledger v2 W2-d: Tools screen | In Review | abierto |  | #76 |
 | FAC-446 | #92 | agent-ledger v2 W2-e: Repos screen | In Review | abierto |  | #76 |
-| FAC-447 | #93 | agent-ledger v2 W2-f: Settings: review and edit prices | In Review | abierto |  | #76 |
+| FAC-447 | #93 | agent-ledger v2 W2-f: Settings: review and edit prices | Done | cerrado (completed) |  | #76 |
 | FAC-448 | #94 | agent-ledger v2 W3-a: Measure speed inside Orca | Backlog | abierto |  | #76 |
 | FAC-449 | #95 | agent-ledger v2 W3-b: CLI cleanup | Backlog | abierto |  | #76 |
 | FAC-450 | #96 | Plugin worker tests depend on the wall clock (fail right before and after local midnight) | Canceled | cerrado (not planned) |  | #76 |
@@ -105,3 +105,7 @@ El flujo de trabajo actual está en la sección "Tickets" de `AGENTS.md`.
 | FAC-528 | #133 | Plan: hourly rows and the heatmap use the browser time zone, not the ledger's | Backlog | abierto |  | #76 |
 | FAC-529 | #134 | Repos: unpriced-only coverage part and a keyboard tooltip on 'whole PR' | Backlog | abierto |  | #76 |
 | FAC-530 | #135 | session(id): page or split the answer when a session grows | Backlog | abierto |  | #76 |
+| FAC-532 | #137 | Snapshot: carry unpriced tokens per row, not only unpriced requests | Backlog | abierto |  | #76 |
+| FAC-533 | #138 | Sessions: reach the context chart by keyboard | Backlog | abierto |  | #76 |
+| FAC-534 | #139 | Tools: slowest calls and command shapes exact for every filter | Backlog | abierto |  | #76 |
+| FAC-535 | #140 | command-class: skip break/continue, and classify Codex's exec wrapper | Backlog | abierto |  | #76 |
