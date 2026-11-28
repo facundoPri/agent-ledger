@@ -261,6 +261,11 @@ test('a variable program that cannot be read stays other', () => {
 		'A=$B; $A sub',
 		'A=x $A sub',
 		'$A=1',
+		'A=orca; A=$(foo); "$A" status',
+		'A=orca; A=""; "$A" status',
+		'A=orca; unset A; $A status',
+		'A=1; $A',
+		'A=1.2; ${A:-orca} s',
 	]
 	for (const command of cases) assert.equal(cls(command), 'other', command)
 })
@@ -275,6 +280,8 @@ test('cd and sleep alone get their own class; a real command after them still wi
 	assert.equal(cls('sleep 5 && bun test'), 'bun test')
 	assert.equal(cls('cd /x && git status'), 'git status')
 	assert.equal(cls('export A=1'), 'other')
+	for (const command of ['cd x; source ./env.sh', 'cd x && . ./env.sh', 'cd /x && trap "rm y" EXIT']) assert.equal(cls(command), 'other', command)
+	assert.equal(cls('cd x && read -r line'), 'cd')
 })
 
 test(`${SECRET}: a resolved variable program leaks only the program name`, () => {

@@ -113,6 +113,8 @@ const PLAIN_WORD = /^[A-Za-z0-9_.\/+-]+$/
 const VARIABLE_WORD = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?-([A-Za-z0-9_.\/+-]+))?\})$/
 /** Builtins that get their own class when nothing else runs: a bare `cd` or `sleep` is not an unknown command. */
 const STANDALONE = new Set(['cd', 'sleep'])
+/** Skipped builtins that run code of their own: with one of them present, a bare `cd` is not the whole story, so the class stays `other`. */
+const RUNS_CODE = new Set(['source', '.', 'trap'])
 
 /**
  * Text with quoted strings and escapes reduced to what the classifier may read. A quoted word of plain characters or a
@@ -165,7 +167,10 @@ function programOf(raw: string, variables: Variables): string {
 	if (raw.startsWith('$')) {
 		const value = resolveVariable(raw, variables)
 		// One level only: a value that is itself a variable stays unresolved.
-		return value === null || value.startsWith('$') ? 'other' : programOf(value, variables)
+		if (value === null || value.startsWith('$')) return 'other'
+		// A value that is not a name (`1`, `1.2`) is not a program either.
+		const program = programOf(value, variables)
+		return /^[a-z]/.test(program) ? program : 'other'
 	}
 	const base = raw.replace(/^["'`(]+|["'`)]+$/g, '').split('/').pop()!.toLowerCase()
 	if (!/^[a-z0-9][a-z0-9_.+-]{0,31}$/.test(base)) return 'other'
@@ -231,19 +236,27 @@ function argumentsOf(program: string, rest: readonly string[]): string[] {
  * command (`A=x cmd`) is that command's environment and is not recorded. Only a plain word or a variable default is kept.
  */
 function recordAssignments(tokens: readonly string[], variables: Map<string, string>): void {
+	if (tokens[0] === 'unset') {
+		for (const name of tokens.slice(1)) variables.delete(name)
+		return
+	}
 	const words = tokens[0] === 'export' ? tokens.slice(1) : tokens
 	if (words.length === 0 || !words.every((word) => ENV_ASSIGNMENT.test(word))) return
 	for (const word of words) {
 		const split = word.indexOf('=')
+		const name = word.slice(0, split)
 		const value = word.slice(split + 1)
 		const resolved = VARIABLE_WORD.test(value) ? resolveVariable(value, variables) : value
-		if (resolved !== null && PLAIN_WORD.test(resolved)) variables.set(word.slice(0, split), resolved)
+		// A value that cannot be read replaces the old one: the earlier word no longer stands for the variable.
+		if (resolved !== null && PLAIN_WORD.test(resolved)) variables.set(name, resolved)
+		else variables.delete(name)
 	}
 }
 
 function classifyFirst(stripped: string): { cls: string; shape: string | null } {
 	const variables = new Map<string, string>()
 	let standalone: string | null = null
+	let runsCode = false
 	for (const tokens of segmentsOf(stripped)) {
 		const at = commandIndex(tokens)
 		if (at === -1) {
@@ -256,7 +269,8 @@ function classifyFirst(stripped: string): { cls: string; shape: string | null } 
 		if (SKIPPED.has(raw) || SKIPPED.has(program)) {
 			const name = SKIPPED.has(raw) ? raw : program
 			if (STANDALONE.has(name)) standalone ??= name
-			if (name === 'export') recordAssignments(tokens, variables)
+			else if (RUNS_CODE.has(name)) runsCode = true
+			if (name === 'export' || name === 'unset') recordAssignments(tokens, variables)
 			continue
 		}
 		const args = argumentsOf(program, tokens.slice(at + 1))
@@ -296,7 +310,8 @@ function classifyFirst(stripped: string): { cls: string; shape: string | null } 
 		const shape = [...parts, ...flags].filter((part): part is string => part !== null).join(' ')
 		return { cls, shape: shape.slice(0, MAX_SHAPE_LENGTH) }
 	}
-	return { cls: standalone ?? 'other', shape: standalone }
+	const only = runsCode ? null : standalone
+	return { cls: only ?? 'other', shape: only }
 }
 
 /**
