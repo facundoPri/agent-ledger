@@ -23,8 +23,10 @@ export interface LimitsProps {
 	readonly now: number
 	readonly timeZone: string
 	readonly wide: boolean
-	/** The `plan` answer failed; the rows show the last one held. */
+	/** The `plan` answer failed. */
 	readonly errorName: string | null
+	/** A plan answer is held, so the rows show the last reading. */
+	readonly held: boolean
 }
 
 const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', claude_json: 'Claude Code', codexbar: 'CodexBar', codex: 'Codex', estimated: 'no reading' }
@@ -36,7 +38,7 @@ const subName = (sub: Subscription): string => {
 
 const hasDetail = (row: LimitRow): boolean => (row.kind === 'windows' ? row.gauges.some((g) => !g.idle) : row.kind === 'monthly' && row.month.capUsd !== null && priced(row.month.spent))
 
-export function LimitsSection({ limits, hours, palette, repo, today, now, timeZone, wide, errorName }: LimitsProps) {
+export function LimitsSection({ limits, hours, palette, repo, today, now, timeZone, wide, errorName, held }: LimitsProps) {
 	const [picked, setPicked] = useState<string | null | undefined>(undefined)
 	const withDetail = limits.rows.filter(hasDetail)
 	const first = withDetail[0]?.sub.id ?? null
@@ -50,7 +52,7 @@ export function LimitsSection({ limits, hours, palette, repo, today, now, timeZo
 		<section aria-label="Limits">
 			<SectionTitle aside={<span className="text-xs text-muted-foreground">per account, right now</span>}>Limits</SectionTitle>
 			{repo.kind !== 'all' && <p className="mb-1 text-xs text-muted-foreground">Limits are not per repo.</p>}
-			{errorName !== null && <p className="mb-1 text-xs text-muted-foreground">Limits could not be read ({errorName}); showing the last reading.</p>}
+			{errorName !== null && <p className="mb-1 text-xs text-muted-foreground">{held ? `Limits could not be read (${errorName}); showing the last reading.` : `Limits could not be read (${errorName}).`}</p>}
 			<div className={cn('min-w-0', wide && openRow !== undefined && 'grid grid-cols-[minmax(320px,400px)_minmax(0,1fr)] gap-x-8')}>
 				<div className="-mx-2 min-w-0">
 					{limits.rows.map((row) => {
@@ -93,7 +95,15 @@ function Row({ row, now, timeZone, today, open, expandable, wide, onToggle }: { 
 				{row.kind === 'payg' && (
 					<>
 						<span className="col-span-2 text-xs text-muted-foreground">{row.sub.ownCostUsd !== null ? 'Charged in total' : 'This month'}</span>
-						<span className="col-span-2 text-right text-[13px] font-semibold tabular-nums">{row.sub.ownCostUsd !== null ? formatUsd(row.sub.ownCostUsd) : priced(row.month) ? formatUsd(row.month.usd) : <NoPrice tokens={row.month.tokens} />}</span>
+						<span className="col-span-2 text-right text-[13px] font-semibold tabular-nums">{row.sub.ownCostUsd !== null ? formatUsd(row.sub.ownCostUsd) : priced(row.month) ? (
+								<>
+									{formatUsd(row.month.usd)}
+									<AlsoUnpriced tokens={row.month.unpricedTokens} />
+								</>
+							) : (
+								<NoPrice tokens={row.month.tokens} />
+							)}
+						</span>
 					</>
 				)}
 			</div>
@@ -111,10 +121,12 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 		return m.capUsd === null ? (
 			<>
 				<b className="font-semibold text-foreground">{formatUsd(m.spent.usd)}</b> this month, no cap set
+				<AlsoUnpriced tokens={m.spent.unpricedTokens} />
 			</>
 		) : (
 			<>
 				<b className="font-semibold text-foreground">{formatUsd(m.spent.usd)}</b> of {formatUsd(m.capUsd)} cap
+				<AlsoUnpriced tokens={m.spent.unpricedTokens} />
 			</>
 		)
 	}
@@ -166,6 +178,16 @@ function GaugeLine({ g, now, timeZone }: { g: Gauge; now: number; timeZone: stri
 				{o.kind === 'resets' && `resets ${clock(o.at, now, timeZone)}`}
 			</span>
 		</>
+	)
+}
+
+/** Dollars that leave out some tokens: "+ no price, 12M tok" after the figure. */
+function AlsoUnpriced({ tokens }: { tokens: number }) {
+	if (!(tokens > 0)) return null
+	return (
+		<span className="ml-1.5 text-xs font-normal text-muted-foreground">
+			+ <NoPrice tokens={tokens} />
+		</span>
 	)
 }
 

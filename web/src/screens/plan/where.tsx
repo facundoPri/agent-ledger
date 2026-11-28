@@ -3,7 +3,7 @@ import type { ModelPalette } from '@/charts/palette'
 import { Swatch } from '@/charts/base'
 import type { IsoDay, Unit } from '@/shell/filters'
 import type { SessionsPart } from '../../../../src/engine/snapshot.ts'
-import { addRow, aggBy, emptyAgg, matches, measure, type Agg, type UsageFilter, type UsageRow } from './model'
+import { addRow, aggBy, emptyAgg, matches, measure, unpricedShare, type Agg, type UsageFilter, type UsageRow } from './model'
 import { SectionTitle, amount, modelLabel } from './ui'
 
 interface Item {
@@ -26,14 +26,17 @@ export function topSessions(part: SessionsPart, filter: UsageFilter, unit: Unit,
 	const out: Item[] = []
 	for (let i = 0; i < s.id.length; i += 1) {
 		const repo = part.dims.repo[s.repo[i]!] ?? null
-		const row: UsageRow = { day: dayOf(s.start[i]!), harness: part.dims.harness[s.harness[i]!]!, subscription: null, model: '', repo, input: s.uncached[i]!, output: s.output[i]!, cacheRead: s.cacheRead[i]!, cacheWrite: s.cacheWrite[i]!, usd: s.unpriced[i]! > 0 ? null : (s.usd[i] ?? null) }
+		const row: UsageRow = { day: dayOf(s.start[i]!), harness: part.dims.harness[s.harness[i]!]!, subscription: null, model: '', repo, input: s.uncached[i]!, output: s.output[i]!, cacheRead: s.cacheRead[i]!, cacheWrite: s.cacheWrite[i]!, usd: s.usd[i] ?? null, unpriced: unpricedShare(s.requests[i]!, s.unpriced[i]!, s.usd[i] ?? null) }
 		if (!matches(row, filter)) continue
 		const worktree = part.dims.worktree[s.worktree[i]!] ?? null
 		const id = s.id[i]!
 		const agg = addRow(emptyAgg(), row)
 		out.push({ key: id, label: [repo ?? 'Others', worktree !== null && worktree !== repo ? worktree : null].filter(Boolean).join(' · ') || id.slice(0, 8), agg, href: `#sessions/${encodeURIComponent(id)}` })
 	}
-	return out.sort((a, b) => measure(b.agg, unit) - measure(a.agg, unit) || b.agg.tokens - a.agg.tokens).slice(0, n)
+	return out
+		.filter((x) => measure(x.agg, unit) > 0)
+		.sort((a, b) => measure(b.agg, unit) - measure(a.agg, unit) || b.agg.tokens - a.agg.tokens)
+		.slice(0, n)
 }
 
 function top(rows: readonly UsageRow[], key: (r: UsageRow) => string, unit: Unit, n: number): { key: string; agg: Agg }[] {

@@ -93,7 +93,7 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 			{plan.kind === 'loading' ? (
 				<div role="status" aria-label="Reading limits…" className="h-[104px] rounded-lg bg-muted" />
 			) : (
-				<LimitsSection limits={limits} hours={hours} palette={palette} repo={filters.repo} today={today} now={now} timeZone={timeZone} wide={wide} errorName={errorName} />
+				<LimitsSection limits={limits} hours={hours} palette={palette} repo={filters.repo} today={today} now={now} timeZone={timeZone} wide={wide} errorName={errorName} held={plan.kind === 'ready'} />
 			)}
 			<div className="h-px bg-border" />
 			<UsageSection rows={rows} hours={hours} filter={filter} unit={filters.unit} palette={palette} today={today} wide={wide} onPickDay={onPickDay} />

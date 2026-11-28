@@ -9,7 +9,10 @@ import { HOUR_MS } from './time'
 
 // ---------- usage rows ----------
 
-/** One row of `daily` or `hourly`, decoded. `usd` is null when any request in the row has no price. */
+/**
+ * One row of `daily` or `hourly`, decoded. `usd` sums the priced requests and is null when none has a price;
+ * `unpriced` is the share of the row's requests without a price, and its tokens count as no price.
+ */
 export interface UsageRow {
 	readonly day: IsoDay
 	readonly harness: string
@@ -21,7 +24,11 @@ export interface UsageRow {
 	readonly cacheRead: number
 	readonly cacheWrite: number
 	readonly usd: number | null
+	readonly unpriced: number
 }
+
+/** The share of a row's requests that have no price: all of it when nothing is priced. */
+export const unpricedShare = (requests: number, unpriced: number, usd: number | null): number => (usd === null ? 1 : requests > 0 ? Math.min(1, unpriced / requests) : 0)
 
 export interface HourRow extends UsageRow {
 	/** UTC hour start, epoch ms. */
@@ -46,7 +53,8 @@ export function coreRows(core: CorePart): UsageRow[] {
 		output: c.output[i]!,
 		cacheRead: c.cacheRead[i]!,
 		cacheWrite: c.cacheWrite[i]!,
-		usd: c.unpriced[i]! > 0 ? null : (c.usd[i] ?? null),
+		usd: c.usd[i] ?? null,
+		unpriced: unpricedShare(c.requests[i]!, c.unpriced[i]!, c.usd[i] ?? null),
 	}))
 }
 
@@ -65,7 +73,8 @@ export function hourRows(part: HourlyPart): HourRow[] {
 			output: c.output[i]!,
 			cacheRead: c.cacheRead[i]!,
 			cacheWrite: c.cacheWrite[i]!,
-			usd: c.unpriced[i]! > 0 ? null : (c.usd[i] ?? null),
+			usd: c.usd[i] ?? null,
+		unpriced: unpricedShare(c.requests[i]!, c.unpriced[i]!, c.usd[i] ?? null),
 		}
 	})
 }
@@ -103,8 +112,8 @@ export function addRow(a: Agg, r: UsageRow): Agg {
 	a.output += r.output
 	a.cacheRead += r.cacheRead
 	a.cacheWrite += r.cacheWrite
-	if (r.usd === null) a.unpricedTokens += t
-	else a.usd += r.usd
+	a.unpricedTokens += t * r.unpriced
+	if (r.usd !== null) a.usd += r.usd
 	return a
 }
 

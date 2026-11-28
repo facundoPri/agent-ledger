@@ -2,7 +2,8 @@ import { describe, expect, test } from 'vitest'
 import type { WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { IsoDay } from '@/shell/filters'
 import { planFixture } from './fixtures'
-import { allocate, allocatedText, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, monthOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
+import { topSessions } from './where'
+import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, monthOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
 import { HOUR_MS } from './time'
 
 const MIN = 60_000
@@ -32,7 +33,7 @@ function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
 	}
 }
 
-const row = (day: string, sub: string, usd: number | null, tokens = 1000): UsageRow => ({ day: day as IsoDay, harness: 'claude', subscription: sub, model: 'claude-opus-5-5', repo: null, input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, usd })
+const row = (day: string, sub: string, usd: number | null, tokens = 1000): UsageRow => ({ day: day as IsoDay, harness: 'claude', subscription: sub, model: 'claude-opus-5-5', repo: null, input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, usd, unpriced: usd === null ? 1 : 0 })
 
 describe('burndown', () => {
 	test('the projection runs from now at the current pace and stops at 0% left or the reset', () => {
@@ -125,10 +126,13 @@ describe('by model in a window', () => {
 		expect(allocate(new Map(), 40)).toEqual([])
 	})
 
-	test('hourly rows match a window by their UTC hour start', () => {
-		const f = planFixture(NOW, 'full')
-		const hours = hourRows(f.hourly)
-		expect(hours.every((h) => h.at % HOUR_MS === 0)).toBe(true)
+	test('hourly rows match a window by their UTC hour start: an hour counts when it overlaps the window', () => {
+		expect(hourRows(planFixture(NOW, 'full').hourly).every((h) => h.at % HOUR_MS === 0)).toBe(true)
+		const from = NOW - 2 * HOUR_MS + 30 * MIN
+		const to = NOW
+		const at = (ms: number, model: string) => ({ ...row('2026-11-26', 's', 1, 100), model, at: ms })
+		const rows = [at(from - 90 * MIN, 'before'), at(from - 30 * MIN, 'straddles'), at(NOW - HOUR_MS, 'inside'), at(to, 'at-end'), { ...at(NOW - HOUR_MS, 'other-sub'), subscription: 'x' }]
+		expect([...tokensByModel(rows, 's', from, to).keys()]).toEqual(['straddles', 'inside'])
 	})
 })
 
@@ -150,11 +154,27 @@ describe('usage', () => {
 		expect(usageTotals(rows, filter('2026-11-05', '2026-11-26'), 'usd', '2026-11-26' as IsoDay).projection).toBeNull()
 	})
 
+	test('a row with some unpriced requests keeps its priced dollars and marks the rest as no price', () => {
+		const mixed: UsageRow = { ...row('2026-11-02', 's', 40, 1000), unpriced: 0.25 }
+		const a = aggOf([mixed])
+		expect(a.usd).toBe(40)
+		expect(a.unpricedTokens).toBe(250)
+	})
+
 	test('the heatmap skips unpriced rows in dollars and counts them in tokens', () => {
 		const at = new Date(2026, 10, 23, 14).getTime()
 		const hours = [{ ...row('2026-11-23', 's', null, 800), at }]
 		const f = filter('2026-11-01', '2026-11-26')
 		expect(heatCells(hours, f, 'usd').flat().reduce((a, b) => a + b, 0)).toBe(0)
 		expect(heatCells(hours, f, 'tokens')[0]![14]).toBe(800)
+	})
+})
+
+describe('where it went', () => {
+	test('in dollars, sessions with no price are left out rather than shown as $0', () => {
+		const f = planFixture(NOW, 'full')
+		const filter = (h: string) => ({ range: { from: '2026-11-01' as IsoDay, to: '2026-11-26' as IsoDay }, harnesses: new Set([h]), repo: { kind: 'all' as const } })
+		expect(topSessions(f.sessions, filter('codex'), 'tokens', 3).length).toBeGreaterThan(0)
+		expect(topSessions(f.sessions, filter('codex'), 'usd', 3)).toEqual([])
 	})
 })
