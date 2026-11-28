@@ -239,15 +239,17 @@ test('the statusline account is the newest CodexBar Claude account, else the log
 
 // ---------- source order ----------
 
+const namesOf = ({ fiveHour, weekly }: ReturnType<typeof claudeWindowsSource>) => ({ fiveHour, weekly })
+
 test('per window the freshest reading wins whatever its source, and with none the window is estimated', () => {
 	const codexbar = (windowMinutes: 300 | 10080, at: number): WindowSample => ({ provider: 'claude', account: 'a', windowMinutes, at, usedPercent: 3, resetsAt: NOW + DAY, source: 'codexbar' })
 	const statusline = statuslineSamples([lineAt(NOW - 5 * MINUTE, 20)], 'a', NOW)
 	const both = mergeClaudeSamples([codexbar(300, NOW - 6 * 60 * MINUTE), codexbar(10080, NOW - MINUTE)], statusline)
-	assert.deepEqual(claudeWindowsSource(both, NOW), { fiveHour: 'statusline', weekly: 'codexbar' }, 'a CodexBar weekly reading newer than the statusline one wins that window')
-	assert.deepEqual(claudeWindowsSource(mergeClaudeSamples([codexbar(300, NOW - MINUTE)], []), NOW), { fiveHour: 'codexbar', weekly: 'estimated' })
-	assert.deepEqual(claudeWindowsSource(mergeClaudeSamples(null, statusline), NOW), { fiveHour: 'statusline', weekly: 'statusline' })
-	assert.deepEqual(claudeWindowsSource(null, NOW), { fiveHour: 'estimated', weekly: 'estimated' })
-	assert.deepEqual(claudeWindowsSource([], NOW), { fiveHour: 'estimated', weekly: 'estimated' })
+	assert.deepEqual(namesOf(claudeWindowsSource(both, NOW)), { fiveHour: 'statusline', weekly: 'codexbar' }, 'a CodexBar weekly reading newer than the statusline one wins that window')
+	assert.deepEqual(namesOf(claudeWindowsSource(mergeClaudeSamples([codexbar(300, NOW - MINUTE)], []), NOW)), { fiveHour: 'codexbar', weekly: 'estimated' })
+	assert.deepEqual(namesOf(claudeWindowsSource(mergeClaudeSamples(null, statusline), NOW)), { fiveHour: 'statusline', weekly: 'statusline' })
+	assert.deepEqual(namesOf(claudeWindowsSource(null, NOW)), { fiveHour: 'estimated', weekly: 'estimated' })
+	assert.deepEqual(namesOf(claudeWindowsSource([], NOW)), { fiveHour: 'estimated', weekly: 'estimated' })
 	assert.deepEqual(both!.map((sample) => sample.source), ['codexbar', 'statusline', 'statusline', 'codexbar'])
 })
 
