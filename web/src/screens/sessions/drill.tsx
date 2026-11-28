@@ -8,7 +8,7 @@ import { formatUsd } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
-import type { AnswerState } from './use-session'
+import { answerOf, useSessionAnswer, type AnswerState } from './use-session'
 import { Amount, Note, Pending, RowBar, tok } from './ui'
 
 /** One modal `<dialog>`: a right panel at 900 px and wider, a bottom sheet under it. Escape and the close button leave. */
@@ -90,6 +90,8 @@ export function RequestDrill({ state, unit, hrefRequest, hrefCall, onClose }: Re
 	useEffect(() => {
 		if (r === null) return
 		const onKey = (e: KeyboardEvent) => {
+			// Cmd or Alt with an arrow is the browser's Back or Forward; a handler that took the key keeps it.
+			if (e.metaKey || e.altKey || e.ctrlKey || e.shiftKey || e.defaultPrevented) return
 			const to = e.key === 'ArrowLeft' ? r.prev : e.key === 'ArrowRight' ? r.next : null
 			if (to !== null && !(e.target instanceof HTMLSelectElement)) window.location.replace(hrefRequest(to))
 		}
@@ -261,7 +263,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 								c.carriedBy > 0 && [
 									'Carry cost',
 									<Basis kind="estimated" explain="The result's tokens read again by every later request of the thread, until a compaction drops them.">
-										{unit === 'usd' && c.carryUsd !== null ? formatUsd(c.carryUsd) : tok(c.carryTokens)}
+										<Amount usd={c.carryUsd} tokens={c.carryTokens} unit={unit} />
 									</Basis>,
 								],
 							]}
@@ -273,10 +275,12 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 	)
 }
 
-/** A merged timeline mark: how many calls, their total time, and the slowest, which opens its own drill-down. */
+/** A merged timeline mark: how many calls, their total time, and the slowest with its shape, which opens its own drill-down. */
 export function GroupDrill({ detail: d, mark, hrefCall, onClose }: { detail: SessionDetail; mark: number; hrefCall: (spanId: string) => string; onClose: () => void }) {
 	const s = d.spans.rows
 	const cls = d.spans.dims.cls[s.cls[mark]!] ?? 'tool'
+	const slowest = answerOf(useSessionAnswer({ id: d.id, span: s.slowest[mark]! }), 'span')
+	const shape = slowest.kind === 'ready' && slowest.answer.shape !== null && slowest.answer.shape !== slowest.answer.cls ? slowest.answer.shape : null
 	return (
 		<DrillDialog title={`${cls} ×${s.n[mark]}`} onClose={onClose}>
 			<Facts
@@ -286,9 +290,12 @@ export function GroupDrill({ detail: d, mark, hrefCall, onClose }: { detail: Ses
 					['From', `${shortDateTime(s.start[mark]!)} to ${shortDateTime(s.end[mark]!)}`],
 					s.errors[mark]! > 0 && ['Failed', s.errors[mark]!.toLocaleString('en-US')],
 					['Thread', d.threads.find((t) => t.id === d.spans.dims.thread[s.thread[mark]!])?.label ?? '–'],
-					['Slowest', <Linked href={hrefCall(s.slowest[mark]!)}>open the slowest call</Linked>],
 				]}
 			/>
+			<Block title="Slowest">
+				{shape !== null && <p className="mb-2 rounded-md bg-muted px-2.5 py-1.5 font-mono text-[11.5px] break-words">{shape}</p>}
+				<Linked href={hrefCall(s.slowest[mark]!)}>{formatDuration(s.slowestMs[mark]!)}, open the call</Linked>
+			</Block>
 		</DrillDialog>
 	)
 }

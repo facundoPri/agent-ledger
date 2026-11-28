@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useState } from 'react'
 import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 import { Legend, Swatch, type Series } from '@/charts/base'
 import { SegmentedBar } from '@/charts/segmented-bar'
@@ -23,9 +23,9 @@ import {
 	toolsByTime,
 	type ThreadView,
 } from './detail-model'
-import { dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
+import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { Timeline } from './timeline'
-import { Amount, Chip, Count, Figure, RowBar, SectionTitle, ShowMore, Term, tok } from './ui'
+import { Amount, Chip, Count, Figure, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 
 export interface DetailProps {
 	readonly detail: SessionDetail
@@ -42,7 +42,7 @@ export interface DetailProps {
 
 export function SessionDetailView({ detail: d, row, unit, palette, openRequest, openCall, openGroup, heading: Heading }: DetailProps) {
 	const views = useMemo(() => threadViews(d), [d])
-	const subagents = useMemo(() => subagentRows(d, views), [d, views])
+	const subagents = useMemo(() => subagentRows(d, views, unit), [d, views, unit])
 	const t = d.totals
 	const tokens = t.uncached + t.cacheRead + t.cacheWrite + t.output
 	const subagentCount = views.filter((v) => v.role === 'subagent').length
@@ -58,6 +58,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 		return Number.isFinite(start) ? { start, end } : null
 	}, [d])
 	return (
+		<SectionLevel.Provider value={Heading === 'h1' ? 'h2' : 'h3'}>
 		<article className="flex min-w-0 flex-col gap-6" aria-label="Session">
 			<header className="min-w-0">
 				<Heading className="truncate text-[15px] font-semibold tracking-[-0.005em]">{row !== null ? sessionLabel(row) : d.id}</Heading>
@@ -87,12 +88,13 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 				<SectionTitle>Timeline</SectionTitle>
 				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onGroup={openGroup} />
 			</section>
-			<ContextSection detail={d} views={views} openRequest={openRequest} />
+			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} />
 			<ToolsSection detail={d} openCall={openCall} />
-			<ModelsSection detail={d} unit={unit} palette={palette} />
+			<ModelsSection detail={d} views={views} unit={unit} palette={palette} />
 			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} />}
 			<SkillsSection detail={d} />
 		</article>
+		</SectionLevel.Provider>
 	)
 }
 
@@ -141,8 +143,15 @@ function CacheSection({ detail: d, openRequest }: { detail: SessionDetail; openR
 					</span>
 				)}
 				{t.breakAnalysis ? (
-					first === null ? (
+					b.rebuilds === 0 ? (
 						<span className="text-muted-foreground">No cache rebuilds</span>
+					) : first === null ? (
+						<span className="inline-flex items-center gap-1 tabular-nums">
+							<span aria-hidden style={{ color: STATUS.warn }}>
+								▼
+							</span>
+							{b.rebuilds} cache rebuild{b.rebuilds === 1 ? '' : 's'}
+						</span>
 					) : (
 						<button type="button" className="inline-flex items-center gap-1 rounded-sm hover:underline" onClick={() => openRequest(first)}>
 							<span aria-hidden style={{ color: STATUS.warn }}>
@@ -182,12 +191,31 @@ function CacheSection({ detail: d, openRequest }: { detail: SessionDetail; openR
 	)
 }
 
-function ContextSection({ detail: d, views, openRequest }: { detail: SessionDetail; views: readonly ThreadView[]; openRequest: (id: string) => void }) {
-	const threads = useMemo(() => views.filter((v) => v.rows.length > 0).sort((a, b) => (a.role === 'subagent' ? 1 : 0) - (b.role === 'subagent' ? 1 : 0) || (b.usd ?? 0) - (a.usd ?? 0)), [views])
+function ContextSection({ detail: d, views, unit, openRequest }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; openRequest: (id: string) => void }) {
+	const threads = useMemo(() => {
+		const r = d.requests.rows
+		const tokensOf = (v: ThreadView) => v.rows.reduce((s, i) => s + r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!, 0)
+		const shown = views
+			.filter((v) => v.rows.length > 0)
+			.map((v) => ({ ...v, tokens: tokensOf(v), start: r.at[v.rows[0]!] ?? null }))
+			.sort((a, b) => (unit === 'usd' ? (b.usd ?? 0) - (a.usd ?? 0) || b.tokens - a.tokens : b.tokens - a.tokens))
+		// Several subagents of one type read alike: their start time tells them apart.
+		const repeated = new Set(shown.filter((v, i) => shown.findIndex((w) => w.label === v.label) !== i).map((v) => v.label))
+		return shown.map((v) => ({ ...v, name: repeated.has(v.label) && v.start !== null ? `${v.label} ${clock(v.start)}` : v.label }))
+	}, [d, views, unit])
 	const [picked, setPicked] = useState<string | null>(null)
-	const [selection, setSelection] = useState<readonly [number, number] | null>(null)
+	// Held as request ids, so a refresh that moves or merges rows keeps the same stretch, or drops it.
+	const [selectedIds, setSelectedIds] = useState<readonly [string, string] | null>(null)
 	const thread = threads.find((v) => v.id === picked) ?? threads[0]
-	const onSelect = useCallback((s: readonly [number, number] | null) => setSelection(s), [])
+	const selection = useMemo((): readonly [number, number] | null => {
+		if (selectedIds === null) return null
+		const a = d.requests.rows.id.indexOf(selectedIds[0])
+		const b = d.requests.rows.id.indexOf(selectedIds[1])
+		return a < 0 || b < 0 ? null : [a, b]
+	}, [d, selectedIds])
+	const onSelect = useCallback((s: readonly [number, number] | null) => setSelectedIds(s === null ? null : [d.requests.rows.id[s[0]]!, d.requests.rows.id[s[1]]!]), [d])
+	const setSelection = (s: null) => setSelectedIds(s)
+	const Sub = useContext(SectionLevel) === 'h2' ? 'h3' : 'h4'
 	if (thread === undefined) return null
 	const selected = selection === null ? thread.rows : thread.rows.filter((i) => i >= selection[0] && i <= selection[1])
 	const added = addedBySource(d, selected)
@@ -214,7 +242,7 @@ function ContextSection({ detail: d, views, openRequest }: { detail: SessionDeta
 						>
 							{threads.map((v) => (
 								<option key={v.id} value={v.id}>
-									{v.label} · {v.requests.toLocaleString('en-US')} req{d.totals.breakAnalysis ? ` · ▼${v.rebuilds}` : ''}
+									{v.name} · {v.requests.toLocaleString('en-US')} req{d.totals.breakAnalysis ? ` · ▼${v.rebuilds}` : ''}
 								</option>
 							))}
 						</select>
@@ -238,7 +266,7 @@ function ContextSection({ detail: d, views, openRequest }: { detail: SessionDeta
 			{addedTotal > 0 && (
 				<div className="mt-4">
 					<div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-						<h3 className="text-xs font-semibold">What entered the context</h3>
+						<Sub className="text-xs font-semibold">What entered the context</Sub>
 						<span className="text-[11px] text-muted-foreground tabular-nums">{selection === null ? `all ${requestsIn(thread.rows).toLocaleString('en-US')} requests` : `${requestsIn(selected).toLocaleString('en-US')} selected`}</span>
 						{selection !== null && (
 							<button type="button" className="rounded-sm text-[11px] text-muted-foreground underline hover:text-foreground" onClick={() => setSelection(null)}>
@@ -318,10 +346,10 @@ function ToolsSection({ detail: d, openCall }: { detail: SessionDetail; openCall
 	)
 }
 
-function ModelsSection({ detail: d, unit, palette }: { detail: SessionDetail; unit: Unit; palette: ModelPalette }) {
-	const rows = useMemo(() => modelRoles(d), [d])
+function ModelsSection({ detail: d, views, unit, palette }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; palette: ModelPalette }) {
+	const rows = useMemo(() => modelRoles(d, unit), [d, unit])
 	const efforts = useMemo(() => effortMix(d), [d])
-	const main = threadViews(d).find((v) => v.role !== 'subagent')
+	const main = views.find((v) => v.role !== 'subagent')
 	const switches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.model[i] !== d.requests.rows.model[main.rows[k - 1]!] ? n + 1 : n), 0)
 	const effortSwitches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[main.rows[k - 1]!] ? n + 1 : n), 0)
 	if (rows.length === 0) return null
@@ -349,7 +377,7 @@ function ModelsSection({ detail: d, unit, palette }: { detail: SessionDetail; un
 							<span className="text-muted-foreground">{r.role}</span>
 						</span>
 						<span className="text-muted-foreground tabular-nums">{r.requests.toLocaleString('en-US')} req</span>
-						<Amount className="text-right font-medium" usd={r.usd} tokens={r.tokens} unit={unit} />
+						<Amount className="text-right font-medium" usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} unpricedTokens={r.unpricedTokens} />
 					</li>
 				))}
 			</ul>
@@ -392,7 +420,7 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 							<td className="py-1.5 text-right tabular-nums">{formatDuration(r.ms)}</td>
 							<td className="py-1.5 text-right tabular-nums">{r.tools.toLocaleString('en-US')}</td>
 							<td className="py-1.5 text-right font-medium">
-								<Amount usd={r.usd} tokens={r.tokens} unit={unit} />
+								<Amount usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} />
 							</td>
 						</tr>
 					))}

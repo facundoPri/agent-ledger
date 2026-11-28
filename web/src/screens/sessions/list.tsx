@@ -10,7 +10,7 @@ import { Amount, Chip, Count, RowBar, SectionTitle, ShowMore } from './ui'
 
 const PAGE = 12
 
-export function Ranking({ rows, unit, selected, total }: { rows: readonly SessionRow[]; unit: Unit; selected: string | null; total: { usd: number | null; tokens: number } }) {
+export function Ranking({ rows, unit, selected, total }: { rows: readonly SessionRow[]; unit: Unit; selected: string | null; total: { usd: number | null; tokens: number; unpriced: number; unpricedTokens: number } }) {
 	const [open, setOpen] = useState(false)
 	const shown = open ? rows : rows.slice(0, PAGE)
 	const max = Math.max(...rows.map((r) => rankValue(r, unit)), 1)
@@ -19,20 +19,23 @@ export function Ranking({ rows, unit, selected, total }: { rows: readonly Sessio
 			<SectionTitle>
 				Sessions by {unit === 'usd' ? 'spend' : 'tokens'}{' '}
 				<Count>
-					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} />
+					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} unpriced={total.unpriced} unpricedTokens={total.unpricedTokens} />
 				</Count>
 			</SectionTitle>
 			<ol className="-mx-2 flex flex-col">
 				{shown.map((row, i) => (
 					<li key={row.id}>
-						<a
-							href={routeHref({ kind: 'session', id: row.id })}
-							aria-current={row.id === selected ? 'page' : undefined}
-							className={cn('grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-1.5 rounded-md px-2 py-1.5 hover:bg-muted/60', row.id === selected && 'bg-muted')}
-						>
+						{/* The link stretches over the row; the amount sits above it, so its no-price mark stays a button of its own. */}
+						<div className={cn('relative grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-1.5 rounded-md px-2 py-1.5 hover:bg-muted/60', row.id === selected && 'bg-muted')}>
 							<span className="text-right text-[11px] text-muted-foreground tabular-nums">{i + 1}</span>
-							<span className="truncate text-[13px] font-medium">{sessionLabel(row)}</span>
-							<Amount className="text-[13px] font-semibold" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
+							<a
+								href={routeHref({ kind: 'session', id: row.id })}
+								aria-current={row.id === selected ? 'page' : undefined}
+								className="truncate rounded-sm text-[13px] font-medium before:absolute before:inset-0 before:rounded-md"
+							>
+								{sessionLabel(row)}
+							</a>
+							<Amount className="relative text-[13px] font-semibold" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
 							<span />
 							<RowBar className="col-span-2 my-1" share={rankValue(row, unit) / max} />
 							<span />
@@ -43,7 +46,7 @@ export function Ranking({ rows, unit, selected, total }: { rows: readonly Sessio
 								{row.subagents > 0 && <span className="tabular-nums">{row.subagents} subagent{row.subagents === 1 ? '' : 's'}</span>}
 								{row.topClass !== null && <span className="truncate">mostly {row.topClass}</span>}
 							</span>
-						</a>
+						</div>
 					</li>
 				))}
 			</ol>
@@ -56,7 +59,7 @@ export function TopTenRan({ rows, rest, picked, onPick }: { rows: readonly TopRa
 	if (rows.length === 0) return null
 	return (
 		<section aria-label="What the top 10 ran">
-			<SectionTitle aside={<Basis kind="ceiling" explain="A tool counts for a session when it took at least 10 % of that session's tool time. Counts of sessions, not cost.">10 % of tool time</Basis>}>What the top 10 ran</SectionTitle>
+			<SectionTitle aside={<Chip title="A tool counts for a session when it took at least 10 % of that session's tool time. Counts of sessions, not cost.">≥ 10 % of tool time</Chip>}>What the top 10 ran</SectionTitle>
 			<table className="w-full table-fixed text-xs">
 				<thead className="text-muted-foreground">
 					<tr>
@@ -122,7 +125,7 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 							<td className="py-1 text-right tabular-nums">{r.runs}</td>
 							<td className="py-1 text-right tabular-nums">{r.sessions}</td>
 							<td className="py-1 text-right whitespace-nowrap tabular-nums">
-								{r.p50 === null ? '–' : `≤ ${formatDuration(r.p50)}`} / {r.p90 === null ? '–' : formatDuration(r.p90)}
+								{r.p50 === null ? '–' : `≤ ${formatDuration(r.p50)}`} / {r.p90 === null ? '–' : `≤ ${formatDuration(r.p90)}`}
 							</td>
 						</tr>
 					))}

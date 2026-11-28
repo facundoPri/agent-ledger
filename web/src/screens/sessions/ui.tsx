@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import type { Unit } from '@/shell/filters'
 import { Basis } from '@/shell/basis'
 import { formatTokens, formatUsd } from '@/shell/format'
@@ -33,10 +33,14 @@ export function Amount({ usd, tokens, unit, unpriced = 0, unpricedTokens, classN
 	)
 }
 
+/** The level of section titles below: `h2` under the page's h1, `h3` in a detail shown beside the list under its h2. */
+export const SectionLevel = createContext<'h2' | 'h3'>('h2')
+
 export function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
+	const Heading = useContext(SectionLevel)
 	return (
 		<div className="mb-2 flex min-w-0 items-baseline gap-2">
-			<h2 className="text-[13px] font-semibold">{children}</h2>
+			<Heading className="text-[13px] font-semibold">{children}</Heading>
 			{aside !== undefined && <div className="ml-auto flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">{aside}</div>}
 		</div>
 	)

@@ -4,7 +4,7 @@ import { Legend, TipRow, type Series } from '@/charts/base'
 import { PackedLanes, type Lane, type LaneMarker, type LaneSpan } from '@/charts/packed-lanes'
 import { STATUS, TIME_KIND, type ModelPalette } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
-import { modelAt, modelSwitches, type SubagentRow, type ThreadView } from './detail-model'
+import { modelLookup, modelSwitches, type SubagentRow, type ThreadView } from './detail-model'
 import { clock, formatDuration } from './list-model'
 import { Amount } from './ui'
 import type { Unit } from '@/shell/filters'
@@ -23,7 +23,7 @@ export interface TimelineProps {
 export function Timeline({ detail: d, views, subagents, palette, unit, onCall, onGroup }: TimelineProps) {
 	const { lanes, markers, models, anyFailed, anyYou } = useMemo(() => {
 		const roots = new Set(views.filter((v) => v.role !== 'subagent').map((v) => v.id))
-		const rowsOf = new Map(views.map((v) => [v.id, v.rows]))
+		const lookups = new Map(views.map((v) => [v.id, modelLookup(d, v.rows)]))
 		const a = d.activity.rows
 		const model: LaneSpan[] = []
 		const you: LaneSpan[] = []
@@ -37,7 +37,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 				you.push({ id: `w${i}`, start, durMs, color: TIME_KIND.wait.color, tip: <TipRow label="Waiting on you" value={`${clock(start)} · ${formatDuration(durMs)}`} /> })
 				continue
 			}
-			const m = modelAt(d, rowsOf.get(thread) ?? [], start)
+			const m = lookups.get(thread)?.(start) ?? null
 			if (m !== null) seen.add(m)
 			model.push({ id: `m${i}`, start, durMs, color: m === null ? 'var(--chart-ring)' : palette.color(m), ring: m === null ? false : palette.ring(m), tip: <TipRow label={m ?? 'model'} value={`${clock(start)} · ${formatDuration(a.ms[i]!)}`} /> })
 		}

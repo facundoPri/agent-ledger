@@ -8,7 +8,7 @@ import type { IsoDay } from '@/shell/filters'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
-import { modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
+import { firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
 import { decodeSessions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -82,9 +82,11 @@ function detail(): SessionDetail {
 		cacheWrite: [100, 0, 120, 50],
 		output: [5, 5, 5, 5],
 		maxPrompt: [110, 110, 130, 60],
+		freshOfLargest: [110, 10, 130, 60],
 		usd: [1, 0.1, 1.2, 0.5],
 		compactions: [0, 0, 0, 0],
 		breakCause: [-1, -1, 0, -1],
+		breakId: [null, null, 'r2', null],
 		breakKind: [null, null, 'full', null],
 		lostTokens: [null, null, 100, null],
 		wasteUsd: [null, null, 0.4, null],
@@ -107,7 +109,7 @@ function detail(): SessionDetail {
 			toolCalls: 4,
 			marks: 3,
 			dims: { thread: ['main', 'sub'], cls: ['git', 'browser'], family: ['shell', 'mcp'] },
-			rows: { thread: [0, 0, 1], cls: [0, 1, 1], start: [1_100, 1_200, 1_600], end: [1_200, 1_900, 1_700], n: [1, 2, 1], ms: [100, 600, 100], errors: [0, 1, 0], slowest: ['t1', 't3', 't4'] },
+			rows: { thread: [0, 0, 1], cls: [0, 1, 1], start: [1_100, 1_200, 1_600], end: [1_200, 1_900, 1_700], n: [1, 2, 1], ms: [100, 600, 100], errors: [0, 1, 0], slowest: ['t1', 't3', 't4'], slowestMs: [100, 500, 100] },
 		},
 		activity: { dims: { thread: ['main', 'sub'] }, rows: { thread: [1], state: ['model'], start: [1_400], end: [1_800], ms: [400] } },
 		skills: { dims: { thread: ['main', 'sub'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [] } },
@@ -121,10 +123,34 @@ describe('session detail', () => {
 			['browser', 700, 3, 1],
 			['git', 100, 1, 0],
 		])
-		expect(toolsByTime(d)[0]!.slowest[0]).toMatchObject({ span: 't3', n: 2 })
+		expect(toolsByTime(d)[0]!.slowest[0]).toEqual({ span: 't3', ms: 500, n: 2, start: 1_200 })
 		const views = threadViews(d)
-		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, tokens: 65 }])
+		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65 }])
 		expect(modelSwitches(d, views[0]!.rows)).toEqual([{ row: 2, from: 'opus', to: 'sonnet' }])
+	})
+
+	test('models by role keep unpriced requests apart and sort by the unit', () => {
+		const d = detail()
+		const r = d.requests.rows as { usd: (number | null)[] }
+		r.usd[1] = null
+		const rows = modelRoles(d)
+		expect(rows.map((m) => [m.model, m.role, m.requests, m.usd, m.unpriced, m.unpricedTokens])).toEqual([
+			['sonnet', 'main', 1, 1.2, 0, 0],
+			['opus', 'main', 2, 1, 1, 115],
+			['opus', 'subagent', 1, 0.5, 0, 0],
+		])
+		expect(modelRoles(d, 'tokens').map((m) => m.tokens)).toEqual([230, 135, 65])
+	})
+
+	test('the first rebuild opens the request it happened on, the earliest over every thread', () => {
+		const d = detail()
+		const r = d.requests.rows as { breakCause: number[]; breakId: (string | null)[] }
+		expect(firstRebuild(d)).toBe('r2')
+		r.breakId[2] = 'r2-inner'
+		r.breakCause[3] = 0
+		r.breakId[3] = 's0'
+		// The subagent's rebuild at 1.5 s comes before the main thread's at 3 s.
+		expect(firstRebuild(d)).toBe('s0')
 	})
 
 	test('context columns: one per request, or merged columns that keep the break and the largest prompt', () => {
@@ -139,6 +165,9 @@ describe('session detail', () => {
 		const merged = contextColumns(d, rows, 1)
 		expect(merged).toHaveLength(1)
 		expect(merged[0]).toMatchObject({ row: 2, rebuild: true, rows: [0, 1, 2] })
+		// A merged request row draws what its largest prompt did not read from cache, not the row's sum.
+		;(d.requests.rows as { freshOfLargest: number[] }).freshOfLargest[0] = 30
+		expect(contextColumns(d, rows, 10)[0]).toMatchObject({ prompt: 110, fresh: 30 })
 	})
 })
 

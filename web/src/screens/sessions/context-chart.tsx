@@ -20,7 +20,7 @@ export interface Column {
 	/** The row drawn: the first break of the column, else its largest prompt. */
 	readonly row: number
 	readonly prompt: number
-	/** Cache write plus uncached input of the drawn row, never above its prompt. */
+	/** Cache write plus uncached input of the drawn row's largest request (never a sum over merged requests), at most its prompt. */
 	readonly fresh: number
 	readonly rebuild: boolean
 	readonly compaction: boolean
@@ -44,7 +44,7 @@ export function contextColumns(d: SessionDetail, rows: readonly number[], slots:
 			rows: group,
 			row,
 			prompt,
-			fresh: Math.min(prompt, r.cacheWrite[row]! + r.uncached[row]!),
+			fresh: Math.min(prompt, r.freshOfLargest[row]!),
 			rebuild: breakRow !== undefined,
 			compaction: group.some((i) => r.compactions[i]! > 0),
 			modelChange: group.some((i, j) => {
@@ -161,7 +161,7 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 						setDragView(null)
 						if (g === null) return
 						if (g.moved) onSelect([cols[Math.min(g.from, g.to)]!.rows[0]!, cols[Math.max(g.from, g.to)]!.rows.at(-1)!])
-						else if (cols[g.from] !== undefined) onOpen(r.id[cols[g.from]!.row]!)
+						else if (cols[g.from] !== undefined) onOpen(r.breakId[cols[g.from]!.row] ?? r.id[cols[g.from]!.row]!)
 					}}
 					onPointerCancel={() => {
 						drag.current = null

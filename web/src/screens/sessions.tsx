@@ -26,19 +26,32 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const wide = useWide()
 	const sessionsPart = useSnapshotPart('sessions')
 	const skillsPart = useSnapshotPart('skills')
-	const pr = route.kind === 'screen' && 'pr' in route ? route.pr : undefined
+	// The PR filter lives on the list route; opening a session or a drill from it keeps the list filtered.
+	const [pr, setPr] = useState<string | undefined>(route.kind === 'screen' && 'pr' in route ? route.pr : undefined)
+	if (route.kind === 'screen' && ('pr' in route ? route.pr : undefined) !== pr) setPr('pr' in route ? route.pr : undefined)
 	const [process, setProcess] = useState<string | null>(null)
 
 	const all = useMemo(() => (sessionsPart.kind === 'ready' ? decodeSessions(sessionsPart.part) : []), [sessionsPart])
 	const ranked = useMemo(() => rankSessions(filterSessions(all, filters, pr), filters.unit), [all, filters, pr])
 	const top = useMemo(() => topRan(ranked), [ranked])
+	// A picked process whose row left "What the top 10 ran" has nothing left to unpick it with.
+	if (process !== null && !top.some((t) => t.process.key === process)) setProcess(null)
 	const listed = useMemo(() => (process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process))), [ranked, process])
 	const skills = useMemo(() => (skillsPart.kind === 'ready' ? skillRows(skillsPart.part, filters, ranked) : []), [skillsPart, filters, ranked])
 	const palette = useMemo(() => paletteFromCore(core, filters), [core, filters])
 	const total = useMemo(() => {
-		const priced = ranked.filter((r) => r.usd !== null)
-		return { usd: priced.length === 0 ? null : priced.reduce((s, r) => s + r.usd!, 0), tokens: ranked.reduce((s, r) => s + r.tokens, 0) }
-	}, [ranked])
+		let usd: number | null = null
+		let tokens = 0
+		let unpriced = 0
+		let unpricedTokens = 0
+		for (const r of listed) {
+			tokens += r.tokens
+			unpriced += r.unpriced
+			unpricedTokens += r.unpricedTokens
+			if (r.usd !== null) usd = (usd ?? 0) + r.usd
+		}
+		return { usd, tokens, unpriced, unpricedTokens }
+	}, [listed])
 
 	const routed = sessionOf(route)
 	const shownId = routed ?? (wide ? (listed[0]?.id ?? null) : null)
@@ -51,8 +64,10 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const hrefCall = useCallback((spanId: string) => routeHref({ kind: 'call', id: shownId ?? '', spanId }), [shownId])
 	const openRequest = useCallback((req: string) => window.location.assign(hrefRequest(req)), [hrefRequest])
 	const openCall = useCallback((spanId: string) => window.location.assign(hrefCall(spanId)), [hrefCall])
-	const [group, setGroup] = useState<{ session: string; mark: number } | null>(null)
-	const openGroup = useCallback((mark: number) => shownId !== null && setGroup({ session: shownId, mark }), [shownId])
+	// Held by the mark's slowest call, not its index, so a refresh that re-buckets the marks finds it again or closes it.
+	const [group, setGroup] = useState<{ session: string; slowest: string } | null>(null)
+	const openGroup = useCallback((mark: number) => shownId !== null && detail !== null && setGroup({ session: shownId, slowest: detail.spans.rows.slowest[mark]! }), [shownId, detail])
+	const groupMark = group !== null && detail !== null && group.session === detail.id ? detail.spans.rows.slowest.indexOf(group.slowest) : -1
 
 	// Close steps back when the drill was opened from this session in the panel, so Back and close agree.
 	const previous = useRef<Route | null>(null)
@@ -113,7 +128,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 		<>
 			{route.kind === 'request' && <RequestDrill key={route.req} state={answerOf(drillState, 'request')} unit={filters.unit} hrefRequest={hrefRequest} hrefCall={hrefCall} onClose={closeDrill} />}
 			{route.kind === 'call' && <CallDrill key={route.spanId} state={answerOf(drillState, 'span')} unit={filters.unit} hrefRequest={hrefRequest} onClose={closeDrill} />}
-			{group !== null && detail !== null && group.session === detail.id && reqQuery === null && <GroupDrill detail={detail} mark={group.mark} hrefCall={hrefCall} onClose={() => setGroup(null)} />}
+			{groupMark >= 0 && detail !== null && reqQuery === null && <GroupDrill key={group!.slowest} detail={detail} mark={groupMark} hrefCall={hrefCall} onClose={() => setGroup(null)} />}
 		</>
 	)
 
