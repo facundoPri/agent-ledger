@@ -22,7 +22,7 @@ Y, desde el diagnóstico del 25/11, también preguntas sobre el proceso: dónde 
 
 **CLI** (`agent-ledger ...`):
 
-| Área | Comandos y vistas | PRs |
+| Área | Comandos y vistas | PRs (números de PR, no de issue) |
 | -- | -- | -- |
 | Claude: hilos, requests y precios | `summary` | #5 |
 | Cortes de caché | Cache Break Autopsy | #6 |
@@ -90,7 +90,7 @@ Y, desde el diagnóstico del 25/11, también preguntas sobre el proceso: dónde 
 ## Orden sugerido para retomar
 
 1. En paralelo: #59 (PR 11), #60 (P10, con Opus) y #67 (retro) junto con #58.
-2. Cuando entre P10: #61 (P11), #62 (P12) y #65 (P14), en paralelo.
+2. Cuando entre P10: #61 (P11), #62 (P12) y #65 (P14, cerrado como reemplazado por las pantallas v2), en paralelo.
 3. Después #64 (P13) y por último #66 (P15).
 4. #63 (P6) en cualquier momento.
 

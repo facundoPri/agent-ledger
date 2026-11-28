@@ -873,7 +873,7 @@ function buildWorkRecommendation(params: {
 		return {
 			kind: 'link_evidence',
 			title: 'Link worktrees and dispatches to issues or PRs',
-			action: `${nonExactPct}% of spend ($${nonExactCostUsd.toFixed(2)}) has no exact evidence (${unattrPct}% unattributed, ${infPct}% inferred). Link worktrees to their Linear issues or PRs to raise exact attribution.${conflictSuffix}`,
+			action: `${nonExactPct}% of spend ($${nonExactCostUsd.toFixed(2)}) has no exact evidence (${unattrPct}% unattributed, ${infPct}% inferred). Link worktrees to their issues or PRs to raise exact attribution.${conflictSuffix}`,
 			nonExactShare,
 			unattributedShare,
 			unattributedCostUsd,
