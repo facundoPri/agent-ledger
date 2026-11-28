@@ -1018,9 +1018,9 @@ test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter s
 				const present = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name)
 				for (const column of columns) {
 					assert.ok(present.includes(column), `${table}.${column} exists`)
-					// FAC-439: every thread gets a resolution, `none` for a session outside any repo.
+					// #85: every thread gets a resolution, `none` for a session outside any repo.
 					if (table === 'thread' && column === 'repo_resolution') continue
-					// FAC-436: the Claude adapter writes `unknown` when a transcript has no effort. Its other facts need a Bash call
+					// #82: the Claude adapter writes `unknown` when a transcript has no effort. Its other facts need a Bash call
 					// or a slash skill, which this fixture lacks, so they stay NULL here; test/claude-core.test.ts covers them.
 					if (table === 'request' && column === 'effort') continue
 					const filled = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IS NOT NULL`).get() as { n: number }

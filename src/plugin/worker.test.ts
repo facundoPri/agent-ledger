@@ -971,7 +971,7 @@ test('deactivate aborts a sync waiting on the cache lock and the work queued beh
 		const target = worker
 		worker = undefined
 		const stopping = target.deactivate()
-		// The lock wait itself takes no signal (FAC-465); once the lock frees, the aborted sync stops before writing.
+		// The lock wait itself takes no signal (#111); once the lock frees, the aborted sync stops before writing.
 		await new Promise((resolve) => setTimeout(resolve, 100))
 		release()
 		released = true
@@ -1015,7 +1015,7 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 			thread.postMessage({ type: 'abort' })
 			thread.postMessage({ id: 6, type: 'close' })
 			await new Promise((resolve) => setTimeout(resolve, 100))
-			// The lock wait takes no signal (FAC-465); the sync stops at its first check once the lock frees.
+			// The lock wait takes no signal (#111); the sync stops at its first check once the lock frees.
 			release()
 			released = true
 			await settled(6, 3_000)

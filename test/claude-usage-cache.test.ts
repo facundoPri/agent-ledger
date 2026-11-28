@@ -103,7 +103,7 @@ test('a fixture run that names only a CodexBar directory never reads the real ~/
 	assert.deepEqual(readClaudeUsageCache(undefined, NOW, { AGENT_LEDGER_CODEXBAR_DIR: '/nowhere' }), { fetchedAt: null, samples: [], otherAccount: false })
 })
 
-test('a window whose resets_at is null is left out (FAC-515) and the other window still reads', () => {
+test('a window whose resets_at is null is left out (#126) and the other window still reads', () => {
 	const raw = {
 		oauthAccount: { accountUuid: 'u' },
 		cachedUsageUtilization: { fetchedAtMs: FETCHED, accountUuid: 'u', utilization: { five_hour: { utilization: 0, resets_at: null }, seven_day: { utilization: 2, resets_at: new Date(NOW + DAY).toISOString() } } },

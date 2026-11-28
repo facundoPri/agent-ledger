@@ -333,7 +333,7 @@ Size means expected diff. S is under 200 changed lines, M is 200 to 500, and L i
 
 **Scope.**
 
-- `web/src/views/`: three views in the panel web app (FAC-413 replaced the components panel) that call `plugin.request('view', { name, range })` for `sessions`, `flow`, and `projects`. Reuse `DataList`, `Stat`, `Num` (basis) and `RankedBars` from `web/src/components/`, then rebuild `src/plugin/app/` with `npm run build:panel`.
+- `web/src/views/`: three views in the panel web app (#72 replaced the components panel) that call `plugin.request('view', { name, range })` for `sessions`, `flow`, and `projects`. Reuse `DataList`, `Stat`, `Num` (basis) and `RankedBars` from `web/src/components/`, then rebuild `src/plugin/app/` with `npm run build:panel`.
 - `src/plugin/worker.ts` and `src/plugin/protocol.ts`: answer the three views, paged under 1 MiB. The waiting count (P5) shows in the status bar if roadmap PR 9 has merged.
 - `web/src/views/*.test.tsx`: empty, loading, and populated renders per view.
 

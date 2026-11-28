@@ -1,4 +1,4 @@
-// Real-data check for the v2 snapshot (FAC-440): part sizes, build time, the largest session's answer, rebuilds by
+// Real-data check for the v2 snapshot (#86): part sizes, build time, the largest session's answer, rebuilds by
 // cause on the top sessions, the tick's cost with and without Codex, and first paint of Plan through the dev bridge.
 //
 //   AGENT_LEDGER_HOME=<scratch dir> node scripts/snapshot-summary.ts --summary

@@ -315,15 +315,15 @@ Every number keeps its `basis` (design rule 6), drawn the same way on every scre
 
 | Earlier decision | Where | What this design does | Needs the owner |
 |---|---|---|---|
-| The project exists to answer "where does the cache break", "what does each ticket cost" and "what is wasted most" | Linear, "Contexto, decisiones y forma de trabajo" | No screen of their own. Cache breaks and their dollars live in each session's Cache section and history; context cost per tool in Tools; cost per PR in Repos. `cache`, `work` and `waste` leave the CLI (W3-b) | Settled by the owner, 2026-11-27 |
+| The project exists to answer "where does the cache break", "what does each ticket cost" and "what is wasted most" | `docs/process/005-contexto-decisiones-y-forma-de-trabajo.md` | No screen of their own. Cache breaks and their dollars live in each session's Cache section and history; context cost per tool in Tools; cost per PR in Repos. `cache`, `work` and `waste` leave the CLI (W3-b) | Settled by the owner, 2026-11-27 |
 | Stored daily rollups rejected | design §7 | Rollups in the snapshot carry tokens and are rebuilt on cache or price change; dollars computed at build time | Settled (approved with the design) |
-| Statusline tee rejected; hooks not recommended (open decision 4) | design §7, Linear | Replaced by an owner decision of 2026-11-27: persist the statusline's `rate_limits` (W1-h). The user adds one line to their own statusline script; the ledger never wraps or edits it | Settled by the owner |
+| Statusline tee rejected; hooks not recommended (open decision 4) | design §7, project document | Replaced by an owner decision of 2026-11-27: persist the statusline's `rate_limits` (W1-h). The user adds one line to their own statusline script; the ledger never wraps or edits it | Settled by the owner |
 | Codex and GPT models shown in tokens only | design (prices) | Official OpenAI API prices with source and date, plus manual overrides in Settings (W1-g, W2-f) | Settled by the owner |
 | "Every view leads with an action" | design 6.2 | Dropped. No recommendation sentences | No (the owner said so) |
-| Workspace filter; GitHub sync for three repos in `config.json` | design 6.2, Linear decision 3 | Repo filter; the GitHub repo list comes from resolved repos, `config.json` stays as an override | Confirm |
+| Workspace filter; GitHub sync for three repos in `config.json` | design 6.2, project document decision 3 | Repo filter; the GitHub repo list comes from resolved repos, `config.json` stays as an override | Confirm |
 | Default tab Top Waste Drivers; refresh and export in a "…" menu | design 6.2 | Plan is the default; no menu; export via CLI `--json` | No |
-| P14 (Sessions, Flow and Projects tabs) | Linear | Closed as superseded by the coordinator (owner delegated it): Sessions is W2-c, Projects is Repos (W2-e). Flow waits on P10 | No |
-| "Opus y Fable van en effort medium" | Linear, forma de trabajo | This arena ran both at effort high, as its brief asked | Which one stands |
+| P14 (Sessions, Flow and Projects tabs) | Linear (now GitHub Issues) | Closed as superseded by the coordinator (owner delegated it): Sessions is W2-c, Projects is Repos (W2-e). Flow waits on P10 | No |
+| "Opus y Fable van en effort medium" | project document, forma de trabajo | This arena ran both at effort high, as its brief asked | Which one stands |
 
 ## Glossary additions (pending review)
 

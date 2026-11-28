@@ -355,7 +355,7 @@ test('paginateViewResponse slices rows and shrinks payloads to stay strictly und
 	assert.ok(measureJsonBytes(tooSmallBudget) <= 1_024)
 })
 
-// ---------- v2: repo and worktree per session (FAC-439) ----------
+// ---------- v2: repo and worktree per session (#85) ----------
 
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
 

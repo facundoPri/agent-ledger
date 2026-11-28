@@ -1,4 +1,4 @@
-// FAC-438: the shell command classifier shared by the Claude (W1-a) and Codex (W1-c) adapters. Pure: a command string
+// #84: the shell command classifier shared by the Claude (W1-a) and Codex (W1-c) adapters. Pure: a command string
 // in, a class, a chain flag and a shape out. The command text itself is never returned, so what leaves this file can
 // be stored: the class and the shape keep program names, subcommands and flag names, never arguments, paths or text.
 
