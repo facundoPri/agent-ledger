@@ -26,6 +26,7 @@ import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { isValidCap, writeMonthlyCap } from './budget-config.ts'
 import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
+import { loadPriceTable } from './prices/load.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -935,6 +936,7 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 		`price_snapshot_used: ${snapshotsUsed}`,
 		`price_check_snapshots_used: ${checkSnapshotsUsed}`,
 		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
+		...view.priceWarnings.map((warning) => `price_warning: ${sanitizeTerminalLabel(warning.message)}`),
 		`counts_basis: ${c.countsBasis}`,
 		`threads: ${c.threads} (main=${c.mainThreads} subagent=${c.subagentThreads} workflow=${c.workflowThreads})`,
 		`unlinked_subagents: ${c.unlinkedSubagents}`,
@@ -1567,6 +1569,7 @@ export async function runCli(
 				timeline: synced.timeline,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
+				priceWarnings: loadPriceTable({ pricesDir: syncOptions?.pricesDir, ledgerHome: syncOptions?.ledgerHome }).warnings,
 				range: command.range,
 				nowMs,
 			})

@@ -59,6 +59,7 @@ import {
 } from './engine/skills.ts'
 import { buildSessionRow, buildSessionView as buildSessionModel, costOf, type CostFigure, type SessionRow, type SessionViewModel } from './engine/session-view.ts'
 import type { RepoRoot } from './engine/project.ts'
+import type { PriceWarning } from './prices/load.ts'
 import { buildTimelineDoctor, type TimelineDoctor } from './engine/timeline-doctor.ts'
 import {
 	analyzeTools,
@@ -180,6 +181,8 @@ export interface DoctorView {
 	readonly priceSnapshotId: string | null
 	readonly priceSnapshotIdsUsed: readonly string[]
 	readonly latestAvailableSnapshotId: string | null
+	/** Problems with the owner's `prices.local.json`. The file is ignored while any is listed. */
+	readonly priceWarnings: readonly PriceWarning[]
 	readonly coverage: {
 		readonly countsBasis: MetricBasis
 		readonly threads: number
@@ -622,6 +625,7 @@ export function buildDoctorView(params: {
 	readonly timeline?: TimelineFacts
 	readonly parseErrors: readonly ParseErrorRecord[]
 	readonly snapshots: readonly PriceSnapshot[]
+	readonly priceWarnings?: readonly PriceWarning[]
 	readonly range?: TimeRange
 	readonly nowMs?: number
 	readonly generatedAt?: number
@@ -771,6 +775,7 @@ export function buildDoctorView(params: {
 		priceSnapshotId,
 		priceSnapshotIdsUsed,
 		latestAvailableSnapshotId,
+		priceWarnings: params.priceWarnings ?? [],
 		coverage: {
 			countsBasis: 'exact',
 			threads: scopedThreads.length,
