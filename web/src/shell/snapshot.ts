@@ -33,20 +33,42 @@ export const HARNESS_COLOR: Readonly<Record<string, string>> = {
 
 export const harnessColor = (id: string): string => HARNESS_COLOR[id] ?? 'var(--muted-foreground)'
 
-export function todayOf(snapshot: ShellSnapshot): IsoDay {
-	return isoDay(new Date(snapshot.asOf))
-}
-
 /** Harnesses with any request in the 30 days up to `today`. */
 export function activeHarnesses(snapshot: ShellSnapshot, today: IsoDay): ReadonlySet<string> {
 	const window = resolveRange({ kind: 'preset', preset: '30d' }, today)
 	return new Set(snapshot.repoDays.filter((r) => r.tokens > 0 && inRange(r.day, window)).map((r) => r.harness))
 }
 
-export function selectedHarnesses(snapshot: ShellSnapshot, filters: Filters, today: IsoDay): ReadonlySet<string> {
-	if (filters.harnesses === null) return activeHarnesses(snapshot, today)
-	const known = new Set(snapshot.harnesses.map((h) => h.id))
-	return new Set(filters.harnesses.filter((id) => known.has(id)))
+/**
+ * The filters as the screens apply them. A saved harness or repo the data no longer has falls back (harnesses to
+ * those active in 30 days, else all; a repo to All), and with nothing priced the unit is tokens.
+ */
+export interface ResolvedFilters {
+	readonly range: DayRange
+	readonly harnesses: ReadonlySet<string>
+	readonly repo: RepoFilter
+	readonly unit: Unit
+	readonly priced: boolean
+}
+
+export function resolveFilters(snapshot: ShellSnapshot, filters: Filters, today: IsoDay): ResolvedFilters {
+	const resolved = resolveRange(filters.range, today)
+	const range = resolved.to > today ? { from: resolved.from !== null && resolved.from > today ? today : resolved.from, to: today } : resolved
+	const known = snapshot.harnesses.map((h) => h.id)
+	const saved = filters.harnesses === null ? [] : known.filter((id) => filters.harnesses!.includes(id))
+	const active = activeHarnesses(snapshot, today)
+	const harnesses = new Set(saved.length > 0 ? saved : active.size > 0 ? active : known)
+	const savedRepo = filters.repo
+	const repo: RepoFilter = savedRepo.kind === 'repo' && !snapshot.repoDays.some((r) => r.repo === savedRepo.id) ? { kind: 'all' } : savedRepo
+	const priced = hasPrice(snapshot, range, harnesses, repo)
+	return { range, harnesses, repo, unit: priced ? filters.unit : 'tokens', priced }
+}
+
+/** The first day with data, so an exact range opened from All time starts there. */
+export function firstDay(snapshot: ShellSnapshot): IsoDay | null {
+	let first: IsoDay | null = null
+	for (const r of snapshot.repoDays) if (first === null || r.day < first) first = r.day
+	return first
 }
 
 export interface RepoSpend {

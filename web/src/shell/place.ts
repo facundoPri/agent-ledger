@@ -14,3 +14,20 @@ export function placeUnder(trigger: HTMLElement, floating: HTMLElement, align: '
 	floating.style.left = `${Math.round(left)}px`
 	floating.style.top = `${Math.round(top)}px`
 }
+
+/**
+ * Places an open popover and keeps it placed while the panel resizes or scrolls. The popover starts `invisible`, so it
+ * never paints at its unplaced position. Returns the cleanup to run when it closes.
+ */
+export function anchorUnder(trigger: HTMLElement, floating: HTMLElement, align: 'start' | 'end' = 'start'): () => void {
+	const place = () => placeUnder(trigger, floating, align)
+	place()
+	floating.style.visibility = 'visible'
+	window.addEventListener('resize', place)
+	window.addEventListener('scroll', place, true)
+	return () => {
+		window.removeEventListener('resize', place)
+		window.removeEventListener('scroll', place, true)
+		floating.style.visibility = ''
+	}
+}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import { placeUnder } from './place'
+import { anchorUnder } from './place'
 
 /** How a number was obtained (design rule 6). `exact` draws no mark, so it has no component. */
 export type BasisKind = 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample'
@@ -29,10 +29,13 @@ export function Basis({ kind, explain, children, className }: BasisProps) {
 	useEffect(() => {
 		const el = tip.current
 		if (el === null || typeof el.showPopover !== 'function') return
-		if (open && !el.matches(':popover-open')) {
-			el.showPopover()
-			placeUnder(trigger.current!, el)
-		} else if (!open && el.matches(':popover-open')) el.hidePopover()
+		if (!open) return
+		el.showPopover()
+		const release = anchorUnder(trigger.current!, el)
+		return () => {
+			release()
+			if (el.matches(':popover-open')) el.hidePopover()
+		}
 	}, [open])
 
 	useEffect(() => {
@@ -70,7 +73,7 @@ export function Basis({ kind, explain, children, className }: BasisProps) {
 				<Glyph kind={kind} />
 				{children}
 			</button>
-			<div ref={tip} id={id} role="tooltip" popover="manual" className="fixed m-0 max-w-64 rounded-md bg-foreground px-2.5 py-1.5 text-xs leading-snug text-background shadow-md [inset:auto]">
+			<div ref={tip} id={id} role="tooltip" popover="manual" className="invisible fixed m-0 max-w-64 rounded-md bg-foreground px-2.5 py-1.5 text-xs leading-snug text-background shadow-md [inset:auto]">
 				{explain}
 			</div>
 		</>

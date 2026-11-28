@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { cn } from '@/lib/utils'
 import type { Unit } from './filters'
 
@@ -9,17 +10,18 @@ const NO_PRICE = 'Nothing in this filter has a price'
  */
 export function UnitToggle({ saved, priced, onChange }: { saved: Unit; priced: boolean; onChange: (unit: Unit) => void }) {
 	const shown: Unit = priced ? saved : 'tokens'
+	const reason = useId()
 	const item = (unit: Unit, label: string, disabled: boolean) => (
 		<button
 			type="button"
-			role="radio"
-			aria-checked={shown === unit}
+			aria-pressed={shown === unit}
 			aria-label={unit === 'usd' ? 'Dollars' : 'Tokens'}
 			disabled={disabled}
 			title={disabled ? NO_PRICE : undefined}
+			aria-describedby={disabled ? reason : undefined}
 			onClick={() => onChange(unit)}
 			className={cn(
-				'h-7 rounded-md px-2.5 text-[13px] transition-[background-color,color,box-shadow] duration-100 disabled:cursor-not-allowed disabled:opacity-45',
+				'h-7 rounded-md px-2.5 max-[899px]:h-[30px] text-[13px] transition-[background-color,color,box-shadow] duration-100 disabled:cursor-not-allowed disabled:opacity-45',
 				shown === unit ? 'bg-background font-medium text-foreground shadow-[0_0_0_1px_var(--border),0_1px_2px_oklch(0_0_0/0.08)]' : 'text-muted-foreground enabled:hover:text-foreground',
 				unit === 'usd' && 'min-w-8',
 			)}
@@ -28,10 +30,14 @@ export function UnitToggle({ saved, priced, onChange }: { saved: Unit; priced: b
 		</button>
 	)
 	return (
-		<div role="radiogroup" aria-label="Unit" className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+		<div role="group" aria-label="Unit" className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5">
 			{item('usd', '$', !priced)}
 			{item('tokens', 'Tokens', false)}
-			{!priced && <span className="sr-only">{NO_PRICE}</span>}
+			{!priced && (
+				<span id={reason} className="sr-only">
+					{NO_PRICE}
+				</span>
+			)}
 		</div>
 	)
 }

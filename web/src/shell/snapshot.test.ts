@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import type { IsoDay } from './filters'
-import { activeHarnesses, hasPrice, repoSpend, selectedHarnesses, type ShellSnapshot } from './snapshot'
+import { DEFAULT_FILTERS, type Filters, type IsoDay } from './filters'
+import { formatTokens } from './format'
+import { activeHarnesses, hasPrice, repoSpend, resolveFilters, type ShellSnapshot } from './snapshot'
 
 const day = (d: string) => d as IsoDay
 const snapshot: ShellSnapshot = {
@@ -40,15 +41,48 @@ describe('repo spend', () => {
 	})
 })
 
-describe('harnesses', () => {
-	test('by default the ones active in the last 30 days', () => {
-		expect([...activeHarnesses(snapshot, day('2026-11-27'))].sort()).toEqual(['claude', 'codex'])
-		expect([...selectedHarnesses(snapshot, { range: { kind: 'preset', preset: 'all' }, repo: { kind: 'all' }, harnesses: null, unit: 'usd' }, day('2026-11-27'))].sort()).toEqual(['claude', 'codex'])
+describe('resolved filters', () => {
+	const today = day('2026-11-27')
+	const resolve = (patch: Partial<Filters>) => resolveFilters(snapshot, { ...DEFAULT_FILTERS, ...patch }, today)
+
+	test('by default the harnesses active in the last 30 days', () => {
+		expect([...activeHarnesses(snapshot, today)].sort()).toEqual(['claude', 'codex'])
+		expect([...resolve({}).harnesses].sort()).toEqual(['claude', 'codex'])
 	})
 
 	test('a saved choice wins, and unknown ids drop out', () => {
-		const filters = { range: { kind: 'preset', preset: 'all' }, repo: { kind: 'all' }, harnesses: ['opencode', 'gone'], unit: 'usd' } as const
-		expect([...selectedHarnesses(snapshot, filters, day('2026-11-27'))]).toEqual(['opencode'])
+		expect([...resolve({ harnesses: ['opencode', 'gone'] }).harnesses]).toEqual(['opencode'])
+	})
+
+	test('a saved choice the data no longer has falls back to the active harnesses, then to all', () => {
+		expect([...resolve({ harnesses: ['gone'] }).harnesses].sort()).toEqual(['claude', 'codex'])
+		const quiet = resolveFilters(snapshot, DEFAULT_FILTERS, day('2027-06-01'))
+		expect([...quiet.harnesses]).toEqual(['claude', 'codex', 'opencode'])
+	})
+
+	test('a saved repo the data no longer has is All', () => {
+		expect(resolve({ repo: { kind: 'repo', id: 'gone-repo' } }).repo).toEqual({ kind: 'all' })
+		expect(resolve({ repo: { kind: 'repo', id: 'small' } }).repo).toEqual({ kind: 'repo', id: 'small' })
+	})
+
+	test('with nothing priced the unit is tokens; the saved unit comes back with a price', () => {
+		expect(resolve({ harnesses: ['codex'] })).toMatchObject({ unit: 'tokens', priced: false })
+		expect(resolve({ harnesses: ['codex', 'claude'] })).toMatchObject({ unit: 'usd', priced: true })
+	})
+
+	test('an exact range never reaches past today', () => {
+		expect(resolve({ range: { kind: 'exact', from: day('2026-11-20'), to: day('2027-01-01') } }).range).toEqual({ from: '2026-11-20', to: '2026-11-27' })
+	})
+})
+
+describe('token format', () => {
+	test.each([
+		[950, '950 tok'],
+		[12_345, '12.3K tok'],
+		[999_600, '1.00M tok'],
+		[1_700_000_000, '1.70B tok'],
+	])('%d reads %s', (value, label) => {
+		expect(formatTokens(value)).toBe(label)
 	})
 })
 

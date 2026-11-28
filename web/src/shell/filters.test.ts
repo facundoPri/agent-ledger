@@ -52,6 +52,7 @@ describe('saved filters', () => {
 		expect(parseFilters({ screen: 'waste', range: '30d', workspaceId: 'x' })).toEqual(DEFAULT_FILTERS)
 		expect(parseFilters({ range: { kind: 'exact', from: '2026-02-30', to: '2026-03-01' } }).range).toEqual(DEFAULT_FILTERS.range)
 		expect(parseFilters({ harnesses: [] }).harnesses).toBeNull()
+		expect(parseFilters({ range: { kind: 'exact', from: '0202-11-01', to: '2026-11-03' } }).range).toEqual(DEFAULT_FILTERS.range)
 	})
 
 	test('valid values are kept', () => {

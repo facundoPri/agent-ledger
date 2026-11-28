@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { host } from '@/orca'
-import { parseFilters, type Filters } from '@/shell/filters'
+import { isoDay, parseFilters, type Filters } from '@/shell/filters'
 import { useRoute } from '@/shell/route'
 import { Shell } from '@/shell/shell'
 import { fixtureSnapshot } from '@/shell/snapshot'
@@ -35,5 +35,5 @@ function Ledger({ initial }: { initial: Filters }) {
 		saved.current = filters
 		void host.storage.set(FILTERS_KEY, filters as never).catch(() => undefined)
 	}, [filters])
-	return <Shell route={route} filters={filters} snapshot={snapshot} sample onFilters={onFilters} />
+	return <Shell route={route} filters={filters} today={isoDay(new Date())} snapshot={snapshot} sample onFilters={onFilters} />
 }

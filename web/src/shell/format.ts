@@ -12,7 +12,12 @@ export function formatTokens(value: number): string {
 		[1e6, 'M'],
 		[1e3, 'K'],
 	]
-	for (const [size, suffix] of units) if (Math.abs(value) >= size) return `${(value / size).toFixed(value / size >= 100 ? 0 : value / size >= 10 ? 1 : 2)}${suffix} tok`
+	for (const [size, suffix] of units) {
+		const scaled = value / size
+		const digits = Math.abs(scaled) >= 100 ? 0 : Math.abs(scaled) >= 10 ? 1 : 2
+		// Round before choosing the unit, so 999,600 reads 1.00M and not 1000K.
+		if (Math.abs(Number(scaled.toFixed(digits))) >= 1) return `${scaled.toFixed(digits)}${suffix} tok`
+	}
 	return `${Math.round(value)} tok`
 }
 

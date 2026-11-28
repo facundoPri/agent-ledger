@@ -2,7 +2,7 @@
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 import { Basis } from './basis'
-import { DEFAULT_FILTERS, type Filters } from './filters'
+import { DEFAULT_FILTERS, type Filters, type IsoDay } from './filters'
 import { parseHash } from './route'
 import { Shell } from './shell'
 import { fixtureSnapshot } from './snapshot'
@@ -11,7 +11,7 @@ import { fixtureSnapshot } from './snapshot'
 vi.mock('@/views/plan', () => ({ PlanPanel: ({ provider }: { provider: string }) => <div data-plan-provider={provider} /> }))
 
 const snapshot = fixtureSnapshot(new Date(2026, 10, 27, 15).getTime())
-const render = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} snapshot={snapshot} sample onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+const render = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} today={'2026-11-27' as IsoDay} snapshot={snapshot} sample onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 const title = (html: string) => /<h1[^>]*>(.*?)<\/h1>/.exec(html)?.[1]
 
 describe('shell', () => {
@@ -51,12 +51,21 @@ describe('shell', () => {
 		expect(html).toMatch(/Data as of Nov 27, 15:00/)
 		expect(html).toContain('data-basis="sample"')
 		expect(html).toMatch(/<a href="#settings"[^>]*>Settings/)
+		expect(render('#settings')).not.toContain('href="#settings"')
+	})
+
+	test('filter triggers keep their visible state in their accessible name', () => {
+		const html = render('#models')
+		expect(html).toMatch(/<span class="sr-only">Range: <\/span>.*?Nov 1 – 27/)
+		expect(html).toMatch(/<span class="sr-only">Filters: <\/span>/)
+		expect(html).not.toMatch(/aria-label="(Range|Filters|Repository|Harness)"[^>]*popovertarget/i)
 	})
 
 	test('$ is disabled when nothing in the filter has a price, and the screen gets tokens', () => {
 		const codexOnly = { ...DEFAULT_FILTERS, harnesses: ['codex'] }
 		const html = render('#models', codexOnly)
-		expect(html).toMatch(/<button[^>]*aria-checked="false"[^>]*aria-label="Dollars"[^>]*disabled=""/)
+		expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*aria-label="Dollars"[^>]*disabled=""[^>]*aria-describedby="[^"]+"/)
+		expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*aria-label="Tokens"/)
 		expect(html).toContain('Nothing in this filter has a price')
 		expect(render('#models')).not.toContain('Nothing in this filter has a price')
 	})
