@@ -1,0 +1,26 @@
+import { ChevronLeftIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import type { IsoDay } from './filters'
+import type { Route } from './route'
+import type { ResolvedFilters, ShellSnapshot } from './snapshot'
+
+/** What every screen gets from the shell: the route, the global filters, and the data they filter. */
+export interface ScreenProps {
+	readonly route: Route
+	readonly filters: ResolvedFilters
+	readonly snapshot: ShellSnapshot
+	readonly today: IsoDay
+}
+
+export function ScreenTitle({ children }: { children: ReactNode }) {
+	return <h1 className="text-[15px] font-semibold tracking-[-0.005em]">{children}</h1>
+}
+
+export function BackLink({ href, children }: { href: string; children: ReactNode }) {
+	return (
+		<a href={href} className="-ml-1 mb-1 inline-flex items-center gap-0.5 rounded-sm text-xs text-muted-foreground hover:text-foreground">
+			<ChevronLeftIcon aria-hidden className="size-3.5" />
+			{children}
+		</a>
+	)
+}

@@ -1,0 +1,77 @@
+import { useSyncExternalStore } from 'react'
+
+export const SCREENS = [
+	{ id: 'plan', label: 'Plan' },
+	{ id: 'models', label: 'Models' },
+	{ id: 'sessions', label: 'Sessions' },
+	{ id: 'tools', label: 'Tools' },
+	{ id: 'repos', label: 'Repos' },
+] as const
+
+export type ScreenId = (typeof SCREENS)[number]['id']
+
+export type Route =
+	| { readonly kind: 'screen'; readonly screen: ScreenId }
+	| { readonly kind: 'session'; readonly id: string }
+	| { readonly kind: 'request'; readonly id: string; readonly idx: number }
+	| { readonly kind: 'call'; readonly id: string; readonly spanId: string }
+	| { readonly kind: 'settings' }
+
+export const DEFAULT_ROUTE: Route = { kind: 'screen', screen: 'plan' }
+
+const isScreen = (value: string): value is ScreenId => SCREENS.some((s) => s.id === value)
+
+/** Reads `#<screen>`, `#sessions/<id>`, `#sessions/<id>/req/<idx>`, `#sessions/<id>/call/<spanId>` and `#settings`. Anything else is Plan. */
+export function parseHash(hash: string): Route {
+	const parts = hash.replace(/^#\/?/, '').split('/').map((p) => {
+		try {
+			return decodeURIComponent(p)
+		} catch {
+			return ''
+		}
+	})
+	const [head = '', id, sub, leaf] = parts
+	if (head === 'settings' && parts.length === 1) return { kind: 'settings' }
+	if (head === 'sessions' && id !== undefined && id !== '') {
+		if (parts.length === 2) return { kind: 'session', id }
+		if (parts.length === 4 && sub === 'req' && leaf !== undefined && /^\d+$/.test(leaf)) return { kind: 'request', id, idx: Number(leaf) }
+		if (parts.length === 4 && sub === 'call' && leaf !== undefined && leaf !== '') return { kind: 'call', id, spanId: leaf }
+		return DEFAULT_ROUTE
+	}
+	if (parts.length === 1 && isScreen(head)) return { kind: 'screen', screen: head }
+	return DEFAULT_ROUTE
+}
+
+export function routeHref(route: Route): string {
+	const enc = encodeURIComponent
+	switch (route.kind) {
+		case 'screen':
+			return `#${route.screen}`
+		case 'session':
+			return `#sessions/${enc(route.id)}`
+		case 'request':
+			return `#sessions/${enc(route.id)}/req/${route.idx}`
+		case 'call':
+			return `#sessions/${enc(route.id)}/call/${enc(route.spanId)}`
+		case 'settings':
+			return '#settings'
+	}
+}
+
+/** The segment the navigation marks as current; Settings has none. */
+export function routeScreen(route: Route): ScreenId | null {
+	if (route.kind === 'screen') return route.screen
+	if (route.kind === 'settings') return null
+	return 'sessions'
+}
+
+function subscribe(onChange: () => void): () => void {
+	window.addEventListener('hashchange', onChange)
+	return () => window.removeEventListener('hashchange', onChange)
+}
+
+/** The route lives in `location.hash`, so every link is a history entry and Back walks them in order. */
+export function useRoute(): Route {
+	const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => '')
+	return parseHash(hash)
+}
