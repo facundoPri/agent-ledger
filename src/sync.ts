@@ -567,7 +567,7 @@ async function runFullRebuild(
 				})
 			}
 		},
-		{ signal },
+		{ signal, replaceNewer: options?.rebuild === true },
 	)
 
 	const stats = store.getClaudeStats()

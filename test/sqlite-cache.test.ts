@@ -605,7 +605,7 @@ test('schema_version mismatch or corrupt cache.db triggers automatic rebuild wit
 
 			const mutator = new DatabaseSync(dbPath)
 			try {
-				mutator.exec('UPDATE schema_version SET version = 999 WHERE id = 1')
+				mutator.exec(`UPDATE schema_version SET version = ${CACHE_SCHEMA_VERSION - 1} WHERE id = 1`)
 			} finally {
 				mutator.close()
 			}
@@ -613,7 +613,7 @@ test('schema_version mismatch or corrupt cache.db triggers automatic rebuild wit
 			const mismatchState = reader.inspect()
 			assert.equal(mismatchState.kind, 'schema_mismatch')
 			if (mismatchState.kind === 'schema_mismatch') {
-				assert.equal(mismatchState.foundVersion, 999)
+				assert.equal(mismatchState.foundVersion, CACHE_SCHEMA_VERSION - 1)
 				assert.equal(mismatchState.expectedVersion, CACHE_SCHEMA_VERSION)
 			}
 
@@ -1029,6 +1029,69 @@ test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter s
 		} finally {
 			db.close()
 		}
+	})
+})
+
+test('a sync at an older schema leaves a newer cache alone instead of rebuilding it down', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const dbPath = resolveCacheDbPath({ ledgerHome })
+		const newer = new DatabaseSync(dbPath)
+		try {
+			newer.exec(`UPDATE schema_version SET version = ${CACHE_SCHEMA_VERSION + 1} WHERE id = 1`)
+		} finally {
+			newer.close()
+		}
+		await assert.rejects(syncCache({ claudeDir, ledgerHome }), { name: 'CacheSchemaNewerError' })
+		const db = new DatabaseSync(dbPath, { readOnly: true })
+		try {
+			const row = db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version: number }
+			assert.equal(row.version, CACHE_SCHEMA_VERSION + 1, 'the newer cache keeps its version')
+		} finally {
+			db.close()
+		}
+		const forced = await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		assert.equal(forced.mode, 'rebuild', 'an explicit --rebuild still replaces it')
+	})
+})
+
+test('a rebuild rechecks under the lock and leaves a newer cache published during the build', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const dbPath = resolveCacheDbPath({ ledgerHome })
+		const setVersion = (version: number) => {
+			const db = new DatabaseSync(dbPath)
+			try {
+				db.exec(`UPDATE schema_version SET version = ${version} WHERE id = 1`)
+			} finally {
+				db.close()
+			}
+		}
+		const store = new CacheStore({ ledgerHome })
+		try {
+			await assert.rejects(
+				store.rebuildWith(() => setVersion(CACHE_SCHEMA_VERSION + 1)),
+				{ name: 'CacheSchemaNewerError' },
+			)
+		} finally {
+			store.close()
+		}
+		const db = new DatabaseSync(dbPath, { readOnly: true })
+		try {
+			const row = db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version: number }
+			assert.equal(row.version, CACHE_SCHEMA_VERSION + 1, 'the cache published during the build stays')
+		} finally {
+			db.close()
+		}
+		assert.deepEqual(readdirSync(ledgerHome).filter((name) => name.startsWith('cache.db.tmp.')), [], 'no temp build is left behind')
+		const forced = await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		assert.equal(forced.mode, 'rebuild', 'the lock was released')
 	})
 })
 
