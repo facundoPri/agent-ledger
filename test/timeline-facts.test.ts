@@ -193,7 +193,7 @@ test('a call a human approved just now keeps its source and wait, and a rule, a 
 	}
 })
 
-test('a permission wait needs a timestamp on the call and on its result, and the first result decides', async () => {
+test('a permission wait needs a timestamp on the call and on its result, cannot outlast its span, and the first result decides', async () => {
 	const approved = { decision: 'accept', source: 'user_temporary' }
 	const stamped = (id: string, sec: number): Record<string, unknown> => ({ ...results(sec, [toolResult(id, 'ok')]), permissionDecision: approved })
 	const unstamped = (id: string): Record<string, unknown> => {
@@ -212,6 +212,11 @@ test('a permission wait needs a timestamp on the call and on its result, and the
 			return record
 		})(),
 		stamped('toolu_no_call_time', 30),
+		// The clock already ran to 40 s, so the next call is clamped to 40 s and its result at 35 s cannot give a wait.
+		assistant(40, 'msg_3', [toolUse('toolu_other', 'Bash', { command: 'ls' })], {}, 'tool_use'),
+		assistant(30, 'msg_4', [toolUse('toolu_backwards', 'Bash', { command: 'ls' })], {}, 'tool_use'),
+		stamped('toolu_backwards', 35),
+		stamped('toolu_other', 41),
 	])
 	const byId = new Map(facts.toolSpans.map((span) => [span.toolUseId, span]))
 	assert.equal(byId.get('toolu_ok')!.permissionWaitMs, 10_000)
@@ -219,6 +224,8 @@ test('a permission wait needs a timestamp on the call and on its result, and the
 	assert.equal(byId.get('toolu_again')!.permissionSource, undefined)
 	assert.equal(byId.get('toolu_no_call_time')!.permissionSource, undefined)
 	assert.equal(byId.get('toolu_no_call_time')!.permissionWaitMs, undefined)
+	assert.equal(byId.get('toolu_backwards')!.permissionSource, undefined)
+	assert.equal(byId.get('toolu_other')!.permissionWaitMs, 1_000)
 })
 
 test('extractBashSubcommand keeps only known subcommand words and never an argument', () => {

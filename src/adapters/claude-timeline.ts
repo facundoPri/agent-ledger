@@ -180,6 +180,8 @@ function approveSpan(span: SpanDraft, decision: unknown, startedAt: number | und
 	if (facts.reasonType !== undefined) return
 	// Both records need a timestamp of their own: a carried-over clock would invent the wait.
 	if (startedAt === undefined || answeredAt === null || answeredAt < startedAt) return
+	// Timestamps that ran backwards clamp the span, and a wait longer than the span cannot be true.
+	if (span.end === null || answeredAt - startedAt > span.end - span.start) return
 	span.permissionSource = source
 	span.permissionWaitMs = answeredAt - startedAt
 }
