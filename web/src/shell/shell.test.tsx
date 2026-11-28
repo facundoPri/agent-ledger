@@ -11,6 +11,8 @@ import { fixtureSnapshot } from './snapshot'
 
 // The v1 plan cards talk to the host at import time; the shell only needs to place them.
 vi.mock('@/views/plan', () => ({ PlanPanel: ({ provider }: { provider: string }) => <div data-plan-provider={provider} /> }))
+// Screens that read the host import it; outside a browser its import would open an EventSource. Effects never run here.
+vi.mock('@/orca', () => ({ host: {} }))
 const toolsProps = vi.hoisted(() => [] as ScreenProps[])
 vi.mock('@/screens/tools', () => ({
 	ToolsScreen: (props: ScreenProps) => {
