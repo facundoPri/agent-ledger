@@ -3366,13 +3366,8 @@ export class CacheStore {
 
 	/** Without `replaceNewer` (an explicit --rebuild), a cache at a newer schema than this code stays as it is. */
 	private assertNotNewer(replaceNewer: boolean): void {
-		if (replaceNewer) return
-		let db: DatabaseSync
-		try {
-			db = new DatabaseSync(this.dbPath, { readOnly: true })
-		} catch {
-			return
-		}
+		if (replaceNewer || !existsSync(this.dbPath)) return
+		const db = new DatabaseSync(this.dbPath, { readOnly: true })
 		try {
 			db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`)
 			const version = readSchemaVersionFromDb(db)

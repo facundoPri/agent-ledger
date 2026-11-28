@@ -1089,6 +1089,9 @@ test('a rebuild rechecks under the lock and leaves a newer cache published durin
 		} finally {
 			db.close()
 		}
+		assert.deepEqual(readdirSync(ledgerHome).filter((name) => name.startsWith('cache.db.tmp.')), [], 'no temp build is left behind')
+		const forced = await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		assert.equal(forced.mode, 'rebuild', 'the lock was released')
 	})
 })
 
