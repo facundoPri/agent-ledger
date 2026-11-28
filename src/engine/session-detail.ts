@@ -1,14 +1,15 @@
 // v2 session detail: what `session(id)` answers. Pure: the sync thread hands in one session's facts and the price table.
-// The list answer stays under 1 MiB by merging spans per time bucket and, when needed, request rows; the drill-downs
+// The list answer stays under its budget in Orca's units by merging spans per time bucket and, when needed, request rows; the drill-downs
 // (`req`, `span`) answer one request or one tool call in full.
 import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
 import type { PriceSnapshot } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
-import { buildSlices, timeSplit, type TimeSplit } from './slices.ts'
+import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
-	ANSWER_MAX_BYTES,
+	answerSize,
 	Dict,
+	PART_BUDGET_BYTES,
 	cacheReadRates,
 	liveRequestsByThread,
 	priceOf,
@@ -30,8 +31,8 @@ import {
 
 /** Marks per thread the timeline can draw; spans in the same bucket merge into one mark. */
 export const MARKS_PER_THREAD = 1_500
-/** Room left under `ANSWER_MAX_BYTES` for the answer's envelope and Orca's framing. */
-const LIST_BUDGET_BYTES = Math.floor(ANSWER_MAX_BYTES * 0.95)
+/** The list answer's budget in Orca's units (`answerSize`), the same as a snapshot part's. */
+const LIST_BUDGET_BYTES = PART_BUDGET_BYTES
 
 export interface SessionDetailInput {
 	readonly sessionId: string
@@ -107,10 +108,14 @@ export interface RequestRows {
 		readonly output: number[]
 		/** The largest single prompt in the row, never a sum. */
 		readonly maxPrompt: number[]
+		/** Cache write plus uncached input of that same largest request: what of `maxPrompt` did not come from cache. */
+		readonly freshOfLargest: number[]
 		readonly usd: (number | null)[]
 		readonly compactions: number[]
 		/** The largest break of the row: cause index, `full` or `partial`, lost tokens, ~$ lost, `high` or `low`. */
 		readonly breakCause: number[]
+		/** The request that break happened on (a merged row's `id` is its first request). */
+		readonly breakId: (string | null)[]
 		readonly breakKind: (('full' | 'partial') | null)[]
 		readonly lostTokens: (number | null)[]
 		readonly wasteUsd: (number | null)[]
@@ -133,8 +138,9 @@ export interface SpanMarks {
 		readonly n: number[]
 		readonly ms: number[]
 		readonly errors: number[]
-		/** The slowest call of the mark, for the group drill-down. */
+		/** The slowest call of the mark, for the group drill-down, and how long it took. */
 		readonly slowest: string[]
+		readonly slowestMs: number[]
 	}
 }
 
@@ -464,9 +470,11 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 		cacheWrite: [],
 		output: [],
 		maxPrompt: [],
+		freshOfLargest: [],
 		usd: [],
 		compactions: [],
 		breakCause: [],
+		breakId: [],
 		breakKind: [],
 		lostTokens: [],
 		wasteUsd: [],
@@ -501,10 +509,12 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 			rows.cacheWrite.push(group.reduce((acc, f) => acc + f.request.tokens.cacheWrite5m + f.request.tokens.cacheWrite1h, 0))
 			rows.output.push(group.reduce((acc, f) => acc + f.request.tokens.output, 0))
 			rows.maxPrompt.push(promptOf(largest.request))
+			rows.freshOfLargest.push(largest.request.tokens.uncached + largest.request.tokens.cacheWrite5m + largest.request.tokens.cacheWrite1h)
 			rows.usd.push(priced ? roundUsd(usd) : null)
 			rows.compactions.push(group.filter((f) => f.compaction).length)
 			const event = worst?.breakEvent ?? null
 			rows.breakCause.push(event === null ? -1 : cause.id(event.cause))
+			rows.breakId.push(event === null ? null : worst!.request.id)
 			rows.breakKind.push(event?.kind ?? null)
 			rows.lostTokens.push(event?.lossTokens ?? null)
 			rows.wasteUsd.push(event?.wasteUsd === null || event === null ? null : roundUsd(event.wasteUsd))
@@ -533,7 +543,7 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 	const { first, toolCalls } = spanExtent(models)
 	const cls = new Dict<string>()
 	const family: ToolFamily[] = []
-	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [] }
+	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [], slowestMs: [] }
 	for (const model of models) {
 		const thread = threadDict.id(model.thread.id)
 		const marks = new Map<string, { cls: number; start: number; end: number; n: number; ms: number; errors: number; slowest: string; slowestMs: number }>()
@@ -567,6 +577,7 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 			rows.ms.push(mark.ms)
 			rows.errors.push(mark.errors)
 			rows.slowest.push(mark.slowest)
+			rows.slowestMs.push(mark.slowestMs)
 		}
 	}
 	return { bucketMs, toolCalls, marks: rows.n.length, dims: { thread: threadDict.values, cls: cls.values, family }, rows }
@@ -579,7 +590,9 @@ function buildActivity(models: readonly ThreadModel[], threadDict: Dict<string>,
 		for (const state of ['model', 'wait'] as const) {
 			const want = state === 'model' ? 'model' : 'wait_input'
 			let last = -1
-			for (const slice of model.slices.filter((s) => s.state === want).sort((a, b) => a.start - b.start)) {
+			// A wait past `IDLE_AFTER_MS` is idle, not waiting on you: the timeline folds it instead of drawing it.
+			const slices = model.slices.filter((s) => s.state === want && (state === 'model' || s.end - s.start <= IDLE_AFTER_MS))
+			for (const slice of slices.sort((a, b) => a.start - b.start)) {
 				const ms = slice.end - slice.start
 				// Merge within one bucket of the mark's start, so a run of close turns never grows into one solid mark.
 				if (last !== -1 && slice.start - rows.start[last]! < bucketMs) {
@@ -656,7 +669,8 @@ export function buildSessionAnswer(input: SessionDetailInput, query: SessionQuer
 	return answerSession(buildSessionModel(input), query)
 }
 
-const byteLength = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
+/** What Orca counts for a piece of the answer, not its JSON bytes: a number in a column costs 12 B, not ~4. */
+const byteLength = (value: unknown): number => answerSize(value)
 
 export function answerSession(session: SessionModel, query: SessionQuery): SessionAnswer | null {
 	const { input, models, facts, events, codex } = session

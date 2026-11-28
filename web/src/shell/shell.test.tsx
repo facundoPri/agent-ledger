@@ -34,11 +34,14 @@ describe('shell', () => {
 		['#tools', 'Tools'],
 		['#repos', 'Repos'],
 		['#settings', 'Settings'],
-		['#sessions/s1', 'Session s1'],
-		['#sessions/s1/req/4', 'Request 4'],
-		['#sessions/s1/call/sp2', 'Tool call sp2'],
-	])('%s renders the title %s with fixtures', (hash, expected) => {
-		expect(title(render(hash))).toBe(expected)
+		// The list stays the page; the session opens beside it, and a request or a tool call in a dialog over it.
+		['#sessions/s1', 'Sessions', 'aria-label="Loading the session"'],
+		['#sessions/s1/req/r4', 'Sessions', '<dialog aria-label="Request"'],
+		['#sessions/s1/call/sp2', 'Sessions', '<dialog aria-label="Tool call"'],
+	])('%s renders the title %s with fixtures', (hash, expected, mark?: string) => {
+		const html = render(hash)
+		expect(title(html)).toBe(expected)
+		if (mark !== undefined) expect(html).toContain(mark)
 	})
 
 	test('one navigation row with the five screens, the current one marked', () => {

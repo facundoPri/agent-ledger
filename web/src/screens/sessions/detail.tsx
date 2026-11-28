@@ -1,0 +1,460 @@
+import { useCallback, useContext, useMemo, useState } from 'react'
+import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
+import { Legend, Swatch, type Series } from '@/charts/base'
+import { SegmentedBar } from '@/charts/segmented-bar'
+import { STATUS, TIME_KIND, type ModelPalette } from '@/charts/palette'
+import { Basis } from '@/shell/basis'
+import type { Unit } from '@/shell/filters'
+import { formatUsd } from '@/shell/format'
+import { harnessColor } from '@/shell/snapshot'
+import { cn } from '@/lib/utils'
+import { ContextChart } from './context-chart'
+import {
+	ADDED_LABEL,
+	addedBySource,
+	CAUSE_LABEL,
+	effortMix,
+	firstRebuild,
+	hitRate,
+	modelRoles,
+	skillChips,
+	subagentRows,
+	threadViews,
+	toolsByTime,
+	type ThreadView,
+} from './detail-model'
+import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
+import { Timeline } from './timeline'
+import { Amount, Chip, Count, Figure, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+
+export interface DetailProps {
+	readonly detail: SessionDetail
+	/** The list's row for this session, when the filters keep it. */
+	readonly row: SessionRow | null
+	readonly unit: Unit
+	readonly palette: ModelPalette
+	readonly openRequest: (requestId: string) => void
+	readonly openCall: (spanId: string) => void
+	readonly openGroup: (mark: number) => void
+	/** `h1` when the detail is the page (narrow), `h2` beside the list. */
+	readonly heading: 'h1' | 'h2'
+}
+
+export function SessionDetailView({ detail: d, row, unit, palette, openRequest, openCall, openGroup, heading: Heading }: DetailProps) {
+	const views = useMemo(() => threadViews(d), [d])
+	const subagents = useMemo(() => subagentRows(d, views, unit), [d, views, unit])
+	const t = d.totals
+	const tokens = t.uncached + t.cacheRead + t.cacheWrite + t.output
+	const subagentCount = views.filter((v) => v.role === 'subagent').length
+	const extent = useMemo(() => {
+		let start = Infinity
+		let end = -Infinity
+		for (const x of [d.activity.rows.start, d.activity.rows.end, d.requests.rows.at])
+			for (const v of x) {
+				if (v === null) continue
+				start = Math.min(start, v)
+				end = Math.max(end, v)
+			}
+		return Number.isFinite(start) ? { start, end } : null
+	}, [d])
+	return (
+		<SectionLevel.Provider value={Heading === 'h1' ? 'h2' : 'h3'}>
+		<article className="flex min-w-0 flex-col gap-6" aria-label="Session">
+			<header className="min-w-0">
+				<Heading className="truncate text-[15px] font-semibold tracking-[-0.005em]">{row !== null ? sessionLabel(row) : d.id}</Heading>
+				<div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+					<Swatch color={harnessColor(d.harness)} />
+					<span className="capitalize">{d.harness}</span>
+					{(row ?? extent) !== null && <span>{dateSpan((row ?? extent)!.start, (row ?? extent)!.end)}</span>}
+					{row?.repo != null && <span className="truncate">{[row.repo, row.worktree].filter(Boolean).join(' / ')}</span>}
+					{row?.pr != null && <span>{row.pr}</span>}
+				</div>
+				<div className="mt-3 grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
+					<Figure label={unit === 'usd' ? 'Cost' : 'Tokens'}>
+						<Amount usd={t.usd} tokens={tokens} unit={unit} unpriced={t.unpriced} unpricedTokens={row?.unpricedTokens} />
+					</Figure>
+					<Figure label={<Term explain="Time the model or a tool was running, threads in parallel counted once. Waiting on you is outside it.">Active</Term>}>
+						<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5 %.">
+							{formatDuration(t.time.activeMs)}
+						</Basis>
+					</Figure>
+					<Figure label="Requests">{t.requests.toLocaleString('en-US')}</Figure>
+					<Figure label="Subagents">{subagentCount.toLocaleString('en-US')}</Figure>
+				</div>
+			</header>
+			<TimeSplit detail={d} />
+			<CacheSection detail={d} openRequest={openRequest} />
+			<section aria-label="Timeline">
+				<SectionTitle>Timeline</SectionTitle>
+				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onGroup={openGroup} />
+			</section>
+			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} />
+			<ToolsSection detail={d} openCall={openCall} />
+			<ModelsSection detail={d} views={views} unit={unit} palette={palette} />
+			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} />}
+			<SkillsSection detail={d} />
+		</article>
+		</SectionLevel.Provider>
+	)
+}
+
+function TimeSplit({ detail: d }: { detail: SessionDetail }) {
+	const time = d.totals.time
+	const parts = [
+		{ key: 'model', label: 'Model working', value: time.modelMs, ...TIME_KIND.model, text: formatDuration(time.modelMs) },
+		{ key: 'tools', label: 'Tools running', value: time.toolMs, ...TIME_KIND.tool, text: formatDuration(time.toolMs) },
+		{ key: 'wait', label: 'Waiting on you', value: time.waitMs, ...TIME_KIND.wait, text: formatDuration(time.waitMs) },
+	]
+	if (parts.every((p) => p.value <= 0)) return null
+	return (
+		<section aria-label="Where the time went">
+			<SectionTitle aside={<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5 %.">estimated, ±5 %</Basis>}>Where the time went</SectionTitle>
+			<SegmentedBar parts={parts} height={20} label="Where the time went" />
+			<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+				<Legend items={parts} values={Object.fromEntries(parts.map((p) => [p.key, p.text]))} />
+				{time.idleMs > 0 && <Chip title="Waits over 30 minutes between turns, left out of the bar.">+{formatDuration(time.idleMs)} idle</Chip>}
+			</div>
+		</section>
+	)
+}
+
+function CacheSection({ detail: d, openRequest }: { detail: SessionDetail; openRequest: (id: string) => void }) {
+	const t = d.totals
+	const rate = hitRate(t)
+	const b = t.breaks
+	const first = firstRebuild(d)
+	const causes = (['afterIdle', 'afterCompaction', 'modelSwitch', 'prefixChange', 'unexplained'] as const)
+		.map((key) => ({ key, label: CAUSE_LABEL[{ afterIdle: 'ttl_expiry', afterCompaction: 'compaction', modelSwitch: 'model_switch', prefixChange: 'prefix_mutation', unexplained: 'unexplained' }[key]]!, ...b[key] }))
+		.filter((c) => c.count > 0)
+	return (
+		<section aria-label="Cache">
+			<SectionTitle>Cache</SectionTitle>
+			<div className="grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
+				<Figure label="Uncached input">{tok(t.uncached)}</Figure>
+				<Figure label="Cache read">{tok(t.cacheRead)}</Figure>
+				<Figure label="Cache write">{tok(t.cacheWrite)}</Figure>
+				<Figure label="Output">{tok(t.output)}</Figure>
+			</div>
+			<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+				{rate !== null && (
+					<span>
+						<Term explain="Cache read over the prompt (cache read + cache write + uncached input).">Hit rate</Term>{' '}
+						<b className="tabular-nums">{Math.round(rate * 100)}%</b>
+					</span>
+				)}
+				{t.breakAnalysis ? (
+					b.rebuilds === 0 ? (
+						<span className="text-muted-foreground">No cache rebuilds</span>
+					) : first === null ? (
+						<span className="inline-flex items-center gap-1 tabular-nums">
+							<span aria-hidden style={{ color: STATUS.warn }}>
+								▼
+							</span>
+							{b.rebuilds} cache rebuild{b.rebuilds === 1 ? '' : 's'}
+						</span>
+					) : (
+						<button type="button" className="inline-flex items-center gap-1 rounded-sm hover:underline" onClick={() => openRequest(first)}>
+							<span aria-hidden style={{ color: STATUS.warn }}>
+								▼
+							</span>
+							<span className="tabular-nums">
+								{b.rebuilds} cache rebuild{b.rebuilds === 1 ? '' : 's'}
+							</span>
+						</button>
+					)
+				) : (
+					<span className="text-muted-foreground tabular-nums">
+						{t.compactions} context reset{t.compactions === 1 ? '' : 's'}
+					</span>
+				)}
+			</div>
+			{t.breakAnalysis && causes.length > 0 && (
+				<div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+					{causes.map((c) => (
+						<span key={c.key} className="tabular-nums">
+							{c.label} {c.count}
+							{c.usd !== null && (
+								<>
+									{' · '}
+									<b className="font-medium text-foreground">
+										<Basis kind="estimated" explain="Dollars of the cache written again: estimated from the prefix that was dropped.">
+											{formatUsd(c.usd)}
+										</Basis>
+									</b>
+								</>
+							)}
+						</span>
+					))}
+				</div>
+			)}
+		</section>
+	)
+}
+
+function ContextSection({ detail: d, views, unit, openRequest }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; openRequest: (id: string) => void }) {
+	const threads = useMemo(() => {
+		const r = d.requests.rows
+		const tokensOf = (v: ThreadView) => v.rows.reduce((s, i) => s + r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!, 0)
+		const shown = views
+			.filter((v) => v.rows.length > 0)
+			.map((v) => ({ ...v, tokens: tokensOf(v), start: r.at[v.rows[0]!] ?? null }))
+			.sort((a, b) => (unit === 'usd' ? (b.usd ?? 0) - (a.usd ?? 0) || b.tokens - a.tokens : b.tokens - a.tokens))
+		// Several subagents of one type read alike: their start time tells them apart, and a number when that is not enough.
+		const count = (names: readonly string[]) => names.reduce((m, n) => m.set(n, (m.get(n) ?? 0) + 1), new Map<string, number>())
+		const labels = count(shown.map((v) => v.label))
+		const timed = shown.map((v) => ((labels.get(v.label) ?? 0) > 1 && v.start !== null ? `${v.label} ${clock(v.start)}` : v.label))
+		const still = count(timed)
+		const seen = new Map<string, number>()
+		return shown.map((v, i) => {
+			const name = timed[i]!
+			if ((still.get(name) ?? 0) < 2) return { ...v, name }
+			const k = (seen.get(name) ?? 0) + 1
+			seen.set(name, k)
+			return { ...v, name: `${name} #${k}` }
+		})
+	}, [d, views, unit])
+	const [picked, setPicked] = useState<string | null>(null)
+	// Held as request ids, so a refresh that moves or merges rows keeps the same stretch, or drops it.
+	const [selectedIds, setSelectedIds] = useState<readonly [string, string] | null>(null)
+	// The options sort by the unit; the chart opens on the main thread.
+	const thread = threads.find((v) => v.id === picked) ?? threads.find((v) => v.role !== 'subagent') ?? threads[0]
+	const selection = useMemo((): readonly [number, number] | null => {
+		if (selectedIds === null) return null
+		const a = d.requests.rows.id.indexOf(selectedIds[0])
+		const b = d.requests.rows.id.indexOf(selectedIds[1])
+		return a < 0 || b < 0 ? null : [a, b]
+	}, [d, selectedIds])
+	const onSelect = useCallback((s: readonly [number, number] | null) => setSelectedIds(s === null ? null : [d.requests.rows.id[s[0]]!, d.requests.rows.id[s[1]]!]), [d])
+	const setSelection = (s: null) => setSelectedIds(s)
+	const Sub = useContext(SectionLevel) === 'h2' ? 'h3' : 'h4'
+	if (thread === undefined) return null
+	const selected = selection === null ? thread.rows : thread.rows.filter((i) => i >= selection[0] && i <= selection[1])
+	const added = addedBySource(d, selected)
+	const addedTotal = added.reduce((s, a) => s + a.tokens, 0)
+	const totalRebuilds = d.totals.breaks.rebuilds
+	const legend: Series[] = [
+		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n3)' },
+		{ key: 'fresh', label: 'not from cache', color: 'var(--chart-n1)' },
+	]
+	const requestsIn = (rows: readonly number[]) => rows.reduce((s, i) => s + d.requests.rows.n[i]!, 0)
+	return (
+		<section aria-label="Context and cache">
+			<SectionTitle
+				aside={
+					threads.length > 1 && (
+						<select
+							aria-label="Thread"
+							className="max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
+							value={thread.id}
+							onChange={(e) => {
+								setPicked(e.target.value)
+								setSelection(null)
+							}}
+						>
+							{threads.map((v) => (
+								<option key={v.id} value={v.id}>
+									{v.name} · {v.requests.toLocaleString('en-US')} req{d.totals.breakAnalysis ? ` · ▼${v.rebuilds}` : ''}
+								</option>
+							))}
+						</select>
+					)
+				}
+			>
+				Context and cache
+			</SectionTitle>
+			<ContextChart detail={d} rows={thread.rows} onOpen={openRequest} selection={selection} onSelect={onSelect} />
+			<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+				<Legend items={legend} />
+				{d.totals.breakAnalysis && (
+					<span>
+						<span style={{ color: STATUS.warn }}>▼</span> {thread.rebuilds} of {totalRebuilds} on this thread
+					</span>
+				)}
+				<span>⫽ idle past 5 min</span>
+				<span>┆ {d.totals.breakAnalysis ? 'compaction' : 'context reset'}</span>
+				<span>▲ model change</span>
+			</div>
+			{addedTotal > 0 && (
+				<div className="mt-4">
+					<div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+						<Sub className="text-xs font-semibold">What entered the context</Sub>
+						<span className="text-[11px] text-muted-foreground tabular-nums">{selection === null ? `all ${requestsIn(thread.rows).toLocaleString('en-US')} requests` : `${requestsIn(selected).toLocaleString('en-US')} selected`}</span>
+						{selection !== null && (
+							<button type="button" className="rounded-sm text-[11px] text-muted-foreground underline hover:text-foreground" onClick={() => setSelection(null)}>
+								clear
+							</button>
+						)}
+						<Basis kind="estimated" explain="Split by characters per source, scaled to how much the prompt grew.">
+							estimated split
+						</Basis>
+					</div>
+					<ul className="flex flex-col gap-1 text-[11.5px]">
+						{added.map((a) => (
+							<li key={a.kind} className="grid grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)_3.25rem_2.5rem] items-center gap-2">
+								<span className="truncate">{ADDED_LABEL[a.kind]}</span>
+								<RowBar share={a.tokens / added[0]!.tokens} />
+								<span className="text-right tabular-nums">{tok(a.tokens)}</span>
+								<span className="text-right text-muted-foreground tabular-nums">{Math.round((a.tokens / addedTotal) * 100) || '<1'}%</span>
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+		</section>
+	)
+}
+
+function ToolsSection({ detail: d, openCall }: { detail: SessionDetail; openCall: (spanId: string) => void }) {
+	const rows = useMemo(() => toolsByTime(d), [d])
+	const [all, setAll] = useState(false)
+	const [open, setOpen] = useState<string | null>(null)
+	if (rows.length === 0) return null
+	const shown = all ? rows : rows.slice(0, 7)
+	const max = Math.max(...rows.map((r) => r.ms), 1)
+	return (
+		<section aria-label="Tools by time">
+			<SectionTitle>
+				Tools by time <Count>{d.spans.toolCalls.toLocaleString('en-US')} calls</Count>
+			</SectionTitle>
+			<ul className="flex flex-col">
+				{shown.map((r) => {
+					const expanded = open === r.cls
+					return (
+						<li key={r.cls}>
+							<button
+								type="button"
+								aria-expanded={expanded}
+								className="grid w-full grid-cols-[0.75rem_minmax(0,9rem)_minmax(0,1fr)_4.5rem_3.25rem] items-center gap-2 rounded-sm py-1 text-left text-xs hover:bg-muted/60"
+								onClick={() => setOpen(expanded ? null : r.cls)}
+							>
+								<span aria-hidden className="text-muted-foreground">
+									{expanded ? '−' : '+'}
+								</span>
+								<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
+								<RowBar share={r.ms / max} />
+								<span className="text-right tabular-nums">{formatDuration(r.ms)}</span>
+								<span className="text-right text-muted-foreground tabular-nums">×{r.calls.toLocaleString('en-US')}</span>
+							</button>
+							{expanded && (
+								<ul className="mb-1 ml-5 flex flex-col border-l pl-2">
+									{r.slowest.map((c) => (
+										<li key={c.span + c.start}>
+											<button type="button" className="flex w-full items-baseline gap-2 rounded-sm py-0.5 text-left text-[11.5px] hover:bg-muted/60" onClick={() => openCall(c.span)}>
+												<span className="text-muted-foreground tabular-nums">{new Date(c.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+												<span className="tabular-nums">{formatDuration(c.ms)}</span>
+												{c.n > 1 && <span className="text-muted-foreground">slowest of {c.n}</span>}
+											</button>
+										</li>
+									))}
+								</ul>
+							)}
+						</li>
+					)
+				})}
+			</ul>
+			<ShowMore shown={7} total={rows.length} open={all} onToggle={() => setAll((a) => !a)} />
+		</section>
+	)
+}
+
+function ModelsSection({ detail: d, views, unit, palette }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; palette: ModelPalette }) {
+	const rows = useMemo(() => modelRoles(d, unit), [d, unit])
+	const efforts = useMemo(() => effortMix(d), [d])
+	const main = views.find((v) => v.role !== 'subagent')
+	const switches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.model[i] !== d.requests.rows.model[main.rows[k - 1]!] ? n + 1 : n), 0)
+	const effortSwitches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[main.rows[k - 1]!] ? n + 1 : n), 0)
+	if (rows.length === 0) return null
+	return (
+		<section aria-label="Models">
+			<SectionTitle
+				aside={
+					(switches > 0 || effortSwitches > 0) && (
+						<span className="tabular-nums">
+							{switches > 0 && `▲ ${switches} model switch${switches === 1 ? '' : 'es'}`}
+							{switches > 0 && effortSwitches > 0 && ' · '}
+							{effortSwitches > 0 && `${effortSwitches} effort change${effortSwitches === 1 ? '' : 's'}`}
+						</span>
+					)
+				}
+			>
+				Models
+			</SectionTitle>
+			<ul className="flex flex-col gap-1 text-xs">
+				{rows.map((r) => (
+					<li key={`${r.model}|${r.role}`} className="grid grid-cols-[minmax(0,1fr)_auto_4.5rem] items-center gap-3">
+						<span className="flex min-w-0 items-center gap-1.5">
+							<Swatch color={palette.color(r.model)} ring={palette.ring(r.model)} />
+							<span className="truncate">{r.model}</span>
+							<span className="text-muted-foreground">{r.role}</span>
+						</span>
+						<span className="text-muted-foreground tabular-nums">{r.requests.toLocaleString('en-US')} req</span>
+						<Amount className="text-right font-medium" usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} unpricedTokens={r.unpricedTokens} />
+					</li>
+				))}
+			</ul>
+			{efforts.length > 0 && (
+				<div className="mt-2 text-xs text-muted-foreground">
+					Effort: {efforts.map((e) => `${e.effort} ${Math.round(e.share * 100) || '<1'}%`).join(', ')}
+				</div>
+			)}
+		</section>
+	)
+}
+
+function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof subagentRows>; unit: Unit; palette: ModelPalette }) {
+	const [all, setAll] = useState(false)
+	const shown = all ? rows : rows.slice(0, 10)
+	return (
+		<section aria-label="Subagents">
+			<SectionTitle>
+				Subagents <Count>{rows.length}</Count>
+			</SectionTitle>
+			<table className="w-full table-fixed text-xs">
+				<thead className="text-muted-foreground">
+					<tr className="border-b">
+						<th className="pb-1 text-left font-normal">Type, model, effort</th>
+						<th className="w-[4.5rem] pb-1 text-right font-normal">Time</th>
+						<th className="w-12 pb-1 text-right font-normal">Tools</th>
+						<th className="w-[4.5rem] pb-1 text-right font-normal">{unit === 'usd' ? 'Cost' : 'Tokens'}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{shown.map((r) => (
+						<tr key={r.id} className="border-b border-border/60 last:border-0">
+							<td className="py-1.5 pr-2">
+								<div className="flex min-w-0 items-center gap-1.5">
+									{r.model !== null && <Swatch color={palette.color(r.model)} ring={palette.ring(r.model)} />}
+									<span className="truncate">{r.type}</span>
+								</div>
+								<div className={cn('truncate text-muted-foreground', r.model !== null && 'pl-[14px]')}>{[r.model, r.effort].filter(Boolean).join(' · ')}</div>
+							</td>
+							<td className="py-1.5 text-right tabular-nums">{formatDuration(r.ms)}</td>
+							<td className="py-1.5 text-right tabular-nums">{r.tools.toLocaleString('en-US')}</td>
+							<td className="py-1.5 text-right font-medium">
+								<Amount usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} />
+							</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+			<ShowMore shown={10} total={rows.length} open={all} onToggle={() => setAll((a) => !a)} />
+		</section>
+	)
+}
+
+function SkillsSection({ detail: d }: { detail: SessionDetail }) {
+	const chips = useMemo(() => skillChips(d), [d])
+	if (chips.length === 0) return null
+	return (
+		<section aria-label="Skills in this session">
+			<SectionTitle>Skills</SectionTitle>
+			<ul className="flex flex-wrap gap-1.5">
+				{chips.map((c) => (
+					<li key={c.skill} className="rounded-md border px-2 py-1 text-xs">
+						/{c.skill} <span className="text-muted-foreground tabular-nums">×{c.runs}, ≤ {formatDuration(c.longestMs)}</span>
+					</li>
+				))}
+			</ul>
+		</section>
+	)
+}

@@ -15,7 +15,8 @@ export type Route =
 	/** Sessions filtered to the sessions linked to one PR, keyed `repo#number`. */
 	| { readonly kind: 'screen'; readonly screen: 'sessions'; readonly pr: string }
 	| { readonly kind: 'session'; readonly id: string }
-	| { readonly kind: 'request'; readonly id: string; readonly idx: number }
+	/** One request of a session, by its request id. */
+	| { readonly kind: 'request'; readonly id: string; readonly req: string }
 	| { readonly kind: 'call'; readonly id: string; readonly spanId: string }
 	| { readonly kind: 'settings' }
 
@@ -24,7 +25,7 @@ export const DEFAULT_ROUTE: Route = { kind: 'screen', screen: 'plan' }
 const isScreen = (value: string): value is ScreenId => SCREENS.some((s) => s.id === value)
 
 /**
- * Reads `#<screen>`, `#sessions?pr=<repo%23number>`, `#sessions/<id>`, `#sessions/<id>/req/<idx>`,
+ * Reads `#<screen>`, `#sessions?pr=<repo%23number>`, `#sessions/<id>`, `#sessions/<id>/req/<requestId>`,
  * `#sessions/<id>/call/<spanId>` and `#settings`. Anything else is Plan.
  */
 export function parseHash(hash: string): Route {
@@ -49,7 +50,9 @@ export function parseHash(hash: string): Route {
 	if (head === 'settings' && parts.length === 1) return { kind: 'settings' }
 	if (head === 'sessions' && id !== undefined && id !== '') {
 		if (parts.length === 2) return { kind: 'session', id }
-		if (parts.length === 4 && sub === 'req' && leaf !== undefined && /^\d+$/.test(leaf)) return { kind: 'request', id, idx: Number(leaf) }
+		// No request id is all digits: such a hash is an old row index, so it opens the session.
+		if (parts.length === 4 && sub === 'req' && leaf !== undefined && /^\d+$/.test(leaf)) return { kind: 'session', id }
+		if (parts.length === 4 && sub === 'req' && leaf !== undefined && leaf !== '') return { kind: 'request', id, req: leaf }
 		if (parts.length === 4 && sub === 'call' && leaf !== undefined && leaf !== '') return { kind: 'call', id, spanId: leaf }
 		return DEFAULT_ROUTE
 	}
@@ -65,7 +68,7 @@ export function routeHref(route: Route): string {
 		case 'session':
 			return `#sessions/${enc(route.id)}`
 		case 'request':
-			return `#sessions/${enc(route.id)}/req/${route.idx}`
+			return `#sessions/${enc(route.id)}/req/${enc(route.req)}`
 		case 'call':
 			return `#sessions/${enc(route.id)}/call/${enc(route.spanId)}`
 		case 'settings':

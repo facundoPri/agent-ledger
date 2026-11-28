@@ -1,0 +1,231 @@
+import { describe, expect, test, vi } from 'vitest'
+import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
+import type { SessionsPart, SkillsPart } from '../../../../src/engine/snapshot.ts'
+import type { SessionRequestInput, SessionResponse } from '../../../../src/plugin/protocol.ts'
+import type { PanelHost } from '@/orca'
+import type { IsoDay } from '@/shell/filters'
+// The real host opens an EventSource at import; the watcher gets its host passed in.
+vi.mock('@/orca', () => ({ host: {} }))
+
+import { contextColumns } from './context-chart'
+import { busyStretches, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
+import { decodeSessions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, topRan, type SessionRow } from './list-model'
+import { watchSession, type AnswerState } from './use-session'
+
+const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`).getTime()
+const filters = (from: string | null, to: string, harnesses = ['claude', 'codex']) => ({ range: { from: from as IsoDay | null, to: to as IsoDay }, harnesses: new Set(harnesses), repo: { kind: 'all' } as const })
+
+function row(partial: Partial<SessionRow> & Pick<SessionRow, 'id'>): SessionRow {
+	return { harness: 'claude', repo: 'owner/app', worktree: null, start: at('2026-11-10'), end: at('2026-11-10', 14), activeMs: 60_000, subagents: 0, requests: 1, tokens: 1_000, usd: 1, unpriced: 0, unpricedTokens: 0, rebuilds: 0, topModel: 'claude-opus-5-5', topClass: null, classes: [], skills: [], pr: null, ...partial }
+}
+
+describe('session list', () => {
+	test('decodes the sessions part, classes and skills included', () => {
+		const part = {
+			part: 'sessions',
+			version: 'v',
+			builtAt: 0,
+			dims: { harness: ['claude'], repo: ['owner/app', null], worktree: ['wt', null], model: ['m'], cls: [null, 'git'], pr: [null, 'owner/app#4'], skill: ['tdd'], repoResolution: ['git'] },
+			sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], start: [1], end: [2], threads: [1], subagents: [2], rebuilds: [0], compactions: [0], toolCalls: [3], topModel: [0], topClass: [1], pr: [1], repoResolution: [0], activeMs: [500], classes: [[1]], skills: [[0]], requests: [4], uncached: [1], cacheRead: [2], cacheWrite: [3], output: [4], usd: [null], unpriced: [4], unpricedTokens: [10] },
+		} as unknown as SessionsPart
+		expect(decodeSessions(part)[0]).toMatchObject({ id: 'a', repo: 'owner/app', worktree: 'wt', tokens: 10, usd: null, topClass: 'git', classes: ['git'], skills: ['tdd'], pr: 'owner/app#4', activeMs: 500 })
+	})
+
+	test('a session is in a range when any of its days is; harness and PR filter', () => {
+		const rows = [row({ id: 'in' }), row({ id: 'spans-in', start: at('2026-10-30'), end: at('2026-11-01', 2) }), row({ id: 'before', start: at('2026-10-20'), end: at('2026-10-21') }), row({ id: 'codex', harness: 'codex' }), row({ id: 'pr', pr: 'owner/app#9', start: at('2026-01-01'), end: at('2026-01-01') })]
+		expect(filterSessions(rows, filters('2026-11-01', '2026-11-30', ['claude'])).map((r) => r.id)).toEqual(['in', 'spans-in'])
+		expect(filterSessions(rows, filters('2026-11-01', '2026-11-30'), 'OWNER/app#9').map((r) => r.id), 'a PR keeps its sessions whatever the range').toEqual(['pr'])
+	})
+
+	test('in $, a session with no price ranks after every priced one, never as $0', () => {
+		const rows = [row({ id: 'cheap', usd: 0.5 }), row({ id: 'codex', usd: null, tokens: 9e9 }), row({ id: 'dear', usd: 9 })]
+		expect(rankSessions(rows, 'usd').map((r) => r.id)).toEqual(['dear', 'cheap', 'codex'])
+		expect(rankSessions(rows, 'tokens')[0]!.id).toBe('codex')
+	})
+
+	test('what the top 10 ran: a process needs 2 of 10, and the rest gives a share', () => {
+		const ranked = Array.from({ length: 14 }, (_, i) => row({ id: `s${i}`, classes: i < 3 ? ['browser'] : i === 3 ? ['curl'] : i >= 10 && i < 12 ? ['browser'] : [], subagents: i % 2 }))
+		const out = topRan(ranked)
+		expect(out.map((r) => r.process.label)).toEqual(['subagents', 'browser'])
+		expect(out[1]!.top.filter(Boolean)).toHaveLength(3)
+		expect(out[1]!.restShare).toBe(0.5)
+	})
+
+	test('labels: repo and worktree, or Others with its time', () => {
+		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', start: 0 })).toBe('app · fix-1')
+		expect(sessionLabel({ repo: null, worktree: null, start: at('2026-11-24', 21) })).toBe('Others · Nov 24, 21:00')
+	})
+
+	test('skills: runs and ceilings in the filter, sessions from the rows', () => {
+		const part = {
+			dims: { day: ['2026-11-10', '2026-10-01'], harness: ['claude'], repo: ['owner/app'], skill: ['tdd', 'old'] },
+			skillDaily: { day: [0, 1], harness: [0, 0], repo: [0, 0], skill: [0, 1], invocations: [3, 1], runs: [3, 1], activeMs: [0, 0], hist: [[5, 2, 9, 1], [1, 1]] },
+		} as unknown as SkillsPart
+		const out = skillRows(part, filters('2026-11-01', '2026-11-30'), [row({ id: 'a', skills: ['tdd'] })])
+		expect(out).toEqual([{ skill: 'tdd', runs: 3, sessions: 1, p50: 32 * 2 ** 5, p90: 32 * 2 ** 9 }])
+		expect(histogramCeiling([], 0.5)).toBeNull()
+	})
+})
+
+function detail(): SessionDetail {
+	const rows = {
+		id: ['r0', 'r1', 'r2', 's0'],
+		n: [1, 1, 1, 1],
+		thread: [0, 0, 0, 1],
+		at: [1_000, 2_000, 3_000, 1_500],
+		timeBasis: [0, 0, 0, 0],
+		gapMs: [null, 1_000, 1_000, null],
+		model: [0, 0, 1, 0],
+		effort: [0, 0, 0, 0],
+		uncached: [10, 10, 10, 10],
+		cacheRead: [0, 100, 0, 0],
+		cacheWrite: [100, 0, 120, 50],
+		output: [5, 5, 5, 5],
+		maxPrompt: [110, 110, 130, 60],
+		freshOfLargest: [110, 10, 130, 60],
+		usd: [1, 0.1, 1.2, 0.5],
+		compactions: [0, 0, 0, 0],
+		breakCause: [-1, -1, 0, -1],
+		breakId: [null, null, 'r2', null],
+		breakKind: [null, null, 'full', null],
+		lostTokens: [null, null, 100, null],
+		wasteUsd: [null, null, 0.4, null],
+		confidence: [null, null, 'high', null],
+		added: { base: [0, 0, 0, 0], user: [5, 0, 0, 0], tool_result: [0, 50, 0, 0], skill_body: [0, 0, 0, 0], skill_catalog: [0, 0, 0, 0], injected: [0, 0, 0, 0], compaction_summary: [0, 0, 0, 0] },
+	}
+	return {
+		kind: 'session',
+		version: 'v',
+		id: 's',
+		harness: 'claude',
+		threads: [
+			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 3, rebuilds: 1, compactions: 0, usd: 2.3, unpriced: 0 },
+			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0 },
+		],
+		totals: { requests: 4, uncached: 40, cacheRead: 100, cacheWrite: 270, output: 20, usd: 2.8, unpriced: 0, compactions: 0, breaks: { rebuilds: 1, afterIdle: { count: 1, usd: 0.4 }, afterCompaction: { count: 0, usd: null }, modelSwitch: { count: 0, usd: null }, prefixChange: { count: 0, usd: null }, unexplained: { count: 0, usd: null } }, breakAnalysis: true, time: { activeMs: 1, modelMs: 1, toolMs: 0, waitMs: 0, idleMs: 0 } },
+		requests: { total: 4, groupSize: 1, merged: false, dims: { thread: ['main', 'sub'], model: ['opus', 'sonnet'], effort: ['high'], cause: ['ttl_expiry'] }, timeBases: ['own', 'interpolated', 'none'], rows },
+		spans: {
+			bucketMs: 1_000,
+			toolCalls: 4,
+			marks: 3,
+			dims: { thread: ['main', 'sub'], cls: ['git', 'browser'], family: ['shell', 'mcp'] },
+			rows: { thread: [0, 0, 1], cls: [0, 1, 1], start: [1_100, 1_200, 1_600], end: [1_200, 1_900, 1_700], n: [1, 2, 1], ms: [100, 600, 100], errors: [0, 1, 0], slowest: ['t1', 't3', 't4'], slowestMs: [100, 500, 100] },
+		},
+		activity: { dims: { thread: ['main', 'sub'] }, rows: { thread: [1], state: ['model'], start: [1_400], end: [1_800], ms: [400] } },
+		skills: { dims: { thread: ['main', 'sub'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [] } },
+	} as SessionDetail
+}
+
+describe('session detail', () => {
+	test('tools by time: per class, slowest marks first; subagents with model, time and tools', () => {
+		const d = detail()
+		expect(toolsByTime(d).map((t) => [t.cls, t.ms, t.calls, t.errors])).toEqual([
+			['browser', 700, 3, 1],
+			['git', 100, 1, 0],
+		])
+		expect(toolsByTime(d)[0]!.slowest[0]).toEqual({ span: 't3', ms: 500, n: 2, start: 1_200 })
+		const views = threadViews(d)
+		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65 }])
+		expect(modelSwitches(d, views[0]!.rows)).toEqual([{ row: 2, from: 'opus', to: 'sonnet' }])
+	})
+
+	test('models by role keep unpriced requests apart and sort by the unit', () => {
+		const d = detail()
+		const r = d.requests.rows as { usd: (number | null)[] }
+		r.usd[1] = null
+		const rows = modelRoles(d)
+		expect(rows.map((m) => [m.model, m.role, m.requests, m.usd, m.unpriced, m.unpricedTokens])).toEqual([
+			['sonnet', 'main', 1, 1.2, 0, 0],
+			['opus', 'main', 2, 1, 1, 115],
+			['opus', 'subagent', 1, 0.5, 0, 0],
+		])
+		expect(modelRoles(d, 'tokens').map((m) => m.tokens)).toEqual([230, 135, 65])
+	})
+
+	test('a thread busy twice with a long idle between draws as two stretches', () => {
+		const d = detail()
+		;(d as { activity: SessionDetail['activity'] }).activity = { dims: { thread: ['main', 'sub'] }, rows: { thread: [1, 1, 1], state: ['model', 'model', 'model'], start: [1_000, 2_500, 10_000_000], end: [2_000, 3_000, 10_001_000], ms: [1_000, 500, 1_000] } }
+		const stretches = busyStretches(d, 180_000)
+		// Its tool call at 1.6 s falls inside the first stretch.
+		expect(stretches.get('sub')).toEqual([
+			{ start: 1_000, end: 3_000 },
+			{ start: 10_000_000, end: 10_001_000 },
+		])
+		expect(stretches.get('main')).toEqual([{ start: 1_100, end: 1_900 }])
+	})
+
+	test('the first rebuild opens the request it happened on, the earliest over every thread', () => {
+		const d = detail()
+		const r = d.requests.rows as { breakCause: number[]; breakId: (string | null)[] }
+		expect(firstRebuild(d)).toBe('r2')
+		r.breakId[2] = 'r2-inner'
+		r.breakCause[3] = 0
+		r.breakId[3] = 's0'
+		// The subagent's rebuild at 1.5 s comes before the main thread's at 3 s.
+		expect(firstRebuild(d)).toBe('s0')
+	})
+
+	test('context columns: one per request, or merged columns that keep the break and the largest prompt', () => {
+		const d = detail()
+		const rows = threadViews(d)[0]!.rows
+		const one = contextColumns(d, rows, 10)
+		expect(one.map((c) => [c.prompt, c.fresh, c.rebuild, c.modelChange])).toEqual([
+			[110, 110, false, false],
+			[110, 10, false, false],
+			[130, 130, true, true],
+		])
+		const merged = contextColumns(d, rows, 1)
+		expect(merged).toHaveLength(1)
+		expect(merged[0]).toMatchObject({ row: 2, rebuild: true, rows: [0, 1, 2] })
+		// A merged request row draws what its largest prompt did not read from cache, not the row's sum.
+		;(d.requests.rows as { freshOfLargest: number[] }).freshOfLargest[0] = 30
+		expect(contextColumns(d, rows, 10)[0]).toMatchObject({ prompt: 110, fresh: 30 })
+	})
+})
+
+function fakeHost() {
+	const pending: { input: SessionRequestInput; resolve: (answer: SessionResponse) => void }[] = []
+	const handlers = new Set<() => void>()
+	const source: Pick<PanelHost, 'request' | 'on'> = {
+		request: ((_name: string, input: SessionRequestInput) => new Promise((resolve) => pending.push({ input, resolve }))) as never,
+		on: (_event, handler) => {
+			handlers.add(handler as () => void)
+			return { dispose: () => handlers.delete(handler as () => void) }
+		},
+	}
+	return { source, pending, changed: () => handlers.forEach((h) => h()) }
+}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('watchSession', () => {
+	test('a reply older than the last ask is dropped; an error after an answer keeps it', async () => {
+		const host = fakeHost()
+		const states: AnswerState<unknown>[] = []
+		watchSession(host.source, { id: 's' }, (s) => states.push(s))
+		host.changed()
+		host.pending[1]!.resolve({ status: 'ready', answer: { kind: 'session', version: 'v2' } as never })
+		host.pending[0]!.resolve({ status: 'ready', answer: { kind: 'session', version: 'v1' } as never })
+		await flush()
+		expect(states).toEqual([{ kind: 'ready', answer: { kind: 'session', version: 'v2' }, syncing: false }])
+		host.changed()
+		host.pending[2]!.resolve({ status: 'error', errorName: 'Boom', answer: null })
+		await flush()
+		expect(states).toHaveLength(1)
+	})
+
+	test('not found and a first error say so', async () => {
+		const host = fakeHost()
+		const states: AnswerState<unknown>[] = []
+		watchSession(host.source, { id: 's', req: 'r' }, (s) => states.push(s))
+		host.pending[0]!.resolve({ status: 'not_found', answer: null })
+		await flush()
+		expect(states).toEqual([{ kind: 'not_found' }])
+		const other = fakeHost()
+		const seen: AnswerState<unknown>[] = []
+		watchSession(other.source, { id: 's' }, (s) => seen.push(s))
+		other.pending[0]!.resolve({ status: 'error', errorName: 'Boom', answer: null })
+		await flush()
+		expect(seen).toEqual([{ kind: 'error', errorName: 'Boom' }])
+	})
+})
+

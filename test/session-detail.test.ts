@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { Addition, ModelId, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan, Wake } from '../src/domain.ts'
 import { parsePriceSnapshot } from '../src/engine/cost.ts'
 import { buildSessionAnswer, type RequestDetail, type SessionDetail, type SessionDetailInput, type SpanDetail } from '../src/engine/session-detail.ts'
-import { ANSWER_MAX_BYTES } from '../src/engine/snapshot.ts'
+import { ANSWER_MAX_BYTES, answerSize, PART_BUDGET_BYTES } from '../src/engine/snapshot.ts'
 
 const T0 = Date.UTC(2026, 10, 20, 12)
 const MIN = 60_000
@@ -134,10 +134,8 @@ test('time split counts parallel threads once and leaves long waits as idle; Mod
 	assert.deepEqual(d.totals.time, { activeMs: 6 * MIN, modelMs: 4 * MIN, toolMs: 2 * MIN, waitMs: 6 * MIN, idleMs: 61 * MIN }, 'the subagent ran inside the tool call')
 	const lane = (state: 'model' | 'wait', threadId: string) =>
 		d.activity.rows.state.flatMap((st, i) => (st === state && d.activity.dims.thread[d.activity.rows.thread[i]!] === threadId ? [[d.activity.rows.start[i]! - T0, d.activity.rows.end[i]! - T0]] : []))
-	assert.deepEqual(lane('wait', 's'), [
-		[4 * MIN, 10 * MIN],
-		[11 * MIN, 72 * MIN],
-	])
+	// The 61 minutes away are idle, not waiting on you: the lane leaves them out and the timeline folds them.
+	assert.deepEqual(lane('wait', 's'), [[4 * MIN, 10 * MIN]])
 	assert.equal(lane('model', 's').length, 4)
 	assert.deepEqual(lane('model', 'sub'), [[2 * MIN, 2.5 * MIN]])
 	assert.deepEqual(d.skills.dims.skill, ['tdd'])
@@ -180,11 +178,14 @@ test('request and tool call drill-downs answer in full', () => {
 
 test('spans merge per time bucket and every call is counted', () => {
 	const spans: ToolSpan[] = []
-	for (let k = 0; k < 6_180; k += 1) spans.push(span('s', `t${k}`, T0 + k * 2_000, 900, { cls: k % 3 === 0 ? 'test' : 'git' }))
+	for (let k = 0; k < 6_180; k += 1) spans.push(span('s', `t${k}`, T0 + k * 2_000, k === 4_001 ? 60_000 : 900, { cls: k % 3 === 0 ? 'test' : 'git' }))
 	const d = detail(input({ requests: [request('s', 0, T0)], timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
 	assert.equal(d.spans.toolCalls, 6_180)
 	assert.ok(d.spans.marks < 6_180 && d.spans.marks <= 2 * 1_500, `${d.spans.marks} marks`)
 	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 6_180)
+	const slow = d.spans.rows.slowest.indexOf('t4001')
+	assert.ok(d.spans.rows.n[slow]! > 1)
+	assert.equal(d.spans.rows.slowestMs[slow], 60_000, 'the slowest call, not the mark average')
 })
 
 test('a session too large for 1 MiB merges request rows and keeps the largest single prompt', () => {
@@ -193,12 +194,34 @@ test('a session too large for 1 MiB merges request rows and keeps the largest si
 		requests.push(request('s', k, T0 + k * 1_000, { tokens: tokens({ uncached: 10, cacheRead: k === 777 ? 900_000 : 1_000 + k, output: 5 }) }))
 	}
 	const d = detail(input({ requests }))
-	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES)
+	assert.ok(answerSize(d) <= PART_BUDGET_BYTES + 1_024, `${answerSize(d)} in Orca's units`)
+	assert.ok(answerSize(d) < ANSWER_MAX_BYTES)
 	assert.equal(d.requests.merged, true)
 	assert.equal(d.requests.total, 30_000)
 	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 30_000)
 	assert.equal(Math.max(...d.requests.rows.maxPrompt), 900_010, 'the largest prompt, not a sum')
 	assert.ok(d.requests.rows.maxPrompt.every((p) => p <= 900_010))
+	const big = d.requests.rows.maxPrompt.indexOf(900_010)
+	assert.equal(d.requests.rows.freshOfLargest[big], 10, 'what of that prompt was not cached, not the group sum')
+	assert.ok(d.requests.rows.uncached[big]! > 10)
+})
+
+test('a merged row points at the request its break happened on', () => {
+	const requests: Request[] = []
+	let at = T0
+	for (let k = 0; k < 30_000; k += 1) {
+		// 70 minutes away before request 5003: the cache expired and the prefix is written again.
+		at += k === 5_003 ? 70 * MIN : 1_000
+		requests.push(request('s', k, at, { tokens: tokens({ uncached: 10, ...(k === 0 || k === 5_003 ? { cacheWrite5m: 50_000 } : { cacheRead: 50_000 }), output: 5 }) }))
+	}
+	const d = detail(input({ requests }))
+	assert.equal(d.requests.merged, true)
+	const rows = d.requests.rows
+	const row = rows.breakId.indexOf('s:5003')
+	assert.ok(row >= 0)
+	assert.equal(d.requests.dims.cause[rows.breakCause[row]!], 'ttl_expiry')
+	assert.notEqual(rows.id[row], 's:5003', 'the row starts on an earlier request')
+	assert.equal(rows.breakId.filter((id) => id !== null).length, rows.breakCause.filter((c) => c >= 0).length)
 })
 
 test('a merged row with an unpriced request has no dollar sum', () => {
@@ -220,7 +243,7 @@ test('a session with many threads and tool classes still fits under 1 MiB', () =
 		for (let c = 0; c < 1_000; c += 1) spans.push(span(t.id, `${t.id}-t${c}`, T0 + (k * 1_000 + c) * 1_000, 500, { cls: `cls${c % 12}` }))
 	})
 	const d = detail(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
-	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(d))} bytes`)
+	assert.ok(answerSize(d) <= PART_BUDGET_BYTES + 1_024, `${answerSize(d)} in Orca's units`)
 	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 41_000, 'every call is still counted')
 	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 4_100)
 })
