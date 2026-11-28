@@ -245,12 +245,12 @@ const ERROR_KINDS: Readonly<Record<string, ErrorKind>> = {
 const SAME_WINDOW_TOLERANCE_MS = 15 * 60_000
 const WINDOW_MINUTES: ReadonlySet<number> = new Set([300, 10080])
 const ACCOUNT = 'codex'
-/** The levels the ledger names: Claude's four, plus the `max` and `ultra` that Codex adds. Anything else is `unknown`. */
-const EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+/** A level is a short word. Anything else is not stored: it could be text. */
+const EFFORT_WORD = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/
 
+/** The effort as the harness wrote it (`low` to `ultra`, and whatever it adds later); `unknown` when the record has none. */
 export function normalizeEffort(raw: string | null): string {
-	const level = raw?.toLowerCase() ?? ''
-	return EFFORTS.has(level) ? level : 'unknown'
+	return raw !== null && EFFORT_WORD.test(raw) ? raw : 'unknown'
 }
 
 function emptyTokens(): TokenCounts {
@@ -466,7 +466,8 @@ function attachByTime<T extends { start: number; end: number }>(drafts: readonly
 		// A call that was already running when the item started owns it; the slack only catches an item stamped just before its call.
 		const running = lastStartedBy(item.start)
 		const owner = running === -1 ? undefined : drafts[running]
-		const owns = owner !== undefined && (owner.end === null || item.end <= owner.end + WINDOW_SLACK_MS)
+		// A call that never ended owns nothing by this rule: the item may belong to the call that follows it.
+		const owns = owner !== undefined && owner.end !== null && item.start <= owner.end && item.end <= owner.end + WINDOW_SLACK_MS
 		const found = owns ? running : lastStartedBy(item.start + WINDOW_SLACK_MS)
 		const draft = found === -1 ? undefined : drafts[found]
 		if (draft === undefined || item.start < draft.start - WINDOW_SLACK_MS) continue

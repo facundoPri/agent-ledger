@@ -201,6 +201,8 @@ test('sentinel: rollout text, tool output, and shell commands never reach a stor
 		b.raw('response_item', { type: 'agent_message', role: 'assistant', content: [{ text: `${SENTINEL_PRIVATE} agent` }] }, 1)
 		b.call(2, 'c1', 'exec_command', { cmd: `echo ${SENTINEL_PRIVATE} && git log` })
 		b.callOutput(3, 'c1', `${SENTINEL_PRIVATE} output`)
+		b.call(3, 'c1d', 'exec_command', { cmd: `OUT=$(cat /tmp/${SENTINEL_PRIVATE}) && case x in\n ${SENTINEL_PRIVATE}) wc -c;;\nesac` })
+		b.callOutput(3, 'c1d', 'ok')
 		b.call(3, 'c1b', 'exec_command', { cmd: `cd /${SENTINEL_PRIVATE} && git commit -m ${SENTINEL_PRIVATE} --author=${SENTINEL_PRIVATE} && bun run ${SENTINEL_PRIVATE}-script` })
 		b.callOutput(3, 'c1b', 'ok')
 		b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'c1c', input: `await tools.exec_command({ cmd: "curl -p${SENTINEL_PRIVATE} https://${SENTINEL_PRIVATE}.example" })` }, 3)
@@ -214,12 +216,13 @@ test('sentinel: rollout text, tool output, and shell commands never reach a stor
 		const path = writeRollout(sessions, UUID_A, b.text(), { zst: true })
 		const parsed = await parseCodexFile({ fullPath: path, relPath: 'sessions/x.jsonl.zst', sessionId: UUID_A, size: 1, mtimeMs: 1 })
 		assert.ok(parsed !== null)
-		assert.ok(!JSON.stringify(parsed).includes(SENTINEL_PRIVATE))
+		assert.ok(!JSON.stringify(parsed).toLowerCase().includes(SENTINEL_PRIVATE.toLowerCase()))
 		const spans = parsed.timeline.toolSpans.filter((span) => span.cls !== undefined)
 		assert.deepEqual(
 			spans.map((span) => [span.toolUseId, span.cls, span.shape]),
 			[
 				['c1', 'echo', 'echo'],
+				['c1d', 'wc', 'wc -c'],
 				['c1b', 'git commit', 'git commit -m --author'],
 				['c1c', 'curl', 'curl'],
 			],
@@ -235,7 +238,7 @@ test('sentinel: rollout text, tool output, and shell commands never reach a stor
 		} finally {
 			store.close()
 		}
-		assert.ok(!readFileSync(join(home, 'cache.db')).includes(SENTINEL_PRIVATE))
+		assert.ok(!readFileSync(join(home, 'cache.db')).toString('latin1').toLowerCase().includes(SENTINEL_PRIVATE.toLowerCase()))
 	})
 })
 
@@ -478,7 +481,7 @@ test('a patch that edits a browser test, or a grep for the word playwright, is n
 	assert.deepEqual(spans.map((span) => span.browser === true), [false, false, false])
 })
 
-test('request.effort follows each turn_context; max and ultra stay, anything else or nothing is unknown', () => {
+test('request.effort is the turn_context value as written; max and ultra stay, and text or nothing is unknown', () => {
 	const b = new RolloutBuilder(UUID_A).meta(0)
 	const turn = (sec: number, effort: unknown): void => {
 		b.raw('event_msg', { type: 'task_started', turn_attribution: { turn_trigger: 'composer' } }, sec)
@@ -486,15 +489,16 @@ test('request.effort follows each turn_context; max and ultra stay, anything els
 		b.request(sec + 1, { input: 10, cached: 0, output: 1 })
 	}
 	turn(1, 'low')
-	turn(3, 'XHigh')
+	turn(3, 'xhigh')
 	turn(5, 'max')
 	turn(7, 'ultra')
 	turn(9, undefined)
-	turn(11, 'warp-speed')
+	turn(11, 'minimal')
 	turn(13, 42)
+	turn(15, `please ${SENTINEL_PRIVATE} think`)
 	assert.deepEqual(
 		fold(b).requests.map((request) => request.effort),
-		['low', 'xhigh', 'max', 'ultra', 'unknown', 'unknown', 'unknown'],
+		['low', 'xhigh', 'max', 'ultra', 'unknown', 'minimal', 'unknown', 'unknown'],
 	)
 })
 
@@ -633,6 +637,47 @@ test('a command given as an array keeps its argument boundaries, and an MCP tool
 			['argv', 'exec_command', 'printf', false],
 			['argv2', 'exec_command', 'git status', false],
 			['mcp', 'mcp:remote_shell', undefined, undefined],
+		],
+	)
+})
+
+test('a command that starts just after its call ended, stamped before the next call, goes to the next call', () => {
+	const item = (b: RolloutBuilder, startMs: number, endMs: number, command: string): void => {
+		b.raw('event_msg', { type: 'item_completed', started_at_ms: b.baseMs + startMs, completed_at_ms: b.baseMs + endMs, item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', command], exit_code: 0 } }, endMs / 1000)
+	}
+	const wrapper = (b: RolloutBuilder, id: string, sec: number): void => {
+		b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: id, input: 'await tools.exec_command({})' }, sec)
+	}
+	const done = (b: RolloutBuilder, id: string, sec: number): void => {
+		b.raw('response_item', { type: 'custom_tool_call_output', call_id: id, output: 'Script completed' }, sec)
+	}
+	// A ended at 2.0 s; its item ran 1.1 to 1.5 s. The next item ran 2.020 to 2.080 s, 30 ms before B's record at 2.050 s.
+	const ended = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	wrapper(ended, 'a', 1)
+	item(ended, 1100, 1500, 'rg needle')
+	done(ended, 'a', 2)
+	item(ended, 2020, 2080, 'git status')
+	wrapper(ended, 'b', 2.05)
+	done(ended, 'b', 2.3)
+	assert.deepEqual(
+		fold(ended).timeline.toolSpans.map((span) => [span.toolUseId, span.cls, span.chain]),
+		[
+			['a', 'rg', false],
+			['b', 'git status', false],
+		],
+	)
+	// A never ended: the same item, stamped 50 ms before B, is B's.
+	const torn = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	wrapper(torn, 'a', 1)
+	item(torn, 1100, 1500, 'rg needle')
+	item(torn, 2000, 2040, 'git status')
+	wrapper(torn, 'b', 2.05)
+	done(torn, 'b', 2.3)
+	assert.deepEqual(
+		fold(torn).timeline.toolSpans.map((span) => [span.toolUseId, span.cls, span.chain]),
+		[
+			['a', 'rg', false],
+			['b', 'git status', false],
 		],
 	)
 })

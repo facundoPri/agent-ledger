@@ -40,7 +40,7 @@ test('git, gh, orca and runners keep their verbs in the class', () => {
 test('a command with nothing to classify is other, and a sh -c wrapper is looked through', () => {
 	assert.equal(cls(''), 'other')
 	assert.equal(cls('cd /x'), 'other')
-	assert.equal(cls('$(foo)'), 'foo')
+	assert.equal(cls('$(foo)'), 'other')
 	assert.equal(cls("bash -lc 'cd x && git log -n 3'"), 'git log')
 	assert.equal(cls('/bin/zsh -lc "rg needle src"'), 'rg')
 })
@@ -83,6 +83,13 @@ test(`${SECRET}: no path, argument, script name, package name, flag value or quo
 		`bash -c "git log --author=${SECRET}"`,
 		`foo --token=${SECRET} -p${SECRET}`,
 		`FOO=${SECRET} node ${SECRET}.js`,
+		`OUT=$(cat /tmp/${SECRET}) && wc -c`,
+		`X=$(cat /etc/${SECRET}-hosts)`,
+		`arr=(${SECRET} ${SECRET}-two)`,
+		`TOKEN=$(security find-generic-password -s ${SECRET}) npm test`,
+		`case "$1" in\n  ${SECRET}) deploy;;\nesac`,
+		`$${SECRET.replaceAll('-', '_')} foo`,
+		`tool --${SECRET.toUpperCase()} --sk-live-ABCDEF1234567890`,
 	]
 	for (const command of commands) {
 		const { cls: klass, shape } = classifyCommand(command)
@@ -129,4 +136,47 @@ test('a quoted program still runs, and an escaped operator is not an operator', 
 	assert.equal(cls('"/usr/bin/git" status'), 'git status')
 	assert.equal(classifyCommand('echo a\\|b').chain, false)
 	assert.equal(classifyCommand('git status \\\n  --short').shape, 'git status --short')
+})
+
+test('substitutions, array literals and case patterns hold no command of the line', () => {
+	assert.deepEqual(classifyCommand('OUT=$(cat /tmp/x) && wc -c'), { cls: 'wc', chain: true, shape: 'wc -c' })
+	assert.equal(cls('ROOT=$(git rev-parse --show-toplevel) && npm test'), 'npm test')
+	assert.equal(cls('TOKEN=$(security find-generic-password -w) npm test'), 'npm test')
+	assert.equal(cls('arr=(alpha bravo)'), 'other')
+	assert.equal(cls('case "$1" in\n  build) make;;\nesac'), 'make')
+	assert.equal(cls('$TOOL foo'), 'other')
+	assert.equal(cls('diff <(sort a) <(sort b)'), 'diff')
+})
+
+test('builtins, comments, redirections and prefix flags are skipped to the real command', () => {
+	const cases: readonly (readonly [string, string])[] = [
+		['[ -f x ] && npm test', 'npm test'],
+		['[[ -n $x ]] && make', 'make'],
+		['. ./env.sh && npm test', 'npm test'],
+		['! git diff --quiet', 'git diff'],
+		[': > f && ls', 'ls'],
+		['# note\nls -la', 'ls'],
+		['exec 3>&1; ls', 'ls'],
+		['\\git status', 'git status'],
+		['sudo -u root git status', 'git status'],
+		['nice -n 10 bun test', 'bun test'],
+		['xargs -I{} rg needle', 'rg'],
+		['timeout -s KILL 30 bun test', 'bun test'],
+		['command -v git', 'command'],
+		['>out.txt echo hi', 'echo'],
+	]
+	for (const [command, expected] of cases) assert.equal(cls(command), expected, command)
+})
+
+test('a long flag is lowercase words with hyphens; anything else is dropped from the shape', () => {
+	assert.equal(classifyCommand('mytool --SENTINEL-PRIVATE --sk-live-ABCDEF1234567890 --dry-run').shape, 'mytool --dry-run')
+	assert.equal(classifyCommand('npm run test:unit').shape, 'npm run test')
+	assert.equal(cls('npm run test:unit'), 'npm test')
+})
+
+test('a very long command is classified on its first part and in bounded time', () => {
+	const started = Date.now()
+	assert.equal(cls(`bun test\n${'cat <<A\n x\n'.repeat(40_000)}`), 'bun test')
+	assert.equal(cls('"\\'.repeat(40_000)), 'other')
+	assert.ok(Date.now() - started < 2_000)
 })

@@ -19,14 +19,29 @@ const SKIPPED = new Set([
 ])
 /** Words that run the next command: skipped so the class names that command. */
 const PREFIXES = new Set(['time', 'command', 'builtin', 'exec', 'nohup', 'timeout', 'sudo', 'env', 'nice', 'xargs', 'caffeinate', 'stdbuf'])
-const LEADERS = new Set(['do', 'then', 'else'])
+const LEADERS = new Set(['do', 'then', 'else', '!', '{'])
+/** Prefixes that only look a command up (`command -v x`): with a flag they are the command. */
+const LOOKUP_PREFIXES = new Set(['command', 'builtin'])
+/** Flags of a prefix that take a value in the next word (`sudo -u root tool`). */
+const PREFIX_VALUE_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	['sudo', new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U'])],
+	['nice', new Set(['-n'])],
+	['timeout', new Set(['-s', '-k'])],
+	['xargs', new Set(['-I', '-n', '-P', '-d', '-L', '-s', '-E'])],
+	['env', new Set(['-u', '-C', '-S'])],
+	['stdbuf', new Set(['-i', '-o', '-e'])],
+])
+const REDIRECTION = /^\d*[<>&]/
+/** A command longer than this is classified on its first part: the program comes first, and the regexes below are not linear. */
+const MAX_COMMAND_CHARS = 16_384
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 const BROWSER_PROGRAMS = new Set(['ego-browser', 'agent-browser', 'playwright', 'puppeteer'])
 const BROWSER_LAUNCHERS = new Set(['npx', 'bunx', 'pnpm', 'node'])
 const LAUNCH_VERBS = new Set(['exec', 'dlx', 'x'])
 /** Package and build runners: the subcommand is kept only when it is a known verb, never a package, script or target name. */
 const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'bunx', 'cargo', 'go', 'make', 'deno', 'uv', 'pip', 'pip3'])
-const TEST_WORDS = /^(?:test|check|lint|typecheck|tsc|vitest|jest|pytest|spec)$/
+/** `test`, and script names built on it (`test:unit`). Only the part before `:` or `-` reaches the shape. */
+const TEST_WORDS = /^(?:test|check|lint|typecheck|tsc|vitest|jest|pytest|spec)(?:[:-].*)?$/
 const RUNNER_VERBS = new Set(['install', 'add', 'ci', 'i', 'build', 'run', 'exec', 'dev', 'start', 'init', 'x', 'create', 'sync'])
 // A subcommand is kept only when it is in a closed list of verbs: the first word after a program can also be a path,
 // a branch, a package or a secret, and only a list can tell them apart.
@@ -67,9 +82,13 @@ const VERBS_OF: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 ])
 /** Programs whose known subcommand joins the class (`git add`, `gh pr`); for the others it appears in the shape only. */
 const CLASS_SUBCOMMAND_PROGRAMS = new Set(['git', 'gh', 'orca'])
-const SUBCOMMAND_WORD = /^[a-z][a-z0-9-]{0,20}$/
-/** `-x` and `--stat`. A short cluster could be glued to a value (`-pSECRET`), so only a single letter is kept. */
-const FLAG_NAME = /^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9-]{1,29})$/
+const SUBCOMMAND_WORD = /^[a-z][a-z0-9:-]{0,30}$/
+/**
+ * `-x` and `--stat`. A short cluster could be glued to a value (`-pSECRET`), so only a single letter is kept. A long flag
+ * is lowercase words joined by hyphens, with no digits: a token or key does not fit that shape. The flag vocabulary is open,
+ * so a flag the user invents is kept; its value never is.
+ */
+const FLAG_NAME = /^(?:-[A-Za-z]|--[a-z]+(?:-[a-z]+){0,3})$/
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
 /** `git -C <dir>` and its kin: flags before the subcommand that take a value in the next word. */
 const VALUE_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -92,7 +111,18 @@ function stripQuotes(command: string): string {
 			return PLAIN_WORD.test(inner) ? inner : '""'
 		})
 		.replace(/\\\n/g, ' ')
-		.replace(/\\[\s\S]/g, '_')
+		.replace(/\\(\S)/g, (_match, char: string) => (/[A-Za-z0-9]/.test(char) ? char : '_'))
+}
+
+/** Command substitutions, process substitutions and array literals hold words that are not commands of this line. */
+function stripSubstitutions(command: string): string {
+	let text = command.replace(/`[^`]*`/g, '""')
+	for (let pass = 0; pass < 8; pass += 1) {
+		const next = text.replace(/(?:\$|<|>)\([^()]*\)|=\([^()]*\)/g, (match) => (match.startsWith('=') ? '=""' : '""'))
+		if (next === text) break
+		text = next
+	}
+	return text
 }
 
 /** Drops heredoc bodies: their lines are text, not commands. The opening line stays. */
@@ -101,7 +131,8 @@ function stripHeredocs(command: string): string {
 }
 
 function programOf(raw: string): string {
-	const base = raw.replace(/^["'`$(]+|["'`)]+$/g, '').split('/').pop()!.toLowerCase()
+	if (raw.startsWith('$')) return 'other'
+	const base = raw.replace(/^["'`(]+|["'`)]+$/g, '').split('/').pop()!.toLowerCase()
 	if (!/^[a-z0-9][a-z0-9_.+-]{0,31}$/.test(base)) return 'other'
 	if (/\.(?:sh|ts|tsx|js|mjs|cjs|py|rb|pl|mts)$/.test(base)) return 'script'
 	return /^python3?(?:\.\d+)?$/.test(base) ? 'python3' : base
@@ -114,22 +145,26 @@ function segmentsOf(stripped: string): string[][] {
 		.filter((tokens) => tokens.length > 0)
 }
 
-/** The index of the command word in a segment, past assignments, leaders and prefixes like `env` and `timeout 30`. */
+/** The index of the command word in a segment, past assignments, leaders, redirections and prefixes like `env` and `timeout 30`. */
 function commandIndex(tokens: readonly string[]): number {
 	let at = 0
 	for (;;) {
 		const token = tokens[at]
 		if (token === undefined) return -1
-		if (ENV_ASSIGNMENT.test(token) || LEADERS.has(token)) {
+		// `pattern) cmd` in a case arm: the pattern is not a command.
+		if (ENV_ASSIGNMENT.test(token) || LEADERS.has(token) || REDIRECTION.test(token) || (token.endsWith(')') && !token.startsWith('('))) {
 			at += 1
 			continue
 		}
-		if (PREFIXES.has(token)) {
-			at += 1
-			if (token === 'timeout' && /^[0-9.]+[smhd]?$/.test(tokens[at] ?? '')) at += 1
-			continue
+		if (!PREFIXES.has(token)) return at
+		const valueFlags = PREFIX_VALUE_FLAGS.get(token)
+		let next = at + 1
+		while (tokens[next]?.startsWith('-') === true) {
+			if (LOOKUP_PREFIXES.has(token) || token === 'exec') return at
+			next += valueFlags?.has(tokens[next]!) === true ? 2 : 1
 		}
-		return at
+		if (token === 'timeout' && /^[0-9.]+[smhd]?$/.test(tokens[next] ?? '')) next += 1
+		at = next
 	}
 }
 
@@ -153,8 +188,10 @@ function classifyFirst(stripped: string): { cls: string; shape: string | null } 
 	for (const tokens of segmentsOf(stripped)) {
 		const at = commandIndex(tokens)
 		if (at === -1) continue
-		const program = programOf(tokens[at]!)
-		if (SKIPPED.has(program) || program.startsWith('#')) continue
+		const raw = tokens[at]!
+		if (SKIPPED.has(raw) || raw.startsWith('#')) continue
+		const program = programOf(raw)
+		if (SKIPPED.has(program)) continue
 		const args = argumentsOf(program, tokens.slice(at + 1))
 		const words = args.filter((arg) => !arg.startsWith('-')).filter((word) => SUBCOMMAND_WORD.test(word))
 		const firstWord = args.find((arg) => !arg.startsWith('-'))
@@ -184,10 +221,10 @@ function classifyFirst(stripped: string): { cls: string; shape: string | null } 
 		if (freeText) return { cls, shape: program === 'other' ? null : program }
 		let parts: (string | null)[]
 		if (browserArg !== undefined) parts = [program, browserArg]
-		else if (viaRun) parts = [program, 'run', testWord ? sub : null]
+		else if (viaRun) parts = [program, 'run', testWord ? sub!.split(/[:-]/)[0]! : null]
 		else {
 			const action = program === 'gh' && known ? words[1] : undefined
-			parts = [program, known ? sub : null, action !== undefined && GH_ACTIONS.has(action) ? action : null]
+			parts = [program, known ? (testWord ? sub!.split(/[:-]/)[0]! : sub) : null, action !== undefined && GH_ACTIONS.has(action) ? action : null]
 		}
 		const shape = [...parts, ...flags].filter((part): part is string => part !== null).join(' ')
 		return { cls, shape: shape.slice(0, MAX_SHAPE_LENGTH) }
@@ -200,10 +237,11 @@ function classifyFirst(stripped: string): { cls: string; shape: string | null } 
  * for ego-browser, agent-browser, playwright and puppeteer. A `sh -c '...'` wrapper is looked through once.
  */
 export function classifyCommand(command: string): CommandShape {
-	const wrapped = WRAPPED_SHELL.exec(command)
+	const wrapped = WRAPPED_SHELL.exec(command.length > MAX_COMMAND_CHARS ? command.slice(0, MAX_COMMAND_CHARS) : command)
 	const inner = wrapped?.[1] ?? wrapped?.[2]
 	if (inner !== undefined) return classifyCommand(inner)
-	const stripped = stripQuotes(stripHeredocs(command))
+	const bounded = command.length > MAX_COMMAND_CHARS ? command.slice(0, MAX_COMMAND_CHARS) : command
+	const stripped = stripSubstitutions(stripQuotes(stripHeredocs(bounded)))
 	const chain = /&&|\|\||;|\|/.test(stripped.replace(/\|\s*$/, ''))
 	return { ...classifyFirst(stripped), chain }
 }
