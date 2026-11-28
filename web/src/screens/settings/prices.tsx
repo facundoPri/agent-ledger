@@ -63,7 +63,7 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 		// Only after a save here, until a snapshot built after it arrives or two minutes pass (`usePrices`).
 		recomputing: prices.savedAt !== null && core.builtAt < prices.savedAt && !snapshotPricedWith(core.version, prices.version),
 		locked: prices.warnings.some((w) => Object.hasOwn(FILE_WARNINGS, w)),
-		palette: modelPalette(rows.map((r) => ({ model: r.model, tokens: r.use.tokens, priced: r.use.usd !== null }))),
+		palette: modelPalette(core.dims.model),
 		today,
 		save,
 		reset,

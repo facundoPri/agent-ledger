@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type PointerEvent } from 'react'
+import { modelLabel } from '@/shell/format'
 import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 import { niceMax, TipRow, useChartFrame } from '@/charts/base'
 import { STATUS } from '@/charts/palette'
@@ -99,7 +100,7 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 				</div>
 				<TipRow label="Prompt" value={tok(c.prompt)} />
 				<TipRow label="Not from cache" value={tok(c.fresh)} />
-				<TipRow label="Model" value={d.requests.dims.model[r.model[i]!]} />
+				<TipRow label="Model" value={modelLabel(d.requests.dims.model[r.model[i]!]!)} />
 				{c.gapMs !== null && c.gapMs >= GAP_MARK_MS && <TipRow label="After" value={formatDuration(c.gapMs)} />}
 				{cause !== null && <TipRow color={cause === 'compaction' ? undefined : STATUS.warn} label="Cache" value={`${CAUSE_LABEL[cause] ?? cause}${r.lostTokens[i] === null ? '' : ` · ${tok(r.lostTokens[i]!)} dropped`}`} />}
 			</>

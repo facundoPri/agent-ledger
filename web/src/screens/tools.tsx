@@ -11,7 +11,7 @@ export function ToolsScreen({ filters, today }: ScreenProps) {
 	if (data !== null) return <ToolsView part={data} filters={filters} today={today} />
 	return (
 		<div className="flex flex-col gap-3">
-			<ScreenTitle>Time in tools</ScreenTitle>
+			<ScreenTitle>Tools</ScreenTitle>
 			<p className="text-[13px] text-muted-foreground" role={state.kind === 'error' ? 'alert' : 'status'}>
 				{state.kind === 'error' ? `Tool data did not load (${state.errorName}).` : 'Loading tool calls…'}
 			</p>

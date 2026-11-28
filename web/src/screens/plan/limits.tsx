@@ -454,7 +454,7 @@ function MonthDetail({ m, color, today, now, timeZone, wide }: { m: MonthState; 
 	]
 	const month = monthName(today)
 	const ticks = [1, 8, 15, 22, 29].filter((d) => d <= m.daysInMonth).map((d) => ({ at: localMidnight(y, mo, d, timeZone) + DAY_MS / 2, label: d === 1 ? `${month} 1` : String(d) }))
-	const fmt = (v: number) => (v >= 1000 ? `$${Math.round(v / 100) / 10}k` : `$${Math.round(v)}`)
+	const fmt = (v: number) => (v >= 1000 ? `$${Math.round(v / 100) / 10}K` : `$${Math.round(v)}`)
 	return (
 		<div ref={frame.ref} className="min-w-0">
 			<div className="flex flex-wrap items-baseline gap-x-2">

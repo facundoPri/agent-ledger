@@ -28,3 +28,6 @@ export function formatAsOf(ms: number): string {
 	const pad = (n: number) => String(n).padStart(2, '0')
 	return `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
+
+/** A model as every screen names it: "opus-5-5" for "claude-opus-5-5". Settings keeps the full id, its price key. */
+export const modelLabel = (model: string): string => model.replace(/^claude-/, '')

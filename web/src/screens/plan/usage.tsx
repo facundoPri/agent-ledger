@@ -108,7 +108,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 				<span className="text-[28px] leading-none font-semibold tracking-[-0.02em] tabular-nums">{amount(totals.total, unit)}</span>
 				{totals.delta !== null && (
 					<span className="text-xs text-muted-foreground tabular-nums">
-						{totals.delta >= 0 ? '▲' : '▼'} {Math.round(Math.abs(totals.delta) * 100)}% vs prior {totals.days} d
+						{totals.delta >= 0 ? '↑' : '↓'} {Math.round(Math.abs(totals.delta) * 100)}% vs prior {totals.days} d
 					</span>
 				)}
 				{totals.projection !== null && hasAny && (

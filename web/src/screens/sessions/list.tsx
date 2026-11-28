@@ -16,7 +16,7 @@ export function Ranking({ rows, unit, selected, total }: { rows: readonly Sessio
 	const max = Math.max(...rows.map((r) => rankValue(r, unit)), 1)
 	return (
 		<section aria-label="Sessions by spend">
-			<SectionTitle>
+			<SectionTitle aside={<Chip title="A session counts whole, every day it ran, when any of it falls in the range. Plan and Models count only the days in the range.">whole sessions</Chip>}>
 				Sessions by {unit === 'usd' ? 'spend' : 'tokens'}{' '}
 				<Count>
 					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} unpriced={total.unpriced} unpricedTokens={total.unpricedTokens} />
@@ -59,7 +59,7 @@ export function TopTenRan({ rows, rest, picked, onPick }: { rows: readonly TopRa
 	if (rows.length === 0) return null
 	return (
 		<section aria-label="What the top 10 ran">
-			<SectionTitle aside={<Chip title="A tool counts for a session when it took at least 10 % of that session's tool time. Counts of sessions, not cost.">≥ 10 % of tool time</Chip>}>What the top 10 ran</SectionTitle>
+			<SectionTitle aside={<Chip title="A tool counts for a session when it took at least 10% of that session's tool time. Counts of sessions, not cost.">≥ 10% of tool time</Chip>}>What the top 10 ran</SectionTitle>
 			<table className="w-full table-fixed text-xs">
 				<thead className="text-muted-foreground">
 					<tr>

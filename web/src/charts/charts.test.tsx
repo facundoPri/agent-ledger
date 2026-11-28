@@ -12,19 +12,13 @@ import { SegmentedBar, segmentText } from './segmented-bar'
 import { SmallMultiples } from './small-multiples'
 import { StackedArea } from './stacked-area'
 import { StackedColumns, type Bucket } from './stacked-columns'
-import { TimeChart } from './time-chart'
+import { placeLabel, TimeChart } from './time-chart'
 
 const html = (el: ReactElement) => renderToString(el)
 const count = (s: string, needle: string) => s.split(needle).length - 1
 const fmt = (v: number) => `$${Math.round(v)}`
 
-const palette = modelPalette([
-	{ model: 'claude-opus-5-5', tokens: 4_000, priced: true },
-	{ model: 'claude-sonnet-5-5', tokens: 3_000, priced: true },
-	{ model: 'claude-fable-5-2', tokens: 2_000, priced: true },
-	{ model: 'claude-haiku-5-5', tokens: 900, priced: true },
-	{ model: 'tail-model', tokens: 50, priced: true },
-])
+const palette = modelPalette(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'tail-model'])
 const models = palette.order(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'tail-model'])
 const series = models.map((m) => ({ key: m, label: m.replace(/^claude-/, ''), color: palette.color(m), ring: palette.ring(m) }))
 const buckets: Bucket[] = Array.from({ length: 14 }, (_, i) => ({
@@ -209,6 +203,8 @@ describe('PackedLanes', () => {
 		expect(count(out, 'data-row="subs:')).toBe(4)
 		expect(count(out, 'data-fold')).toBe(1)
 		expect(count(out, 'data-marker')).toBe(1)
+		// A model switch points up, as in the context chart: ▼ is a cache rebuild.
+		expect(out).toContain(',9h8l-4,-7z')
 	})
 
 	test('packRows reuses a row once it frees and caps the row count', () => {
@@ -261,5 +257,24 @@ describe('pieces', () => {
 		expect(niceMax(1_100)).toBe(1_200)
 		expect(shareText(0.004)).toBe('<1%')
 		expect(shareText(0)).toBe('0%')
+	})
+})
+
+describe('placeLabel', () => {
+	const box = { l: 30, r: 300, t: 0, b: 120 }
+	const inside = (at: { x: number; anchor: 'start' | 'end' }, tw: number) => {
+		const x0 = at.anchor === 'start' ? at.x : at.x - tw
+		return x0 - 5 >= box.l && x0 + tw + 5 <= box.r
+	}
+
+	test('a point at the right edge keeps its label inside, however many marks the inside spots cross', () => {
+		const steps = Array.from({ length: 40 }, (_, i) => [30 + i * 7, 0, 30 + i * 7, 120] as const)
+		const at = placeLabel(296, 118, 150, box, steps)
+		expect(inside(at, 150)).toBe(true)
+	})
+
+	test('a label wider than every spot slides inside the plot', () => {
+		const at = placeLabel(160, 60, 250, box, [])
+		expect(inside(at, 250)).toBe(true)
 	})
 })

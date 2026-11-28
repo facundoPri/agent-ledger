@@ -11,7 +11,7 @@ export const harnessLabel = (id: string): string => (Object.hasOwn(HARNESS_LABEL
 export const harnessColor = (id: string): string => ((HARNESSES as readonly string[]).includes(id) ? kitHarnessColor(id as Harness) : 'var(--chart-ring)')
 
 /** "opus-5-5" for "claude-opus-5-5"; other names as logged. */
-export const modelLabel = (model: string): string => model.replace(/^claude-/, '')
+export { modelLabel } from '@/shell/format'
 
 /** "$1,061", "1.70B tok". */
 export const amount = (a: Agg, unit: Unit): string => (unit === 'usd' ? formatUsd(a.usd) : formatTokens(a.tokens))
@@ -23,7 +23,7 @@ function compactTokens(v: number): string {
 }
 
 function compactUsd(v: number): string {
-	if (v >= 1000) return `$${Number((v / 1000).toFixed(v >= 10_000 ? 0 : 1))}k`
+	if (v >= 1000) return `$${Number((v / 1000).toFixed(v >= 10_000 ? 0 : 1))}K`
 	if (v >= 10 || v === 0) return `$${Math.round(v)}`
 	return `$${v.toFixed(v >= 1 ? 1 : 2)}`
 }

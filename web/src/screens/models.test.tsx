@@ -37,7 +37,7 @@ const table = (html: string) => html.slice(html.indexOf('<table'), html.indexOf(
 describe('Models screen', () => {
 	test('the total in dollars and the role split open the screen, with no subtitle under the title', () => {
 		const html = render('usd')
-		expect(text(html)).toMatch(/Models Nov 1 – 27 \$97\.00 30 tok .* main 27% · subagents 73%/)
+		expect(text(html)).toMatch(/Models \$97\.00 30 tok .* main 27% · subagents 73%/)
 		expect(html).toMatch(/data-basis="noPrice"[^>]*>.*?30 tok/)
 		expect(html).not.toMatch(/<h1[^>]*>Models<\/h1>\s*<p/)
 	})
@@ -68,7 +68,7 @@ describe('Models screen', () => {
 
 	test('effort coverage of the range, and the unknown column it explains', () => {
 		const html = text(render('usd'))
-		expect(html).toMatch(/Effort recorded on 80\.0 % of requests ?, the rest under unknown/)
+		expect(html).toMatch(/Effort recorded on 80\.0% of requests ?, the rest under unknown/)
 		expect(html).toContain('unknown')
 	})
 

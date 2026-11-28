@@ -98,57 +98,40 @@ describe('harness palette', () => {
 })
 
 describe('modelPalette', () => {
-	const use = (model: string, tokens: number, priced = true) => ({ model, tokens, priced })
+	const known = ['claude-opus-4-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'codex-auto-review', 'gemini-4-neon', 'unknown']
 
-	test('the families keep their slot, the rest fill the free ones by tokens', () => {
-		const p = modelPalette([use('gpt-x', 900), use('claude-opus-5-5', 500), use('claude-sonnet-5-5', 300), use('claude-fable-5-2', 100), use('haiku', 50)])
-		expect(p.slot('claude-opus-5-5')).toBe(1)
-		expect(p.slot('claude-sonnet-5-5')).toBe(2)
-		expect(p.slot('claude-fable-5-2')).toBe(3)
-		expect(p.slot('gpt-x')).toBe(4)
-		expect(p.slot('haiku')).toBe(5)
+	test('each family owns one slot, whatever else is in the data', () => {
+		const p = modelPalette(known)
+		expect(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'gpt-6.2-sol'].map((m) => p.slot(m))).toEqual([1, 2, 3, 4, 5])
 		expect(p.color('claude-opus-5-5')).toBe('var(--chart-model-1)')
 	})
 
-	test('a model outside the families takes 4 and 5 before a free family slot', () => {
-		const p = modelPalette([use('claude-haiku-5-5', 100), use('m2', 90), use('m3', 80)])
-		expect([p.slot('claude-haiku-5-5'), p.slot('m2'), p.slot('m3')]).toEqual([4, 5, 1])
+	test('a model keeps its color when the other models change: Codex never takes a Claude slot', () => {
+		const codexOnly = modelPalette(['gpt-6.2-sol'])
+		const claudeOnly = modelPalette(['claude-haiku-5-5', 'claude-opus-5-5'])
+		const both = modelPalette(known)
+		expect(codexOnly.slot('gpt-6.2-sol')).toBe(both.slot('gpt-6.2-sol'))
+		expect(claudeOnly.slot('claude-haiku-5-5')).toBe(both.slot('claude-haiku-5-5'))
+		expect(claudeOnly.slot('claude-opus-5-5')).toBe(both.slot('claude-opus-5-5'))
 	})
 
-	test('a model at or under 1 % of the filter is a ring', () => {
-		const p = modelPalette([use('a', 98), use('b', 1), use('c', 1)])
-		expect(p.slot('a')).toBeDefined()
-		expect(p.ring('b')).toBe(true)
-		expect(p.color('b')).toBe('var(--chart-ring)')
-		expect(p.ring('nowhere')).toBe(true)
-	})
-
-	test('with a priced model in the filter, unpriced models are rings even with free slots', () => {
-		const p = modelPalette([use('gpt-6.2-sol', 5000, false), use('claude-haiku-5-5', 100)])
-		expect(p.ring('gpt-6.2-sol')).toBe(true)
-		expect(p.slot('claude-haiku-5-5')).toBe(4)
-	})
-
-	test('alone in the filter, an unpriced model gets a color', () => {
-		expect(modelPalette([use('gpt-6.2-sol', 5000, false)]).slot('gpt-6.2-sol')).toBeDefined()
-	})
-
-	test('only five slots; unknown is always a ring; rows of one model add up', () => {
-		const p = modelPalette([...['a', 'b', 'c', 'd', 'e', 'f'].map((m, i) => use(m, 100 - i)), use('unknown', 500), use('f', 50)])
-		expect(p.slot('f')).toBeDefined()
-		expect(p.ring('e')).toBe(true)
-		expect(p.ring('unknown')).toBe(true)
+	test('the newest version of a family holds the slot; older versions and other models are rings', () => {
+		const p = modelPalette(known)
+		for (const m of ['claude-opus-4-6', 'claude-fable-5-1', 'gpt-6.1-sol', 'codex-auto-review', 'gemini-4-neon', 'unknown', 'nowhere']) expect(p.ring(m), m).toBe(true)
+		expect(p.color('gemini-4-neon')).toBe('var(--chart-ring)')
+		expect(modelPalette(['claude-opus-4-1-20250805', 'claude-opus-4-6']).slot('claude-opus-4-6')).toBe(1)
 	})
 
 	test('order puts slotted models in the best stack, then rings on top', () => {
-		const p = modelPalette(['a', 'b', 'c', 'd', 'e'].map((m) => use(m, 100)).concat([use('tail', 1)]))
-		const order = p.order(['tail', 'e', 'd', 'c', 'b', 'a', 'a'])
+		const p = modelPalette(known)
+		const five = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'gpt-6.2-sol']
+		const order = p.order(['gemini-4-neon', ...five, 'claude-opus-5-5'])
 		expect(order).toHaveLength(6)
-		expect(order.at(-1)).toBe('tail')
+		expect(order.at(-1)).toBe('gemini-4-neon')
 		expect(order.slice(0, 5).map((m) => p.slot(m))).toEqual(bestStack([1, 2, 3, 4, 5]))
 	})
 
-	test('an empty filter gives every model a ring', () => {
+	test('no models gives every model a ring', () => {
 		const p = modelPalette([])
 		expect(p.ring('a')).toBe(true)
 		expect(p.order(['a'])).toEqual(['a'])

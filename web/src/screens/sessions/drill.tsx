@@ -4,7 +4,7 @@ import { ADDITION_KINDS } from '../../../../src/domain.ts'
 import type { RequestDetail, SessionDetail, SpanDetail } from '../../../../src/engine/session-detail.ts'
 import { STATUS } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
-import { formatUsd } from '@/shell/format'
+import { formatUsd, modelLabel } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
@@ -16,13 +16,17 @@ export function DrillDialog({ title, onClose, children }: { title: ReactNode; on
 	const ref = useRef<HTMLDialogElement>(null)
 	useEffect(() => {
 		const el = ref.current
-		if (el !== null && !el.open) el.showModal()
+		if (el === null || el.open) return
+		el.showModal()
+		// The dialog takes focus, not its first button: a ring on Close at open reads as a selection.
+		el.focus()
 	}, [])
 	return (
 		<dialog
 			ref={ref}
+			tabIndex={-1}
 			aria-label={typeof title === 'string' ? title : 'Detail'}
-			className="drill fixed m-0 flex max-h-[85vh] w-full max-w-none flex-col overflow-hidden border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/30 [inset:auto_0_0_0] max-[899px]:rounded-t-xl min-[900px]:h-full min-[900px]:max-h-none min-[900px]:w-[440px] min-[900px]:[inset:0_0_0_auto]"
+			className="drill fixed m-0 flex max-h-[85vh] w-full max-w-none flex-col overflow-hidden border bg-background p-0 text-foreground shadow-xl outline-none backdrop:bg-black/30 dark:backdrop:bg-black/60 [inset:auto_0_0_0] max-[899px]:rounded-t-xl min-[900px]:h-full min-[900px]:max-h-none min-[900px]:w-[440px] min-[900px]:[inset:0_0_0_auto]"
 			onCancel={(e) => {
 				e.preventDefault()
 				onClose()
@@ -133,7 +137,7 @@ function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; uni
 			</div>
 			<Facts
 				rows={[
-					['Model', `${r.model} · ${r.effort}`],
+					['Model', `${modelLabel(r.model)} · ${r.effort}`],
 					['Thread', r.threadLabel],
 					r.gapMs !== null && ['Since previous', formatDuration(r.gapMs)],
 					[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={r.usd} tokens={total} unit={unit} />],

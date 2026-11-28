@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { XIcon } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { modelPalette } from '@/charts/palette'
 import { BackLink, ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { routeHref, type Route } from '@/shell/route'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
@@ -7,7 +9,6 @@ import { SessionDetailView } from './sessions/detail'
 import { CallDrill, GroupDrill, RequestDrill } from './sessions/drill'
 import { Ranking, SkillsTable, TopTenRan } from './sessions/list'
 import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, topRan } from './sessions/list-model'
-import { paletteFromCore } from './sessions/palette'
 import { Note, Pending } from './sessions/ui'
 import { answerOf, useSessionAnswer } from './sessions/use-session'
 
@@ -38,7 +39,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	if (process !== null && !top.some((t) => t.process.key === process)) setProcess(null)
 	const listed = useMemo(() => (process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process))), [ranked, process])
 	const skills = useMemo(() => (skillsPart.kind === 'ready' ? skillRows(skillsPart.part, filters, ranked) : []), [skillsPart, filters, ranked])
-	const palette = useMemo(() => paletteFromCore(core, filters), [core, filters])
+	const palette = useMemo(() => modelPalette(core.dims.model), [core])
 	const total = useMemo(() => {
 		let usd: number | null = null
 		let tokens = 0
@@ -146,7 +147,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	return (
 		<div className="grid min-w-0 grid-cols-[minmax(0,26rem)_minmax(0,1fr)] gap-8">
 			{list}
-			<div className="min-w-0 border-l pl-8">
+			<div className={cn('min-w-0 pl-8', detailPane !== null && 'border-l')}>
 				{detailPane}
 				{drills}
 			</div>

@@ -215,7 +215,7 @@ describe('ToolsView', () => {
 		const html = render(['claude', 'codex'], 'usd')
 		expect(html).toContain('data-basis="estimated"')
 		expect(html).toContain('Not counted:')
-		expect(html).toMatch(/<h1[^>]*><span id="tools-total">Time in tools<\/span><\/h1><div class="flex flex-wrap items-baseline/)
+		expect(html).toMatch(/<h1[^>]*><span id="tools-total">Tools<\/span><\/h1><div class="flex flex-wrap items-baseline/)
 	})
 
 	test('a priced row that rounds to $0 reads <$0.01, not "no price"', () => {
