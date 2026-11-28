@@ -61,12 +61,19 @@ describe('shell', () => {
 		for (const gone of ['Waste', 'Cache', 'Tickets', 'Refresh', 'aria-label="More"', 'Export']) expect(html).not.toContain(gone)
 	})
 
-	test('footer holds freshness and a Settings link, and no sample mark', () => {
+	test('footer holds freshness only, and no sample mark', () => {
 		const html = render('#models')
-		expect(html).toMatch(/Data as of Nov 27, 15:00/)
+		expect(html).toMatch(/<footer[^>]*><span[^>]*>Data as of Nov 27, 15:00\. Dollars are API-equivalent, not a bill\.<\/span><\/footer>/)
 		expect(html).not.toContain('data-basis="sample"')
-		expect(html).toMatch(/<a href="#settings"[^>]*>Settings/)
-		expect(render('#settings')).not.toContain('href="#settings"')
+	})
+
+	test('a gear at the end of the nav row opens Settings, named for screen readers and current on Settings', () => {
+		const gear = (html: string) => /<a href="#settings"[^>]*>/.exec(html)?.[0] ?? ''
+		expect(gear(render('#models'))).toContain('aria-label="Settings"')
+		expect(gear(render('#models'))).not.toContain('aria-current')
+		expect(gear(render('#settings'))).toContain('aria-current="page"')
+		expect([...render('#settings').matchAll(/href="#settings"/g)]).toHaveLength(1)
+		expect(render('#settings')).not.toMatch(/<nav[^>]*>.*aria-current="page".*<\/nav>/)
 	})
 
 	test('filter triggers keep their visible state in their accessible name', () => {

@@ -9,7 +9,7 @@ import { ToolsScreen } from '@/screens/tools'
 import { NarrowFilters, WideFilters } from './filter-bar'
 import type { Filters, IsoDay } from './filters'
 import { Footer } from './footer'
-import { Nav } from './nav'
+import { Nav, SettingsLink } from './nav'
 import { routeHref, routeScreen, type Route } from './route'
 import type { ScreenProps } from './screen'
 import { resolveFilters, type ShellSnapshot } from './snapshot'
@@ -58,9 +58,12 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 			<header className="sticky top-0 z-10 -mx-3 flex flex-col gap-2 border-b bg-background px-3 py-2">
 				<div className="flex min-w-0 items-center gap-2">
 					<Nav current={routeScreen(route)} />
-					<div className="ml-auto hidden min-w-0 items-center gap-1.5 min-[900px]:flex">
-						<WideFilters {...fields} />
-						{unit}
+					<div className="ml-auto flex min-w-0 items-center gap-1.5">
+						<div className="hidden min-w-0 items-center gap-1.5 min-[900px]:flex">
+							<WideFilters {...fields} />
+							{unit}
+						</div>
+						<SettingsLink current={route.kind === 'settings'} />
 					</div>
 				</div>
 				<div className="flex min-w-0 items-center gap-2 min-[900px]:hidden">
@@ -73,7 +76,7 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 					<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
 				</PanelErrorBoundary>
 			</main>
-			<Footer asOf={snapshot.asOf} onSettings={route.kind === 'settings'} />
+			<Footer asOf={snapshot.asOf} />
 		</div>
 	)
 }
