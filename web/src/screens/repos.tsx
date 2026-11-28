@@ -119,21 +119,19 @@ function SectionTitle({ id, children, note, aside }: { id?: string; children: Re
 /** The tooltip text of an amount: dollars, or tokens, and what has no price. */
 function amountText(a: Amount, unit: Unit): string {
 	if (unit === 'tokens') return formatTokens(a.tokens)
-	const parts = [a.usd > 0 || (a.unpricedTokens === 0 && a.unpricedRequests === 0) ? formatUsd(a.usd) : null, a.unpricedTokens > 0 ? `${formatTokens(a.unpricedTokens)} no price` : null, a.unpricedRequests > 0 ? `${requestsText(a.unpricedRequests)} no price` : null]
-	return parts.filter((x) => x !== null).join(' + ')
+	if (a.unpricedTokens === 0) return formatUsd(a.usd)
+	const noPrice = `${formatTokens(a.unpricedTokens)} no price`
+	return a.usd > 0 ? `${formatUsd(a.usd)} + ${noPrice}` : noPrice
 }
 
-const requestsText = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'request' : 'requests'}`
-const NO_PRICE_REQUESTS = 'Requests without a price inside priced sessions; their tokens are not split out yet, so they count in no dollar figure.'
-
 /**
- * Dollars, or tokens. In `$`, what has no price shows with the no-price mark next to the dollars, never as $0.
+ * Dollars, or tokens. In `$`, tokens without a price show with the no-price mark next to the dollars, never as $0.
  * Inside a row that is itself a button or a link, `inline` draws the mark without its own button.
  */
 function Money({ amount, unit, className, inline = false }: { amount: Amount; unit: Unit; className?: string; inline?: boolean }) {
 	if (unit === 'tokens') return <span className={cn('tabular-nums', className)}>{formatTokens(amount.tokens)}</span>
-	const text = [amount.unpricedTokens > 0 ? formatTokens(amount.unpricedTokens) : null, amount.unpricedRequests > 0 ? `${amount.unpricedRequests.toLocaleString('en-US')} req` : null].filter((x) => x !== null).join(' · ')
-	const explain = amount.unpricedTokens > 0 ? NO_PRICE : NO_PRICE_REQUESTS
+	const text = amount.unpricedTokens > 0 ? formatTokens(amount.unpricedTokens) : ''
+	const explain = NO_PRICE
 	const noPrice =
 		text === '' ? null : inline ? (
 			<span data-basis="noPrice" title={explain} className="font-normal whitespace-nowrap text-muted-foreground underline decoration-current/50 decoration-dotted underline-offset-[3px]">
@@ -311,7 +309,7 @@ function formatActive(ms: number): string {
 function PrLink({ pr, max, unit, today }: { pr: PrRow; max: number; unit: Unit; today: IsoDay }) {
 	const state = pr.info?.state == null ? null : (STATE[pr.info.state] ?? pr.info.state)
 	const days = rangeLabel({ from: isoDay(new Date(pr.from)), to: isoDay(new Date(pr.to)) }, today)
-	const meta = [state, `${pr.sessions} ${pr.sessions === 1 ? 'session' : 'sessions'}`, pr.activeMs === null ? null : formatActive(pr.activeMs), days].filter((x): x is string => x !== null)
+	const meta = [state, `${pr.sessions} ${pr.sessions === 1 ? 'session' : 'sessions'}`, pr.activeMs > 0 ? formatActive(pr.activeMs) : null, days].filter((x): x is string => x !== null)
 	return (
 		<a
 			href={routeHref({ kind: 'screen', screen: 'sessions', pr: pr.key })}

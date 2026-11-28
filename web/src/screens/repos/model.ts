@@ -2,27 +2,15 @@ import type { PrInfo, ReposPart, SessionsPart } from '../../../../src/engine/sna
 import { inRange, isoDay, type DayRange, type RepoFilter, type Unit } from '@/shell/filters'
 import { repoSpend, type ResolvedFilters, type ShellSnapshot } from '@/shell/snapshot'
 
-/**
- * Spend as the screen draws it. `usd` sums what has a price; what has none is never a dollar. `unpricedTokens` are
- * the tokens known to have no price. `unpricedRequests` counts requests without a price whose tokens the snapshot
- * does not split out (a priced session with a few unpriced requests), so the screen can still mark them.
- */
+/** Spend as the screen draws it. `usd` sums what has a price; `unpricedTokens` have none and are never a dollar. */
 export interface Amount {
 	readonly usd: number
 	readonly unpricedTokens: number
-	readonly unpricedRequests: number
 	readonly tokens: number
 }
 
-export const ZERO: Amount = { usd: 0, unpricedTokens: 0, unpricedRequests: 0, tokens: 0 }
-const add = (a: Amount, b: Amount): Amount => ({
-	usd: a.usd + b.usd,
-	unpricedTokens: a.unpricedTokens + b.unpricedTokens,
-	unpricedRequests: a.unpricedRequests + b.unpricedRequests,
-	tokens: a.tokens + b.tokens,
-})
-/** A core rollup row as an amount: the shell already keeps unpriced rows apart, so their tokens are known. */
-const fromSpend = (r: { usd: number; unpricedTokens: number; tokens: number }): Amount => ({ usd: r.usd, unpricedTokens: r.unpricedTokens, unpricedRequests: 0, tokens: r.tokens })
+export const ZERO: Amount = { usd: 0, unpricedTokens: 0, tokens: 0 }
+const add = (a: Amount, b: Amount): Amount => ({ usd: a.usd + b.usd, unpricedTokens: a.unpricedTokens + b.unpricedTokens, tokens: a.tokens + b.tokens })
 export const valueOf = (a: Amount, unit: Unit): number => (unit === 'usd' ? a.usd : a.tokens)
 
 /** One session row of the `sessions` part, with its dimensions read. */
@@ -37,34 +25,16 @@ export interface SessionRow {
 	readonly start: number
 	readonly end: number
 	readonly amount: Amount
-	/** Time the model or a tool ran; `null` until the snapshot carries it. */
-	readonly activeMs: number | null
+	/** Time the model or a tool ran in the main thread. */
+	readonly activeMs: number
 	/** The repo came from the Orca worktree path because the worktree folder is gone. */
 	readonly byFolderName: boolean
 }
 
-/**
- * Fields the `sessions` part gains with FAC-444's data change. Read defensively until then, so this screen ships
- * either side of it.
- */
-interface SessionsExtra {
-	readonly activeMs?: readonly number[]
-	readonly unpricedTokens?: readonly number[]
-	readonly repoResolution?: readonly (string | number)[]
-}
-
 export function sessionRows(part: SessionsPart): SessionRow[] {
 	const { dims, sessions } = part
-	const extra = sessions as SessionsPart['sessions'] & SessionsExtra
-	const resolutionDim = (dims as SessionsPart['dims'] & { readonly repoResolution?: readonly string[] }).repoResolution
 	const rows: SessionRow[] = []
 	for (let i = 0; i < sessions.id.length; i += 1) {
-		const tokens = sessions.uncached[i]! + sessions.cacheRead[i]! + sessions.cacheWrite[i]! + sessions.output[i]!
-		const usd = sessions.usd[i] ?? null
-		const unpriced = sessions.unpriced[i] ?? 0
-		const knownUnpriced = extra.unpricedTokens?.[i]
-		const resolution = extra.repoResolution?.[i]
-		const resolved = typeof resolution === 'number' ? resolutionDim?.[resolution] : resolution
 		rows.push({
 			id: sessions.id[i]!,
 			harness: dims.harness[sessions.harness[i]!]!,
@@ -73,14 +43,13 @@ export function sessionRows(part: SessionsPart): SessionRow[] {
 			pr: dims.pr[sessions.pr[i]!] ?? null,
 			start: sessions.start[i]!,
 			end: sessions.end[i]!,
-			amount:
-				usd === null
-					? { usd: 0, unpricedTokens: tokens, unpricedRequests: 0, tokens }
-					: knownUnpriced !== undefined
-						? { usd, unpricedTokens: knownUnpriced, unpricedRequests: 0, tokens }
-						: { usd, unpricedTokens: 0, unpricedRequests: unpriced, tokens },
-			activeMs: extra.activeMs?.[i] ?? null,
-			byFolderName: resolved === 'orca-path',
+			amount: {
+				usd: sessions.usd[i] ?? 0,
+				unpricedTokens: sessions.unpricedTokens[i]!,
+				tokens: sessions.uncached[i]! + sessions.cacheRead[i]! + sessions.cacheWrite[i]! + sessions.output[i]!,
+			},
+			activeMs: sessions.activeMs[i]!,
+			byFolderName: dims.repoResolution[sessions.repoResolution[i]!] === 'orca-path',
 		})
 	}
 	return rows
@@ -141,7 +110,7 @@ export interface PrRow {
 	/** The PR's whole spend, every day, in the chosen harnesses. */
 	readonly amount: Amount
 	readonly sessions: number
-	readonly activeMs: number | null
+	readonly activeMs: number
 	readonly from: number
 	readonly to: number
 }
@@ -180,7 +149,7 @@ const byValue = (unit: Unit) => (a: { amount: Amount }, b: { amount: Amount }) =
 export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, sessions: readonly SessionRow[] | null, prs: ReadonlyMap<string, PrInfo> | null): ReposView {
 	const { range, harnesses, repo: filter, unit } = filters
 	const ranked = repoSpend(snapshot, range, harnesses, unit).filter((r) => repoMatches(r.repo.kind === 'repo' ? r.repo.id : null, filter))
-	const total = ranked.reduce<Amount>((acc, r) => add(acc, fromSpend(r)), ZERO)
+	const total = ranked.reduce<Amount>((acc, r) => add(acc, r), ZERO)
 	const chosen = sessions?.filter((s) => harnesses.has(s.harness) && repoMatches(s.repo, filter)) ?? null
 	const inRangeRows = chosen?.filter((s) => sessionInRange(s, range)) ?? null
 	const byRepo = new Map<string | null, SessionRow[]>()
@@ -197,8 +166,8 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 		return {
 			repo: key,
 			label: key === null ? 'Others' : repoName(key),
-			amount: fromSpend(r),
-			share: totalValue > 0 ? valueOf(fromSpend(r), unit) / totalValue : 0,
+			amount: r,
+			share: totalValue > 0 ? valueOf(r, unit) / totalValue : 0,
 			prs: inRangeRows === null || key === null ? null : new Set(rows.map((s) => s.pr).filter((p) => p !== null)).size,
 			worktrees: inRangeRows === null || key === null ? null : new Set(rows.map((s) => worktreeOf(s, key))).size,
 			byFolderName: rows.some((s) => s.byFolderName),
@@ -226,14 +195,13 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 		const prKeys = new Set(rows.map((s) => s.pr).filter((p): p is string => p !== null))
 		const prRows: PrRow[] = [...prKeys].map((key) => {
 			const all = chosen.filter((s) => s.pr === key)
-			const active = all.every((s) => s.activeMs !== null) ? all.reduce((sum, s) => sum + s.activeMs!, 0) : null
 			return {
 				key,
 				label: prLabel(key),
 				info: prs?.get(key) ?? null,
 				amount: all.reduce<Amount>((acc, s) => add(acc, s.amount), ZERO),
 				sessions: all.length,
-				activeMs: active,
+				activeMs: all.reduce((sum, s) => sum + s.activeMs, 0),
 				from: Math.min(...all.map((s) => s.start)),
 				to: Math.max(...all.map((s) => s.end)),
 			}

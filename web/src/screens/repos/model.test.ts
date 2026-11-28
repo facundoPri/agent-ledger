@@ -23,7 +23,7 @@ const session = (patch: Partial<SessionRow> & Pick<SessionRow, 'id'>): SessionRo
 	pr: null,
 	start: at('2026-11-10'),
 	end: at('2026-11-10', 14),
-	amount: { usd: 10, unpricedTokens: 0, unpricedRequests: 0, tokens: 1000 },
+	amount: { usd: 10, unpricedTokens: 0, tokens: 1000 },
 	activeMs: 60_000,
 	byFolderName: false,
 	...patch,
@@ -47,19 +47,19 @@ const snapshot: ShellSnapshot = {
 const sessions: SessionRow[] = [
 	session({ id: 'a', pr: 'agent-ledger#46', worktree: 'w2e-repos' }),
 	session({ id: 'b', pr: 'agent-ledger#46', worktree: 'w2e-repos', start: at('2026-10-20'), end: at('2026-10-21'), activeMs: 120_000 }),
-	session({ id: 'c', worktree: 'main-work', amount: { usd: 20, unpricedTokens: 0, unpricedRequests: 0, tokens: 2000 } }),
-	session({ id: 'd', repo: 'website', start: at('2026-11-12'), end: at('2026-11-12', 13), amount: { usd: 5, unpricedTokens: 0, unpricedRequests: 0, tokens: 500 }, byFolderName: true }),
-	session({ id: 'e', harness: 'codex', repo: 'website', start: at('2026-11-12'), end: at('2026-11-12', 13), amount: { usd: 0, unpricedTokens: 4000, unpricedRequests: 0, tokens: 4000 } }),
-	session({ id: 'f', repo: null, start: at('2026-11-14'), end: at('2026-11-14', 13), amount: { usd: 2, unpricedTokens: 0, unpricedRequests: 0, tokens: 200 } }),
+	session({ id: 'c', worktree: 'main-work', amount: { usd: 20, unpricedTokens: 0, tokens: 2000 } }),
+	session({ id: 'd', repo: 'website', start: at('2026-11-12'), end: at('2026-11-12', 13), amount: { usd: 5, unpricedTokens: 0, tokens: 500 }, byFolderName: true }),
+	session({ id: 'e', harness: 'codex', repo: 'website', start: at('2026-11-12'), end: at('2026-11-12', 13), amount: { usd: 0, unpricedTokens: 4000, tokens: 4000 } }),
+	session({ id: 'f', repo: null, start: at('2026-11-14'), end: at('2026-11-14', 13), amount: { usd: 2, unpricedTokens: 0, tokens: 200 } }),
 ]
 
 describe('reposView', () => {
 	test('the coverage bar splits the range into linked to a PR, in a repo without one, and outside any repo', () => {
 		const view = reposView(snapshot, filters(), sessions, null)
 		expect(view.coverage).toEqual({
-			linked: { usd: 10, unpricedTokens: 0, unpricedRequests: 0, tokens: 1000 },
-			noPr: { usd: 25, unpricedTokens: 4000, unpricedRequests: 0, tokens: 6500 },
-			outside: { usd: 2, unpricedTokens: 0, unpricedRequests: 0, tokens: 200 },
+			linked: { usd: 10, unpricedTokens: 0, tokens: 1000 },
+			noPr: { usd: 25, unpricedTokens: 4000, tokens: 6500 },
+			outside: { usd: 2, unpricedTokens: 0, tokens: 200 },
 			held: null,
 		})
 	})
@@ -94,7 +94,7 @@ describe('reposView', () => {
 	test('a PR in the range shows its whole spend, every day, and opens from its key', () => {
 		const detail = reposView(snapshot, filters(), sessions, null).detail('agent-ledger')!
 		expect(detail.prs).toEqual([
-			{ key: 'agent-ledger#46', label: '#46', info: null, amount: { usd: 20, unpricedTokens: 0, unpricedRequests: 0, tokens: 2000 }, sessions: 2, activeMs: 180_000, from: at('2026-10-20'), to: at('2026-11-10', 14) },
+			{ key: 'agent-ledger#46', label: '#46', info: null, amount: { usd: 20, unpricedTokens: 0, tokens: 2000 }, sessions: 2, activeMs: 180_000, from: at('2026-10-20'), to: at('2026-11-10', 14) },
 		])
 		expect(detail.withPr.usd).toBe(10)
 		expect(detail.withoutPr.usd).toBe(20)
@@ -109,13 +109,9 @@ describe('reposView', () => {
 		expect(claude.coverage?.noPr.unpricedTokens).toBe(0)
 		const others = reposView(snapshot, filters({ repo: { kind: 'others' } }), sessions, null)
 		expect(others.repos.map((r) => r.label)).toEqual(['Others'])
-		expect(others.coverage).toEqual({ linked: { usd: 0, unpricedTokens: 0, unpricedRequests: 0, tokens: 0 }, noPr: { usd: 0, unpricedTokens: 0, unpricedRequests: 0, tokens: 0 }, outside: { usd: 2, unpricedTokens: 0, unpricedRequests: 0, tokens: 200 }, held: null })
+		expect(others.coverage).toEqual({ linked: { usd: 0, unpricedTokens: 0, tokens: 0 }, noPr: { usd: 0, unpricedTokens: 0, tokens: 0 }, outside: { usd: 2, unpricedTokens: 0, tokens: 200 }, held: null })
 	})
 
-	test('an active time is shown only when every session of the PR has one', () => {
-		const partial = sessions.map((s) => (s.id === 'b' ? { ...s, activeMs: null } : s))
-		expect(reposView(snapshot, filters(), partial, null).detail('agent-ledger')!.prs[0]!.activeMs).toBeNull()
-	})
 })
 
 describe('names', () => {
@@ -133,56 +129,48 @@ describe('names', () => {
 })
 
 describe('sessionRows', () => {
-	const part = (extra: Record<string, unknown> = {}, dims: Record<string, unknown> = {}): SessionsPart =>
+	const part = (extra: Record<string, unknown> = {}): SessionsPart =>
 		({
 			part: 'sessions',
 			version: 'v',
 			builtAt: 0,
-			dims: { harness: ['claude'], repo: [null, 'agent-ledger'], worktree: [null, 'w1'], model: ['m'], cls: [null], pr: [null, 'agent-ledger#7'], ...dims },
+			dims: { harness: ['claude'], repo: [null, 'agent-ledger'], worktree: [null, 'w1'], model: ['m'], cls: [null], skill: [], pr: [null, 'agent-ledger#7'], repoResolution: ['git', 'orca-path'] },
 			sessions: {
-				id: ['s1', 's2'],
-				harness: [0, 0],
-				repo: [1, 0],
-				worktree: [1, 0],
-				start: [1, 2],
-				end: [3, 4],
-				threads: [1, 1],
-				subagents: [0, 0],
-				rebuilds: [0, 0],
-				compactions: [0, 0],
-				toolCalls: [0, 0],
-				topModel: [0, 0],
-				topClass: [0, 0],
-				pr: [1, 0],
-				requests: [1, 2],
-				uncached: [1, 1],
-				cacheRead: [2, 2],
-				cacheWrite: [3, 3],
-				output: [4, 4],
-				usd: [1.5, 2],
-				unpriced: [0, 1],
+				id: ['s1', 's2', 's3'],
+				harness: [0, 0, 0],
+				repo: [1, 0, 0],
+				worktree: [1, 0, 0],
+				repoResolution: [1, 0, 0],
+				start: [1, 2, 3],
+				end: [3, 4, 5],
+				activeMs: [5000, 0, 0],
+				threads: [1, 1, 1],
+				subagents: [0, 0, 0],
+				rebuilds: [0, 0, 0],
+				compactions: [0, 0, 0],
+				toolCalls: [0, 0, 0],
+				topModel: [0, 0, 0],
+				topClass: [0, 0, 0],
+				classes: [[], [], []],
+				skills: [[], [], []],
+				pr: [1, 0, 0],
+				requests: [1, 2, 1],
+				uncached: [1, 1, 1],
+				cacheRead: [2, 2, 2],
+				cacheWrite: [3, 3, 3],
+				output: [4, 4, 4],
+				usd: [1.5, 2, null],
+				unpriced: [0, 1, 1],
+				unpricedTokens: [0, 4, 10],
 				...extra,
 			},
 		}) as never
 
-	test('reads each session; a priced session keeps its dollars and counts its unpriced requests', () => {
+	test('reads each session: priced dollars, tokens without a price, active time, a repo matched by folder name', () => {
 		expect(sessionRows(part())).toEqual([
-			{ id: 's1', harness: 'claude', repo: 'agent-ledger', worktree: 'w1', pr: 'agent-ledger#7', start: 1, end: 3, amount: { usd: 1.5, unpricedTokens: 0, unpricedRequests: 0, tokens: 10 }, activeMs: null, byFolderName: false },
-			{ id: 's2', harness: 'claude', repo: null, worktree: null, pr: null, start: 2, end: 4, amount: { usd: 2, unpricedTokens: 0, unpricedRequests: 1, tokens: 10 }, activeMs: null, byFolderName: false },
+			{ id: 's1', harness: 'claude', repo: 'agent-ledger', worktree: 'w1', pr: 'agent-ledger#7', start: 1, end: 3, amount: { usd: 1.5, unpricedTokens: 0, tokens: 10 }, activeMs: 5000, byFolderName: true },
+			{ id: 's2', harness: 'claude', repo: null, worktree: null, pr: null, start: 2, end: 4, amount: { usd: 2, unpricedTokens: 4, tokens: 10 }, activeMs: 0, byFolderName: false },
+			{ id: 's3', harness: 'claude', repo: null, worktree: null, pr: null, start: 3, end: 5, amount: { usd: 0, unpricedTokens: 10, tokens: 10 }, activeMs: 0, byFolderName: false },
 		])
-	})
-
-	test('a session with no price at all is all unpriced tokens; known unpriced tokens are read when the part has them', () => {
-		expect(sessionRows(part({ usd: [null, 2] }))[0]!.amount).toEqual({ usd: 0, unpricedTokens: 10, unpricedRequests: 0, tokens: 10 })
-		expect(sessionRows(part({ unpricedTokens: [0, 4] }))[1]!.amount).toEqual({ usd: 2, unpricedTokens: 4, unpricedRequests: 0, tokens: 10 })
-	})
-
-	test('reads active time and a repo matched by folder name when the part carries them', () => {
-		const rows = sessionRows(part({ activeMs: [5000, 0], repoResolution: [1, 0] }, { repoResolution: ['git', 'orca-path'] }))
-		expect(rows.map((r) => [r.activeMs, r.byFolderName])).toEqual([
-			[5000, true],
-			[0, false],
-		])
-		expect(sessionRows(part({ repoResolution: ['orca-path', 'none'] })).map((r) => r.byFolderName)).toEqual([true, false])
 	})
 })
