@@ -85,7 +85,7 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	const claude = attempt(() => readCodexbarHistory('claude', options))
 	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
-	// Only the login Claude Code uses: a second CodexBar account never mixes into the windows (FAC-469).
+	// Only the login Claude Code uses: a second CodexBar account never mixes into the windows (#115).
 	const codexbarClaude = subscriptions.sources.codexbarSamples.filter((sample) => sample.provider === 'claude')
 	// Claude Code's own cached usage answer, for the current login only. A file that cannot be read is already named by `errors.subscriptions`.
 	const usageCache = attempt(() => readClaudeUsageCache(options, options?.nowMs ?? Date.now())).value?.samples ?? []

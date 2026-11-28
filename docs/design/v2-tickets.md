@@ -1,6 +1,6 @@
 # v2 panel: tickets
 
-Status: approved by the owner on 2026-11-27, with the answers in [v2-screens.md](v2-screens.md), "Owner answers of 2026-11-27". Each ticket below is one Linear sub-issue of the v2 parent and one PR. The Linear title starts with the code used here (`W0-a`, `W1-f`, …). Order and file ownership are set so PRs in the same wave never touch the same source file.
+Status: approved by the owner on 2026-11-27, with the answers in [v2-screens.md](v2-screens.md), "Owner answers of 2026-11-27". Each ticket below is one GitHub sub-issue of the v2 parent and one PR. The issue title starts with the code used here (`W0-a`, `W1-f`, …). Order and file ownership are set so PRs in the same wave never touch the same source file.
 
 **The one shared file.** Every UI PR rebuilds `src/plugin/app/` (the committed panel build that `check:panel` compares), so two UI PRs in flight always conflict there. Screen PRs are built in parallel but merge one at a time. After rebasing on `main`, the author runs `npm run build:panel` and commits the result. That file is generated, so the conflict needs no judgment. No source file is shared.
 
@@ -205,7 +205,7 @@ Acceptance:
 - `agent-ledger statusline record` reads the statusline JSON from stdin and appends one line to `~/.agent-ledger/statusline.jsonl` (mode 0600): time, session id, model, and `rate_limits` only. No cwd, no transcript path, no prompt text. It exits 0 on any error and writes nothing to stdout, so it can never break the prompt line.
 - The owner runs `agent-ledger statusline install` by hand (changed on 2026-11-28 from "adds one line to their own script"). It wraps the existing `statusLine` command so each update is also recorded in the background, `statusline uninstall` restores the original exactly, and the ledger never edits the statusline script. The added shell work is about the cost of the shell itself (median 17 ms against 18 ms for the original alone, measured).
 - The adapter turns new lines into `window_sample` rows with `source = 'statusline'`, deduplicated by (account, window, resets at). The file is trimmed to 30 days.
-- Source order for Claude windows (changed on 2026-11-28): per window the freshest reading wins, whatever its source. On a tie: statusline, then cached usage (FAC-472), then CodexBar. With none, estimated. `PlanData.windowsSource.claude` names the source of each window. Plan shows only the active Claude account (FAC-469).
+- Source order for Claude windows (changed on 2026-11-28): per window the freshest reading wins, whatever its source. On a tie: statusline, then cached usage (#118), then CodexBar. With none, estimated. `PlanData.windowsSource.claude` names the source of each window. Plan shows only the active Claude account (#115).
 - `doctor` reports the age of the last statusline reading.
 - Real check: after one hour of normal use, Claude's 5 h and weekly readings are under 15 minutes old and match CodexBar's within 1 point (`windows --summary`).
 

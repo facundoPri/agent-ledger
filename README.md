@@ -32,3 +32,4 @@ The dev server runs the plugin worker (`src/plugin/worker.ts`) in Node and serve
 
 - **Architecture & design**: Opus + Fable Arena (`docs/architecture/`).
 - **Implementation**: Exclusively **Gemini 4 Neon** using `poteto-mode` (`.agents/skills/poteto-mode/SKILL.md`).
+- **Tickets**: GitHub Issues (see "Tickets" in `AGENTS.md`). The project context and decisions are in `docs/process/005-contexto-decisiones-y-forma-de-trabajo.md`. The old Linear ids (`FAC-NNN`) map to issue numbers in `docs/linear-migration.md`.

@@ -110,7 +110,7 @@ These measurements were run by the debaters on the full local corpus. They decid
 
 ### 3.1 Shape
 
-One TypeScript package. The CLI and the worker have no build step and no runtime npm dependencies. The panel is the one exception since FAC-413: a React app in `web/` that Vite bundles into `src/plugin/app/`, committed so the plugin still loads from `src/` with no build. The `src/` folder is the Orca plugin root. The CLI and the plugin worker import the same modules by relative `.ts` path.
+One TypeScript package. The CLI and the worker have no build step and no runtime npm dependencies. The panel is the one exception since #72: a React app in `web/` that Vite bundles into `src/plugin/app/`, committed so the plugin still loads from `src/` with no build. The `src/` folder is the Orca plugin root. The CLI and the plugin worker import the same modules by relative `.ts` path.
 
 ```text
 agent-ledger/
@@ -187,7 +187,7 @@ The CLI is the primary surface and the reference for every number. The plugin re
 The plugin is one `trusted-worker` plugin:
 
 - `main: plugin/worker.ts`. The worker owns sync and queries. It answers `orca.panels.handle('view', ...)` with view models of 1 MiB or less.
-- One panel. v1 was a components panel with `Tabs`; FAC-413 replaced it with one HTML panel (the `web/` app, see 6.2) that also holds the Plan cards. Every view leads with an action, then a ranked chart and list.
+- One panel. v1 was a components panel with `Tabs`; #72 replaced it with one HTML panel (the `web/` app, see 6.2) that also holds the Plan cards. Every view leads with an action, then a ranked chart and list.
 - One `statusBarItems` entry, updated with `statusBar.update`. A plugin with `main` and a status bar item keeps its worker running while enabled, so the worker can sync on a timer. No host method opens a plugin panel from the worker, so pressing the item runs `ledger.summary`, which returns a one-line text summary.
 - Sync never runs on a request's path. A cold sync takes 10-30 s and `plugin.request` times out after 30 s by default. The worker runs sync in a `node:worker_threads` thread, or yields between files, and answers requests from the last completed sync.
 - `contributes.events: [{ "on": "agent.status.changed" }]`. When an agent reaches `done`, the worker syncs and posts `ledger.changed` to open panels.
@@ -509,7 +509,7 @@ The panel defaults to all workspaces. A `Select` filters to one workspace. `work
 | Per-family regression or a p25 envelope for Claude windows | Holdout R² 0.59 and 0.83 against 0.88 for one dollar rate. The envelope attributes only 71% of burn [M] |
 | Statusline tee in v1 | The owner already runs a custom `statusLine` and `subagentStatusLine`. Wrapping them risks the prompt line for data that CodexBar mostly covers. It stays an option in the roadmap. Replaced by an owner decision on 2026-11-27 (note below) |
 | Hooks and `agent.listSessions` as sources | Hooks see only Orca terminals and duplicate transcripts. `listSessions` has no tiers, requests, or subagents |
-| One panel per view | Seven activity-bar icons. (An HTML chart panel was ruled out for v1 and adopted in FAC-413, when the components panel overflowed and could not draw charts.) |
+| One panel per view | Seven activity-bar icons. (An HTML chart panel was ruled out for v1 and adopted in #72, when the components panel overflowed and could not draw charts.) |
 | Scanning `SKILL.md` folders for the skill tax | Overstates the loaded catalog by about 10x. The transcript listing is what was paid for |
 
 ### Statusline note (2026-11-27)
@@ -518,6 +518,6 @@ The owner reversed the "no statusline tee" row above. Claude windows were exact 
 
 - **Record.** `agent-ledger statusline record` reads the statusline JSON on stdin and appends one line to `<ledger home>/statusline.jsonl` (mode 0600): time, session id, model id and `rate_limits`. It never copies the cwd, the transcript path or any prompt text. It prints nothing, exits 0 on every error, and gives up on stdin after 2 s and on its lock after 1 s. A reading equal to the newest one is skipped unless that one is 2 minutes old, so the file holds a reading per change plus a heartbeat. A reading that repeats an older value of its reset after a higher one was stored is skipped too: a session that redraws its statusline from an older cached `rate_limits` would otherwise pass for the freshest reading. A lower value never stored before is kept, since a plan change can lower it. The reader applies the same rule. `sync` trims it to 30 days under the same lock.
 - **Install.** The owner runs `agent-ledger statusline install` by hand. It changes only `statusLine.command` in `<claude dir>/settings.json`: the new command hands the same stdin to `record` in the background (all output discarded) and to the original command, whose output and exit status are unchanged. The original text is kept between two marker lines inside the new command, so `agent-ledger statusline uninstall` restores it exactly and nothing else is stored. Every other byte of `settings.json` is kept when the old command appears once. A copy of the file as it was before the first install is saved beside it as `settings.json.agent-ledger.bak` and is never overwritten. The ledger never edits the statusline script itself and does not touch `subagentStatusLine`. Run `install` again after moving the checkout or changing the Node install: it rewrites only the record command.
-- **Account.** The statusline JSON names no account. Readings belong to the Claude login in use: the CodexBar account that has the statusline's newest 5 h reset that any account has (a window CodexBar has not sampled yet is skipped), else CodexBar's preferred account, else the hash of `accountUuid` in `~/.claude.json`. Plan shows only that login (FAC-469); other CodexBar accounts are ignored.
+- **Account.** The statusline JSON names no account. Readings belong to the Claude login in use: the CodexBar account that has the statusline's newest 5 h reset that any account has (a window CodexBar has not sampled yet is skipped), else CodexBar's preferred account, else the hash of `accountUuid` in `~/.claude.json`. Plan shows only that login (#115); other CodexBar accounts are ignored.
 - **Source order.** Per window the freshest reading wins, whatever its source. At the same instant: statusline, then CodexBar. With no reading the window is estimated from local spend. `PlanData.windowsSource.claude` names the source of each window, and `windows` prints it as `source_5h` and `source_weekly`.
 - **Limits.** Readings exist only while a Claude Code session is open and answering, for claude.ai Pro, Max and Ultra (Team and Enterprise are unverified). Use outside Claude Code shows up at the next response of a session. Samples are kept per distinct (window, reset, percent) and stamped with the last time that reading was seen.

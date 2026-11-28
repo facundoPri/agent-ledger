@@ -20,7 +20,7 @@ All real-data work ran read-only on a copy of the ledger cache outside the repo.
 - The owner's feedback of 2026-11-27, which decides value questions.
 - A visual research report on affectUI and Vercel's UI SDK and AI Elements.
 - A data ground truth: what the transcripts can and cannot support, with coverage and the measured cause of slow screen changes.
-- The project's Linear document "Contexto, decisiones y forma de trabajo", `001-design.md`, `GLOSSARY.md` and `CODING_STANDARDS.md`.
+- The project document `docs/process/005-contexto-decisiones-y-forma-de-trabajo.md` (formerly a Linear document), `001-design.md`, `GLOSSARY.md` and `CODING_STANDARDS.md`.
 
 ## Step 0: a shared data contract
 

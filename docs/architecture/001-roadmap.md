@@ -2,7 +2,7 @@
 
 Status: accepted (2026-11-25, owner approved all 10 arena defaults, dev plugin loaded for Orca journal capture, and private GitHub repo for PRs). This plan implements [001-design.md](001-design.md). Read the design first. Its sections are cited below as "design 5.3". Owner decisions are recorded in [001-arena-process.md](001-arena-process.md).
 
-> FAC-413 replaced `src/plugin/panel.tsx` and `panel.check.ts` (components UI) with one HTML panel built from the React app in `web/`. References to them below describe the history of each PR; new UI work goes in `web/` (see design 3.1).
+> #72 replaced `src/plugin/panel.tsx` and `panel.check.ts` (components UI) with one HTML panel built from the React app in `web/`. References to them below describe the history of each PR; new UI work goes in `web/` (see design 3.1).
 
 ## Who this plan is for
 

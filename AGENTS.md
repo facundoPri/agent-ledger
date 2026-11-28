@@ -11,10 +11,23 @@
 - **Pre-commit guard**: `.githooks/pre-commit` (installed by `npm ci` via `prepare`) and a CI step run `scripts/check-private-paths.ts`, which rejects files under `local/`, `fixtures/private/`, `.scratch/`, or `.orca/`. Never bypass it with `--no-verify`.
 - **PRs**: Never merge PRs without explicit owner approval.
 
+## Tickets
+
+Tickets are GitHub Issues in `facundoPri/agent-ledger`. Linear is no longer used for this project (migrated 2026-11-28). Old `FAC-NNN` ids map to issue numbers in `docs/linear-migration.md`.
+
+- **Read a ticket**: `gh issue view <n> --comments`. Find one: `gh issue list --search "<text>" --label <label>`.
+- **State**: one `status:*` label per open issue (`status:backlog`, `status:todo`, `status:in-progress`, `status:in-review`). Set `status:in-progress` when you start: `gh issue edit <n> --remove-label status:backlog --add-label status:in-progress`. The `issue-status` workflow moves it to `status:in-review` when a PR says `Fixes #N` or `Part of #N`.
+- **Done / canceled**: merging a PR with `Fixes #N` closes the issue as completed. Close a canceled or duplicate issue with `gh issue close <n> --reason "not planned" --comment "<why>"`.
+- **PRs**: one PR per issue. In a multi-step issue, `Part of #N` on the first PRs and `Fixes #N` on the last. Never write `Fixes` for an issue that other open PRs still need.
+- **Follow-ups**: `gh issue create` (templates in `.github/ISSUE_TEMPLATE/`), then attach it to its parent as a sub-issue: `gh api -X POST repos/facundoPri/agent-ledger/issues/<parent>/sub_issues -F sub_issue_id=$(gh api repos/facundoPri/agent-ledger/issues/<n> --jq .id)`. The v2 epic is the parent of the v2 work.
+- **Blocking**: `gh api -X POST repos/facundoPri/agent-ledger/issues/<n>/dependencies/blocked_by -F issue_id=$(gh api repos/facundoPri/agent-ledger/issues/<blocker> --jq .id)`.
+- **Priority and kind**: labels `priority:urgent|high|medium|low`, and `bug`, `Feature`, `Improvement`, `decision`. Milestones group the roadmap stages.
+
 ## Navigation
 
 - Read `docs/architecture/001-design.md` for data sources, architecture, and metric definitions.
 - Read `docs/architecture/001-roadmap.md` for PR specs, implementation rules, and real-data checks.
+- Read `docs/process/005-contexto-decisiones-y-forma-de-trabajo.md` for the project context, decisions and way of working.
 - Read `GLOSSARY.md` for exact domain terms.
 - Read `CODING_STANDARDS.md` before reviewing diffs or changing locking, storage, or adapter boundaries.
 - Read `docs/process/003-tools-plan.md` for the process tools (P1 to P15). Clause table for `agent-ledger spec lint`: `src/process/clauses.json`.
