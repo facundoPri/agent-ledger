@@ -1058,6 +1058,40 @@ test('a sync at an older schema leaves a newer cache alone instead of rebuilding
 	})
 })
 
+test('a rebuild rechecks under the lock and leaves a newer cache published during the build', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const dbPath = resolveCacheDbPath({ ledgerHome })
+		const setVersion = (version: number) => {
+			const db = new DatabaseSync(dbPath)
+			try {
+				db.exec(`UPDATE schema_version SET version = ${version} WHERE id = 1`)
+			} finally {
+				db.close()
+			}
+		}
+		const store = new CacheStore({ ledgerHome })
+		try {
+			await assert.rejects(
+				store.rebuildWith(() => setVersion(CACHE_SCHEMA_VERSION + 1)),
+				{ name: 'CacheSchemaNewerError' },
+			)
+		} finally {
+			store.close()
+		}
+		const db = new DatabaseSync(dbPath, { readOnly: true })
+		try {
+			const row = db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version: number }
+			assert.equal(row.version, CACHE_SCHEMA_VERSION + 1, 'the cache published during the build stays')
+		} finally {
+			db.close()
+		}
+	})
+})
+
 test('a cache written at the previous schema version rebuilds with the v2 columns', async () => {
 	await withTempDir(async (root) => {
 		const claudeDir = join(root, 'claude')
