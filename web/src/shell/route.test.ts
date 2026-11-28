@@ -8,6 +8,8 @@ describe('hash routes', () => {
 		{ kind: 'screen', screen: 'sessions' },
 		{ kind: 'screen', screen: 'tools' },
 		{ kind: 'screen', screen: 'repos' },
+		{ kind: 'screen', screen: 'sessions', pr: 'agent-ledger#46' },
+		{ kind: 'screen', screen: 'sessions', pr: 'org/a b?c=d&e#7' },
 		{ kind: 'session', id: 'abc-123' },
 		{ kind: 'request', id: 'abc-123', idx: 7 },
 		{ kind: 'call', id: 'abc-123', spanId: 'toolu_01/x y' },
@@ -22,9 +24,10 @@ describe('hash routes', () => {
 		expect(parseHash('#sessions/s1/req/0')).toEqual({ kind: 'request', id: 's1', idx: 0 })
 		expect(parseHash('#sessions/s1/call/sp9')).toEqual({ kind: 'call', id: 's1', spanId: 'sp9' })
 		expect(parseHash('#settings')).toEqual({ kind: 'settings' })
+		expect(parseHash('#sessions?pr=agent-ledger%2346')).toEqual({ kind: 'screen', screen: 'sessions', pr: 'agent-ledger#46' })
 	})
 
-	test.each(['', '#', '#waste', '#cache', '#work', '#sessions/', '#sessions/s1/req/x', '#sessions/s1/other/1', '#plan/extra', '#%E0%A4%A'])('%s falls back to Plan', (hash) => {
+	test.each(['', '#', '#waste', '#cache', '#work', '#sessions/', '#sessions/s1/req/x', '#sessions/s1/other/1', '#plan/extra', '#%E0%A4%A', '#sessions?pr=', '#sessions?x=1', '#sessions?pr=a%231&x=1', '#repos?pr=a%231', '#sessions/s1?pr=a%231', '#sessions?pr=a?b'])('%s falls back to Plan', (hash) => {
 		expect(parseHash(hash)).toEqual({ kind: 'screen', screen: 'plan' })
 	})
 })
