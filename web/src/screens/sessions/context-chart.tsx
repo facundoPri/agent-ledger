@@ -197,7 +197,8 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 								{c.fresh > 0 && <rect x={x} y={top} width={bar} height={Math.max(1, freshH)} fill="var(--chart-n1)" />}
 								{c.compaction && <line x1={x + bar / 2} x2={x + bar / 2} y1={TOP} y2={TOP + PLOT_H} stroke="var(--chart-ink-2)" strokeDasharray="2 3" />}
 								{c.rebuild && <path d={`M${x + bar / 2 - 4},1h8l-4,7z`} fill={STATUS.warn} />}
-								{c.modelChange && !c.rebuild && <path d={`M${x + bar / 2 - 3.5},9h7l-3.5,-6z`} fill="var(--chart-ink)" />}
+								{/* A model switch that rebuilt the cache shows both: the ▲ tucks under the ▼. */}
+								{c.modelChange && <path d={c.rebuild ? `M${x + bar / 2 - 3},14h6l-3,-5z` : `M${x + bar / 2 - 3.5},9h7l-3.5,-6z`} fill="var(--chart-ink)" />}
 							</g>
 						)
 					})}

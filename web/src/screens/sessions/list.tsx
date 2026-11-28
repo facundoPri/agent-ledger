@@ -99,7 +99,6 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 	const [open, setOpen] = useState(false)
 	if (rows.length === 0) return null
 	const shown = open ? rows : rows.slice(0, 6)
-	const max = Math.max(...rows.map((r) => r.runs), 1)
 	return (
 		<section aria-label="Skills">
 			<SectionTitle aside={<Chip title="A skill's cost cannot be attributed: its call lasts milliseconds and the requests after it are shared work.">no cost</Chip>}>Skills</SectionTitle>
@@ -107,7 +106,6 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 				<thead className="text-muted-foreground">
 					<tr>
 						<th className="pb-1 text-left font-normal">Skill</th>
-						<th className="hidden w-[22%] pb-1 font-normal min-[420px]:table-cell" />
 						<th className="w-11 pb-1 text-right font-normal">Runs</th>
 						<th className="w-[3.75rem] pb-1 text-right font-normal">Sessions</th>
 						<th className="w-[7.5rem] pb-1 text-right font-normal">
@@ -118,9 +116,8 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 				<tbody>
 					{shown.map((r) => (
 						<tr key={r.skill}>
-							<td className="truncate py-1 pr-2">/{r.skill}</td>
-							<td className="hidden py-1 pr-3 min-[420px]:table-cell">
-								<RowBar share={r.runs / max} />
+							<td className="truncate py-1 pr-2" title={`/${r.skill}`}>
+								/{r.skill}
 							</td>
 							<td className="py-1 text-right tabular-nums">{r.runs}</td>
 							<td className="py-1 text-right tabular-nums">{r.sessions}</td>
