@@ -828,7 +828,7 @@ function appendThirdRequest(claudeDir: string): void {
 	appendFileSync(join(claudeDir, 'projects', 'proj-worker', 'sess-worker-001.jsonl'), `${line}\n`, 'utf8')
 }
 
-/** Another process holds the cache write lock, so a sync that changed files waits on it (up to 5 s). */
+/** Another process holds the cache write lock, so a sync that changed files waits on it (up to 30 s, `DEFAULT_CACHE_LOCK_TIMEOUT_MS`). */
 function holdCacheLock(): () => void {
 	const lock = join(process.env.AGENT_LEDGER_HOME!, '.cache.lock')
 	writeFileSync(lock, `${process.pid}:0:held`)
@@ -865,7 +865,7 @@ function createLargeClaudeFixture(claudeDir: string, count: number): void {
 }
 
 test('the request thread keeps its event loop free while a sync loads the corpus and builds the views', async () => {
-	createLargeClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!, 8_000)
+	createLargeClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!, 12_000)
 	let maxGapMs = 0
 	let last = performance.now()
 	const probe = setInterval(() => {
@@ -879,7 +879,7 @@ test('the request thread keeps its event loop free while a sync loads the corpus
 		await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')), 60_000)
 		const syncMs = performance.now() - startedAt
 		const build = Number(/build=(\d+)ms/.exec(worker.logs.find((line) => line.includes('claude synced:'))!)?.[1])
-		assert.ok(build >= 50, `the fixture is heavy enough to block a thread (view build ${build} ms)`)
+		assert.ok(build >= 200, `the fixture is heavy enough to block a thread (view build ${build} ms)`)
 		assert.ok(maxGapMs < Math.max(build / 2, 100), `longest stall ${maxGapMs.toFixed(0)} ms during a ${syncMs.toFixed(0)} ms sync with a ${build} ms build`)
 	} finally {
 		clearInterval(probe)
@@ -977,7 +977,13 @@ test('deactivate aborts a sync waiting on the cache lock and the work queued beh
 		const releasedAt = Date.now()
 		await stopping
 		assert.ok(Date.now() - releasedAt < 3_000, `deactivate took ${Date.now() - releasedAt} ms after the lock freed`)
-		assert.equal(target.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the aborted sync loaded nothing')
+		const db = new DatabaseSync(join(process.env.AGENT_LEDGER_HOME!, 'cache.db'), { readOnly: true })
+		try {
+			const row = db.prepare('SELECT COUNT(*) AS n FROM request').get() as { n: number }
+			assert.equal(row.n, 2, 'the aborted sync wrote nothing to the cache')
+		} finally {
+			db.close()
+		}
 	} finally {
 		if (!released) release()
 	}
