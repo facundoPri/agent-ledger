@@ -113,7 +113,10 @@ export function repoLabel(filter: RepoFilter): string {
 
 const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', pi: 'Pi' }
 
-/** What the shell reads, from the snapshot's `core` part: days summed over model, effort, role and subscription. */
+/**
+ * What the shell reads, from the snapshot's `core` part: days summed over model, effort, role and subscription.
+ * Rows without a price stay apart as their own `usd: null` cell, so a dollar sum never hides unpriced tokens.
+ */
 export function shellSnapshotFromCore(core: CorePart): ShellSnapshot {
 	const { daily, dims } = core
 	const cells = new Map<string, { day: IsoDay; harness: string; repo: string | null; usd: number | null; tokens: number }>()
@@ -121,16 +124,16 @@ export function shellSnapshotFromCore(core: CorePart): ShellSnapshot {
 		const day = dims.day[daily.day[i]!]! as IsoDay
 		const harness = dims.harness[daily.harness[i]!]!
 		const repo = dims.repo[daily.repo[i]!]!
-		const key = `${day}|${harness}|${repo ?? ''}`
-		const cell = cells.get(key) ?? { day, harness, repo, usd: null, tokens: 0 }
-		cell.tokens += daily.uncached[i]! + daily.cacheRead[i]! + daily.cacheWrite[i]! + daily.output[i]!
 		const usd = daily.usd[i]!
+		const key = `${day}|${harness}|${repo ?? ''}|${usd === null ? 'unpriced' : 'priced'}`
+		const cell = cells.get(key) ?? { day, harness, repo, usd: usd === null ? null : 0, tokens: 0 }
+		cell.tokens += daily.uncached[i]! + daily.cacheRead[i]! + daily.cacheWrite[i]! + daily.output[i]!
 		if (usd !== null) cell.usd = (cell.usd ?? 0) + usd
 		cells.set(key, cell)
 	}
 	const harnesses: Harness[] = dims.harness.map((id) => ({
 		id,
-		label: HARNESS_LABEL[id] ?? id,
+		label: Object.hasOwn(HARNESS_LABEL, id) ? HARNESS_LABEL[id]! : id,
 		subscriptions: core.subscriptions.filter((s) => s.harness === id).map((s) => s.label),
 	}))
 	return { asOf: core.builtAt, harnesses, repoDays: [...cells.values()] }

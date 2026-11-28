@@ -150,66 +150,81 @@ export function resultTokensOf(span: ToolSpan, model: string): number {
 export interface SpanCarry {
 	readonly calledBy: number | null
 	readonly firstReadBy: number | null
-	/** Requests from the first read to the next compaction or the end of the thread. */
+	/** Requests after the first read that still held the result: up to the next compaction or the end of the thread. */
 	readonly carried: number
 	readonly resultTokens: number
 	/** Estimated: result tokens times each carrying request's cache-read price. `null` when none of them has a price. */
 	readonly carryUsd: number | null
 }
 
-/** Sorted by time; `upperBound` gives the first index with `at > t`. */
-function upperBound(requests: readonly Request[], t: number): number {
+/** `times` sorted ascending; the first index with a time after `t`. */
+function upperBound(times: readonly number[], t: number): number {
 	let lo = 0
-	let hi = requests.length
+	let hi = times.length
 	while (lo < hi) {
 		const mid = (lo + hi) >> 1
-		if (requests[mid]!.at <= t) lo = mid + 1
+		if (times[mid]! <= t) lo = mid + 1
 		else hi = mid
 	}
 	return lo
 }
 
 /**
- * The carry of each span of one thread. `requests` are the thread's requests sorted by time; `segmentEnds[i]` is the
- * index after the last request of request i's context (the next compaction or the thread end).
+ * The carry of each span of one thread. `requests` are the thread's requests sorted by time and `times` their
+ * effective times (interpolated for Codex where known); `segmentEnds[i]` is the index after the last request of
+ * request i's context (the next compaction or the thread end). Prefix sums keep it linear in spans plus requests.
  */
 export function spanCarries(
 	spans: readonly ToolSpan[],
 	requests: readonly Request[],
+	times: readonly number[],
 	segmentEnds: readonly number[],
 	cacheReadRate: (request: Request) => number | null,
 ): SpanCarry[] {
+	const rateSum = new Array<number>(requests.length + 1).fill(0)
+	const pricedCount = new Array<number>(requests.length + 1).fill(0)
+	for (let i = 0; i < requests.length; i += 1) {
+		const rate = cacheReadRate(requests[i]!)
+		rateSum[i + 1] = rateSum[i]! + (rate ?? 0)
+		pricedCount[i + 1] = pricedCount[i]! + (rate === null ? 0 : 1)
+	}
 	return spans.map((span) => {
-		const after = upperBound(requests, span.start)
+		const after = upperBound(times, span.start)
 		const calledBy = after > 0 ? after - 1 : null
-		const readAt = span.end ?? span.start
-		const first = upperBound(requests, readAt)
+		const first = upperBound(times, span.end ?? span.start)
 		if (first >= requests.length) {
 			return { calledBy, firstReadBy: null, carried: 0, resultTokens: resultTokensOf(span, requests[calledBy ?? 0]?.model ?? ''), carryUsd: null }
 		}
 		const end = segmentEnds[first]!
 		const resultTokens = resultTokensOf(span, requests[first]!.model)
-		let usd = 0
-		let priced = false
-		for (let i = first; i < end; i += 1) {
-			const rate = cacheReadRate(requests[i]!)
-			if (rate === null) continue
-			priced = true
-			usd += (resultTokens * rate) / 1e6
-		}
-		return { calledBy, firstReadBy: first, carried: end - first, resultTokens, carryUsd: priced ? usd : null }
+		const priced = pricedCount[end]! - pricedCount[first + 1]! > 0
+		const carryUsd = priced ? (resultTokens * (rateSum[end]! - rateSum[first + 1]!)) / 1e6 : null
+		return { calledBy, firstReadBy: first, carried: end - first - 1, resultTokens, carryUsd }
 	})
+}
+
+/** Effective times for `spanCarries`: the interpolated time where there is one, else the request's own. Ascending. */
+export function effectiveTimes(requests: readonly Request[], at: readonly (number | null)[]): number[] {
+	const times: number[] = []
+	let last = Number.NEGATIVE_INFINITY
+	for (let i = 0; i < requests.length; i += 1) {
+		last = Math.max(last, at[i] ?? requests[i]!.at)
+		times.push(last)
+	}
+	return times
 }
 
 /** Cache-read price per million tokens of a request's model on its day, memoized by model and day. */
 export function cacheReadRates(snapshots: readonly PriceSnapshot[]): (request: Request) => number | null {
-	const memo = new Map<string, number | null>()
+	const memo = new Map<string, Map<number, number | null>>()
 	return (request) => {
-		const key = `${request.model}|${Math.floor(request.at / 86_400_000)}`
-		let rate = memo.get(key)
+		let byDay = memo.get(request.model)
+		if (byDay === undefined) memo.set(request.model, (byDay = new Map()))
+		const day = Math.floor(request.at / 86_400_000)
+		let rate = byDay.get(day)
 		if (rate === undefined) {
 			rate = resolveRequestTierPrices(snapshots, request.model, request.at, { uncached: 0, cacheRead: 1, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, reasoning: 0 })?.prices.cacheRead ?? null
-			memo.set(key, rate)
+			byDay.set(day, rate)
 		}
 		return rate
 	}
@@ -232,6 +247,43 @@ export function segmentEndsOf(requests: readonly Request[], codex: boolean): num
 		if (i > 0 && startsNewContext(requests[i - 1]!, requests[i]!, codex)) end = i
 	}
 	return ends
+}
+
+/**
+ * Forked and resumed transcripts copy their tool calls and skill runs along with their requests, under the same ids.
+ * Keep one copy of each: the one in the earliest-started thread, as `dedupeRequests` keeps the earliest request.
+ * A slash skill run has no tool id; it drops when the request it ran on is a replay.
+ */
+export function dedupeFacts(
+	threads: readonly Thread[],
+	requests: readonly Request[],
+	toolSpans: readonly ToolSpan[],
+	skillInvocations: readonly SkillInvocation[],
+): { toolSpans: ToolSpan[]; skillInvocations: SkillInvocation[] } {
+	const startOf = new Map(threads.map((thread) => [thread.id, thread.startedAt]))
+	const earlier = (a: ThreadId, b: ThreadId) => {
+		const sa = startOf.get(a) ?? Number.POSITIVE_INFINITY
+		const sb = startOf.get(b) ?? Number.POSITIVE_INFINITY
+		return sa !== sb ? sa < sb : a < b
+	}
+	const keep = new Map<string, ThreadId>()
+	const claim = (id: string, thread: ThreadId) => {
+		const held = keep.get(id)
+		if (held === undefined || earlier(thread, held)) keep.set(id, thread)
+	}
+	for (const span of toolSpans) claim(span.toolUseId, span.thread)
+	for (const invocation of skillInvocations) if (invocation.toolUseId !== null) claim(`skill:${invocation.toolUseId}`, invocation.thread)
+	const replayed = new Set(requests.filter((request) => request.replayOf !== null).map((request) => `${request.thread}|${request.seq}`))
+	const seen = new Set<string>()
+	const once = (key: string) => (seen.has(key) ? false : (seen.add(key), true))
+	return {
+		toolSpans: toolSpans.filter((span) => keep.get(span.toolUseId) === span.thread && once(`${span.thread}|${span.toolUseId}`)),
+		skillInvocations: skillInvocations.filter((invocation) =>
+			invocation.toolUseId === null
+				? !replayed.has(`${invocation.thread}|${invocation.seq}`)
+				: keep.get(`skill:${invocation.toolUseId}`) === invocation.thread && once(`${invocation.thread}|skill:${invocation.toolUseId}`),
+		),
+	}
 }
 
 // ---------- local time ----------
@@ -569,8 +621,10 @@ export function requestTimes(requests: readonly Request[], wakeStarts: readonly 
 		while (j < requests.length && requests[j]!.at === requests[i]!.at) j += 1
 		if (j - i > 1) {
 			const t = requests[i]!.at
-			let start: number | null = null
-			for (const wake of wakeStarts) if (wake < t) start = wake
+			// The turn's start, never before the request ahead of the group: times stay in order.
+			const w = upperBound(wakeStarts, t - 1) - 1
+			const previous = i > 0 ? (at[i - 1] ?? requests[i - 1]!.at) : Number.NEGATIVE_INFINITY
+			const start = w >= 0 ? Math.max(wakeStarts[w]!, previous) : null
 			for (let k = i; k < j; k += 1) {
 				if (start === null) {
 					at[k] = null
@@ -674,7 +728,9 @@ function prKey(link: { repo: string; number: number }): string {
 }
 
 /** Builds every part from one corpus and one price table. */
-export function buildSnapshot(input: SnapshotInput): Snapshot {
+export function buildSnapshot(raw: SnapshotInput): Snapshot {
+	const facts = dedupeFacts(raw.threads, raw.requests, raw.timeline.toolSpans, raw.skillInvocations)
+	const input: SnapshotInput = { ...raw, timeline: { ...raw.timeline, toolSpans: facts.toolSpans }, skillInvocations: facts.skillInvocations }
 	const base = { version: input.version, builtAt: input.builtAt }
 	const dayOf = localDayKeyer()
 	const infos = threadInfos(input.threads, input.codexThreads)
@@ -704,6 +760,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	for (const request of input.requests) if (request.replayOf !== null) coverageOf(info(request.thread).harness).replays += 1
 
 	const wakesByThread = groupBy(input.timeline.wakes, (wake) => wake.thread)
+	const timesByThread = new Map<ThreadId, (number | null)[]>()
 	for (const [thread, list] of byThread) {
 		const ti = info(thread)
 		const times = requestTimes(
@@ -711,6 +768,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 			(wakesByThread.get(thread) ?? []).map((wake) => wake.at).sort((a, b) => a - b),
 			ti.harness === 'codex',
 		)
+		timesByThread.set(thread, times.at)
 		const cov = coverageOf(ti.harness)
 		for (let i = 0; i < list.length; i += 1) {
 			const request = list[i]!
@@ -823,7 +881,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	for (const [thread, spans] of spansByThread) {
 		const ti = info(thread)
 		const requests = byThread.get(thread) ?? []
-		const carries = spanCarries(spans, requests, segmentEndsOf(requests, ti.harness === 'codex'), rates)
+		const times = timesByThread.get(thread)
+		const carries = spanCarries(spans, requests, effectiveTimes(requests, times ?? requests.map((r) => r.at)), segmentEndsOf(requests, ti.harness === 'codex'), rates)
 		const harness = tDims.harness.id(ti.harness)
 		const repo = tDims.repo.id(ti.repo)
 		for (let i = 0; i < spans.length; i += 1) {
@@ -912,11 +971,12 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 		}
 		return cell
 	}
+	const threadStart = new Map(input.threads.map((t) => [t.id, t.startedAt]))
 	const seqAt = new Map<ThreadId, Map<number, number>>()
 	for (const [thread, list] of byThread) seqAt.set(thread, new Map(list.map((request) => [request.seq, request.at])))
 	for (const invocation of input.skillInvocations) {
 		const list = byThread.get(invocation.thread)
-		const at = seqAt.get(invocation.thread)?.get(invocation.seq) ?? list?.find((request) => request.seq >= invocation.seq)?.at ?? list?.at(-1)?.at
+		const at = seqAt.get(invocation.thread)?.get(invocation.seq) ?? list?.find((request) => request.seq >= invocation.seq)?.at ?? list?.at(-1)?.at ?? threadStart.get(invocation.thread)
 		if (at === undefined) continue
 		skillCell(dayOf(at), info(invocation.thread), invocation.name).invocations += 1
 	}
@@ -1035,8 +1095,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 		sessionCols.harness.push(ssDims.harness.id(main.harness))
 		sessionCols.repo.push(ssDims.repo.id(main.repo))
 		sessionCols.worktree.push(ssDims.worktree.id(main.worktree))
-		sessionCols.start.push(Math.min(...requests.map((request) => request.at)))
-		sessionCols.end.push(Math.max(...requests.map((request) => request.at)))
+		sessionCols.start.push(requests.reduce((min, request) => Math.min(min, request.at), Number.POSITIVE_INFINITY))
+		sessionCols.end.push(requests.reduce((max, request) => Math.max(max, request.at), Number.NEGATIVE_INFINITY))
 		sessionCols.threads.push(members.length)
 		sessionCols.subagents.push(members.filter((ti) => ti.role === 'subagent').length)
 		sessionCols.rebuilds.push((breaks.get(sessionId) ?? []).filter((event) => event.cause !== 'compaction').length)

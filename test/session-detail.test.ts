@@ -137,7 +137,7 @@ test('request and tool call drill-downs answer in full', () => {
 	assert.equal(call.shape, 'git diff --stat')
 	assert.equal(call.calledBy, 's:0')
 	assert.equal(call.firstReadBy, 's:1')
-	assert.equal(call.carriedBy, 2, 'carried until the compaction')
+	assert.equal(call.carriedBy, 1, 'carried by the requests after the first read, until the compaction')
 	assert.equal(call.permissionWaitMs, 4_000)
 	assert.equal(call.chained, true)
 	assert.equal(buildSessionAnswer(i, { id: 's', span: 'nope' }), null)
@@ -164,6 +164,20 @@ test('a session too large for 1 MiB merges request rows and keeps the largest si
 	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 30_000)
 	assert.equal(Math.max(...d.requests.rows.maxPrompt), 900_010, 'the largest prompt, not a sum')
 	assert.ok(d.requests.rows.maxPrompt.every((p) => p <= 900_010))
+})
+
+test('a session with many threads and tool classes still fits under 1 MiB', () => {
+	const threads = [thread('s'), ...Array.from({ length: 40 }, (_, k) => thread(`sub${k}`, { sessionId: 's', source: 'subagent', parent: { thread: 's' as ThreadId, toolUseId: `x${k}` } }))]
+	const requests: Request[] = []
+	const spans: ToolSpan[] = []
+	threads.forEach((t, k) => {
+		for (let r = 0; r < 100; r += 1) requests.push(request(t.id, r, T0 + (k * 100 + r) * 10_000))
+		for (let c = 0; c < 1_000; c += 1) spans.push(span(t.id, `${t.id}-t${c}`, T0 + (k * 1_000 + c) * 1_000, 500, { cls: `cls${c % 12}` }))
+	})
+	const d = detail(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
+	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(d))} bytes`)
+	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 41_000, 'every call is still counted')
+	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 4_100)
 })
 
 test('Codex: no break analysis; a prompt drop is a context reset flagged as a compaction; times interpolate', () => {

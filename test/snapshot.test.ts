@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { Worker } from 'node:worker_threads'
 import type { Evidence, ModelId, PullRequest, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan, Wake } from '../src/domain.ts'
 import { parsePriceSnapshot, type PriceSnapshot } from '../src/engine/cost.ts'
 import { dedupeRequests } from '../src/engine/dedupe.ts'
@@ -15,9 +19,14 @@ import {
 	resultTokensOf,
 	SNAPSHOT_PARTS,
 	sparseHistogram,
+	type CorePart,
 	type SnapshotInput,
 } from '../src/engine/snapshot.ts'
+import { ALL_TIME_RANGE } from '../src/engine/range.ts'
 import { registerSnapshotHandlers } from '../src/plugin/snapshot-handler.ts'
+import { SYNC_THREAD_ROLE, type ThreadJob, type ThreadReply, type ThreadResponse } from '../src/plugin/sync-thread.ts'
+import { RolloutBuilder, UUID_A, writeRollout } from './fixtures/codex.ts'
+import { createClaudeFixture } from './fixtures/make.ts'
 
 const T0 = Date.UTC(2026, 10, 20, 12)
 const MIN = 60_000
@@ -114,6 +123,26 @@ test('a forked transcript that copies its history counts once', () => {
 	assert.equal(Math.round(sum(core.daily.usd) * 1e6), Math.round(3 * usd * 1e6))
 })
 
+test('a fork counts its copied tool calls and skill runs once', () => {
+	const original = [request('a', 0, T0), request('a', 1, T0 + MIN)]
+	const fork = [{ ...original[0]!, thread: 'b' as ThreadId }, { ...original[1]!, thread: 'b' as ThreadId }, request('b', 2, T0 + 2 * MIN)]
+	const threads = [thread('a'), thread('b', { startedAt: T0 + 30_000 })]
+	const deduped = dedupeRequests(threads, [...original, ...fork])
+	const spans = [span('a', 'toolu_1', T0 + 10_000, 1_000, { cls: 'git' }), span('b', 'toolu_1', T0 + 10_000, 1_000, { cls: 'git' }), span('b', 'toolu_2', T0 + MIN + 10_000, 1_000, { cls: 'git' })]
+	const skillInvocations = [
+		{ thread: 'a' as ThreadId, seq: 0, name: 'tdd', toolUseId: 'toolu_s' },
+		{ thread: 'b' as ThreadId, seq: 0, name: 'tdd', toolUseId: 'toolu_s' },
+		{ thread: 'b' as ThreadId, seq: 1, name: 'grill', toolUseId: null, via: 'slash' as const },
+	]
+	const { tools, skills, sessions } = buildSnapshot(
+		input({ threads, requests: deduped.requests, skillInvocations, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }),
+	).parts
+	assert.equal(sum(tools.toolDaily.calls), 2)
+	assert.deepEqual([...tools.slowest.span].sort(), ['toolu_1', 'toolu_2'])
+	assert.equal(sum(skills.skillDaily.invocations), 1, 'the copied Skill call and the slash run on a replayed request drop')
+	assert.equal(sum(sessions.sessions.toolCalls), 2)
+})
+
 test('every part carries the version and is columnar with dictionary-coded dimensions', () => {
 	const threads = [thread('a', { repoKey: 'owner/demo', worktree: 'demo-wt' }), thread('c', { provider: 'codex', sessionId: 'c', source: 'cli' })]
 	const requests = [request('a', 0, T0), request('a', 1, T0 + MIN, { effort: 'xhigh' }), request('c', 0, T0, { model: 'gpt-x' as ModelId })]
@@ -145,6 +174,10 @@ test('Codex request times: own when distinct, interpolated inside the turn when 
 	assert.deepEqual(basis, ['own', 'interpolated', 'interpolated', 'interpolated'])
 	assert.deepEqual(at, [T0 + MIN, T0 + 6 * MIN, T0 + 8 * MIN, T0 + 10 * MIN])
 	assert.deepEqual(requestTimes(list, [], true).basis, ['own', 'none', 'none', 'none'])
+	// A group whose turn started before the request ahead of it starts at that request: times never run backwards.
+	const late = [request('c', 0, T0 + 100_000), ...[1, 2, 3, 4, 5].map((seq) => request('c', seq, T0 + 200_000))]
+	const spread = requestTimes(late, [T0], true).at as number[]
+	for (let i = 1; i < spread.length; i += 1) assert.ok(spread[i]! >= spread[i - 1]!, `time ${i} is in order`)
 	assert.deepEqual(requestTimes(list, [], false).basis, ['own', 'own', 'own', 'own'], 'Claude keeps its own times')
 })
 
@@ -178,8 +211,8 @@ test('tools: calls, time, failures, chains and context cost by class; background
 	assert.equal(tools.toolDaily.errors[git], 1)
 	assert.equal(tools.toolDaily.chained[git], 1)
 	assert.equal(tools.toolDaily.background[git], 1)
-	// Each git result is read by request 1 and carried by requests 1 to 3.
-	assert.equal(tools.toolDaily.contextTokens[git], 3 * 3 * resultTokensOf(spans[0]!, 'claude-opus-5-5'))
+	// Each git result is first read by request 1 and carried by the later requests 2 and 3.
+	assert.equal(tools.toolDaily.contextTokens[git], 3 * 2 * resultTokensOf(spans[0]!, 'claude-opus-5-5'))
 	assert.ok(tools.toolDaily.contextUsd[git]! > 0)
 	assert.equal(tools.toolDaily.hist.length, tools.toolDaily.calls.length)
 	assert.ok(tools.dims.cls.includes('mcp:claude_ai_Linear.save_issue'))
@@ -354,4 +387,65 @@ test('session handler: not found, syncing, and a thread error', async () => {
 	await h.release()
 	assert.deepEqual(await failed, { status: 'error', errorName: 'PriceSnapshotLoadError', version: null, unchanged: false, part: null })
 	await assert.rejects(Promise.resolve().then(() => h.ask('session', { id: 's', req: 'a', span: 'b' })), /not both/)
+})
+
+// ---------- the sync thread, driven directly ----------
+
+test('sync thread: the snapshot reads Codex while the Ledger views stay on Claude, and a price change alone rebuilds it', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-snapshot-thread-'))
+	const dirs = {
+		AGENT_LEDGER_HOME: join(root, 'ledger'),
+		AGENT_LEDGER_CLAUDE_DIR: join(root, 'claude'),
+		AGENT_LEDGER_CODEX_HOME: join(root, 'codex'),
+		AGENT_LEDGER_ORCA_DIR: join(root, 'orca'),
+		AGENT_LEDGER_CODEXBAR_DIR: join(root, 'codexbar'),
+		AGENT_LEDGER_GEMINI_DIR: join(root, 'gemini'),
+		AGENT_LEDGER_OPENCODE_DIR: join(root, 'opencode'),
+		AGENT_LEDGER_CLAUDE_JSON: join(root, 'claude.json'),
+	}
+	for (const dir of Object.values(dirs)) if (!dir.endsWith('.json')) mkdirSync(dir, { recursive: true })
+	createClaudeFixture(dirs.AGENT_LEDGER_CLAUDE_DIR)
+	writeRollout(join(dirs.AGENT_LEDGER_CODEX_HOME, '.codex', 'sessions'), UUID_A, new RolloutBuilder(UUID_A).meta(0).turn(1).request(2, { input: 1_000, cached: 0, output: 10 }).text())
+	const worker = new Worker(new URL('../src/plugin/sync-thread.ts', import.meta.url), {
+		workerData: { role: SYNC_THREAD_ROLE, generation: 0, seq: 0 },
+		env: { ...process.env, ...dirs },
+	})
+	let id = 0
+	const pending = new Map<number, (response: ThreadResponse) => void>()
+	worker.on('message', (response: ThreadResponse) => pending.get(response.id)?.(response))
+	const send = <T extends ThreadReply['type']>(job: ThreadJob): Promise<Extract<ThreadReply, { type: T }>> =>
+		new Promise((resolve, reject) => {
+			const callId = ++id
+			pending.set(callId, (response) => (response.ok ? resolve(response.reply as Extract<ThreadReply, { type: T }>) : reject(new Error(response.errorName))))
+			worker.postMessage({ id: callId, ...job })
+		})
+	try {
+		const first = await send<'tick'>({ type: 'tick', force: false })
+		assert.equal(first.errorName, null, first.logs.join('\n'))
+		assert.equal(first.changed, true)
+		const core = await send<'snapshot'>({ type: 'snapshot', part: 'core', known: null })
+		assert.ok(core.version !== null && core.part?.part === 'core')
+		assert.deepEqual([...(core.part as CorePart).dims.harness].sort(), ['claude', 'codex'], first.logs.join('\n'))
+		const summary = await send<'view'>({ type: 'view', query: { name: 'summary', by: 'tool', unusedOnly: false, range: ALL_TIME_RANGE, workspacePath: null, nowMs: Date.now() } })
+		const viewJson = JSON.stringify(summary.view)
+		assert.ok(!viewJson.includes('gpt-synthetic-1'), 'the Ledger views read no Codex rows')
+
+		const quiet = await send<'tick'>({ type: 'tick', force: false })
+		assert.equal(quiet.changed, false, 'nothing changed: the snapshot stands')
+		assert.equal((await send<'snapshot'>({ type: 'snapshot', part: 'core', known: core.version })).part, null)
+
+		writeFileSync(
+			join(dirs.AGENT_LEDGER_HOME, 'prices.local.json'),
+			JSON.stringify({ version: 1, models: { 'gpt-synthetic-1': { input: { usdPerMTok: 1, setAt: '2026-11-27T00:00:00Z' } } } }),
+		)
+		const priced = await send<'tick'>({ type: 'tick', force: false })
+		assert.equal(priced.changed, true, 'a price change alone tells the panel to refetch')
+		const after = await send<'snapshot'>({ type: 'snapshot', part: 'core', known: core.version })
+		assert.notEqual(after.version, core.version)
+		assert.equal(after.version!.split('|')[0], core.version!.split('|')[0], 'same cache, new price version')
+	} finally {
+		await send({ type: 'close' }).catch(() => undefined)
+		await worker.terminate()
+		rmSync(root, { recursive: true, force: true })
+	}
 })

@@ -4,8 +4,9 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan, Wake } from '../domain.ts'
 import type { PriceSnapshot } from '../engine/cost.ts'
-import { buildSessionAnswer, type SessionAnswer, type SessionQuery } from '../engine/session-detail.ts'
-import { buildSnapshot, SNAPSHOT_PARTS, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
+import { dedupeRequests } from '../engine/dedupe.ts'
+import { answerSession, buildSessionModel, type SessionAnswer, type SessionModel, type SessionQuery } from '../engine/session-detail.ts'
+import { buildSnapshot, dedupeFacts, SNAPSHOT_PARTS, ANSWER_MAX_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
 import type { PriceTable } from '../prices/load.ts'
 import type { CacheStore } from '../store.ts'
 import type { ClaudeSyncResult } from '../sync.ts'
@@ -19,25 +20,39 @@ export interface ThreadSnapshot extends Snapshot {
 	readonly prices: readonly PriceSnapshot[]
 }
 
-/** Adds the opencode rows to the corpus `loadClaudeFromCache` read (Claude and Codex). */
-export function mergeOtherHarnesses(store: CacheStore, loaded: ClaudeSyncResult): ClaudeSyncResult {
+/**
+ * The corpus the snapshot and session details read: what `loadClaudeFromCache` read (Claude and Codex) plus the
+ * opencode rows, with requests deduplicated over all of it and the tool calls and skill runs that forks copied dropped.
+ */
+export function prepareCorpus(store: CacheStore, loaded: ClaudeSyncResult): ClaudeSyncResult {
 	const extra = store.loadClaudeData({ provider: 'opencode', includeTimeline: true, includeEvidence: false, includeDispatches: false, includeCostStates: false, includeParseErrors: false })
-	if (extra.threads.length === 0) return loaded
+	const threads = [...loaded.threads, ...extra.threads]
+	const deduped = dedupeRequests(threads, [...loaded.requests, ...extra.requests])
+	const facts = dedupeFacts(threads, deduped.requests, [...loaded.timeline.toolSpans, ...extra.timeline.toolSpans], [...loaded.skillInvocations, ...extra.skillInvocations])
 	return {
 		...loaded,
-		threads: [...loaded.threads, ...extra.threads],
-		requests: [...loaded.requests, ...extra.requests],
+		threads,
+		requests: deduped.requests,
+		replayCount: deduped.replayCount,
 		additions: [...loaded.additions, ...extra.additions],
-		skillInvocations: [...loaded.skillInvocations, ...extra.skillInvocations],
+		skillInvocations: facts.skillInvocations,
 		prefixMutations: [...loaded.prefixMutations, ...extra.prefixMutations],
 		timeline: {
-			toolSpans: [...loaded.timeline.toolSpans, ...extra.timeline.toolSpans],
+			toolSpans: facts.toolSpans,
 			wakes: [...loaded.timeline.wakes, ...extra.timeline.wakes],
 			compactions: [...loaded.timeline.compactions, ...extra.timeline.compactions],
 			errors: [...loaded.timeline.errors, ...extra.timeline.errors],
 			outOfOrder: loaded.timeline.outOfOrder + extra.timeline.outOfOrder,
 		},
 	}
+}
+
+/** Parts at or over Orca's answer limit, with their size. Empty when every part fits. */
+export function oversizeParts(snapshot: Snapshot): string[] {
+	return SNAPSHOT_PARTS.flatMap((name) => {
+		const bytes = Buffer.byteLength(JSON.stringify(snapshot.parts[name]))
+		return bytes >= ANSWER_MAX_BYTES ? [`${name} ${bytes} B`] : []
+	})
 }
 
 export interface PanelSnapshotOptions {
@@ -100,13 +115,35 @@ export function indexSessions(full: ClaudeSyncResult): SessionIndex {
 	return index
 }
 
-export function sessionAnswer(full: ClaudeSyncResult, index: SessionIndex, snapshot: ThreadSnapshot, query: SessionQuery): SessionAnswer | null {
-	const slice = index.get(query.id)
-	if (slice === undefined) return null
+const SESSION_MODELS_MAX = 4
+
+/** Built session models of one snapshot version, most recent last, so walking a session's drill-downs builds it once. */
+export type SessionModels = Map<string, SessionModel>
+
+export function sessionAnswer(
+	full: ClaudeSyncResult,
+	index: SessionIndex,
+	models: SessionModels,
+	snapshot: ThreadSnapshot,
+	query: SessionQuery,
+): SessionAnswer | null {
+	let model = models.get(query.id)
+	if (model === undefined) {
+		const slice = index.get(query.id)
+		if (slice === undefined) return null
+		model = buildSessionModel(sessionInput(full, slice, snapshot, query.id))
+		if (models.size >= SESSION_MODELS_MAX) models.delete(models.keys().next().value!)
+	}
+	models.delete(query.id)
+	models.set(query.id, model)
+	return answerSession(model, query)
+}
+
+function sessionInput(full: ClaudeSyncResult, slice: SessionSlice, snapshot: ThreadSnapshot, sessionId: string) {
 	const ids = new Set(slice.threads.map((thread) => thread.id))
-	return buildSessionAnswer(
+	return (
 		{
-			sessionId: query.id,
+			sessionId,
 			threads: slice.threads,
 			codexThreads: (full.codex?.threads ?? []).filter((facts) => ids.has(facts.thread)),
 			requests: slice.requests,
@@ -115,8 +152,7 @@ export function sessionAnswer(full: ClaudeSyncResult, index: SessionIndex, snaps
 			timeline: { toolSpans: slice.toolSpans, wakes: slice.wakes, compactions: [], errors: [], outOfOrder: 0 },
 			snapshots: snapshot.prices,
 			version: snapshot.version,
-		},
-		query,
+		}
 	)
 }
 
@@ -192,8 +228,9 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 	/** The newest snapshot version any reply reported, with its seq. */
 	let current: { version: string | null; seq: number } = { version: null, seq: 0 }
 
+	/** A reply without a snapshot (a failed build) says nothing about which version is current. */
 	const noteVersion = (version: string | null, seq: number): void => {
-		if (seq > current.seq) current = { version, seq }
+		if (version !== null && seq > current.seq) current = { version, seq }
 	}
 	const ask = async <T extends SnapshotJob['type']>(job: Extract<SnapshotJob, { type: T }>): Promise<{ seq: number; reply: Extract<ThreadReply, { type: T }> }> => {
 		const { seq, reply } = await deps.call(job)
@@ -209,10 +246,10 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 		const fetch = ask<'snapshot'>({ type: 'snapshot', part, known: known?.version ?? null })
 			.then(({ seq, reply }) => {
 				if (deps.disposed()) return false
-				noteVersion(reply.version, seq)
-				if (reply.version === null && reply.errorName !== null) throw Object.assign(new Error(reply.errorName), { name: reply.errorName })
 				const entry = parts.get(part)
 				if (entry !== undefined && seq <= entry.seq) return false
+				noteVersion(reply.version, seq)
+				if (reply.version === null && reply.errorName !== null) throw Object.assign(new Error(reply.errorName), { name: reply.errorName })
 				if (reply.version === null) return false
 				if (reply.part === null) {
 					// `known` is still current; a newer entry written meanwhile already won the seq check above.
@@ -237,12 +274,16 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 		const fetch = ask<'session'>({ type: 'session', query, known: known?.version ?? null })
 			.then(({ seq, reply }) => {
 				if (deps.disposed()) return false
-				noteVersion(reply.version, seq)
 				const entry = sessions.get(key)
 				if (entry !== undefined && seq <= entry.seq) return false
+				noteVersion(reply.version, seq)
 				if (reply.version === null) return false
 				if (reply.found && reply.answer === null) {
-					if (entry !== undefined && entry.version === reply.version) sessions.set(key, { ...entry, seq })
+					if (entry !== undefined && entry.version === reply.version) {
+						// Most recent last, so the session being read is the last one evicted.
+						sessions.delete(key)
+						sessions.set(key, { ...entry, seq })
+					}
 					return false
 				}
 				sessions.delete(key)

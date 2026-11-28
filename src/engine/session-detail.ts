@@ -16,6 +16,7 @@ import {
 	roleOf,
 	segmentEndsOf,
 	sessionBreaks,
+	effectiveTimes,
 	spanCarries,
 	spanMs,
 	startsNewContext,
@@ -232,7 +233,7 @@ export type SessionAnswer = SessionDetail | RequestDetail | SpanDetail
 
 const roundUsd = (usd: number): number => Math.round(usd * 1e6) / 1e6
 
-interface ThreadModel {
+export interface ThreadModel {
 	readonly thread: Thread
 	readonly role: Role
 	readonly label: string
@@ -304,17 +305,29 @@ function modelThreads(input: SessionDetailInput): ThreadModel[] {
 		list.push(span)
 		spansByThread.set(span.thread, list)
 	}
+	const wakesByThread = new Map<ThreadId, number[]>()
+	for (const wake of input.timeline.wakes) {
+		const list = wakesByThread.get(wake.thread) ?? []
+		list.push(wake.at)
+		wakesByThread.set(wake.thread, list)
+	}
+	const additionsByThread = new Map<ThreadId, Addition[]>()
+	for (const addition of input.additions) {
+		const list = additionsByThread.get(addition.thread) ?? []
+		list.push(addition)
+		additionsByThread.set(addition.thread, list)
+	}
 	const rates = cacheReadRates(input.snapshots)
 	return input.threads
 		.map((thread): ThreadModel => {
 			const codex = thread.provider === 'codex'
 			const role = roleOf(thread, codexById.get(thread.id))
 			const requests = byThread.get(thread.id) ?? []
-			const wakes = input.timeline.wakes.filter((wake) => wake.thread === thread.id).map((wake) => wake.at).sort((a, b) => a - b)
+			const wakes = (wakesByThread.get(thread.id) ?? []).sort((a, b) => a - b)
 			const times = requestTimes(requests, wakes, codex)
 			const segmentEnds = segmentEndsOf(requests, codex)
 			const spans = (spansByThread.get(thread.id) ?? []).slice().sort((a, b) => a.start - b.start)
-			const split = addedSplit(requests, input.additions.filter((addition) => addition.thread === thread.id))
+			const split = addedSplit(requests, additionsByThread.get(thread.id) ?? [])
 			return {
 				thread,
 				role,
@@ -325,7 +338,7 @@ function modelThreads(input: SessionDetailInput): ThreadModel[] {
 				basis: times.basis,
 				segmentEnds,
 				spans,
-				carries: spanCarries(spans, requests, segmentEnds, rates),
+				carries: spanCarries(spans, requests, effectiveTimes(requests, times.at), segmentEnds, rates),
 				addedByRequest: split.added,
 				additionsBySeq: split.bySeq,
 			}
@@ -365,7 +378,7 @@ function rebuildTotals(events: readonly CacheBreakEvent[]): RebuildTotals {
 	}
 }
 
-interface RequestFacts {
+export interface RequestFacts {
 	readonly model: ThreadModel
 	readonly index: number
 	readonly request: Request
@@ -466,7 +479,7 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 	return { total, groupSize, merged: groupSize > 1, dims: { thread: threadDict.values, model: model.values, effort: effort.values, cause: cause.values }, timeBases: TIME_BASES, rows }
 }
 
-function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>): SpanMarks {
+function spanExtent(models: readonly ThreadModel[]): { first: number; last: number; toolCalls: number } {
 	let first = Number.POSITIVE_INFINITY
 	let last = Number.NEGATIVE_INFINITY
 	let toolCalls = 0
@@ -477,7 +490,11 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>): S
 			last = Math.max(last, span.end ?? span.start)
 		}
 	}
-	const bucketMs = toolCalls === 0 ? 1_000 : Math.max(1_000, Math.ceil((last - first) / MARKS_PER_THREAD))
+	return { first, last, toolCalls }
+}
+
+function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bucketMs: number): SpanMarks {
+	const { first, toolCalls } = spanExtent(models)
 	const cls = new Dict<string>()
 	const family: ToolFamily[] = []
 	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [] }
@@ -528,15 +545,34 @@ function threadOrder(models: ThreadModel[], facts: RequestFacts[][]): void {
 	facts.splice(0, facts.length, ...f)
 }
 
-/** Answers `session(id)`, `session(id, req)` or `session(id, span)`. `null` when the request or span is not in the session. */
-export function buildSessionAnswer(input: SessionDetailInput, query: SessionQuery): SessionAnswer | null {
+/** One session's facts, built once and answered many times: the list, each request, each tool call. */
+export interface SessionModel {
+	readonly input: SessionDetailInput
+	readonly models: readonly ThreadModel[]
+	readonly facts: readonly RequestFacts[][]
+	readonly events: readonly CacheBreakEvent[]
+	readonly codex: boolean
+}
+
+export function buildSessionModel(input: SessionDetailInput): SessionModel {
 	const models = modelThreads(input)
 	const codex = input.threads.length > 0 && input.threads.every((thread) => thread.provider === 'codex')
 	const events = codex ? [] : (sessionBreaks(input).get(input.sessionId) ?? [])
 	const breakByRequest = new Map(events.map((event) => [event.requestId as string, event]))
 	const facts = requestFacts(models, input.snapshots, breakByRequest)
 	threadOrder(models, facts)
+	return { input, models, facts, events, codex }
+}
 
+/** Answers `session(id)`, `session(id, req)` or `session(id, span)`. `null` when the request or span is not in the session. */
+export function buildSessionAnswer(input: SessionDetailInput, query: SessionQuery): SessionAnswer | null {
+	return answerSession(buildSessionModel(input), query)
+}
+
+const byteLength = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
+
+export function answerSession(session: SessionModel, query: SessionQuery): SessionAnswer | null {
+	const { input, models, facts, events, codex } = session
 	if (query.req !== undefined) return requestDetail(input, models, facts, query.req)
 	if (query.span !== undefined) return spanDetail(input, models, query.span)
 
@@ -572,27 +608,34 @@ export function buildSessionAnswer(input: SessionDetailInput, query: SessionQuer
 	}
 	const threadDict = new Dict<string>()
 	for (const model of models) threadDict.id(model.thread.id)
-	const spans = buildMarks(models, threadDict)
 	const harness = models[0]?.thread.provider ?? input.threads[0]?.provider ?? 'claude'
-	const answer = (groupSize: number): SessionDetail => ({
-		kind: 'session',
-		version: input.version,
-		id: input.sessionId,
-		harness,
-		threads,
-		totals,
-		requests: buildRows(facts, groupSize, threadDict),
-		spans,
-	})
+	const extent = spanExtent(models)
+	const duration = extent.toolCalls === 0 ? 0 : extent.last - extent.first
+	const longestThread = facts.reduce((max, list) => Math.max(max, list.length), 0)
+
+	// Merge whichever half is larger until the answer fits: request rows in larger groups, or spans in wider buckets.
 	let groupSize = 1
-	let built = answer(groupSize)
-	let size = JSON.stringify(built).length
-	while (size > LIST_BUDGET_BYTES && groupSize < all.length) {
-		groupSize = Math.max(groupSize * 2, Math.ceil((groupSize * size) / LIST_BUDGET_BYTES))
-		built = answer(groupSize)
-		size = JSON.stringify(built).length
+	let bucketMs = Math.max(1_000, Math.ceil(duration / MARKS_PER_THREAD))
+	let requests = buildRows(facts, groupSize, threadDict)
+	let spans = buildMarks(models, threadDict, bucketMs)
+	let requestBytes = byteLength(requests)
+	let spanBytes = byteLength(spans)
+	const envelope = byteLength({ threads, totals })
+	while (envelope + requestBytes + spanBytes > LIST_BUDGET_BYTES) {
+		const canGroup = groupSize < longestThread
+		const canWiden = bucketMs <= duration
+		if (!canGroup && !canWiden) break
+		if (canWiden && (spanBytes >= requestBytes || !canGroup)) {
+			bucketMs *= 2
+			spans = buildMarks(models, threadDict, bucketMs)
+			spanBytes = byteLength(spans)
+		} else {
+			groupSize *= 2
+			requests = buildRows(facts, groupSize, threadDict)
+			requestBytes = byteLength(requests)
+		}
 	}
-	return built
+	return { kind: 'session', version: input.version, id: input.sessionId, harness, threads, totals, requests, spans }
 }
 
 function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): RequestDetail | null {

@@ -13,7 +13,7 @@ import { syncCodexCache } from '../src/codex-sync.ts'
 import type { SessionDetail } from '../src/engine/session-detail.ts'
 import { ANSWER_MAX_BYTES, SNAPSHOT_PARTS } from '../src/engine/snapshot.ts'
 import { localTimeZone, planSpend, readPlanSources } from '../src/plan-cli.ts'
-import { buildPanelSnapshot, indexSessions, mergeOtherHarnesses, sessionAnswer } from '../src/plugin/snapshot-handler.ts'
+import { buildPanelSnapshot, indexSessions, prepareCorpus, sessionAnswer } from '../src/plugin/snapshot-handler.ts'
 import { loadPriceTable } from '../src/prices/load.ts'
 import { carryOverPullRequests } from '../src/store-prs.ts'
 import { CACHE_DB_FILENAME, CacheStore, resolveLedgerHome } from '../src/store.ts'
@@ -47,7 +47,8 @@ try {
 	const claudeLoadMs = ms(t)
 	t = performance.now()
 	const loaded = await loadClaudeFromCache({ store, skipSync: true, includeCodex: true, includeTimeline: true, includeCostStates: false, includeParseErrors: false, includeEvidence: true, includeDispatches: true })
-	const full = mergeOtherHarnesses(store, loaded)
+	const full = prepareCorpus(store, loaded)
+	const models = new Map()
 	const fullLoadMs = ms(t)
 	t = performance.now()
 	await syncCodexCache(store, {})
@@ -76,7 +77,7 @@ try {
 	const index = indexSessions(full)
 	const largest = order.reduce((best, i) => (s.requests[i]! > s.requests[best]! ? i : best), 0)
 	t = performance.now()
-	const answer = sessionAnswer(full, index, snapshot, { id: s.id[largest]! }) as SessionDetail
+	const answer = sessionAnswer(full, index, models, snapshot, { id: s.id[largest]! }) as SessionDetail
 	const answerMs = ms(t)
 	const answerBytes = Buffer.byteLength(JSON.stringify(answer))
 	print(
@@ -88,7 +89,7 @@ try {
 		const top = byUsd(harness).slice(0, 28)
 		const acc = { idle: [0, 0], compaction: [0, 0], other: [0, 0], resets: 0 }
 		for (const i of top) {
-			const a = sessionAnswer(full, index, snapshot, { id: s.id[i]! }) as SessionDetail
+			const a = sessionAnswer(full, index, models, snapshot, { id: s.id[i]! }) as SessionDetail
 			const b = a.totals.breaks
 			acc.idle[0]! += b.afterIdle.count
 			acc.idle[1]! += b.afterIdle.usd ?? 0
