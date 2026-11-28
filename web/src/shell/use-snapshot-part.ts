@@ -41,12 +41,9 @@ export function watchSnapshotPart<N extends SnapshotPartName>(source: Pick<Panel
 	}
 }
 
-/** One snapshot part for a screen, kept current on `ledger.changed`. */
+/** One snapshot part for a screen, kept current on `ledger.changed`. A new `name` reads as loading until its part lands. */
 export function useSnapshotPart<N extends SnapshotPartName>(name: N): PartState<N> {
-	const [state, setState] = useState<PartState<N>>({ kind: 'loading' })
-	useEffect(() => {
-		setState({ kind: 'loading' })
-		return watchSnapshotPart(host, name, setState)
-	}, [name])
-	return state
+	const [held, setHeld] = useState<{ readonly name: N; readonly state: PartState<N> }>({ name, state: { kind: 'loading' } })
+	useEffect(() => watchSnapshotPart(host, name, (state) => setHeld({ name, state })), [name])
+	return held.name === name ? held.state : { kind: 'loading' }
 }

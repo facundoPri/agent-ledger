@@ -27,7 +27,7 @@ describe('hash routes', () => {
 		expect(parseHash('#sessions?pr=agent-ledger%2346')).toEqual({ kind: 'screen', screen: 'sessions', pr: 'agent-ledger#46' })
 	})
 
-	test.each(['', '#', '#waste', '#cache', '#work', '#sessions/', '#sessions/s1/req/x', '#sessions/s1/other/1', '#plan/extra', '#%E0%A4%A', '#sessions?pr=', '#sessions?x=1', '#sessions?pr=a%231&x=1', '#repos?pr=a%231', '#sessions/s1?pr=a%231', '#sessions?pr=a?b'])('%s falls back to Plan', (hash) => {
+	test.each(['', '#', '#waste', '#cache', '#work', '#sessions/', '#sessions/s1/req/x', '#sessions/s1/other/1', '#plan/extra', '#%E0%A4%A', '#sessions?pr=', '#sessions?x=1', '#sessions?pr=a%231&x=1', '#repos?pr=a%231', '#sessions/s1?pr=a%231', '#sessions?pr=a?b', '#sessions?pr=%E0'])('%s falls back to Plan', (hash) => {
 		expect(parseHash(hash)).toEqual({ kind: 'screen', screen: 'plan' })
 	})
 })

@@ -30,10 +30,13 @@ const isScreen = (value: string): value is ScreenId => SCREENS.some((s) => s.id 
 export function parseHash(hash: string): Route {
 	const [path = '', query, ...extra] = hash.replace(/^#\/?/, '').split('?')
 	if (query !== undefined) {
-		const params = new URLSearchParams(query)
-		const pr = params.get('pr')
-		if (path === 'sessions' && extra.length === 0 && [...params.keys()].length === 1 && pr !== null && pr !== '') return { kind: 'screen', screen: 'sessions', pr }
-		return DEFAULT_ROUTE
+		const match = /^pr=([^&=]+)$/.exec(query)
+		if (path !== 'sessions' || extra.length > 0 || match === null) return DEFAULT_ROUTE
+		try {
+			return { kind: 'screen', screen: 'sessions', pr: decodeURIComponent(match[1]!) }
+		} catch {
+			return DEFAULT_ROUTE
+		}
 	}
 	const parts = path.split('/').map((p) => {
 		try {
