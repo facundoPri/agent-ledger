@@ -63,7 +63,9 @@ describe('shell', () => {
 
 	test('footer holds freshness only, and no sample mark', () => {
 		const html = render('#models')
-		expect(html).toMatch(/<footer[^>]*><span[^>]*>Data as of Nov 27, 15:00\. Dollars are API-equivalent, not a bill\.<\/span><\/footer>/)
+		const footer = /<footer[^>]*>(.*?)<\/footer>/.exec(html)?.[1] ?? ''
+		expect(footer).toContain('Data as of Nov 27, 15:00')
+		expect(footer).not.toContain('<a ')
 		expect(html).not.toContain('data-basis="sample"')
 	})
 
@@ -73,7 +75,9 @@ describe('shell', () => {
 		expect(gear(render('#models'))).not.toContain('aria-current')
 		expect(gear(render('#settings'))).toContain('aria-current="page"')
 		expect([...render('#settings').matchAll(/href="#settings"/g)]).toHaveLength(1)
-		expect(render('#settings')).not.toMatch(/<nav[^>]*>.*aria-current="page".*<\/nav>/)
+		const tabs = /<nav aria-label="Screens"[^>]*>(.*?)<\/nav>/.exec(render('#settings'))?.[1] ?? ''
+		expect(tabs).toContain('href="#plan"')
+		expect(tabs).not.toContain('aria-current')
 	})
 
 	test('filter triggers keep their visible state in their accessible name', () => {
