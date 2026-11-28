@@ -9,8 +9,6 @@ import type { ScreenProps } from './screen'
 import { Shell } from './shell'
 import { fixtureSnapshot } from './snapshot'
 
-// The v1 plan cards talk to the host at import time; the shell only needs to place them.
-vi.mock('@/views/plan', () => ({ PlanPanel: ({ provider }: { provider: string }) => <div data-plan-provider={provider} /> }))
 // Screens that read the host import it; outside a browser its import would open an EventSource. Effects never run here.
 vi.mock('@/orca', () => ({ host: {} }))
 const toolsProps = vi.hoisted(() => [] as ScreenProps[])
@@ -87,9 +85,8 @@ describe('shell', () => {
 		expect(render('#models')).not.toContain('Nothing in this filter has a price')
 	})
 
-	test('Plan shows the Codex cards only when Codex is the only harness', () => {
-		expect(render('#plan')).toContain('data-plan-provider="claude"')
-		expect(render('#plan', { ...DEFAULT_FILTERS, harnesses: ['codex'] })).toContain('data-plan-provider="codex"')
+	test('Plan opens on Limits and Usage', () => {
+		expect(render('#plan')).toMatch(/Reading limits…[\s\S]*Usage/)
 	})
 
 	test('a screen gets the core part and can change the filters', () => {

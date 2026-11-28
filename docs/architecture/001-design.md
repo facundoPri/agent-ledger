@@ -134,7 +134,6 @@ agent-ledger/
 		plugin/protocol.ts    PluginRequests and PluginPanelEvents declarations
 		plugin/worker.ts      activate(orca): sync loop, panels.handle, statusBar.update
 		plugin/app/           the one HTML panel, built from web/ by `npm run build:panel` and committed
-		plugin/plan-chart.js  Plan cards and burndown SVGs as strings, used by the panel
 		plugin/*.test.ts      worker tests that import `orca/testing`, run by `orca plugin test src`
 ```
 
@@ -477,7 +476,7 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 
 ### 6.2 Orca panel
 
-One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/` (shadcn/ui, Recharts). Before FAC-413 this was a components panel with `Tabs`, `KeyValue` and `Table`, plus a separate Plan HTML panel. A view switcher picks Plan or one of the views below. Plan keeps the `plan-chart.js` cards. Each ledger view calls `plugin.request('view', { name, range, workspaceId })` and shows the recommendation, four stat tiles, one ranked bar chart, and lists that page with `hasMore`. Narrow widths get expandable list rows and wide widths get tables. Basis shows on each number: a dotted underline means allocated, and a `~` prefix adds estimated. Colors come from Orca's `--orca-*` theme variables. `files.saveAs` exports the current view's JSON from the panel menu.
+One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/` (shadcn/ui, Recharts). Before FAC-413 this was a components panel with `Tabs`, `KeyValue` and `Table`, plus a separate Plan HTML panel. A view switcher picks Plan or one of the views below. Plan is a React screen (`web/src/screens/plan.tsx`) that reads the snapshot parts and the `plan` request. Each ledger view calls `plugin.request('view', { name, range, workspaceId })` and shows the recommendation, four stat tiles, one ranked bar chart, and lists that page with `hasMore`. Narrow widths get expandable list rows and wide widths get tables. Basis shows on each number: a dotted underline means allocated, and a `~` prefix adds estimated. Colors come from Orca's `--orca-*` theme variables. `files.saveAs` exports the current view's JSON from the panel menu.
 
 | Tab | Question | Data | What to change |
 |---|---|---|---|
