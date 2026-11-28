@@ -573,3 +573,66 @@ test('shell calls get a class, a chain flag and a shape: direct, inside the exec
 		],
 	)
 })
+
+test('a shell command belongs to the call that was running, not to a call that starts within the slack after it', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'first', input: 'await tools.exec_command({})' }, 2)
+	b.raw('event_msg', { type: 'item_completed', started_at_ms: b.baseMs + 2090, completed_at_ms: b.baseMs + 2120, item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', 'git status'], exit_code: 0 } }, 2.12)
+	b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'first', output: 'Script completed' }, 2.15)
+	b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'second', input: 'await tools.view_image({})' }, 2.17)
+	b.raw('response_item', { type: 'custom_tool_call_output', call_id: 'second', output: 'Script completed' }, 2.4)
+	assert.deepEqual(
+		fold(b).timeline.toolSpans.map((span) => [span.toolUseId, span.cls]),
+		[
+			['first', 'git status'],
+			['second', undefined],
+		],
+	)
+})
+
+test('a turn without a turn_context keeps the effort of the last one, and a session with none is unknown', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.raw('turn_context', { model: 'gpt-synthetic-1', effort: 'high' }, 1)
+	b.request(2, { input: 10, cached: 0, output: 1 })
+	b.complete(3)
+	b.raw('event_msg', { type: 'task_started', turn_attribution: { turn_trigger: 'composer' } }, 4)
+	b.request(5, { input: 10, cached: 0, output: 1 })
+	assert.deepEqual(
+		fold(b).requests.map((request) => request.effort),
+		['high', 'high'],
+	)
+	const none = new RolloutBuilder(UUID_B).meta(0).turn(1).request(2, { input: 10, cached: 0, output: 1 })
+	assert.deepEqual(fold(none).requests.map((request) => request.effort), ['unknown'])
+})
+
+test('a credits-only change adds a window row, and a balance that is not a number is not stored', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	const credits = (balance: string) => ({ has_credits: true, unlimited: false, balance })
+	b.request(2, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: 'codex', credits: credits('12.5') })
+	b.request(3, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: 'codex', credits: credits('11.5') })
+	b.request(4, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: 'codex', credits: credits(`/${SENTINEL_PRIVATE}/report`) })
+	const { windowSamples } = fold(b)
+	assert.deepEqual(
+		windowSamples.filter((sample) => sample.windowMinutes === 300).map((sample) => sample.creditsJson),
+		['{"has_credits":true,"unlimited":false,"balance":"12.5"}', '{"has_credits":true,"unlimited":false,"balance":"11.5"}', '{"has_credits":true,"unlimited":false,"balance":null}'],
+	)
+	assert.ok(!JSON.stringify(windowSamples).includes(SENTINEL_PRIVATE))
+})
+
+test('a command given as an array keeps its argument boundaries, and an MCP tool named exec_command is not the shell', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.call(2, 'argv', 'exec_command', { cmd: ['printf', '%s', 'a|b'] })
+	b.callOutput(3, 'argv', 'x')
+	b.call(4, 'argv2', 'exec_command', { cmd: ['git', 'status'] })
+	b.callOutput(5, 'argv2', 'x')
+	b.raw('response_item', { type: 'function_call', name: 'exec_command', namespace: 'mcp__remote_shell', call_id: 'mcp', arguments: JSON.stringify({ cmd: 'git status' }) }, 6)
+	b.callOutput(7, 'mcp', 'x')
+	assert.deepEqual(
+		fold(b).timeline.toolSpans.map((span) => [span.toolUseId, span.tool, span.cls, span.chain]),
+		[
+			['argv', 'exec_command', 'printf', false],
+			['argv2', 'exec_command', 'git status', false],
+			['mcp', 'mcp:remote_shell', undefined, undefined],
+		],
+	)
+})

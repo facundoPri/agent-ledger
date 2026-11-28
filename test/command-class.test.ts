@@ -91,3 +91,42 @@ test(`${SECRET}: no path, argument, script name, package name, flag value or quo
 		assert.ok(!(shape ?? '').includes('/'), `shape has a path for ${command}`)
 	}
 })
+
+test('a program named like an Object.prototype member does not throw', () => {
+	for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+		assert.doesNotThrow(() => classifyCommand(`${name} --help`))
+		assert.equal(cls(`${name} --help`), name === '__proto__' ? 'other' : name.toLowerCase())
+	}
+})
+
+test('only known verbs reach the class and the shape; a positional word never does', () => {
+	assert.deepEqual(classifyCommand('git --git-dir private-repo status'), { cls: 'git status', chain: false, shape: 'git status' })
+	assert.deepEqual(classifyCommand('git private-repo status --short'), { cls: 'git', chain: false, shape: 'git --short' })
+	assert.deepEqual(classifyCommand('gh browse private-docs'), { cls: 'gh browse', chain: false, shape: 'gh browse' })
+	assert.deepEqual(classifyCommand('gh pr private-thing'), { cls: 'gh pr', chain: false, shape: 'gh pr' })
+	assert.deepEqual(classifyCommand('docker run private-image --rm'), { cls: 'docker', chain: false, shape: 'docker run --rm' })
+	assert.deepEqual(classifyCommand('make private-target'), { cls: 'make', chain: false, shape: 'make' })
+})
+
+test('values glued to a flag and words after -- stay out of the shape', () => {
+	assert.equal(classifyCommand('mysql -pxy').shape, 'mysql')
+	assert.equal(classifyCommand('touch -- --private-note').shape, 'touch')
+	assert.equal(classifyCommand('rg -n --glob "*.ts" needle').shape, 'rg -n --glob')
+})
+
+test('a heredoc delimiter with a hyphen still hides its body', () => {
+	const result = classifyCommand("true <<'END-OF-DOC'\nprivate-note arg | more\nEND-OF-DOC\ngit status")
+	assert.deepEqual(result, { cls: 'git status', chain: false, shape: 'git status' })
+})
+
+test('a package name next to a browser tool is not promoted to the shape', () => {
+	assert.deepEqual(classifyCommand('npx private-package playwright'), { cls: 'npx', chain: false, shape: 'npx' })
+	assert.deepEqual(classifyCommand('npx -y playwright test'), { cls: 'browser', chain: false, shape: 'npx playwright -y' })
+	assert.deepEqual(classifyCommand('ego-browser open page'), { cls: 'browser', chain: false, shape: 'ego-browser' })
+})
+
+test('a quoted program still runs, and an escaped operator is not an operator', () => {
+	assert.equal(cls('"/usr/bin/git" status'), 'git status')
+	assert.equal(classifyCommand('echo a\\|b').chain, false)
+	assert.equal(classifyCommand('git status \\\n  --short').shape, 'git status --short')
+})

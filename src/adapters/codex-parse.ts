@@ -145,7 +145,8 @@ function creditsJsonOf(value: unknown): string | null {
 	if (!isRec(value)) return null
 	const hasCredits = typeof value.has_credits === 'boolean' ? value.has_credits : null
 	const unlimited = typeof value.unlimited === 'boolean' ? value.unlimited : null
-	const balance = str(value.balance)
+	// A balance is a number written as text; anything else is not a balance and is not stored.
+	const balance = typeof value.balance === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.balance) ? value.balance : null
 	if (hasCredits === null && unlimited === null && balance === null) return null
 	return JSON.stringify({ has_credits: hasCredits, unlimited, balance })
 }
@@ -232,7 +233,8 @@ export function shellScriptOf(command: readonly string[]): string {
 	if (command.length === 3 && shell !== undefined && SHELL_WRAPPER.test(shell) && /^-\w*c$/.test(flag ?? '') && script !== undefined) {
 		return script
 	}
-	return command.join(' ')
+	// Words with spaces or shell characters are quoted, so a literal `a|b` argument is not read as a pipe.
+	return command.map((word) => (/^[\w./:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)).join(' ')
 }
 
 function subcommandWords(script: string, program: string): string | undefined {
@@ -317,7 +319,7 @@ export function parseCall(payload: Rec): { callId: string; call: CallFacts } | n
 	let shell: ShellFacts | null = null
 	// Browser signals read the decoded command: in the raw JSON a newline is `\n`, which hides a word boundary.
 	let code = input
-	if (SHELL_CALLS.has(name)) {
+	if (server === null && SHELL_CALLS.has(name)) {
 		const cmd = args?.cmd ?? args?.command
 		const script = typeof cmd === 'string' ? cmd : Array.isArray(cmd) ? shellScriptOf(cmd.map(String)) : null
 		if (script !== null) {

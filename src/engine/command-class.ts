@@ -23,34 +23,81 @@ const LEADERS = new Set(['do', 'then', 'else'])
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 const BROWSER_PROGRAMS = new Set(['ego-browser', 'agent-browser', 'playwright', 'puppeteer'])
 const BROWSER_LAUNCHERS = new Set(['npx', 'bunx', 'pnpm', 'node'])
-/** Programs whose subcommand names what the call does and so is kept in the class. */
-const SUBCOMMAND_PROGRAMS = new Set(['git', 'gh', 'orca'])
+const LAUNCH_VERBS = new Set(['exec', 'dlx', 'x'])
 /** Package and build runners: the subcommand is kept only when it is a known verb, never a package, script or target name. */
 const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'bunx', 'cargo', 'go', 'make', 'deno', 'uv', 'pip', 'pip3'])
 const TEST_WORDS = /^(?:test|check|lint|typecheck|tsc|vitest|jest|pytest|spec)$/
 const RUNNER_VERBS = new Set(['install', 'add', 'ci', 'i', 'build', 'run', 'exec', 'dev', 'start', 'init', 'x', 'create', 'sync'])
-/** Other tools whose first word is a verb, kept in the shape only. */
-const VERB_PROGRAMS = new Set(['docker', 'kubectl', 'brew'])
+// A subcommand is kept only when it is in a closed list of verbs: the first word after a program can also be a path,
+// a branch, a package or a secret, and only a list can tell them apart.
+const GIT_VERBS = new Set([
+	'add', 'am', 'apply', 'archive', 'bisect', 'blame', 'branch', 'bundle', 'cat-file', 'checkout', 'cherry-pick', 'clean', 'clone',
+	'commit', 'config', 'count-objects', 'describe', 'diff', 'difftool', 'fetch', 'for-each-ref', 'format-patch', 'fsck', 'gc', 'grep',
+	'hash-object', 'help', 'init', 'lfs', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'maintenance', 'merge', 'merge-base', 'mergetool',
+	'mv', 'name-rev', 'notes', 'prune', 'pull', 'push', 'range-diff', 'rebase', 'reflog', 'remote', 'reset', 'restore', 'rev-list',
+	'rev-parse', 'revert', 'rm', 'shortlog', 'show', 'show-ref', 'sparse-checkout', 'stash', 'status', 'submodule', 'switch',
+	'symbolic-ref', 'tag', 'update-ref', 'version', 'whatchanged', 'worktree',
+])
+const GH_GROUPS = new Set([
+	'alias', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'completion', 'config', 'extension', 'gist', 'gpg-key', 'help',
+	'issue', 'label', 'org', 'pr', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'ssh-key', 'status', 'variable',
+	'workflow',
+])
+const GH_ACTIONS = new Set([
+	'archive', 'cancel', 'checkout', 'checks', 'clone', 'close', 'comment', 'create', 'delete', 'develop', 'diff', 'disable', 'download',
+	'edit', 'enable', 'fork', 'get', 'list', 'lock', 'merge', 'pin', 'ready', 'rename', 'reopen', 'rerun', 'review', 'run', 'set',
+	'status', 'sync', 'transfer', 'unarchive', 'unlock', 'unpin', 'upload', 'view', 'watch',
+])
+const ORCA_GROUPS = new Set([
+	'automations', 'browser', 'comment', 'computer', 'github', 'linear', 'orchestration', 'plugin', 'repo', 'status', 'tab', 'terminal',
+	'worktree',
+])
+const TOOL_VERBS = new Set([
+	'apply', 'build', 'cleanup', 'compose', 'config', 'cp', 'delete', 'describe', 'doctor', 'exec', 'get', 'images', 'info', 'install',
+	'list', 'logs', 'network', 'port-forward', 'ps', 'pull', 'push', 'rm', 'rmi', 'rollout', 'run', 'scale', 'search', 'services', 'start',
+	'stop', 'tap', 'top', 'uninstall', 'update', 'upgrade', 'volume',
+])
+const VERBS_OF: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	['git', GIT_VERBS],
+	['gh', GH_GROUPS],
+	['orca', ORCA_GROUPS],
+	['docker', TOOL_VERBS],
+	['kubectl', TOOL_VERBS],
+	['brew', TOOL_VERBS],
+])
+/** Programs whose known subcommand joins the class (`git add`, `gh pr`); for the others it appears in the shape only. */
+const CLASS_SUBCOMMAND_PROGRAMS = new Set(['git', 'gh', 'orca'])
 const SUBCOMMAND_WORD = /^[a-z][a-z0-9-]{0,20}$/
-/** `-x`, `-la`, `--stat`. A short flag longer than three letters could be glued to a value (`-pSECRET`), so it is dropped. */
-const FLAG_NAME = /^(?:-[A-Za-z]{1,3}|--[A-Za-z][A-Za-z0-9-]{1,29})$/
+/** `-x` and `--stat`. A short cluster could be glued to a value (`-pSECRET`), so only a single letter is kept. */
+const FLAG_NAME = /^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9-]{1,29})$/
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
-/** `git -C <dir>` and its kin: flags before the subcommand that take a value. */
-const VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-	git: new Set(['-C', '-c']),
-	gh: new Set(['--repo', '-R']),
-}
+/** `git -C <dir>` and its kin: flags before the subcommand that take a value in the next word. */
+const VALUE_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+	['git', new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace'])],
+	['gh', new Set(['--repo', '-R'])],
+])
 const MAX_FLAGS = 3
 const MAX_SHAPE_LENGTH = 60
 const WRAPPED_SHELL = /^\s*(?:\S*\/)?(?:ba|z|da)?sh\s+-\w*c\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*$/
+const PLAIN_WORD = /^[A-Za-z0-9_.\/+-]+$/
 
+/**
+ * Text with quoted strings and escapes reduced to what the classifier may read. A quoted word of plain characters keeps
+ * its text (`"/usr/bin/git" status` still runs git); any other quoted text becomes `""`, so operators inside it count for nothing.
+ */
 function stripQuotes(command: string): string {
-	return command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
+	return command
+		.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_match, double: string | undefined, single: string | undefined) => {
+			const inner = double ?? single ?? ''
+			return PLAIN_WORD.test(inner) ? inner : '""'
+		})
+		.replace(/\\\n/g, ' ')
+		.replace(/\\[\s\S]/g, '_')
 }
 
 /** Drops heredoc bodies: their lines are text, not commands. The opening line stays. */
 function stripHeredocs(command: string): string {
-	return command.replace(/(<<-?\s*(['"]?)(\w+)\2[^\n]*\n)[\s\S]*?(\n\s*\3(?=\n|$))/g, '$1$4')
+	return command.replace(/(<<(?!<)-?\s*(['"]?)([^\s'"<>|&;]+)\2[^\n]*\n)[\s\S]*?\n\s*\3(?=\n|$)/g, '$1')
 }
 
 function programOf(raw: string): string {
@@ -86,46 +133,63 @@ function commandIndex(tokens: readonly string[]): number {
 	}
 }
 
+/** Arguments before any `--`, minus the values of the program's value-taking flags. */
+function argumentsOf(program: string, rest: readonly string[]): string[] {
+	const valueFlags = VALUE_FLAGS.get(program)
+	const args: string[] = []
+	for (let i = 0; i < rest.length; i += 1) {
+		const token = rest[i]!
+		if (token === '--') break
+		if (valueFlags?.has(token) === true) {
+			i += 1
+			continue
+		}
+		args.push(token)
+	}
+	return args
+}
+
 function classifyFirst(stripped: string): { cls: string; shape: string | null } {
 	for (const tokens of segmentsOf(stripped)) {
 		const at = commandIndex(tokens)
 		if (at === -1) continue
 		const program = programOf(tokens[at]!)
 		if (SKIPPED.has(program) || program.startsWith('#')) continue
-		const valueFlags = VALUE_FLAGS[program]
-		const args: string[] = []
-		const rest = tokens.slice(at + 1)
-		for (let i = 0; i < rest.length; i += 1) {
-			if (valueFlags?.has(rest[i]!)) {
-				i += 1
-				continue
-			}
-			args.push(rest[i]!)
-		}
-		const words = args.filter((arg) => !arg.startsWith('-'))
-		let sub: string | null = SUBCOMMAND_WORD.test(words[0] ?? '') ? words[0]! : null
-		let viaRun = false
-		if (sub === 'run' && SUBCOMMAND_WORD.test(words[1] ?? '')) {
-			sub = words[1]!
-			viaRun = true
-		}
+		const args = argumentsOf(program, tokens.slice(at + 1))
+		const words = args.filter((arg) => !arg.startsWith('-')).filter((word) => SUBCOMMAND_WORD.test(word))
+		const firstWord = args.find((arg) => !arg.startsWith('-'))
 		const flags = [...new Set(args.filter((arg) => arg.startsWith('-')).map((arg) => arg.replace(/=.*$/, '')).filter((arg) => FLAG_NAME.test(arg)))].slice(0, MAX_FLAGS)
-		const browser = BROWSER_PROGRAMS.has(program) || (BROWSER_LAUNCHERS.has(program) && args.some((arg) => BROWSER_PROGRAMS.has(arg)))
-		const testWord = sub !== null && TEST_WORDS.test(sub)
+
+		const [first, second] = args.filter((arg) => !arg.startsWith('-'))
+		// The tool is the first word, or the word after `pnpm exec`: a package name in front of it is an argument.
+		const launched = first !== undefined && LAUNCH_VERBS.has(first) ? second : first
+		const browserArg = BROWSER_LAUNCHERS.has(program) && launched !== undefined && BROWSER_PROGRAMS.has(launched) ? launched : undefined
+		const browser = BROWSER_PROGRAMS.has(program) || browserArg !== undefined
+		const isRunner = RUNNERS.has(program)
+		// `bun run typecheck`: the script word decides the class, and only a test-like one reaches the shape.
+		const viaRun = isRunner && firstWord === 'run' && words[1] !== undefined && args.indexOf(words[1]) === args.indexOf('run') + 1
+		const sub = viaRun ? words[1]! : firstWord !== undefined && SUBCOMMAND_WORD.test(firstWord) ? firstWord : null
+		const testWord = isRunner && sub !== null && TEST_WORDS.test(sub)
+		const known = sub !== null && (VERBS_OF.get(program)?.has(sub) === true || (isRunner && !viaRun && (testWord || RUNNER_VERBS.has(sub))))
+
 		let cls = program
 		if (browser) cls = 'browser'
-		else if (SUBCOMMAND_PROGRAMS.has(program)) cls = sub === null ? program : `${program} ${sub}`
-		else if (RUNNERS.has(program)) {
+		else if (CLASS_SUBCOMMAND_PROGRAMS.has(program)) cls = known ? `${program} ${sub}` : program
+		else if (isRunner) {
 			if (testWord) cls = `${program === 'npx' ? 'npm' : program} test`
 			else if (sub !== null && RUNNER_VERBS.has(sub)) cls = `${program} ${sub}`
 		}
-		const freeText = stripped.includes('<<') || program === 'other' || program === 'script' || program === 'echo' || program === 'printf' || SHELLS.has(program)
+
+		const freeText = tokens.some((token) => token.includes('<<')) || program === 'other' || program === 'script' || program === 'echo' || program === 'printf' || SHELLS.has(program)
 		if (freeText) return { cls, shape: program === 'other' ? null : program }
-		const keepsSub = browser || SUBCOMMAND_PROGRAMS.has(program) || VERB_PROGRAMS.has(program) || (RUNNERS.has(program) && sub !== null && (testWord || RUNNER_VERBS.has(sub)))
-		// `bun run typecheck` keeps the script word only when it is a test-like one; any other script name stays out.
-		const subWords = viaRun ? (testWord ? ['run', sub] : ['run']) : keepsSub ? [sub] : []
-		const second = program === 'gh' && sub !== null && SUBCOMMAND_WORD.test(words[1] ?? '') ? words[1]! : null
-		const shape = [program, ...subWords, second, ...flags].filter((part): part is string => part !== null && part !== undefined).join(' ')
+		let parts: (string | null)[]
+		if (browserArg !== undefined) parts = [program, browserArg]
+		else if (viaRun) parts = [program, 'run', testWord ? sub : null]
+		else {
+			const action = program === 'gh' && known ? words[1] : undefined
+			parts = [program, known ? sub : null, action !== undefined && GH_ACTIONS.has(action) ? action : null]
+		}
+		const shape = [...parts, ...flags].filter((part): part is string => part !== null).join(' ')
 		return { cls, shape: shape.slice(0, MAX_SHAPE_LENGTH) }
 	}
 	return { cls: 'other', shape: null }

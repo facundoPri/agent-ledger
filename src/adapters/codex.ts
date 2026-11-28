@@ -212,7 +212,7 @@ interface Folded {
 
 interface Cursor {
 	model: string | null
-	/** The `effort` of the latest `turn_context`; `turn_context` is written per turn, so a turn without one is `unknown`. */
+	/** The `effort` of the latest `turn_context`. Real rollouts do not repeat `turn_context` in every turn (resetting per turn left 2.4 % of requests unknown, against 0.3 % when it carries), so a turn without one keeps the last. */
 	effort: string
 	prevTotal: CodexUsage | null
 	pendingUsage: { at: number; usage: CodexUsage }[]
@@ -448,17 +448,26 @@ const WINDOW_SLACK_MS = 100
 
 function attachByTime<T extends { start: number; end: number }>(drafts: readonly CallDraft[], items: readonly T[]): Map<CallDraft, T[]> {
 	const attached = new Map<CallDraft, T[]>()
-	for (const item of items) {
+	// The index of the last draft that started at or before `limit`.
+	const lastStartedBy = (limit: number): number => {
 		let low = 0
 		let high = drafts.length - 1
 		let found = -1
 		while (low <= high) {
 			const mid = (low + high) >> 1
-			if (drafts[mid]!.start <= item.start + WINDOW_SLACK_MS) {
+			if (drafts[mid]!.start <= limit) {
 				found = mid
 				low = mid + 1
 			} else high = mid - 1
 		}
+		return found
+	}
+	for (const item of items) {
+		// A call that was already running when the item started owns it; the slack only catches an item stamped just before its call.
+		const running = lastStartedBy(item.start)
+		const owner = running === -1 ? undefined : drafts[running]
+		const owns = owner !== undefined && (owner.end === null || item.end <= owner.end + WINDOW_SLACK_MS)
+		const found = owns ? running : lastStartedBy(item.start + WINDOW_SLACK_MS)
 		const draft = found === -1 ? undefined : drafts[found]
 		if (draft === undefined || item.start < draft.start - WINDOW_SLACK_MS) continue
 		if (draft.end !== null && item.end > draft.end + WINDOW_SLACK_MS) continue
@@ -637,7 +646,7 @@ function assemble(sourcePath: string, state: Folded, parseErrors: ParseErrorReco
 	for (const reading of state.readings) {
 		const key = `${reading.limitId ?? ''}:${reading.minutes}`
 		const previous = lastReading.get(key)
-		if (previous !== undefined && previous.usedPct === reading.usedPct && previous.resetsAt === reading.resetsAt && previous.planType === reading.planType) continue
+		if (previous !== undefined && previous.usedPct === reading.usedPct && previous.resetsAt === reading.resetsAt && previous.planType === reading.planType && previous.creditsJson === reading.creditsJson) continue
 		lastReading.set(key, reading)
 		windowSamples.push({
 			provider: 'codex',
