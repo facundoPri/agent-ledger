@@ -5,7 +5,7 @@ import { heatStep } from '@/charts/heat-grid'
  * middle step leaves a gap: the first three take foreground ink and the last two background ink, each at least 4.5:1
  * against the panel's fallback colors in both themes (shade.test.ts).
  */
-export const SHADE_MIX = [16, 28, 40, 64, 82] as const
+export const SHADE_MIX = [20, 31, 42, 64, 82] as const
 const FIRST_LIGHT_INK = 3
 
 export interface Shade {

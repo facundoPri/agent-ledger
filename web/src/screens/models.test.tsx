@@ -93,6 +93,13 @@ describe('Models screen', () => {
 		expect(text(render('usd'))).not.toContain('other ')
 	})
 
+	test('with nothing priced in `$`, the header shows the unpriced tokens and no $0', () => {
+		const unpriced = coreOf([{ harness: 'codex', model: 'gpt-6.2-sol', effort: 'max', tokens: 2_000, usd: null }])
+		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={unpriced} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
+		expect(text(html)).toContain('2.00K tok')
+		expect(html).not.toContain('$0')
+	})
+
 	test('an empty filter says so instead of a $0 table', () => {
 		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={coreOf([])} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
 		expect(html).toContain('Nothing in this filter.')
