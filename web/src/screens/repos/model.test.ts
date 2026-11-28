@@ -76,6 +76,8 @@ describe('reposView', () => {
 			['website', 5, 0, 1, true],
 			['Others', 2, null, null, false],
 		])
+		const codexOnly = reposView(snapshot, filters({ harnesses: new Set(['codex']) }), sessions, null)
+		expect(codexOnly.repos.map((r) => [r.label, r.share])).toEqual([['website', null]])
 		const tokens = reposView(snapshot, filters({ unit: 'tokens' }), sessions, null)
 		expect(tokens.repos.map((r) => r.label)).toEqual(['website', 'agent-ledger', 'Others'])
 	})

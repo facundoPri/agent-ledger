@@ -95,7 +95,8 @@ export interface RepoRow {
 	readonly repo: string | null
 	readonly label: string
 	readonly amount: Amount
-	readonly share: number
+	/** `null` in `$` for a repo with no price at all: a share of dollars would read as $0. */
+	readonly share: number | null
 	/** `null` while the sessions part loads. */
 	readonly prs: number | null
 	readonly worktrees: number | null
@@ -167,7 +168,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			repo: key,
 			label: key === null ? 'Others' : repoName(key),
 			amount: r,
-			share: totalValue > 0 ? valueOf(r, unit) / totalValue : 0,
+			share: unit === 'usd' && r.usd === 0 && r.unpricedTokens > 0 ? null : totalValue > 0 ? valueOf(r, unit) / totalValue : 0,
 			prs: inRangeRows === null || key === null ? null : new Set(rows.map((s) => s.pr).filter((p) => p !== null)).size,
 			worktrees: inRangeRows === null || key === null ? null : new Set(rows.map((s) => worktreeOf(s, key))).size,
 			byFolderName: rows.some((s) => s.byFolderName),
@@ -189,12 +190,20 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 		coverage = { linked, noPr, outside, held: share < 0.995 ? share : null }
 	}
 
+	const byPr = new Map<string, SessionRow[]>()
+	for (const s of chosen ?? []) {
+		if (s.pr === null) continue
+		const list = byPr.get(s.pr)
+		if (list === undefined) byPr.set(s.pr, [s])
+		else list.push(s)
+	}
+
 	const detail = (repo: string | null): RepoDetail | null => {
 		if (inRangeRows === null || chosen === null) return null
 		const rows = byRepo.get(repo) ?? []
 		const prKeys = new Set(rows.map((s) => s.pr).filter((p): p is string => p !== null))
 		const prRows: PrRow[] = [...prKeys].map((key) => {
-			const all = chosen.filter((s) => s.pr === key)
+			const all = byPr.get(key)!
 			return {
 				key,
 				label: prLabel(key),

@@ -204,7 +204,7 @@ function CoverageBar({ coverage, unit }: { coverage: Coverage; unit: Unit }) {
 
 function RepoButton({ row, rank, max, unit, open, wide, onPick }: { row: RepoRow; rank: number; max: number; unit: Unit; open: boolean; wide: boolean; onPick: () => void }) {
 	const meta = [
-		`${shareText(row.share)} of the total`,
+		row.share === null ? null : `${shareText(row.share)} of the total`,
 		row.prs !== null && row.prs > 0 ? `${row.prs} ${row.prs === 1 ? 'PR' : 'PRs'}` : null,
 		row.worktrees !== null && row.worktrees > 1 ? `${row.worktrees} worktrees` : null,
 	].filter((x): x is string => x !== null)
