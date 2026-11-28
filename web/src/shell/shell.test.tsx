@@ -58,14 +58,17 @@ describe('shell', () => {
 		const html = render('#models')
 		expect(html).toMatch(/<span class="sr-only">Range: <\/span>.*?Nov 1 – 27/)
 		expect(html).toMatch(/<span class="sr-only">Filters: <\/span>/)
-		expect(html).not.toMatch(/aria-label="(Range|Filters|Repository|Harness)"[^>]*popovertarget/i)
+		for (const name of ['Repository', 'Harness']) expect(html).toContain(`<span class="sr-only">${name}: </span>`)
+		const triggers = [...html.matchAll(/<button[^>]*popovertarget[^>]*>/gi)].map((m) => m[0])
+		expect(triggers).toHaveLength(3)
+		for (const tag of triggers) expect(tag).not.toContain('aria-label=')
 	})
 
 	test('$ is disabled when nothing in the filter has a price, and the screen gets tokens', () => {
 		const codexOnly = { ...DEFAULT_FILTERS, harnesses: ['codex'] }
 		const html = render('#models', codexOnly)
-		expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*aria-label="Dollars"[^>]*disabled=""[^>]*aria-describedby="[^"]+"/)
-		expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*aria-label="Tokens"/)
+		expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*disabled=""[^>]*aria-describedby="[^"]+"[^>]*><span aria-hidden="true">\$<\/span><span class="sr-only">\$ Dollars<\/span>/)
+		expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>Tokens<\/button>/)
 		expect(html).toContain('Nothing in this filter has a price')
 		expect(render('#models')).not.toContain('Nothing in this filter has a price')
 	})

@@ -8,6 +8,12 @@ import { harnessColor, repoLabel, type ResolvedFilters, type ShellSnapshot } fro
 const TRIGGER = 'flex h-8 min-w-0 items-center gap-1.5 rounded-md border bg-background px-2.5 text-[13px] hover:bg-accent'
 const WIDE = '(min-width: 900px)'
 
+/** The dialog box has no padding, so a hit on the dialog element outside its rect is the backdrop. */
+function onBackdrop(e: { target: EventTarget; currentTarget: HTMLElement; clientX: number; clientY: number }): boolean {
+	const box = e.currentTarget.getBoundingClientRect()
+	return e.target === e.currentTarget && (e.clientY < box.top || e.clientY > box.bottom || e.clientX < box.left || e.clientX > box.right)
+}
+
 function HarnessDots({ snapshot, resolved }: { snapshot: ShellSnapshot; resolved: ResolvedFilters }) {
 	return (
 		<span aria-hidden className="flex shrink-0 items-center gap-1">
@@ -78,6 +84,7 @@ export function WideFilters(props: FieldProps) {
 /** Under 900 px: one summary button that opens the filters in a bottom sheet. */
 export function NarrowFilters(props: FieldProps) {
 	const sheet = useRef<HTMLDialogElement>(null)
+	const pressedBackdrop = useRef(false)
 	// The sheet belongs to the narrow layout: widening past 900 px hides its row, so close it rather than leave the page inert.
 	useEffect(() => {
 		const wide = matchMedia(WIDE)
@@ -100,10 +107,11 @@ export function NarrowFilters(props: FieldProps) {
 			<dialog
 				ref={sheet}
 				aria-label="Filters"
+				// Close only when the press and the release both land on the backdrop: a drag that starts in the sheet and ends outside it keeps the sheet.
+				onPointerDown={(e) => (pressedBackdrop.current = onBackdrop(e))}
 				onClick={(e) => {
-					// Only a click on the backdrop: the dialog box itself has no padding, so any hit outside its rect is the backdrop.
-					const box = e.currentTarget.getBoundingClientRect()
-					if (e.target === e.currentTarget && (e.clientY < box.top || e.clientY > box.bottom || e.clientX < box.left || e.clientX > box.right)) e.currentTarget.close()
+					if (pressedBackdrop.current && onBackdrop(e)) e.currentTarget.close()
+					pressedBackdrop.current = false
 				}}
 				className="m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-t bg-background p-0 text-[13px] text-foreground [inset:auto_0_0_0] backdrop:bg-black/40"
 			>

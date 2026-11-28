@@ -25,6 +25,17 @@ export function App() {
 
 function Ledger({ initial }: { initial: Filters }) {
 	const route = useRoute()
+	// A panel left open past midnight moves "This month" and "Last 7 days" with the clock.
+	const [today, setToday] = useState(() => isoDay(new Date()))
+	useEffect(() => {
+		const tick = () => setToday(isoDay(new Date()))
+		const timer = setInterval(tick, 60_000)
+		document.addEventListener('visibilitychange', tick)
+		return () => {
+			clearInterval(timer)
+			document.removeEventListener('visibilitychange', tick)
+		}
+	}, [])
 	const [filters, setFilters] = useState(initial)
 	// The snapshot endpoint (W1-f) replaces this sample.
 	const snapshot = useMemo(() => fixtureSnapshot(Date.now()), [])
@@ -35,5 +46,5 @@ function Ledger({ initial }: { initial: Filters }) {
 		saved.current = filters
 		void host.storage.set(FILTERS_KEY, filters as never).catch(() => undefined)
 	}, [filters])
-	return <Shell route={route} filters={filters} today={isoDay(new Date())} snapshot={snapshot} sample onFilters={onFilters} />
+	return <Shell route={route} filters={filters} today={today} snapshot={snapshot} sample onFilters={onFilters} />
 }

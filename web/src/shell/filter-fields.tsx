@@ -98,7 +98,13 @@ export function HarnessField({ snapshot, today, resolved, onChange }: FieldProps
 const sameRepo = (a: RepoFilter, b: RepoFilter) => a.kind === b.kind && (a.kind !== 'repo' || (b.kind === 'repo' && a.id === b.id))
 
 export function RepoField({ snapshot, resolved, onChange }: FieldProps) {
-	const rows = repoSpend(snapshot, resolved.range, resolved.harnesses, resolved.unit)
+	const spent = repoSpend(snapshot, resolved.range, resolved.harnesses, resolved.unit)
+	const chosen = resolved.repo
+	// A chosen repo idle in this range still shows, at zero, so the reader sees why the screens are empty.
+	const rows =
+		chosen.kind === 'all' || spent.some((r) => sameRepo(r.repo, chosen))
+			? spent
+			: [...spent, { repo: chosen, label: chosen.kind === 'others' ? 'Others outside any repo' : chosen.id, usd: 0, unpricedTokens: 0, tokens: 0 }]
 	const measure = (r: (typeof rows)[number]) => (resolved.unit === 'usd' ? r.usd : r.tokens)
 	const top = Math.max(1, ...rows.map(measure))
 	const option = (repo: RepoFilter, label: string, value: ReactNode, share: number | null) => {
@@ -123,7 +129,7 @@ export function RepoField({ snapshot, resolved, onChange }: FieldProps) {
 				option(
 					r.repo,
 					r.label,
-					resolved.unit === 'tokens' ? formatTokens(r.tokens) : r.usd > 0 ? formatUsd(r.usd) : <Basis kind="noPrice" explain={`No price for these models. ${formatTokens(r.unpricedTokens)} in range.`}>no price</Basis>,
+					resolved.unit === 'tokens' || r.tokens === 0 ? formatTokens(r.tokens) : r.usd > 0 ? formatUsd(r.usd) : <Basis kind="noPrice" explain={`No price for these models. ${formatTokens(r.unpricedTokens)} in range.`}>no price</Basis>,
 					measure(r) / top,
 				),
 			)}

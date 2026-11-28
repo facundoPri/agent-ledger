@@ -15,7 +15,6 @@ export function UnitToggle({ saved, priced, onChange }: { saved: Unit; priced: b
 		<button
 			type="button"
 			aria-pressed={shown === unit}
-			aria-label={unit === 'usd' ? 'Dollars' : 'Tokens'}
 			disabled={disabled}
 			title={disabled ? NO_PRICE : undefined}
 			aria-describedby={disabled ? reason : undefined}
@@ -26,7 +25,14 @@ export function UnitToggle({ saved, priced, onChange }: { saved: Unit; priced: b
 				unit === 'usd' && 'min-w-8',
 			)}
 		>
-			{label}
+			{unit === 'usd' ? (
+				<>
+					<span aria-hidden>$</span>
+					<span className="sr-only">$ Dollars</span>
+				</>
+			) : (
+				label
+			)}
 		</button>
 	)
 	return (

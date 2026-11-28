@@ -80,6 +80,8 @@ describe('token format', () => {
 		[950, '950 tok'],
 		[12_345, '12.3K tok'],
 		[999_600, '1.00M tok'],
+		[9_996, '10.0K tok'],
+		[99_960_000, '100M tok'],
 		[1_700_000_000, '1.70B tok'],
 	])('%d reads %s', (value, label) => {
 		expect(formatTokens(value)).toBe(label)
