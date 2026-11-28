@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 import { classifyCommand } from '../engine/command-class.ts'
+import { branchKey } from '../engine/project.ts'
 import { extractBashProgramKey } from './claude.ts'
 
 // P7: one Codex rollout record in, one typed event out. A parser keeps lengths, names, ids, classes, and times only.
@@ -175,13 +176,15 @@ export function parseSessionMeta(payload: Rec): CodexSessionMeta | null {
 	const id = str(payload.id)
 	if (id === null) return null
 	const git = isRec(payload.git) ? payload.git : null
+	// The raw branch can carry private text; only its key leaves the parser, as with Claude.
+	const rawBranch = str(git?.branch)
 	const source = payload.source
 	const threadSpawn =
 		isRec(source) && isRec(source.subagent) && isRec(source.subagent.thread_spawn) ? source.subagent.thread_spawn : null
 	return {
 		id,
 		cwd: str(payload.cwd),
-		branch: str(git?.branch),
+		branch: rawBranch === null ? null : branchKey(rawBranch),
 		originator: str(payload.originator),
 		source: typeof source === 'string' ? source : isRec(source) ? (Object.keys(source)[0] ?? null) : null,
 		threadSource: str(payload.thread_source),
