@@ -1,7 +1,6 @@
 import { ChevronRightIcon } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { shareText, Swatch } from '@/charts/base'
-import { HEAT_STEPS, heatStep } from '@/charts/heat-grid'
 import { modelPalette, NEUTRAL, type ModelPalette } from '@/charts/palette'
 import { SegmentedBar } from '@/charts/segmented-bar'
 import { cn } from '@/lib/utils'
@@ -9,6 +8,7 @@ import { Basis } from '@/shell/basis'
 import { rangeLabel, type Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
+import { SHADE_MIX, shadeAt, shadeOf } from './models/shade'
 import { effortColumns, modelsView, UNKNOWN_EFFORT, valueOf, type Amount, type ModelRow, type Part } from './models/view'
 
 export function ModelsScreen({ core, filters, today }: ScreenProps) {
@@ -17,7 +17,6 @@ export function ModelsScreen({ core, filters, today }: ScreenProps) {
 	const palette = useMemo(() => modelPalette(view.rows.map((r) => ({ model: r.model, tokens: r.all.total.tokens, priced: r.priced }))), [view])
 	const shown = unit === 'usd' ? view.rows.filter((r) => r.priced) : view.rows
 	const folded = unit === 'usd' ? view.rows.filter((r) => !r.priced) : []
-	const roleTotal = valueOf(view.main, unit) + valueOf(view.sub, unit)
 	const [open, setOpen] = useState(false)
 	// The folded table, once open, shares the columns so both line up.
 	const efforts = effortColumns(open ? view.rows : shown)
@@ -31,11 +30,8 @@ export function ModelsScreen({ core, filters, today }: ScreenProps) {
 				{view.rows.length > 0 && (
 					<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 						<span className="num text-[28px] leading-tight font-semibold tracking-[-0.02em]">{amountText(view.total, unit)}</span>
-						{roleTotal > 0 && (
-							<span className="num text-[13px] text-muted-foreground">
-								main {shareText(valueOf(view.main, unit) / roleTotal)} · subagents {shareText(valueOf(view.sub, unit) / roleTotal)}
-							</span>
-						)}
+						{unit === 'usd' && view.total.unpricedTokens > 0 && <UnpricedMark tokens={view.total.unpricedTokens} className="text-[13px]" />}
+						<RoleShares main={view.main} sub={view.sub} other={view.other} unit={unit} className="text-[13px]" separator=" · " />
 					</div>
 				)}
 			</header>
@@ -58,7 +54,11 @@ export function ModelsScreen({ core, filters, today }: ScreenProps) {
 const amountText = (a: Amount, unit: Unit): string => (unit === 'usd' ? formatUsd(a.usd) : formatTokens(a.tokens))
 /** Inside a cell the unit is the column's: "12.3K", not "12.3K tok". */
 const cellText = (a: Amount, unit: Unit): string => (unit === 'usd' ? formatUsd(a.usd) : formatTokens(a.tokens).replace(/ tok$/, ''))
+/** Narrow cells hold about 40 px: "$1.5K" instead of "$1,536". */
+const compactUsd = (usd: number): string => (usd >= 1000 ? `$${(usd / 1000).toFixed(usd >= 9950 ? 0 : 1)}K` : formatUsd(usd))
 const effortLabel = (e: string, narrow: boolean): string => (e === UNKNOWN_EFFORT ? (narrow ? '?' : 'unknown') : e)
+const ROLE_LABEL = { main: 'Main agent', sub: 'Subagents' } as const
+const OTHER_ROLES = 'Auto-review and automation threads: neither the main agent nor a subagent.'
 const shortName = (model: string): string => model.replace(/^claude-/, '')
 
 interface TableProps {
@@ -85,7 +85,7 @@ function ModelTable({ rows, efforts, unit, palette }: TableProps) {
 	const scale = { efforts, max, unit }
 	return (
 		<>
-			<table className="hidden w-full table-fixed border-collapse min-[900px]:table" style={{ maxWidth: TABLE_FIXED_PX + efforts.length * EFFORT_MAX_PX }}>
+			<table aria-label={unit === 'usd' ? 'Dollars by model and effort' : 'Tokens by model and effort'} className="hidden w-full table-fixed border-collapse min-[900px]:table" style={{ maxWidth: TABLE_FIXED_PX + efforts.length * EFFORT_MAX_PX }}>
 				<colgroup>
 					<col className="w-[168px]" />
 					<col className="w-[84px]" />
@@ -96,11 +96,11 @@ function ModelTable({ rows, efforts, unit, palette }: TableProps) {
 				</colgroup>
 				<thead>
 					<tr className="text-xs text-muted-foreground [&>th]:border-b">
-						<th className="pb-1.5 text-left font-normal">Model</th>
-						<th className="pb-1.5 text-right font-normal">{unit === 'usd' ? 'Dollars' : 'Tokens'}</th>
-						<th className="pr-2 pb-1.5 pl-3 text-left font-normal">Main vs subagents</th>
+						<th scope="col" className="pb-1.5 text-left font-normal">Model</th>
+						<th scope="col" className="pb-1.5 text-right font-normal">{unit === 'usd' ? 'Dollars' : 'Tokens'}</th>
+						<th scope="col" className="pr-2 pb-1.5 pl-3 text-left font-normal">Main vs subagents</th>
 						{efforts.map((e) => (
-							<th key={e} className="px-0.5 pb-1.5 text-center font-normal">
+							<th key={e} scope="col" className="px-0.5 pb-1.5 text-center font-normal">
 								{effortLabel(e, false)}
 							</th>
 						))}
@@ -109,9 +109,9 @@ function ModelTable({ rows, efforts, unit, palette }: TableProps) {
 				{rows.map((r) => (
 					<tbody key={r.model} className="[&:not(:last-of-type)>tr:last-child>*]:border-b [&>tr:first-child>*]:pt-2.5 [&>tr:last-child>*]:pb-2.5">
 						<tr>
-							<td className="truncate pr-2 align-middle">
+							<th scope="row" className="truncate pr-2 text-left align-middle font-normal">
 								<ModelName model={r.model} palette={palette} />
-							</td>
+							</th>
 							<td className="num text-right align-middle text-[15px] font-semibold">
 								<RowAmount amount={r.all.total} unit={unit} />
 							</td>
@@ -127,8 +127,12 @@ function ModelTable({ rows, efforts, unit, palette }: TableProps) {
 						{r.split &&
 							(['main', 'sub'] as const).map((role) => (
 								<tr key={role} className="text-[13px] text-muted-foreground">
-									<td className="pt-1 pl-[18px]">{role === 'main' ? 'Main agent' : 'Subagents'}</td>
-									<td className="num pt-1 text-right">{amountText(r[role].total, unit)}</td>
+									<th scope="row" className="pt-1 pl-[18px] text-left font-normal">
+										{ROLE_LABEL[role]}
+									</th>
+									<td className="num pt-1 text-right">
+										<RowAmount amount={r[role].total} unit={unit} />
+									</td>
 									<td />
 									{efforts.map((e) => (
 										<td key={e} className="px-0.5 pt-1">
@@ -152,24 +156,27 @@ function ModelTable({ rows, efforts, unit, palette }: TableProps) {
 						<RoleBar row={r} unit={unit} />
 						<Strip efforts={efforts}>
 							{efforts.map((e) => (
-								<span key={e} className="truncate text-center text-xs text-muted-foreground">
-									{effortLabel(e, true)}
+								<span key={e} className="truncate text-center text-xs text-muted-foreground" title={e}>
+									<span aria-hidden>{effortLabel(e, true)}</span>
+									<span className="sr-only">{e}</span>
 								</span>
 							))}
 							{efforts.map((e) => (
-								<EffortCell key={e} part={r.all} effort={e} {...scale} />
+								<EffortCell key={e} part={r.all} effort={e} narrow {...scale} />
 							))}
 						</Strip>
 						{r.split &&
 							(['main', 'sub'] as const).map((role) => (
 								<div key={role} className="space-y-1">
 									<div className="flex justify-between text-[13px] text-muted-foreground">
-										<span>{role === 'main' ? 'Main agent' : 'Subagents'}</span>
-										<span className="num">{amountText(r[role].total, unit)}</span>
+										<span>{ROLE_LABEL[role]}</span>
+										<span className="num">
+											<RowAmount amount={r[role].total} unit={unit} />
+										</span>
 									</div>
 									<Strip efforts={efforts}>
 										{efforts.map((e) => (
-											<EffortCell key={e} part={r[role]} effort={e} compact {...scale} />
+											<EffortCell key={e} part={r[role]} effort={e} compact narrow {...scale} />
 										))}
 									</Strip>
 								</div>
@@ -203,33 +210,52 @@ function RowAmount({ amount, unit }: { amount: Amount; unit: Unit }) {
 	if (unit === 'tokens' || amount.unpricedTokens === 0) return amountText(amount, unit)
 	return (
 		<span className="inline-flex flex-col items-end">
-			{formatUsd(amount.usd)}
-			<Basis kind="noPrice" explain="These tokens have no price, so they are not in the dollars." className="text-xs font-normal text-muted-foreground">
-				{formatTokens(amount.unpricedTokens)}
-			</Basis>
+			{amount.tokens > amount.unpricedTokens && formatUsd(amount.usd)}
+			<UnpricedMark tokens={amount.unpricedTokens} className="text-xs font-normal" />
 		</span>
 	)
 }
 
 function RoleBar({ row, unit }: { row: ModelRow; unit: Unit }) {
-	const main = valueOf(row.main.total, unit)
-	const sub = valueOf(row.sub.total, unit)
-	const total = main + sub
-	if (total <= 0) return null
+	const parts = [
+		{ key: 'main', label: 'Main agent', amount: row.main.total, ...NEUTRAL[0]! },
+		{ key: 'other', label: 'Other roles', amount: row.other.total, ...NEUTRAL[2]! },
+		{ key: 'sub', label: 'Subagents', amount: row.sub.total, ...NEUTRAL[3]! },
+	].map(({ amount, ...p }) => ({ ...p, value: valueOf(amount, unit), text: cellText(amount, unit) }))
+	if (parts.every((p) => p.value <= 0)) return null
 	return (
 		<div className="space-y-1">
-			<SegmentedBar
-				label="Main agent and subagents"
-				parts={[
-					{ key: 'main', label: 'Main agent', value: main, text: cellText(row.main.total, unit), ...NEUTRAL[0]! },
-					{ key: 'sub', label: 'Subagents', value: sub, text: cellText(row.sub.total, unit), ...NEUTRAL[3]! },
-				]}
-			/>
-			<div className="num flex justify-between text-xs text-muted-foreground">
-				<span>main {shareText(main / total)}</span>
-				<span>subagents {shareText(sub / total)}</span>
-			</div>
+			<SegmentedBar label="Main agent, subagents and other roles" parts={parts} />
+			<RoleShares main={row.main.total} sub={row.sub.total} other={row.other.total} unit={unit} className="flex justify-between gap-2 text-xs" />
 		</div>
+	)
+}
+
+/** "main 41% · subagents 59%": the roles that spent, with "other" (auto-review, automation) named in a tooltip. */
+function RoleShares({ main, sub, other, unit, className, separator }: { main: Amount; sub: Amount; other: Amount; unit: Unit; className?: string; separator?: string }) {
+	const total = valueOf(main, unit) + valueOf(sub, unit) + valueOf(other, unit)
+	if (total <= 0) return null
+	const parts = (
+		[
+			['main', main],
+			['other', other],
+			['subagents', sub],
+		] as const
+	)
+		.filter(([, a]) => valueOf(a, unit) > 0)
+		.map(([label, a]) => (
+			<span key={label} className={cn('whitespace-nowrap', label === 'other' && 'underline decoration-current/50 decoration-dotted underline-offset-[3px]')} title={label === 'other' ? OTHER_ROLES : undefined}>
+				{label} {shareText(valueOf(a, unit) / total)}
+			</span>
+		))
+	return <span className={cn('num text-muted-foreground', className)}>{separator === undefined ? parts : parts.flatMap((p, i) => (i === 0 ? [p] : [separator, p]))}</span>
+}
+
+function UnpricedMark({ tokens, className }: { tokens: number; className?: string }) {
+	return (
+		<Basis kind="noPrice" explain="These tokens have no price, so they are not in the dollars." className={cn('num text-muted-foreground', className)}>
+			{formatTokens(tokens)}
+		</Basis>
 	)
 }
 
@@ -240,20 +266,32 @@ interface CellProps {
 	readonly max: number
 	/** A sub-row: 20 px, the share only. */
 	readonly compact?: boolean
+	/** The narrow strip: dollars in thousands. */
+	readonly narrow?: boolean
 }
 
 /** The effort's share of the row and its amount, shaded by the amount on the table's one scale. */
-function EffortCell({ part, effort, unit, max, compact = false }: CellProps) {
+function EffortCell({ part, effort, unit, max, compact = false, narrow = false }: CellProps) {
 	const amount = part.byEffort.get(effort)
 	const value = amount === undefined ? 0 : valueOf(amount, unit)
 	const rowValue = valueOf(part.total, unit)
-	const step = heatStep(value, max)
+	const shade = shadeOf(value, max)
 	const box = cn('flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-md px-0.5 whitespace-nowrap', compact ? 'h-5' : 'h-[42px]')
-	if (amount === undefined || step < 0 || rowValue <= 0) return <div className={box} style={{ background: 'var(--chart-track)' }} />
+	if (amount !== undefined && unit === 'usd' && amount.usd === 0 && amount.unpricedTokens > 0)
+		return (
+			<div className={cn(box, 'num leading-tight text-muted-foreground', compact && 'flex-row gap-0.5')} style={{ background: 'var(--chart-track)' }}>
+				<span className={compact ? 'text-xs' : 'text-[13px]'}>
+					<span aria-hidden className="mr-1 inline-block size-2 rounded-full border border-dotted border-current" />
+					{compact ? null : 'no price'}
+				</span>
+				<span className="text-xs">{formatTokens(amount.unpricedTokens).replace(/ tok$/, compact ? '' : ' tok')}</span>
+			</div>
+		)
+	if (amount === undefined || shade === null || rowValue <= 0) return <div className={box} style={{ background: 'var(--chart-track)' }} />
 	return (
-		<div className={cn(box, 'num leading-tight')} data-step={step} style={{ background: HEAT_STEPS[step], color: step >= 2 ? 'var(--background)' : 'var(--foreground)' }}>
+		<div className={cn(box, 'num leading-tight')} data-step={shade.step} style={{ background: shade.background, color: shade.ink }}>
 			<span className={cn('font-medium', compact ? 'text-xs' : 'text-[13px]')}>{shareText(value / rowValue)}</span>
-			{!compact && <span className="text-xs opacity-80">{cellText(amount, unit)}</span>}
+			{!compact && <span className="text-xs">{unit === 'usd' && narrow ? compactUsd(amount.usd) : cellText(amount, unit)}</span>}
 		</div>
 	)
 }
@@ -282,8 +320,8 @@ function ShadeKey({ unit }: { unit: Unit }) {
 			<span>shade = {unit === 'usd' ? 'dollars' : 'tokens'}</span>
 			<span className="ml-1">less</span>
 			<span aria-hidden className="inline-flex gap-0.5">
-				{HEAT_STEPS.map((c) => (
-					<i key={c} className="block h-2.5 w-3 rounded-[2px]" style={{ background: c }} />
+				{SHADE_MIX.map((m, step) => (
+					<i key={m} className="block h-2.5 w-3 rounded-[2px]" style={{ background: shadeAt(step).background }} />
 				))}
 			</span>
 			<span>more</span>

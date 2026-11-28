@@ -8,7 +8,18 @@ export interface Amount {
 	unpricedTokens: number
 }
 
-export type Role = 'main' | 'sub'
+/** Main agent; Subagents (spawned threads: subagent and workflow); other roles (auto-review and automation). */
+export type Role = 'main' | 'sub' | 'other'
+
+const ROLE_OF: ReadonlyMap<string, Role> = new Map([
+	['main', 'main'],
+	['subagent', 'sub'],
+	['workflow', 'sub'],
+	['auto-review', 'other'],
+	['automation', 'other'],
+])
+/** A role this screen does not know yet counts as other, never as main or subagent. */
+export const roleOf = (role: string): Role => ROLE_OF.get(role) ?? 'other'
 
 /** One role (or both) of one model: its amount and its amount per effort. */
 export interface Part {
@@ -21,6 +32,7 @@ export interface ModelRow {
 	readonly all: Part
 	readonly main: Part
 	readonly sub: Part
+	readonly other: Part
 	/** Main agent and Subagents sub-rows show (v2-screens.md, Models: the token rule). */
 	readonly split: boolean
 	/** Some of its tokens have a price. A model with none is folded under "no price" in `$`. */
@@ -28,11 +40,12 @@ export interface ModelRow {
 }
 
 export interface ModelsView {
-	/** Priced models first by the unit's value, then the rest by tokens. */
+	/** In `$`, priced models by dollars then the rest by tokens. In Tokens, by tokens. */
 	readonly rows: readonly ModelRow[]
 	readonly total: Amount
 	readonly main: Amount
 	readonly sub: Amount
+	readonly other: Amount
 	/** Requests in the filter, and those with a recorded effort. */
 	readonly requests: number
 	readonly effortKnown: number
@@ -81,8 +94,8 @@ export const valueOf = (a: Amount, unit: Unit): number => (unit === 'usd' ? a.us
  * different efforts? Only when both hold 5 % of the model and 2 % of the table, and some effort's share differs by
  * 15 points or more. Tokens, so `$ | Tokens` never changes which rows open.
  */
-export function showsSplit(main: Part, sub: Part, tableTokens: number): boolean {
-	const model = main.total.tokens + sub.total.tokens
+export function showsSplit(main: Part, sub: Part, modelTokens: number, tableTokens: number): boolean {
+	const model = modelTokens
 	for (const p of [main, sub]) {
 		if (model <= 0 || p.total.tokens / model < MIN_OF_MODEL) return false
 		if (tableTokens <= 0 || p.total.tokens / tableTokens < MIN_OF_TABLE) return false
@@ -99,10 +112,9 @@ export function showsSplit(main: Part, sub: Part, tableTokens: number): boolean 
 /** `daily` of the core part, filtered by range, harness and repo, by model × effort × role. */
 export function modelsView(core: CorePart, filter: ModelsFilter, unit: Unit): ModelsView {
 	const { daily, dims } = core
-	const by = new Map<string, { main: MutablePart; sub: MutablePart }>()
+	const by = new Map<string, Record<Role, MutablePart>>()
 	const total = zero()
-	const main = zero()
-	const sub = zero()
+	const roles: Record<Role, Amount> = { main: zero(), sub: zero(), other: zero() }
 	let requests = 0
 	let effortKnown = 0
 	for (let i = 0; i < daily.day.length; i += 1) {
@@ -114,25 +126,26 @@ export function modelsView(core: CorePart, filter: ModelsFilter, unit: Unit): Mo
 		const priced = daily.unpriced[i]! === 0 && daily.usd[i] !== null
 		const amount: Amount = { tokens, usd: priced ? daily.usd[i]! : 0, unpricedTokens: priced ? 0 : tokens }
 		const effort = dims.effort[daily.effort[i]!]!
-		const role: Role = dims.role[daily.role[i]!] === 'main' ? 'main' : 'sub'
+		const role = roleOf(dims.role[daily.role[i]!]!)
 		const model = dims.model[daily.model[i]!]!
-		const entry = by.get(model) ?? { main: part(), sub: part() }
+		const entry = by.get(model) ?? { main: part(), sub: part(), other: part() }
 		addTo(entry[role], effort, amount)
 		by.set(model, entry)
 		add(total, amount)
-		add(role === 'main' ? main : sub, amount)
+		add(roles[role], amount)
 		requests += daily.requests[i]!
 		if (effort !== UNKNOWN_EFFORT) effortKnown += daily.requests[i]!
 	}
 	const rows = [...by]
 		.map(([model, p]): ModelRow => {
 			const all = part()
-			for (const r of [p.main, p.sub]) for (const [e, a] of r.byEffort) addTo(all, e, a)
-			return { model, all, main: p.main, sub: p.sub, split: showsSplit(p.main, p.sub, total.tokens), priced: all.total.tokens > all.total.unpricedTokens }
+			for (const r of [p.main, p.sub, p.other]) for (const [e, a] of r.byEffort) addTo(all, e, a)
+			return { model, all, ...p, split: showsSplit(p.main, p.sub, all.total.tokens, total.tokens), priced: all.total.tokens > all.total.unpricedTokens }
 		})
 		.filter((r) => r.all.total.tokens > 0)
-		.sort((a, b) => Number(b.priced) - Number(a.priced) || valueOf(b.all.total, a.priced ? unit : 'tokens') - valueOf(a.all.total, a.priced ? unit : 'tokens') || b.all.total.tokens - a.all.total.tokens || a.model.localeCompare(b.model))
-	return { rows, total, main, sub, requests, effortKnown }
+		// In `$` the priced models lead by dollars and the unpriced follow by tokens; in Tokens, tokens alone.
+		.sort((a, b) => (unit === 'usd' ? Number(b.priced) - Number(a.priced) || valueOf(b.all.total, a.priced ? unit : 'tokens') - valueOf(a.all.total, a.priced ? unit : 'tokens') : 0) || b.all.total.tokens - a.all.total.tokens || a.model.localeCompare(b.model))
+	return { rows, total, ...roles, requests, effortKnown }
 }
 
 /** The effort columns the given rows use, in order: the known levels, others by name, unknown last. */

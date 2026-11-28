@@ -22,8 +22,23 @@ describe('modelsView', () => {
 		expect(opus.sub.total).toEqual({ tokens: 80, usd: 8, unpricedTokens: 0 })
 		expect(view.main.usd).toBe(11)
 		expect(view.sub.usd).toBe(8)
+		expect(view.other.usd).toBe(0)
 		const others = modelsView(core, { ...november, repo: { kind: 'others' } }, 'usd')
 		expect(others.total).toEqual({ tokens: 7, usd: 1, unpricedTokens: 0 })
+	})
+
+	test('subagent and workflow threads are subagents; auto-review, automation and unknown roles are other', () => {
+		const core = coreOf([
+			{ model: 'gpt', effort: 'high', role: 'main', tokens: 1, usd: 1 },
+			{ model: 'gpt', effort: 'high', role: 'subagent', tokens: 2, usd: 2 },
+			{ model: 'gpt', effort: 'high', role: 'workflow', tokens: 4, usd: 4 },
+			{ model: 'gpt', effort: 'high', role: 'auto-review', tokens: 8, usd: 8 },
+			{ model: 'gpt', effort: 'high', role: 'automation', tokens: 16, usd: 16 },
+			{ model: 'gpt', effort: 'high', role: 'something-new', tokens: 32, usd: 32 },
+		])
+		const view = modelsView(core, november, 'usd')
+		expect([view.main.usd, view.sub.usd, view.other.usd]).toEqual([1, 6, 56])
+		expect(view.rows[0]!.all.total.usd).toBe(63)
 	})
 
 	test('an unpriced row never adds to dollars; a model with no priced token is not priced', () => {
@@ -108,10 +123,32 @@ describe('the Main agent and Subagents rule', () => {
 		])
 	})
 
-	test('is decided in tokens, whatever the dollars say', () => {
-		const main = { total: { tokens: 100, usd: 1, unpricedTokens: 0 }, byEffort: new Map([['high', { tokens: 100, usd: 1, unpricedTokens: 0 }]]) }
-		const sub = { total: { tokens: 100, usd: 99, unpricedTokens: 0 }, byEffort: new Map([['high', { tokens: 100, usd: 99, unpricedTokens: 0 }]]) }
-		expect(showsSplit(main, sub, 200)).toBe(false)
+	test('is decided in tokens: a dollar mix that differs does not open it, a token mix that differs does', () => {
+		// Same token mix (50/50); in dollars main is 50/50 and subagents 99/1.
+		const sameTokens: Row[] = [
+			{ model: 'opus', effort: 'high', tokens: 50, usd: 1 },
+			{ model: 'opus', effort: 'low', tokens: 50, usd: 1 },
+			{ model: 'opus', effort: 'high', role: 'subagent', tokens: 50, usd: 99 },
+			{ model: 'opus', effort: 'low', role: 'subagent', tokens: 50, usd: 1 },
+		]
+		expect(split(sameTokens, 'usd')).toEqual([['opus', false]])
+		expect(split(sameTokens, 'tokens')).toEqual([['opus', false]])
+		// Token mix 50/50 against 90/10; in dollars both are 50/50.
+		const differentTokens: Row[] = [
+			{ model: 'opus', effort: 'high', tokens: 50, usd: 5 },
+			{ model: 'opus', effort: 'low', tokens: 50, usd: 5 },
+			{ model: 'opus', effort: 'high', role: 'subagent', tokens: 90, usd: 5 },
+			{ model: 'opus', effort: 'low', role: 'subagent', tokens: 10, usd: 5 },
+		]
+		expect(split(differentTokens, 'usd')).toEqual([['opus', true]])
+		expect(split(differentTokens, 'tokens')).toEqual([['opus', true]])
+	})
+
+	test('needs both parts of the model, measured against all its roles', () => {
+		const main = { total: { tokens: 10, usd: 0, unpricedTokens: 0 }, byEffort: new Map([['high', { tokens: 10, usd: 0, unpricedTokens: 0 }]]) }
+		const sub = { total: { tokens: 10, usd: 0, unpricedTokens: 0 }, byEffort: new Map([['low', { tokens: 10, usd: 0, unpricedTokens: 0 }]]) }
+		expect(showsSplit(main, sub, 20, 20)).toBe(true)
+		expect(showsSplit(main, sub, 1_000, 1_000)).toBe(false)
 	})
 })
 

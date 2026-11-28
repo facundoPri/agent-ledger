@@ -31,18 +31,20 @@ const render = (unit: 'usd' | 'tokens') =>
 	renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={core} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+/** The wide layout only; the narrow blocks carry the same rows. */
+const table = (html: string) => html.slice(html.indexOf('<table'), html.indexOf('</table>'))
 
 describe('Models screen', () => {
 	test('the total in dollars and the role split open the screen, with no subtitle under the title', () => {
 		const html = render('usd')
-		expect(text(html)).toMatch(/Models Nov 1 – 27 \$97\.00 main 27% · subagents 73%/)
+		expect(text(html)).toMatch(/Models Nov 1 – 27 \$97\.00 30 tok .* main 27% · subagents 73%/)
+		expect(html).toMatch(/data-basis="noPrice"[^>]*>.*?30 tok/)
 		expect(html).not.toMatch(/<h1[^>]*>Models<\/h1>\s*<p/)
 	})
 
 	test('Main agent and Subagents rows show for the model whose roles differ, and only for it', () => {
-		const html = text(render('usd'))
-		expect(html.match(/Main agent/g)).toHaveLength(2)
-		expect(html.match(/Subagents/g)).toHaveLength(2)
+		const rows = [...table(render('usd')).matchAll(/<th scope="row"[^>]*>(.*?)<\/th>/g)].map((m) => text(m[1]!).trim())
+		expect(rows).toEqual(['sonnet-5-5', 'Main agent', 'Subagents', 'opus-5-5'])
 	})
 
 	test('$: the unpriced model is folded as no price with its tokens, never as $0', () => {
@@ -61,13 +63,34 @@ describe('Models screen', () => {
 	})
 
 	test('the sub-rows are the same in $ and in Tokens', () => {
-		expect(text(render('tokens')).match(/Main agent/g)).toHaveLength(2)
+		expect(text(table(render('tokens'))).match(/Main agent/g)).toHaveLength(1)
 	})
 
 	test('effort coverage of the range, and the unknown column it explains', () => {
 		const html = text(render('usd'))
 		expect(html).toMatch(/Effort recorded on 80\.0 % of requests ?, the rest under unknown/)
 		expect(html).toContain('unknown')
+	})
+
+	test('a priced model\'s effort with no price shows no price and its tokens, not an empty cell', () => {
+		const partly = coreOf([
+			{ model: 'claude-opus-5-5', effort: 'high', tokens: 100, usd: 10 },
+			{ model: 'claude-opus-5-5', effort: 'xhigh', tokens: 40, usd: null },
+		])
+		const html = text(table(renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={partly} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)))
+		expect(html).toMatch(/opus-5-5 \$10\.00 40 tok .*100% \$10\.00 no price 40 tok/)
+	})
+
+	test('auto-review and automation show as other roles, named in a tooltip, only when they spent', () => {
+		const withReview = coreOf([
+			{ model: 'gpt-6.2-sol', effort: 'high', tokens: 90, usd: 9 },
+			{ model: 'gpt-6.2-sol', effort: 'high', role: 'auto-review', tokens: 10, usd: 1 },
+		])
+		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={withReview} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
+		expect(text(html)).toContain('main 90% · other 10%')
+		expect(text(html)).not.toContain('subagents 0%')
+		expect(html).toContain('title="Auto-review and automation threads: neither the main agent nor a subagent."')
+		expect(text(render('usd'))).not.toContain('other ')
 	})
 
 	test('an empty filter says so instead of a $0 table', () => {
