@@ -7,6 +7,7 @@ import { buildBudgetView, type BudgetView } from './engine/budget.ts'
 import { priceRequest, type PriceSnapshot } from './engine/cost.ts'
 import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type SpendIndex, type SpendPoint, type WindowBurndown } from './engine/plan.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
+import { refreshClaudeUsageApi } from './adapters/claude-usage-api.ts'
 import { loadClaudeFromCache, type LoadClaudeFromCacheOptions, type SyncAllOptions } from './sync.ts'
 
 export interface PlanCliOptions extends SyncAllOptions, ClaudeAccountOptions, OpencodeAdapterOptions, Pick<LoadClaudeFromCacheOptions, 'codexHome'> {
@@ -81,7 +82,7 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
 	return {
-		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageCacheSamples),
+		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageApiSamples, subscriptions.sources.usageCacheSamples),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		capUsd: cap.value,
@@ -111,6 +112,8 @@ export function localTimeZone(): string {
 }
 
 export async function loadPlanData(options: PlanCliOptions | undefined, nowMs: number): Promise<PlanData> {
+	// Off unless the owner turned it on; throttled across processes, and a failure falls back to the local readings.
+	await refreshClaudeUsageApi({ ledgerHome: resolveLedgerHome(options), nowMs })
 	const synced = await loadClaudeFromCache({
 		...options,
 		includeCodex: true,

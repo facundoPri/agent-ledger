@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { claudeWindowsSource, mergeClaudeSamples } from '../src/adapters/claude-statusline.ts'
+import {
+	parseCredentials,
+	parseUsageResponse,
+	readUsageApiLines,
+	readUsageApiState,
+	refreshClaudeUsageApi,
+	USAGE_API_MIN_INTERVAL_MS,
+	USAGE_API_URL,
+	usageApiSamples,
+	type OAuthToken,
+} from '../src/adapters/claude-usage-api.ts'
+import { writeUsageApiEnabled } from '../src/budget-config.ts'
+import { parseArgs } from '../src/cli.ts'
+import type { WindowSample } from '../src/domain.ts'
+import { buildWindowBurndown, indexSpend } from '../src/engine/plan.ts'
+
+const MIN = 60_000
+const NOW = Date.UTC(2026, 10, 28, 16, 40)
+const TOKEN = 'sk-ant-oat01-SYNTHETIC-TOKEN-never-on-disk'
+const token = async (): Promise<OAuthToken> => ({ accessToken: TOKEN, expiresAt: NOW + 60 * MIN })
+
+/** The shape of a real answer, trimmed: windows carry `utilization` and an ISO `resets_at`; other keys are ignored. */
+const ANSWER = {
+	five_hour: { utilization: 13, resets_at: '2026-11-28T20:00:00.539881+00:00', limit_dollars: null },
+	seven_day: { utilization: 97, resets_at: '2026-11-30T07:00:00.539905+00:00', limit_dollars: null },
+	seven_day_opus: null,
+	extra_usage: { is_enabled: false },
+}
+
+function withHome<T>(run: (home: string) => Promise<T>): Promise<T> {
+	const home = mkdtempSync(join(tmpdir(), 'agent-ledger-usage-api-'))
+	return run(home).finally(() => rmSync(home, { recursive: true, force: true }))
+}
+
+interface Call {
+	readonly url: string
+	readonly headers: Record<string, string>
+}
+
+function fakeFetch(respond: () => Response | Promise<Response>): { fetch: typeof fetch; calls: Call[] } {
+	const calls: Call[] = []
+	const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+		calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } })
+		return respond()
+	}) as typeof fetch
+	return { fetch: impl, calls }
+}
+
+const json = (body: unknown, init: ResponseInit = {}) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init })
+
+function assertNoTokenOnDisk(home: string): void {
+	for (const name of readdirSync(home)) {
+		const path = join(home, name)
+		if (statSync(path).isFile()) assert.ok(!readFileSync(path, 'utf8').includes(TOKEN), `${name} never holds the token`)
+	}
+}
+
+test('off by default: no token read, no request', async () => {
+	await withHome(async (home) => {
+		let read = false
+		const f = fakeFetch(() => json(ANSWER))
+		const result = await refreshClaudeUsageApi({
+			ledgerHome: home,
+			nowMs: NOW,
+			fetch: f.fetch,
+			readToken: async () => {
+				read = true
+				return token()
+			},
+		})
+		assert.deepEqual(result, { kind: 'disabled' })
+		assert.deepEqual([read, f.calls.length], [false, 0])
+	})
+})
+
+test('on: one request with the bearer token to api.anthropic.com, the reading is stored and the token is not', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const f = fakeFetch(() => json(ANSWER))
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: f.fetch, readToken: token }), { kind: 'recorded', at: NOW })
+		assert.equal(f.calls.length, 1)
+		assert.equal(f.calls[0]!.url, USAGE_API_URL)
+		assert.equal(f.calls[0]!.headers.Authorization, `Bearer ${TOKEN}`)
+		assert.deepEqual(readUsageApiLines(home), [
+			{ at: NOW, five_hour: { used_percentage: 13, resets_at: Date.parse('2026-11-28T20:00:00.539Z') }, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00.539Z') } },
+		])
+		assertNoTokenOnDisk(home)
+		for (const name of readdirSync(home).filter((n) => n.startsWith('claude-usage-api'))) assert.equal(statSync(join(home, name)).mode & 0o777, 0o600)
+	})
+})
+
+test('at most one request per five minutes, across calls', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const f = fakeFetch(() => json(ANSWER))
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: f.fetch, readToken: token })
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 4 * MIN, fetch: f.fetch, readToken: token }), { kind: 'throttled', nextAt: NOW + USAGE_API_MIN_INTERVAL_MS })
+		const both = await Promise.all([0, 1, 2].map(() => refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 6 * MIN, fetch: f.fetch, readToken: token })))
+		assert.equal(both.filter((r) => r.kind === 'recorded').length, 1, 'concurrent refreshes share one slot')
+		assert.equal(f.calls.length, 2)
+	})
+})
+
+test('a failure backs off, honours Retry-After, keeps only a code, and success resets the count', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const limited = fakeFetch(() => new Response(`{"error":"${TOKEN}"}`, { status: 429, headers: { 'retry-after': '1200' } }))
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: limited.fetch, readToken: token }), { kind: 'failed', code: 'http_429' })
+		assert.deepEqual(readUsageApiState(home), { nextAt: NOW + 20 * MIN, failures: 1, lastOkAt: null, lastError: { at: NOW, code: 'http_429' } })
+		const down = fakeFetch(() => {
+			throw new Error(`connect failed with ${TOKEN}`)
+		})
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 20 * MIN, fetch: down.fetch, readToken: token }), { kind: 'failed', code: 'network' })
+		assert.equal(readUsageApiState(home).nextAt, NOW + 20 * MIN + 10 * MIN, 'the second failure waits twice as long')
+		assertNoTokenOnDisk(home)
+		const ok = fakeFetch(() => json(ANSWER))
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 31 * MIN, fetch: ok.fetch, readToken: token })
+		assert.equal(readUsageApiState(home).failures, 0)
+	})
+})
+
+test('an expired or missing token sends nothing', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const f = fakeFetch(() => json(ANSWER))
+		const expired = await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: f.fetch, readToken: async () => ({ accessToken: TOKEN, expiresAt: NOW - 1 }) })
+		assert.deepEqual(expired, { kind: 'failed', code: 'token_expired' })
+		assert.equal(f.calls.length, 0)
+		assert.throws(() => parseCredentials('{"claudeAiOauth":{}}'), { message: 'no_token' })
+		assert.throws(() => parseCredentials('not json'), { message: 'no_token' })
+		assert.deepEqual(parseCredentials(JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, expiresAt: 5, refreshToken: 'r' } })), { accessToken: TOKEN, expiresAt: 5 })
+	})
+})
+
+test('an answer without a readable window is a bad response, not a reading', () => {
+	assert.equal(parseUsageResponse({ five_hour: null, seven_day: null }, NOW), null)
+	assert.equal(parseUsageResponse({ five_hour: { utilization: 140, resets_at: '2026-11-28T20:00:00Z' } }, NOW), null)
+	assert.deepEqual(parseUsageResponse({ seven_day: ANSWER.seven_day }, NOW), { at: NOW, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00.539Z') } })
+})
+
+test('the freshest reading of each window wins, whatever its source, and a usage API reading holds for 15 minutes', () => {
+	const lines = [{ at: NOW, five_hour: { used_percentage: 13, resets_at: NOW + 3 * 60 * MIN }, seven_day: { used_percentage: 97, resets_at: NOW + 2 * 24 * 60 * MIN } }]
+	const api = usageApiSamples(lines, 'acct', NOW)
+	const statusline: WindowSample[] = [{ provider: 'claude', account: 'acct', windowMinutes: 300, at: NOW - 30 * MIN, usedPercent: 9, resetsAt: NOW + 3 * 60 * MIN, source: 'statusline' }]
+	const merged = mergeClaudeSamples(statusline, api, [])!
+	const source = claudeWindowsSource(merged, NOW + MIN)
+	assert.deepEqual([source.fiveHour, source.weekly], ['usage_api', 'usage_api'])
+	const five = merged.filter((s) => s.windowMinutes === 300)
+	const spend = indexSpend([{ at: NOW + 5 * MIN, costUsd: 20 }])
+	assert.deepEqual(buildWindowBurndown(300, five, spend, NOW + 10 * MIN, 1).reading, { usedPercent: 13, at: NOW, source: 'usage_api' })
+	assert.equal(buildWindowBurndown(300, five, spend, NOW + 20 * MIN, 1).reading, null, 'polled, so it does not hold past 15 minutes')
+})
+
+test('claude-usage-api parses enable, disable and status only', () => {
+	assert.deepEqual(parseArgs(['claude-usage-api', 'enable']), { kind: 'claude-usage-api', action: 'enable' })
+	assert.deepEqual(parseArgs(['claude-usage-api', 'status']), { kind: 'claude-usage-api', action: 'status' })
+	assert.equal(parseArgs(['claude-usage-api']).kind, 'error')
+	assert.equal(parseArgs(['claude-usage-api', 'enable', '--now']).kind, 'error')
+})

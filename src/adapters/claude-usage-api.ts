@@ -1,0 +1,312 @@
+import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { WindowSample } from '../domain.ts'
+import { STATUSLINE_RETENTION_MS } from './claude-statusline.ts'
+import { readConfig } from '../budget-config.ts'
+import { withFileLock } from '../store.ts'
+
+// Opt-in (`agent-ledger claude-usage-api enable`): asks Anthropic's usage endpoint for the Claude windows, the one fresh
+// source when every Claude session runs in Orca or the SDK, which never draw the statusline. The endpoint is the one
+// Claude Code polls; it is not documented. The OAuth token is read from the macOS Keychain item "Claude Code-credentials"
+// (or `.credentials.json` elsewhere), held in memory for the one request, and sent only to api.anthropic.com. It is never
+// written, logged, or put in an error. Errors are stored as short codes. At most one request runs per five minutes across
+// every process, and a failure backs off up to an hour.
+
+export const USAGE_API_URL = 'https://api.anthropic.com/api/oauth/usage'
+export const USAGE_API_READINGS_FILENAME = 'claude-usage-api.jsonl'
+export const USAGE_API_STATE_FILENAME = 'claude-usage-api.state.json'
+const MINUTE = 60_000
+export const USAGE_API_MIN_INTERVAL_MS = 5 * MINUTE
+export const USAGE_API_MAX_BACKOFF_MS = 60 * MINUTE
+const REQUEST_TIMEOUT_MS = 10_000
+const KEYCHAIN_TIMEOUT_MS = 5_000
+const READINGS_TRIM_BYTES = 512 * 1024
+
+/** Why a refresh got no reading. Codes only: a message could carry a path or a response body. */
+export type UsageApiFailure = 'local' | 'no_token' | 'token_expired' | 'keychain' | 'timeout' | 'network' | `http_${number}` | 'bad_response'
+
+export type UsageApiRefresh = { readonly kind: 'disabled' } | { readonly kind: 'throttled'; readonly nextAt: number } | { readonly kind: 'recorded'; readonly at: number } | { readonly kind: 'failed'; readonly code: UsageApiFailure }
+
+/** One stored reading: percent 0 to 100 and reset in epoch ms, per window the answer carried. */
+export interface UsageApiLine {
+	readonly at: number
+	readonly five_hour?: { readonly used_percentage: number; readonly resets_at: number }
+	readonly seven_day?: { readonly used_percentage: number; readonly resets_at: number }
+}
+
+/** What the throttle remembers between processes. */
+export interface UsageApiState {
+	/** No request before this. */
+	readonly nextAt: number
+	readonly failures: number
+	readonly lastOkAt: number | null
+	readonly lastError: { readonly at: number; readonly code: UsageApiFailure } | null
+}
+
+const NO_STATE: UsageApiState = { nextAt: 0, failures: 0, lastOkAt: null, lastError: null }
+
+class UsageApiError extends Error {
+	readonly code: UsageApiFailure
+	constructor(code: UsageApiFailure) {
+		super(code)
+		this.name = 'UsageApiError'
+		this.code = code
+	}
+}
+
+// ---------- config ----------
+
+/** `claudeUsageApi.enabled` of `<ledgerHome>/config.json`. Off unless it is exactly `true`. */
+export function usageApiEnabled(ledgerHome: string): boolean {
+	const section = readConfig(ledgerHome).claudeUsageApi
+	return typeof section === 'object' && section !== null && (section as { enabled?: unknown }).enabled === true
+}
+
+// ---------- token ----------
+
+export interface OAuthToken {
+	readonly accessToken: string
+	readonly expiresAt: number | null
+}
+
+/** Pulls the access token out of Claude Code's credentials JSON. Throws `no_token` without one. */
+export function parseCredentials(text: string): OAuthToken {
+	let raw: unknown
+	try {
+		raw = JSON.parse(text)
+	} catch {
+		throw new UsageApiError('no_token')
+	}
+	const oauth = isRecord(raw) ? raw.claudeAiOauth : null
+	if (!isRecord(oauth) || typeof oauth.accessToken !== 'string' || oauth.accessToken === '') throw new UsageApiError('no_token')
+	return { accessToken: oauth.accessToken, expiresAt: typeof oauth.expiresAt === 'number' && Number.isFinite(oauth.expiresAt) ? oauth.expiresAt : null }
+}
+
+/**
+ * Reads Claude Code's OAuth credentials without changing them: `security find-generic-password` on macOS (no shell, stdout
+ * only), `<claude dir>/.credentials.json` elsewhere. The token is never refreshed here: an expired one waits for Claude
+ * Code to refresh it.
+ */
+export async function readClaudeOAuthToken(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<OAuthToken> {
+	if (platform === 'darwin') {
+		const text = await new Promise<string>((resolve, reject) => {
+			execFile('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { timeout: KEYCHAIN_TIMEOUT_MS, encoding: 'utf8' }, (error, stdout) => {
+				if (error === null) resolve(stdout)
+				// Exit 44: no such item. Anything else (a denied dialog, a timeout) is a Keychain failure.
+				else reject(new UsageApiError((error as { code?: unknown }).code === 44 ? 'no_token' : 'keychain'))
+			})
+		})
+		return parseCredentials(text)
+	}
+	const dir = env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), '.claude')
+	const path = join(dir, '.credentials.json')
+	if (!existsSync(path)) throw new UsageApiError('no_token')
+	return parseCredentials(readFileSync(path, 'utf8'))
+}
+
+// ---------- response ----------
+
+/** The two windows of a usage answer: `utilization` 0 to 100 and `resets_at` as ISO text. `null` when neither is readable. */
+export function parseUsageResponse(body: unknown, nowMs: number): UsageApiLine | null {
+	if (!isRecord(body)) return null
+	const window = (value: unknown) => {
+		if (!isRecord(value) || typeof value.utilization !== 'number' || typeof value.resets_at !== 'string') return null
+		const resetsAt = Date.parse(value.resets_at)
+		if (!Number.isFinite(value.utilization) || value.utilization < 0 || value.utilization > 100 || !Number.isFinite(resetsAt) || resetsAt < nowMs - 2 * MINUTE) return null
+		return { used_percentage: value.utilization, resets_at: resetsAt }
+	}
+	const five = window(body.five_hour)
+	const seven = window(body.seven_day)
+	if (five === null && seven === null) return null
+	return { at: nowMs, ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) }
+}
+
+// ---------- refresh ----------
+
+export interface UsageApiOptions {
+	readonly ledgerHome: string
+	readonly nowMs?: number
+	readonly fetch?: typeof fetch
+	readonly readToken?: () => Promise<OAuthToken>
+	readonly signal?: AbortSignal
+}
+
+/**
+ * One request when enabled and the throttle allows it. The slot is taken under the state lock before the request, so two
+ * processes never both ask; the request itself runs outside the lock. Never throws: a failure is a result.
+ */
+export async function refreshClaudeUsageApi(options: UsageApiOptions): Promise<UsageApiRefresh> {
+	try {
+		return await refresh(options)
+	} catch {
+		// A config that is not JSON, or a lock or a write that failed: the local readings still answer.
+		return { kind: 'failed', code: 'local' }
+	}
+}
+
+async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
+	const home = options.ledgerHome
+	const nowMs = options.nowMs ?? Date.now()
+	if (!usageApiEnabled(home)) return { kind: 'disabled' }
+	mkdirSync(home, { recursive: true, mode: 0o700 })
+	const statePath = join(home, USAGE_API_STATE_FILENAME)
+	const slot = await withFileLock(`${statePath}.lock`, () => {
+		const state = readUsageApiState(home)
+		if (nowMs < state.nextAt) return { taken: false as const, state }
+		writeState(home, { ...state, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS })
+		return { taken: true as const, state }
+	})
+	if (!slot.taken) return { kind: 'throttled', nextAt: slot.state.nextAt }
+	let line: UsageApiLine
+	let retryAfterMs = 0
+	try {
+		const token = await (options.readToken ?? (() => readClaudeOAuthToken()))()
+		if (token.expiresAt !== null && token.expiresAt <= nowMs) throw new UsageApiError('token_expired')
+		let response: Response
+		try {
+			response = await (options.fetch ?? fetch)(USAGE_API_URL, {
+				headers: { Authorization: `Bearer ${token.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'agent-ledger' },
+				signal: options.signal === undefined ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : AbortSignal.any([options.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+			})
+		} catch (error) {
+			throw new UsageApiError(error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'timeout' : 'network')
+		}
+		if (!response.ok) {
+			retryAfterMs = retryAfter(response.headers.get('retry-after'), nowMs)
+			throw new UsageApiError(`http_${response.status}`)
+		}
+		let body: unknown
+		try {
+			body = await response.json()
+		} catch {
+			throw new UsageApiError('bad_response')
+		}
+		const parsed = parseUsageResponse(body, nowMs)
+		if (parsed === null) throw new UsageApiError('bad_response')
+		line = parsed
+	} catch (error) {
+		const code: UsageApiFailure = error instanceof UsageApiError ? error.code : 'network'
+		await withFileLock(`${statePath}.lock`, () => {
+			const state = readUsageApiState(home)
+			const failures = state.failures + 1
+			const backoff = Math.min(USAGE_API_MAX_BACKOFF_MS, USAGE_API_MIN_INTERVAL_MS * 2 ** (failures - 1))
+			writeState(home, { ...state, failures, nextAt: nowMs + Math.max(backoff, retryAfterMs), lastError: { at: nowMs, code } })
+		})
+		return { kind: 'failed', code }
+	}
+	appendReading(home, line)
+	await withFileLock(`${statePath}.lock`, () => writeState(home, { ...readUsageApiState(home), failures: 0, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, lastOkAt: nowMs }))
+	return { kind: 'recorded', at: nowMs }
+}
+
+/** `Retry-After` as seconds or an HTTP date, capped at the longest backoff; 0 when absent or unreadable. */
+function retryAfter(value: string | null, nowMs: number): number {
+	if (value === null) return 0
+	const seconds = Number(value)
+	const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - nowMs
+	return Number.isFinite(ms) && ms > 0 ? Math.min(ms, USAGE_API_MAX_BACKOFF_MS) : 0
+}
+
+export function readUsageApiState(ledgerHome: string): UsageApiState {
+	const path = join(ledgerHome, USAGE_API_STATE_FILENAME)
+	if (!existsSync(path)) return NO_STATE
+	try {
+		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+		if (!isRecord(raw)) return NO_STATE
+		const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+		const lastError = isRecord(raw.lastError) && typeof raw.lastError.code === 'string' ? { at: num(raw.lastError.at, 0), code: raw.lastError.code as UsageApiFailure } : null
+		return { nextAt: num(raw.nextAt, 0), failures: num(raw.failures, 0), lastOkAt: typeof raw.lastOkAt === 'number' ? raw.lastOkAt : null, lastError }
+	} catch {
+		return NO_STATE
+	}
+}
+
+function writeState(ledgerHome: string, state: UsageApiState): void {
+	const path = join(ledgerHome, USAGE_API_STATE_FILENAME)
+	const temp = join(ledgerHome, `.${USAGE_API_STATE_FILENAME}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+	try {
+		writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600, flag: 'wx' })
+		renameSync(temp, path)
+	} catch (error) {
+		rmSync(temp, { force: true })
+		throw error
+	}
+}
+
+/** Appends one reading. Past 512 KB the file is rewritten with only the readings of the last 30 days. */
+function appendReading(ledgerHome: string, line: UsageApiLine): void {
+	const path = join(ledgerHome, USAGE_API_READINGS_FILENAME)
+	if (existsSync(path) && statSync(path).size > READINGS_TRIM_BYTES) {
+		const kept = readUsageApiLines(ledgerHome).filter((l) => line.at - l.at <= STATUSLINE_RETENTION_MS)
+		writeFileSync(path, kept.map((l) => `${JSON.stringify(l)}\n`).join(''), { mode: 0o600 })
+	}
+	const torn = existsSync(path) && statSync(path).size > 0 && !readFileSync(path, 'utf8').endsWith('\n')
+	appendFileSync(path, `${torn ? '\n' : ''}${JSON.stringify(line)}\n`, { mode: 0o600 })
+}
+
+// ---------- reading ----------
+
+export function readUsageApiLines(ledgerHome: string): UsageApiLine[] {
+	const path = join(ledgerHome, USAGE_API_READINGS_FILENAME)
+	if (!existsSync(path)) return []
+	const lines: UsageApiLine[] = []
+	for (const row of readFileSync(path, 'utf8').split('\n')) {
+		if (row === '') continue
+		try {
+			const raw: unknown = JSON.parse(row)
+			if (!isRecord(raw) || typeof raw.at !== 'number') continue
+			const window = (v: unknown) => (isRecord(v) && typeof v.used_percentage === 'number' && typeof v.resets_at === 'number' ? { used_percentage: v.used_percentage, resets_at: v.resets_at } : null)
+			const five = window(raw.five_hour)
+			const seven = window(raw.seven_day)
+			lines.push({ at: raw.at, ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) })
+		} catch {
+			// A torn line: skip it.
+		}
+	}
+	return lines
+}
+
+/** Window samples from the stored readings, on the current Claude login's account (the token is that login's). */
+export function usageApiSamples(lines: readonly UsageApiLine[], account: string, nowMs: number): WindowSample[] {
+	const samples: WindowSample[] = []
+	for (const line of lines) {
+		if (nowMs - line.at > STATUSLINE_RETENTION_MS || line.at > nowMs) continue
+		for (const [windowMinutes, reading] of [
+			[300, line.five_hour],
+			[10080, line.seven_day],
+		] as const) {
+			if (reading === undefined) continue
+			samples.push({ provider: 'claude', account, windowMinutes, at: line.at, usedPercent: reading.used_percentage, resetsAt: reading.resets_at, source: 'usage_api' })
+		}
+	}
+	return samples.sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// ---------- CLI text ----------
+
+export const USAGE_API_ENABLE_NOTE = [
+	'claude usage api: on. Plan and the status bar now read the Claude windows from Anthropic every 5 minutes at most.',
+	'What this does:',
+	'- It calls https://api.anthropic.com/api/oauth/usage, the endpoint Claude Code polls. It is not documented and can change.',
+	'- It reads your Claude Code OAuth token from the macOS Keychain ("Claude Code-credentials") or ~/.claude/.credentials.json.',
+	'  The token is never stored, logged or sent anywhere but api.anthropic.com. If macOS asks for Keychain access, the request',
+	'  fails until you allow it; denying it only turns this source off in practice.',
+	'- It uses the network. On a failure it backs off up to an hour and Plan falls back to the statusline and the Claude app.',
+	'- Using your OAuth token outside Claude Code is subject to Anthropic\'s terms: https://code.claude.com/docs/en/legal-and-compliance',
+	'Turn it off with: agent-ledger claude-usage-api disable',
+].join('\n')
+
+export function formatUsageApiStatus(enabled: boolean, state: UsageApiState, nowMs: number): string {
+	const iso = (ms: number | null) => (ms === null ? 'never' : new Date(ms).toISOString())
+	const lines = [`claude usage api: ${enabled ? 'on' : 'off'}`, `  last_ok=${iso(state.lastOkAt)}`]
+	if (state.lastError !== null) lines.push(`  last_error=${state.lastError.code} at ${iso(state.lastError.at)} failures=${state.failures}`)
+	if (enabled && state.nextAt > nowMs) lines.push(`  next_request_after=${iso(state.nextAt)}`)
+	return lines.join('\n')
+}

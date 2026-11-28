@@ -19,7 +19,7 @@ export const STATUSLINE_RETENTION_MS = 30 * DAY
 /** A statusline reading younger than this counts as fresh in `doctor`. */
 export const STATUSLINE_FRESH_MS = 15 * MINUTE
 
-export type ClaudeWindowsSource = 'statusline' | 'claude_json' | 'estimated'
+export type ClaudeWindowsSource = 'statusline' | 'usage_api' | 'claude_json' | 'estimated'
 
 export interface StatuslineWindowReading {
 	/** 0 to 100, as the statusline wrote it. */
@@ -247,13 +247,17 @@ export function statuslineSamples(lines: readonly StatuslineLine[], account: str
 	return [...byKey.values()].sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
 }
 
-/** On a tie in time the more direct source wins: the statusline, then Claude Code's own cache (`claude_json`). */
-const rank = (sample: WindowSample): number => (sample.source === 'statusline' ? 1 : 0)
+/** On a tie in time the more direct source wins: the statusline, then the usage API, then Claude Code's own cache (`claude_json`). */
+const rank = (sample: WindowSample): number => (sample.source === 'statusline' ? 2 : sample.source === 'usage_api' ? 1 : 0)
 
-/** Statusline and Claude Code cache readings as one series, oldest first. At the same instant the statusline sorts last. `null` when neither has one. */
-export function mergeClaudeSamples(statusline: readonly WindowSample[], usageCache: readonly WindowSample[]): readonly WindowSample[] | null {
-	if (statusline.length === 0 && usageCache.length === 0) return null
-	return [...usageCache, ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
+/**
+ * Every Claude reading as one series, oldest first, so the freshest reading of each window is its newest sample whatever
+ * its source. At the same instant the more direct source sorts last. `null` when no source has one.
+ */
+export function mergeClaudeSamples(...sources: readonly (readonly WindowSample[])[]): readonly WindowSample[] | null {
+	const all = sources.flat()
+	if (all.length === 0) return null
+	return all.sort((a, b) => a.at - b.at || rank(a) - rank(b))
 }
 
 export interface ClaudeWindowsSourceView {
@@ -276,7 +280,7 @@ export function claudeWindowsSource(samples: readonly WindowSample[] | null, now
 			if (newest === null || sample.at > newest.at || (sample.at === newest.at && rank(sample) >= rank(newest))) newest = sample
 		}
 		if (newest === null) return { source: 'estimated', at: null }
-		return { source: newest.source === 'statusline' ? 'statusline' : 'claude_json', at: newest.at }
+		return { source: newest.source === 'statusline' || newest.source === 'usage_api' ? newest.source : 'claude_json', at: newest.at }
 	}
 	const fiveHour = of(300)
 	const weekly = of(10080)
