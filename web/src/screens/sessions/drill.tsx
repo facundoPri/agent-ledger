@@ -1,0 +1,294 @@
+import { useEffect, useRef, type ReactNode } from 'react'
+import { XIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { ADDITION_KINDS } from '../../../../src/domain.ts'
+import type { RequestDetail, SessionDetail, SpanDetail } from '../../../../src/engine/session-detail.ts'
+import { STATUS } from '@/charts/palette'
+import { Basis } from '@/shell/basis'
+import { formatUsd } from '@/shell/format'
+import type { Unit } from '@/shell/filters'
+import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
+import { formatDuration, shortDateTime } from './list-model'
+import type { AnswerState } from './use-session'
+import { Amount, Note, Pending, RowBar, tok } from './ui'
+
+/** One modal `<dialog>`: a right panel at 900 px and wider, a bottom sheet under it. Escape and the close button leave. */
+export function DrillDialog({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
+	const ref = useRef<HTMLDialogElement>(null)
+	useEffect(() => {
+		const el = ref.current
+		if (el !== null && !el.open) el.showModal()
+	}, [])
+	return (
+		<dialog
+			ref={ref}
+			aria-label={typeof title === 'string' ? title : 'Detail'}
+			className="drill fixed m-0 flex max-h-[85vh] w-full max-w-none flex-col overflow-hidden border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/30 [inset:auto_0_0_0] max-[899px]:rounded-t-xl min-[900px]:h-full min-[900px]:max-h-none min-[900px]:w-[440px] min-[900px]:[inset:0_0_0_auto]"
+			onCancel={(e) => {
+				e.preventDefault()
+				onClose()
+			}}
+			onClick={(e) => {
+				if (e.target === e.currentTarget) onClose()
+			}}
+		>
+			<div className="flex items-center gap-2 border-b px-4 py-2.5">
+				<h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{title}</h2>
+				<button type="button" aria-label="Close" className="-mr-1 rounded-sm p-1 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onClose}>
+					<XIcon className="size-4" aria-hidden />
+				</button>
+			</div>
+			<div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-xs">{children}</div>
+		</dialog>
+	)
+}
+
+function Facts({ rows }: { rows: readonly (readonly [ReactNode, ReactNode] | null | false)[] }) {
+	return (
+		<dl className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+			{rows.filter((r): r is readonly [ReactNode, ReactNode] => Array.isArray(r)).map(([k, v], i) => (
+				<div key={i} className="contents">
+					<dt className="text-muted-foreground">{k}</dt>
+					<dd className="min-w-0 break-words tabular-nums">{v}</dd>
+				</div>
+			))}
+		</dl>
+	)
+}
+
+const Block = ({ title, children }: { title: ReactNode; children: ReactNode }) => (
+	<section className="mt-4 first:mt-0">
+		<h3 className="mb-1.5 text-xs font-semibold">{title}</h3>
+		{children}
+	</section>
+)
+
+function Linked({ href, children }: { href: string; children: ReactNode }) {
+	return (
+		<a href={href} className="rounded-sm underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">
+			{children}
+		</a>
+	)
+}
+
+function stateNote(state: AnswerState<unknown>, what: string): ReactNode | null {
+	if (state.kind === 'loading') return <Pending height={220} label={`Loading the ${what}`} />
+	if (state.kind === 'not_found') return <Note>This {what} is not in the data any more.</Note>
+	if (state.kind === 'error') return <Note>Could not read the {what} ({state.errorName}).</Note>
+	return null
+}
+
+export interface RequestDrillProps {
+	readonly state: AnswerState<RequestDetail>
+	readonly unit: Unit
+	readonly hrefRequest: (id: string) => string
+	readonly hrefCall: (spanId: string) => string
+	readonly onClose: () => void
+}
+
+export function RequestDrill({ state, unit, hrefRequest, hrefCall, onClose }: RequestDrillProps) {
+	const r = state.kind === 'ready' ? state.answer : null
+	useEffect(() => {
+		if (r === null) return
+		const onKey = (e: KeyboardEvent) => {
+			const to = e.key === 'ArrowLeft' ? r.prev : e.key === 'ArrowRight' ? r.next : null
+			if (to !== null && !(e.target instanceof HTMLSelectElement)) window.location.replace(hrefRequest(to))
+		}
+		window.addEventListener('keydown', onKey)
+		return () => window.removeEventListener('keydown', onKey)
+	}, [r, hrefRequest])
+	const title = r === null ? 'Request' : `${r.threadLabel} · ${r.at === null ? 'request' : shortDateTime(r.at)}`
+	return (
+		<DrillDialog title={title} onClose={onClose}>
+			{r === null ? stateNote(state, 'request') : <RequestBody r={r} unit={unit} hrefRequest={hrefRequest} hrefCall={hrefCall} />}
+		</DrillDialog>
+	)
+}
+
+function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; unit: Unit; hrefRequest: (id: string) => string; hrefCall: (spanId: string) => string }) {
+	const t = r.tokens
+	const write = t.cacheWrite5m + t.cacheWrite1h
+	const total = t.uncached + t.cacheRead + write + t.output
+	const added = ADDITION_KINDS.map((kind) => ({ kind, tokens: r.added[kind] })).filter((a) => a.tokens > 0).sort((a, b) => b.tokens - a.tokens)
+	const b = r.break
+	const names = new Map(r.additions.filter((a) => a.toolUseId !== null && a.name !== null).map((a) => [a.toolUseId!, a.name!]))
+	const nav = (to: string | null, label: ReactNode, aria: string) =>
+		to === null ? (
+			<span className="inline-flex items-center gap-0.5 text-muted-foreground/50">{label}</span>
+		) : (
+			<a href={hrefRequest(to)} aria-label={aria} onClick={(e) => (e.preventDefault(), window.location.replace(hrefRequest(to)))} className="inline-flex items-center gap-0.5 rounded-sm hover:underline">
+				{label}
+			</a>
+		)
+	return (
+		<>
+			<div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+				{nav(r.prev, <><ChevronLeftIcon className="size-3.5" aria-hidden />previous</>, 'Previous request')}
+				{nav(r.next, <>next<ChevronRightIcon className="size-3.5" aria-hidden /></>, 'Next request')}
+				<span className="ml-auto inline-flex gap-3">
+					{nav(r.prevRebuild, <><span style={{ color: STATUS.warn }}>▼</span> previous rebuild</>, 'Previous rebuild')}
+					{nav(r.nextRebuild, <>next rebuild <span style={{ color: STATUS.warn }}>▼</span></>, 'Next rebuild')}
+				</span>
+			</div>
+			<Facts
+				rows={[
+					['Model', `${r.model} · ${r.effort}`],
+					['Thread', r.threadLabel],
+					r.gapMs !== null && ['Since previous', formatDuration(r.gapMs)],
+					[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={r.usd} tokens={total} unit={unit} />],
+					r.cacheReadShare !== null && ['Read from cache', `${Math.round(r.cacheReadShare * 100)}%`],
+					r.compaction && ['Context', 'compacted here'],
+				]}
+			/>
+			<Block title="Tokens">
+				<Facts
+					rows={[
+						['Uncached input', tok(t.uncached)],
+						['Cache read', tok(t.cacheRead)],
+						['Cache write', tok(write)],
+						['Output', tok(t.output)],
+					]}
+				/>
+			</Block>
+			{b !== null && b.cause !== 'compaction' && (
+				<section className="mt-4 rounded-md border px-3 py-2.5" style={{ borderColor: STATUS.warn }}>
+					<h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold">
+						<span style={{ color: STATUS.warn }}>▼</span> Cache rebuild · {CAUSE_LABEL[b.cause] ?? b.cause}
+					</h3>
+					<Facts
+						rows={[
+							['Prefix', b.kind === 'full' ? 'whole prefix lost' : 'part of the prefix lost'],
+							['Dropped from cache', `${tok(b.lossTokens)}${b.cause === 'ttl_expiry' && b.gapMs !== null ? ` after ${formatDuration(b.gapMs)} idle` : ''}`],
+							['Written again', tok(b.rewriteTokens)],
+							b.wasteUsd !== null && [
+								'Lost',
+								<Basis kind="estimated" explain="The cache write paid again for the dropped prefix, over what reading it would have cost.">
+									{formatUsd(b.wasteUsd)}
+								</Basis>,
+							],
+							['Confidence', b.confidence],
+						]}
+					/>
+				</section>
+			)}
+			{added.length > 0 && (
+				<Block
+					title={
+						<span className="flex items-baseline gap-2">
+							New since the previous request
+							<Basis kind="estimated" explain="Split by characters per source, scaled to how much the prompt grew.">
+								estimated split
+							</Basis>
+						</span>
+					}
+				>
+					<ul className="flex flex-col gap-1">
+						{added.map((a) => (
+							<li key={a.kind} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_3.5rem] items-center gap-2">
+								<span className="truncate">{ADDED_LABEL[a.kind]}</span>
+								<RowBar share={a.tokens / added[0]!.tokens} />
+								<span className="text-right tabular-nums">{tok(a.tokens)}</span>
+							</li>
+						))}
+					</ul>
+				</Block>
+			)}
+			{(r.readFirst.length > 0 || r.called.length > 0) && (
+				<Block title="Tool calls">
+					<Facts
+						rows={[
+							r.readFirst.length > 0 && ['Results read first', <CallLinks ids={r.readFirst} names={names} hrefCall={hrefCall} />],
+							r.called.length > 0 && ['Asked for', <CallLinks ids={r.called} names={names} hrefCall={hrefCall} />],
+						]}
+					/>
+				</Block>
+			)}
+		</>
+	)
+}
+
+function CallLinks({ ids, names, hrefCall }: { ids: readonly string[]; names: ReadonlyMap<string, string>; hrefCall: (spanId: string) => string }) {
+	const shown = ids.slice(0, 12)
+	return (
+		<span className="flex flex-wrap gap-x-2 gap-y-0.5">
+			{shown.map((id, i) => (
+				<Linked key={id} href={hrefCall(id)}>
+					{names.get(id) ?? `call ${i + 1}`}
+				</Linked>
+			))}
+			{ids.length > shown.length && <span className="text-muted-foreground">+{ids.length - shown.length}</span>}
+		</span>
+	)
+}
+
+export interface CallDrillProps {
+	readonly state: AnswerState<SpanDetail>
+	readonly unit: Unit
+	readonly hrefRequest: (id: string) => string
+	readonly onClose: () => void
+}
+
+export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps) {
+	const c = state.kind === 'ready' ? state.answer : null
+	const shape = c === null ? null : c.shape !== null && c.shape !== c.cls ? c.shape : null
+	const title = c === null ? 'Tool call' : (c.mcpTool ?? c.cls)
+	return (
+		<DrillDialog title={title} onClose={onClose}>
+			{c === null ? (
+				stateNote(state, 'tool call')
+			) : (
+				<>
+					{shape !== null && <p className="mb-3 rounded-md bg-muted px-2.5 py-1.5 font-mono text-[11.5px] break-words">{shape}</p>}
+					<Facts
+						rows={[
+							['Tool', c.tool],
+							['Thread', c.threadLabel],
+							['Started', shortDateTime(c.start)],
+							['Took', c.ms === null ? 'no end recorded' : formatDuration(c.ms)],
+							c.permissionWaitMs !== null && ['Waited for permission', `${formatDuration(c.permissionWaitMs)}${c.permissionSource === null ? '' : ` · ${c.permissionSource}`}`],
+							['Result', <Basis kind="estimated" explain="From the result's characters.">{tok(c.resultTokens)}</Basis>],
+							c.failed && ['Failed', 'yes'],
+							c.background && ['Background', 'yes'],
+							c.chained && ['Chained', 'yes, in one command line'],
+							c.subagentType !== null && ['Subagent', [c.subagentType, c.subagentModel].filter(Boolean).join(' · ')],
+						]}
+					/>
+					<Block title="In the context">
+						<Facts
+							rows={[
+								['Asked for by', c.calledBy === null ? '–' : <Linked href={hrefRequest(c.calledBy)}>request</Linked>],
+								['First read by', c.firstReadBy === null ? '–' : <Linked href={hrefRequest(c.firstReadBy)}>request</Linked>],
+								['Carried by', `${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`],
+								c.carriedBy > 0 && [
+									'Carry cost',
+									<Basis kind="estimated" explain="The result's tokens read again by every later request of the thread, until a compaction drops them.">
+										{unit === 'usd' && c.carryUsd !== null ? formatUsd(c.carryUsd) : tok(c.carryTokens)}
+									</Basis>,
+								],
+							]}
+						/>
+					</Block>
+				</>
+			)}
+		</DrillDialog>
+	)
+}
+
+/** A merged timeline mark: how many calls, their total time, and the slowest, which opens its own drill-down. */
+export function GroupDrill({ detail: d, mark, hrefCall, onClose }: { detail: SessionDetail; mark: number; hrefCall: (spanId: string) => string; onClose: () => void }) {
+	const s = d.spans.rows
+	const cls = d.spans.dims.cls[s.cls[mark]!] ?? 'tool'
+	return (
+		<DrillDialog title={`${cls} ×${s.n[mark]}`} onClose={onClose}>
+			<Facts
+				rows={[
+					['Calls', s.n[mark]!.toLocaleString('en-US')],
+					['Total time', formatDuration(s.ms[mark]!)],
+					['From', `${shortDateTime(s.start[mark]!)} to ${shortDateTime(s.end[mark]!)}`],
+					s.errors[mark]! > 0 && ['Failed', s.errors[mark]!.toLocaleString('en-US')],
+					['Thread', d.threads.find((t) => t.id === d.spans.dims.thread[s.thread[mark]!])?.label ?? '–'],
+					['Slowest', <Linked href={hrefCall(s.slowest[mark]!)}>open the slowest call</Linked>],
+				]}
+			/>
+		</DrillDialog>
+	)
+}

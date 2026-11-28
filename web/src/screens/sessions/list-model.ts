@@ -1,0 +1,205 @@
+import type { SessionsPart, SkillsPart } from '../../../../src/engine/snapshot.ts'
+import { inRange, isoDay, type DayRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
+import type { ResolvedFilters } from '@/shell/snapshot'
+
+/** One session as the list reads it, decoded from the `sessions` part. `usd` null: none of its requests has a price. */
+export interface SessionRow {
+	readonly id: string
+	readonly harness: string
+	readonly repo: string | null
+	readonly worktree: string | null
+	readonly start: number
+	readonly end: number
+	readonly activeMs: number
+	readonly subagents: number
+	readonly requests: number
+	readonly tokens: number
+	readonly usd: number | null
+	readonly unpriced: number
+	readonly rebuilds: number
+	readonly topModel: string
+	readonly topClass: string | null
+	readonly classes: readonly string[]
+	readonly skills: readonly string[]
+	readonly pr: string | null
+}
+
+export function decodeSessions(part: SessionsPart): SessionRow[] {
+	const s = part.sessions
+	const d = part.dims
+	return s.id.map((id, i) => ({
+		id,
+		harness: d.harness[s.harness[i]!]!,
+		repo: d.repo[s.repo[i]!] ?? null,
+		worktree: d.worktree[s.worktree[i]!] ?? null,
+		start: s.start[i]!,
+		end: s.end[i]!,
+		activeMs: s.activeMs[i]!,
+		subagents: s.subagents[i]!,
+		requests: s.requests[i]!,
+		tokens: s.uncached[i]! + s.cacheRead[i]! + s.cacheWrite[i]! + s.output[i]!,
+		usd: s.usd[i]!,
+		unpriced: s.unpriced[i]!,
+		rebuilds: s.rebuilds[i]!,
+		topModel: d.model[s.topModel[i]!]!,
+		topClass: d.cls[s.topClass[i]!] ?? null,
+		classes: s.classes[i]!.map((c) => d.cls[c]).filter((c): c is string => c !== null && c !== undefined),
+		skills: s.skills[i]!.map((k) => d.skill[k]!),
+		pr: d.pr[s.pr[i]!] ?? null,
+	}))
+}
+
+const dayOf = (ms: number): IsoDay => isoDay(new Date(ms))
+
+/** A session is in a range when any of its days is: it ran on a day of the range. */
+export const overlaps = (row: Pick<SessionRow, 'start' | 'end'>, range: DayRange): boolean => (range.from === null || dayOf(row.end) >= range.from) && dayOf(row.start) <= range.to
+
+const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filter.kind === 'all' ? true : filter.kind === 'others' ? repo === null : repo === filter.id)
+
+/** The sessions the global filters keep, or with `pr` only those linked to that PR (any range). */
+export function filterSessions(rows: readonly SessionRow[], filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, pr?: string): SessionRow[] {
+	if (pr !== undefined) return rows.filter((r) => r.pr !== null && r.pr.toLowerCase() === pr.toLowerCase())
+	return rows.filter((r) => filters.harnesses.has(r.harness) && repoMatches(r.repo, filters.repo) && overlaps(r, filters.range))
+}
+
+/** The value a session ranks by. In `$`, a session with no price ranks after every priced one, by its tokens. */
+export const rankValue = (row: SessionRow, unit: Unit): number => (unit === 'tokens' ? row.tokens : (row.usd ?? 0))
+
+export function rankSessions(rows: readonly SessionRow[], unit: Unit): SessionRow[] {
+	return [...rows].sort((a, b) => {
+		if (unit === 'usd' && (a.usd === null) !== (b.usd === null)) return a.usd === null ? 1 : -1
+		return rankValue(b, unit) - rankValue(a, unit) || b.tokens - a.tokens || a.id.localeCompare(b.id)
+	})
+}
+
+/** A process a session can run: a tool class, a skill, or subagents. */
+export interface Process {
+	readonly key: string
+	readonly label: string
+	readonly kind: 'class' | 'skill' | 'subagents'
+}
+
+export function processesOf(row: SessionRow): Process[] {
+	return [
+		...row.classes.map((c): Process => ({ key: `class:${c}`, label: c, kind: 'class' })),
+		...row.skills.map((s): Process => ({ key: `skill:${s}`, label: `/${s}`, kind: 'skill' })),
+		...(row.subagents > 0 ? [{ key: 'subagents', label: 'subagents', kind: 'subagents' } as const] : []),
+	]
+}
+
+export interface TopRan {
+	readonly process: Process
+	/** One flag per top-10 session, in rank order. */
+	readonly top: readonly boolean[]
+	/** Share of the other sessions that ran it; null when there are none. */
+	readonly restShare: number | null
+}
+
+/** Rows need at least this many of the top 10. Fewer is noise, not a pattern (v2-screens.md, Sessions). */
+export const TOP_MIN = 2
+
+/** "What the top 10 ran": counts, never attributed cost. */
+export function topRan(ranked: readonly SessionRow[]): TopRan[] {
+	const top = ranked.slice(0, 10)
+	const rest = ranked.slice(10)
+	const byKey = new Map<string, Process>()
+	const ran = top.map((row) => new Set(processesOf(row).map((p) => (byKey.set(p.key, p), p.key))))
+	const restCount = new Map<string, number>()
+	for (const row of rest) for (const p of processesOf(row)) restCount.set(p.key, (restCount.get(p.key) ?? 0) + 1)
+	return [...byKey.values()]
+		.map((process) => ({
+			process,
+			top: ran.map((set) => set.has(process.key)),
+			restShare: rest.length === 0 ? null : (restCount.get(process.key) ?? 0) / rest.length,
+		}))
+		.filter((r) => r.top.filter(Boolean).length >= TOP_MIN)
+		.sort((a, b) => b.top.filter(Boolean).length - a.top.filter(Boolean).length || (b.restShare ?? 0) - (a.restShare ?? 0) || a.process.label.localeCompare(b.process.label))
+}
+
+/** The session's place in its repo: "repo · worktree", or for Others the start time, so two can be told apart. */
+export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'start'>): string {
+	if (row.repo === null) return `Others · ${shortDateTime(row.start)}`
+	const repo = row.repo.split('/').at(-1)!
+	return row.worktree !== null && row.worktree !== '' && row.worktree !== repo ? `${repo} · ${row.worktree}` : repo
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const pad = (n: number) => String(n).padStart(2, '0')
+export const shortDate = (ms: number): string => {
+	const d = new Date(ms)
+	return `${MONTHS[d.getMonth()]} ${d.getDate()}`
+}
+export const clock = (ms: number): string => {
+	const d = new Date(ms)
+	return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+export const shortDateTime = (ms: number): string => `${shortDate(ms)}, ${clock(ms)}`
+
+/** "Nov 17" or "Nov 17 – 19" or "Nov 30 – Dec 2". */
+export function dateSpan(start: number, end: number): string {
+	const a = new Date(start)
+	const b = new Date(end)
+	if (a.toDateString() === b.toDateString()) return shortDate(start)
+	return a.getMonth() === b.getMonth() ? `${shortDate(start)} – ${b.getDate()}` : `${shortDate(start)} – ${shortDate(end)}`
+}
+
+/** "21h 00m", "4m 07s", "850 ms". */
+export function formatDuration(ms: number): string {
+	if (ms < 1_000) return `${Math.round(ms)} ms`
+	const s = Math.round(ms / 1_000)
+	if (s < 60) return `${s}s`
+	const m = Math.floor(s / 60)
+	if (m < 60) return `${m}m ${pad(s % 60)}s`
+	const h = Math.floor(m / 60)
+	if (h < 24) return `${h}h ${pad(m % 60)}m`
+	return `${Math.floor(h / 24)}d ${h % 24}h`
+}
+
+// ---------- skills ----------
+
+/** Bucket `i < 15` holds durations under `32 · 2^i` ms (`DURATION_BUCKET_UPPER_MS` in the snapshot). */
+const bucketUpper = (i: number): number => 32 * 2 ** Math.min(i, 15)
+
+/** The upper edge of the bucket holding quantile `q`: a ceiling, drawn with `≤`. */
+export function histogramCeiling(hist: readonly number[], q: number): number | null {
+	const total = hist.reduce((sum, n) => sum + n, 0)
+	if (total === 0) return null
+	let seen = 0
+	for (let i = 0; i < hist.length; i += 1) {
+		seen += hist[i] ?? 0
+		if (seen >= q * total && (hist[i] ?? 0) > 0) return bucketUpper(i)
+	}
+	return null
+}
+
+export interface SkillRow {
+	readonly skill: string
+	readonly runs: number
+	readonly sessions: number
+	readonly p50: number | null
+	readonly p90: number | null
+}
+
+/** Skills in the filter: runs and the active-window ceilings from `skillDaily`, sessions from the session rows. No cost. */
+export function skillRows(part: SkillsPart, filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, sessions: readonly SessionRow[]): SkillRow[] {
+	const d = part.dims
+	const k = part.skillDaily
+	const acc = new Map<string, { runs: number; hist: number[] }>()
+	for (let i = 0; i < k.day.length; i += 1) {
+		if (!filters.harnesses.has(d.harness[k.harness[i]!]!)) continue
+		if (!repoMatches(d.repo[k.repo[i]!] ?? null, filters.repo)) continue
+		if (!inRange(d.day[k.day[i]!]! as IsoDay, filters.range)) continue
+		const skill = d.skill[k.skill[i]!]!
+		const a = acc.get(skill) ?? { runs: 0, hist: new Array<number>(16).fill(0) }
+		a.runs += k.runs[i]!
+		const sparse = k.hist[i]!
+		for (let j = 0; j < sparse.length; j += 2) a.hist[sparse[j]!] = (a.hist[sparse[j]!] ?? 0) + sparse[j + 1]!
+		acc.set(skill, a)
+	}
+	const sessionCount = new Map<string, number>()
+	for (const row of sessions) for (const skill of row.skills) sessionCount.set(skill, (sessionCount.get(skill) ?? 0) + 1)
+	return [...acc]
+		.filter(([, a]) => a.runs > 0)
+		.map(([skill, a]) => ({ skill, runs: a.runs, sessions: sessionCount.get(skill) ?? 0, p50: histogramCeiling(a.hist, 0.5), p90: histogramCeiling(a.hist, 0.9) }))
+		.sort((a, b) => b.runs - a.runs || a.skill.localeCompare(b.skill))
+}

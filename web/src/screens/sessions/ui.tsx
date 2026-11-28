@@ -1,0 +1,100 @@
+import type { ReactNode } from 'react'
+import type { Unit } from '@/shell/filters'
+import { Basis } from '@/shell/basis'
+import { formatTokens, formatUsd } from '@/shell/format'
+import { cn } from '@/lib/utils'
+
+/** "12.3K" without the unit word, for columns that say "tokens" once. */
+export const tok = (n: number): string => formatTokens(n).replace(/ tok$/, '')
+
+/** Dollars, or tokens in Tokens mode. No price is never $0: it shows its tokens with the no-price mark. */
+export function Amount({ usd, tokens, unit, unpriced = 0, className }: { usd: number | null; tokens: number; unit: Unit; unpriced?: number; className?: string }) {
+	if (unit === 'tokens') return <span className={cn('tabular-nums', className)}>{formatTokens(tokens)}</span>
+	if (usd === null)
+		return (
+			<span className={cn('tabular-nums', className)}>
+				<Basis kind="noPrice" explain="No price for these models: shown in tokens.">
+					{formatTokens(tokens)}
+				</Basis>
+			</span>
+		)
+	return (
+		<span className={cn('tabular-nums', className)}>
+			{formatUsd(usd)}
+			{unpriced > 0 && (
+				<>
+					{' '}
+					<Basis kind="noPrice" explain={`${unpriced.toLocaleString('en-US')} requests have no price and are left out of the dollars.`}>
+						<span className="sr-only">some requests have no price</span>
+					</Basis>
+				</>
+			)}
+		</span>
+	)
+}
+
+export function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
+	return (
+		<div className="mb-2 flex min-w-0 items-baseline gap-2">
+			<h2 className="text-[13px] font-semibold">{children}</h2>
+			{aside !== undefined && <div className="ml-auto flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">{aside}</div>}
+		</div>
+	)
+}
+
+/** A count next to a title, quieter than it. */
+export const Count = ({ children }: { children: ReactNode }) => <span className="text-xs font-normal text-muted-foreground tabular-nums">{children}</span>
+
+export function Figure({ label, children }: { label: ReactNode; children: ReactNode }) {
+	return (
+		<div className="min-w-0">
+			<div className="text-xs text-muted-foreground">{label}</div>
+			<div className="truncate text-[17px] font-semibold tabular-nums tracking-[-0.01em]">{children}</div>
+		</div>
+	)
+}
+
+/** A thin bar for a row, its length a share of the largest row. */
+export function RowBar({ share, className }: { share: number; className?: string }) {
+	return (
+		<div className={cn('h-1.5 min-w-0 rounded-full bg-[var(--chart-track)]', className)} aria-hidden>
+			<div className="h-full rounded-full bg-[var(--chart-n2)]" style={{ width: `${Math.max(1.5, Math.min(1, share) * 100)}%` }} />
+		</div>
+	)
+}
+
+export function ShowMore({ shown, total, open, onToggle }: { shown: number; total: number; open: boolean; onToggle: () => void }) {
+	if (total <= shown && !open) return null
+	return (
+		<button type="button" className="mt-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={onToggle}>
+			{open ? 'Show fewer' : `Show all ${total.toLocaleString('en-US')}`}
+		</button>
+	)
+}
+
+/** A placeholder block while a region loads: the region keeps its place, so nothing jumps when it lands. */
+export function Pending({ height = 120, label }: { height?: number; label: string }) {
+	return <div role="status" aria-label={label} className="animate-pulse rounded-md bg-[var(--chart-track)]" style={{ height }} />
+}
+
+export function Note({ children }: { children: ReactNode }) {
+	return <p className="py-6 text-sm text-muted-foreground">{children}</p>
+}
+
+/** A short mark next to a number or a title. Its meaning is in the tooltip, never in a sentence on screen. */
+export function Chip({ children, title }: { children: ReactNode; title?: string }) {
+	return (
+		<span title={title} className="inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-px text-[11px] whitespace-nowrap text-muted-foreground">
+			{children}
+		</span>
+	)
+}
+
+/** A term with its definition in a tooltip (the text rule: definitions never sit on screen). */
+export function Term({ children, explain }: { children: ReactNode; explain: string }) {
+	return (
+		<span title={explain} className="cursor-help underline decoration-current/40 decoration-dotted underline-offset-[3px]">
+			{children}
+		</span>
+	)
+}

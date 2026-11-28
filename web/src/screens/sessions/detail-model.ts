@@ -1,0 +1,250 @@
+import { ADDITION_KINDS, type AdditionKind } from '../../../../src/domain.ts'
+import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
+
+/** A thread's share of the detail: its request rows (in order), its tool marks and its activity, by index. */
+export interface ThreadView {
+	readonly id: string
+	readonly label: string
+	readonly role: string
+	readonly requests: number
+	readonly rebuilds: number
+	readonly usd: number | null
+	readonly unpriced: number
+	readonly rows: readonly number[]
+	readonly marks: readonly number[]
+}
+
+export function threadViews(d: SessionDetail): ThreadView[] {
+	const rowsBy = new Map<string, number[]>()
+	d.requests.rows.thread.forEach((t, i) => {
+		const id = d.requests.dims.thread[t]!
+		const list = rowsBy.get(id) ?? []
+		list.push(i)
+		rowsBy.set(id, list)
+	})
+	const marksBy = new Map<string, number[]>()
+	d.spans.rows.thread.forEach((t, i) => {
+		const id = d.spans.dims.thread[t]!
+		const list = marksBy.get(id) ?? []
+		list.push(i)
+		marksBy.set(id, list)
+	})
+	return d.threads.map((t) => ({ id: t.id, label: t.label, role: t.role, requests: t.requests, rebuilds: t.rebuilds, usd: t.usd, unpriced: t.unpriced, rows: rowsBy.get(t.id) ?? [], marks: marksBy.get(t.id) ?? [] }))
+}
+
+const rowModel = (d: SessionDetail, i: number) => d.requests.dims.model[d.requests.rows.model[i]!]!
+const rowEffort = (d: SessionDetail, i: number) => d.requests.dims.effort[d.requests.rows.effort[i]!]!
+
+/** The model a thread ran at time `at`: the model of its last request row at or before it, else its first. */
+export function modelAt(d: SessionDetail, rows: readonly number[], at: number): string | null {
+	let found: number | null = null
+	for (const i of rows) {
+		const t = d.requests.rows.at[i]
+		if (t === null || t === undefined) continue
+		if (t <= at) found = i
+		else break
+	}
+	const pick = found ?? rows[0]
+	return pick === undefined ? null : rowModel(d, pick)
+}
+
+/** Rows where the model differs from the previous row of the same thread. */
+export function modelSwitches(d: SessionDetail, rows: readonly number[]): { row: number; from: string; to: string }[] {
+	const out: { row: number; from: string; to: string }[] = []
+	for (let k = 1; k < rows.length; k += 1) {
+		const from = rowModel(d, rows[k - 1]!)
+		const to = rowModel(d, rows[k]!)
+		if (from !== to) out.push({ row: rows[k]!, from, to })
+	}
+	return out
+}
+
+export interface ModelRoleRow {
+	readonly model: string
+	readonly role: 'main' | 'subagent'
+	readonly requests: number
+	readonly usd: number | null
+	readonly tokens: number
+}
+
+/** Requests, dollars and tokens by model and role. A merged row counts all its requests under its largest model. */
+export function modelRoles(d: SessionDetail): ModelRoleRow[] {
+	const roleOf = new Map(d.threads.map((t) => [t.id, t.role === 'subagent' ? 'subagent' : 'main'] as const))
+	const acc = new Map<string, { model: string; role: 'main' | 'subagent'; requests: number; usd: number; priced: boolean; tokens: number }>()
+	const r = d.requests.rows
+	for (let i = 0; i < r.id.length; i += 1) {
+		const model = rowModel(d, i)
+		const role = roleOf.get(d.requests.dims.thread[r.thread[i]!]!) ?? 'main'
+		const key = `${model}|${role}`
+		const a = acc.get(key) ?? { model, role, requests: 0, usd: 0, priced: false, tokens: 0 }
+		a.requests += r.n[i]!
+		a.tokens += r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!
+		if (r.usd[i] !== null) {
+			a.usd += r.usd[i]!
+			a.priced = true
+		}
+		acc.set(key, a)
+	}
+	return [...acc.values()].map((a) => ({ model: a.model, role: a.role, requests: a.requests, tokens: a.tokens, usd: a.priced ? a.usd : null })).sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || b.tokens - a.tokens)
+}
+
+/** Share of requests per effort, largest first. */
+export function effortMix(d: SessionDetail): { effort: string; share: number }[] {
+	const acc = new Map<string, number>()
+	let total = 0
+	d.requests.rows.n.forEach((n, i) => {
+		acc.set(rowEffort(d, i), (acc.get(rowEffort(d, i)) ?? 0) + n)
+		total += n
+	})
+	return [...acc].map(([effort, n]) => ({ effort, share: total === 0 ? 0 : n / total })).sort((a, b) => b.share - a.share)
+}
+
+export interface SubagentRow {
+	readonly id: string
+	readonly type: string
+	readonly model: string | null
+	readonly effort: string | null
+	readonly ms: number
+	readonly start: number | null
+	readonly end: number | null
+	readonly tools: number
+	readonly usd: number | null
+	readonly tokens: number
+}
+
+const mostOf = (values: readonly string[]): string | null => {
+	const count = new Map<string, number>()
+	for (const v of values) count.set(v, (count.get(v) ?? 0) + 1)
+	return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+}
+
+/** One row per subagent thread, by dollars then tokens: type, model · effort, time from first to last activity, tool calls. */
+export function subagentRows(d: SessionDetail, views: readonly ThreadView[]): SubagentRow[] {
+	const extent = new Map<string, { start: number; end: number }>()
+	const widen = (thread: string, start: number, end: number) => {
+		const e = extent.get(thread)
+		extent.set(thread, e === undefined ? { start, end } : { start: Math.min(e.start, start), end: Math.max(e.end, end) })
+	}
+	d.activity.rows.thread.forEach((t, i) => widen(d.activity.dims.thread[t]!, d.activity.rows.start[i]!, d.activity.rows.end[i]!))
+	d.spans.rows.thread.forEach((t, i) => widen(d.spans.dims.thread[t]!, d.spans.rows.start[i]!, d.spans.rows.end[i]!))
+	d.requests.rows.thread.forEach((t, i) => {
+		const at = d.requests.rows.at[i]
+		if (at !== null && at !== undefined) widen(d.requests.dims.thread[t]!, at, at)
+	})
+	const r = d.requests.rows
+	return views
+		.filter((v) => v.role === 'subagent')
+		.map((v) => {
+			const e = extent.get(v.id)
+			return {
+				id: v.id,
+				type: v.label,
+				model: mostOf(v.rows.map((i) => rowModel(d, i))),
+				effort: mostOf(v.rows.map((i) => rowEffort(d, i))),
+				ms: e === undefined ? 0 : e.end - e.start,
+				start: e?.start ?? null,
+				end: e?.end ?? null,
+				tools: v.marks.reduce((sum, m) => sum + d.spans.rows.n[m]!, 0),
+				usd: v.usd,
+				tokens: v.rows.reduce((sum, i) => sum + r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!, 0),
+			}
+		})
+		.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || b.tokens - a.tokens)
+}
+
+export interface ToolTime {
+	readonly cls: string
+	readonly family: string
+	readonly ms: number
+	readonly calls: number
+	readonly errors: number
+	/** Marks of this class, slowest first: each opens its slowest call. */
+	readonly slowest: readonly { readonly span: string; readonly ms: number; readonly n: number; readonly start: number }[]
+}
+
+/** Tool time by class over every thread, longest first. */
+export function toolsByTime(d: SessionDetail): ToolTime[] {
+	const s = d.spans.rows
+	const acc = new Map<number, { ms: number; calls: number; errors: number; marks: number[] }>()
+	for (let i = 0; i < s.cls.length; i += 1) {
+		const a = acc.get(s.cls[i]!) ?? { ms: 0, calls: 0, errors: 0, marks: [] }
+		a.ms += s.ms[i]!
+		a.calls += s.n[i]!
+		a.errors += s.errors[i]!
+		a.marks.push(i)
+		acc.set(s.cls[i]!, a)
+	}
+	return [...acc]
+		.map(([cls, a]) => ({
+			cls: d.spans.dims.cls[cls]!,
+			family: d.spans.dims.family[cls]!,
+			ms: a.ms,
+			calls: a.calls,
+			errors: a.errors,
+			slowest: a.marks
+				.map((m) => ({ span: s.slowest[m]!, ms: s.n[m] === 1 ? s.ms[m]! : s.ms[m]! / s.n[m]!, n: s.n[m]!, start: s.start[m]! }))
+				.sort((x, y) => y.ms - x.ms)
+				.slice(0, 5),
+		}))
+		.sort((a, b) => b.ms - a.ms || b.calls - a.calls)
+}
+
+export interface SkillChip {
+	readonly skill: string
+	readonly runs: number
+	readonly longestMs: number
+}
+
+export function skillChips(d: SessionDetail): SkillChip[] {
+	const acc = new Map<string, { runs: number; longest: number }>()
+	const k = d.skills.rows
+	for (let i = 0; i < k.skill.length; i += 1) {
+		const name = d.skills.dims.skill[k.skill[i]!]!
+		const a = acc.get(name) ?? { runs: 0, longest: 0 }
+		a.runs += 1
+		a.longest = Math.max(a.longest, k.end[i]! - k.start[i]!)
+		acc.set(name, a)
+	}
+	return [...acc].map(([skill, a]) => ({ skill, runs: a.runs, longestMs: a.longest })).sort((a, b) => b.runs - a.runs || a.skill.localeCompare(b.skill))
+}
+
+export const ADDED_LABEL: Readonly<Record<AdditionKind, string>> = {
+	tool_result: 'Tool results',
+	user: 'Your messages',
+	injected: 'Injected (hooks, reminders)',
+	base: 'System prompt and tools',
+	compaction_summary: 'Compaction summary',
+	skill_body: 'Skill bodies',
+	skill_catalog: 'Skill catalog',
+}
+
+/** Tokens that entered the context by source over some request rows, largest first. Estimated split. */
+export function addedBySource(d: SessionDetail, rows: readonly number[]): { kind: AdditionKind; tokens: number }[] {
+	return ADDITION_KINDS.map((kind) => ({ kind, tokens: rows.reduce((sum, i) => sum + d.requests.rows.added[kind][i]!, 0) }))
+		.filter((a) => a.tokens > 0)
+		.sort((a, b) => b.tokens - a.tokens)
+}
+
+/** Cache read over the prompt (cache read + cache write + uncached input). */
+export const hitRate = (t: SessionDetail['totals']): number | null => {
+	const prompt = t.cacheRead + t.cacheWrite + t.uncached
+	return prompt === 0 ? null : t.cacheRead / prompt
+}
+
+/** The first rebuild that is not a compaction, as a request id. */
+export function firstRebuild(d: SessionDetail): string | null {
+	const r = d.requests.rows
+	for (let i = 0; i < r.id.length; i += 1) {
+		const c = r.breakCause[i]!
+		if (c >= 0 && d.requests.dims.cause[c] !== 'compaction') return r.id[i]!
+	}
+	return null
+}
+
+export const CAUSE_LABEL: Readonly<Record<string, string>> = {
+	ttl_expiry: 'after idle',
+	compaction: 'after compaction',
+	model_switch: 'model switch',
+	prefix_mutation: 'prefix change',
+	unexplained: 'unexplained',
+}
