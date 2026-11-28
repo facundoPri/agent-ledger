@@ -1,5 +1,5 @@
 import { ChevronRightIcon } from 'lucide-react'
-import { useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import type { ToolFamily, ToolsPart } from '../../../../src/engine/snapshot.ts'
 import { Legend } from '@/charts/base'
 import { NEUTRAL } from '@/charts/palette'
@@ -26,7 +26,7 @@ const FAMILY: Readonly<Record<ToolFamily, { label: string; fill: (typeof NEUTRAL
 const SORTS: readonly { key: SortKey; label: string }[] = [
 	{ key: 'time', label: 'Time' },
 	{ key: 'calls', label: 'Calls' },
-	{ key: 'context', label: 'Context' },
+	{ key: 'context', label: 'Context cost' },
 ]
 
 const P_EXPLAIN = 'Approximate: read from a duration histogram whose buckets double in size.'
@@ -39,7 +39,7 @@ export interface ToolsViewProps {
 	readonly today: IsoDay
 }
 
-export function ToolsView({ part, filters }: ToolsViewProps) {
+export function ToolsView({ part, filters, today }: ToolsViewProps) {
 	const model = useMemo(() => toolsModel(part, filters), [part, filters])
 	const [sort, setSort] = useState<SortKey>('time')
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -68,7 +68,7 @@ export function ToolsView({ part, filters }: ToolsViewProps) {
 					{model.human !== null && model.human.ms > 0 && (
 						<span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums">
 							<Basis kind="allocated" explain={`Questions and plan approvals wait on you, so their time is left out. ${formatCount(model.human.calls)} calls${model.human.p50 === null ? '' : `, median ~${formatDuration(model.human.p50)}`}.`}>
-								Not counted: {formatDuration(model.human.ms)} waiting on you
+								Not counted: {formatDuration(model.human.ms)} waiting on your answers
 							</Basis>
 						</span>
 					)}
@@ -96,7 +96,7 @@ export function ToolsView({ part, filters }: ToolsViewProps) {
 					{model.shellCalls > 0 && (
 						<span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums">
 							<Basis kind="allocated" explain={`${formatShare(model.shellChained, model.shellCalls)} of shell calls are chains (cd … && …). A chain’s time counts toward its first command.`}>
-								{formatShare(model.shellChained, model.shellCalls)} chains
+								{formatShare(model.shellChained, model.shellCalls)} of shell calls chained
 							</Basis>
 						</span>
 					)}
@@ -106,9 +106,9 @@ export function ToolsView({ part, filters }: ToolsViewProps) {
 					<p className="py-6 text-[13px] text-muted-foreground">No tool calls in this filter.</p>
 				) : (
 					<div role="list" className="flex flex-col">
-						<WideHeader />
+						<WideHeader activity={activityLabel(filters.range.to, today)} />
 						{shown.map((row) => (
-							<Row key={row.cls} row={row} maxMs={maxMs} unit={filters.unit} open={open.has(row.cls)} onToggle={() => toggle(row.cls)} ceiling={model.sessionsCeiling} />
+							<Row key={row.cls} row={row} maxMs={maxMs} unit={filters.unit} open={open.has(row.cls)} onToggle={() => toggle(row.cls)} ceiling={model.sessionsCeiling} activity={activityLabel(filters.range.to, today)} />
 						))}
 					</div>
 				)}
@@ -143,9 +143,9 @@ function SortToggle({ value, onChange }: { value: SortKey; onChange: (key: SortK
 	)
 }
 
-const WIDE_GRID = 'grid-cols-[minmax(150px,1.3fr)_minmax(60px,1fr)_76px_64px_64px_64px_56px_84px_88px]'
+const WIDE_GRID = 'grid-cols-[minmax(150px,1.3fr)_minmax(60px,1fr)_76px_64px_64px_64px_56px_minmax(84px,auto)_88px]'
 
-function WideHeader() {
+function WideHeader({ activity }: { activity: string }) {
 	return (
 		<div role="presentation" className={cn('hidden items-end gap-x-3 border-b pb-1.5 text-xs text-muted-foreground min-[900px]:grid', WIDE_GRID)}>
 			<span className="pl-5">Tool or command</span>
@@ -164,7 +164,7 @@ function WideHeader() {
 			</span>
 			<span className="text-right">Failed</span>
 			<span className="text-right">Context cost</span>
-			<span className="text-right">Last {ACTIVITY_DAYS} days</span>
+			<span className="text-right">{activity}</span>
 		</div>
 	)
 }
@@ -176,13 +176,14 @@ interface RowProps {
 	readonly open: boolean
 	readonly onToggle: () => void
 	readonly ceiling: boolean
+	readonly activity: string
 }
 
 const failedShare = (row: ToolRow) => formatShare(row.errors, row.calls)
 const failedHigh = (row: ToolRow) => row.calls > 0 && row.errors / row.calls >= 0.2
 
-function Row({ row, maxMs, unit, open, onToggle, ceiling }: RowProps) {
-	const detailId = `tool-${row.cls.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) {
+	const detailId = useId()
 	const bar = <TimeBar share={row.ms / maxMs} />
 	const name = (
 		<button type="button" aria-expanded={open} aria-controls={detailId} className="flex min-w-0 items-center gap-1 rounded-sm text-left">
@@ -202,12 +203,28 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling }: RowProps) {
 				<div className={cn('hidden items-center gap-x-3 py-2 text-[13px] tabular-nums min-[900px]:grid', WIDE_GRID)}>
 					{name}
 					{bar}
-					<span className="text-right font-medium">{formatDuration(row.ms)}</span>
-					<span className="text-right">{formatCount(row.calls)}</span>
-					<span className="text-right text-muted-foreground">{row.p50 === null ? '–' : formatDuration(row.p50)}</span>
-					<span className="text-right text-muted-foreground">{row.p90 === null ? '–' : formatDuration(row.p90)}</span>
-					<span className={cn('text-right', failedHigh(row) ? 'font-semibold' : 'text-muted-foreground')}>{failedShare(row)}</span>
+					<span className="text-right font-medium">
+						<Sr>Total time </Sr>
+						{formatDuration(row.ms)}
+					</span>
 					<span className="text-right">
+						<Sr>Calls </Sr>
+						{formatCount(row.calls)}
+					</span>
+					<span className="text-right text-muted-foreground">
+						<Sr>Median </Sr>
+						{approx(row.p50)}
+					</span>
+					<span className="text-right text-muted-foreground">
+						<Sr>p90 </Sr>
+						{approx(row.p90)}
+					</span>
+					<span className={cn('text-right', failedHigh(row) ? 'font-semibold' : 'text-muted-foreground')}>
+						{failedShare(row)}
+						<Sr> failed</Sr>
+					</span>
+					<span className="text-right whitespace-nowrap">
+						<Sr>Context cost </Sr>
 						<ContextCost row={row} unit={unit} />
 					</span>
 					<Activity days={row.activity} />
@@ -220,7 +237,7 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling }: RowProps) {
 					</div>
 					{bar}
 					<div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-						<span>p50 ~{row.p50 === null ? '–' : formatDuration(row.p50)}</span>
+						<span>p50 {approx(row.p50)}</span>
 						<span className={cn(failedHigh(row) && 'font-semibold text-foreground')}>{failedShare(row)} failed</span>
 						<span>
 							<ContextCost row={row} unit={unit} /> context
@@ -228,7 +245,7 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling }: RowProps) {
 					</div>
 				</div>
 			</div>
-			{open && <Detail id={detailId} row={row} ceiling={ceiling} />}
+			{open && <Detail id={detailId} row={row} ceiling={ceiling} activity={activity} />}
 		</div>
 	)
 }
@@ -249,18 +266,30 @@ function ContextCost({ row, unit }: { row: ToolRow; unit: Unit }) {
 				{formatTokens(row.contextTokens)}
 			</Basis>
 		)
-	if (row.contextUsd === 0)
+	if (row.contextUnpricedTokens >= row.contextTokens)
 		return (
 			<Basis kind="noPrice" explain={`No price for the models that read these results. ${CONTEXT_EXPLAIN}`}>
-				{formatTokens(row.contextUnpricedTokens)}
+				no price · {formatTokens(row.contextUnpricedTokens)}
 			</Basis>
 		)
 	const unpriced = row.contextUnpricedTokens > 0 ? ` Plus ${formatTokens(row.contextUnpricedTokens)} read by models without a price.` : ''
 	return (
 		<Basis kind="estimated" explain={`${CONTEXT_EXPLAIN}${unpriced}`}>
-			{formatUsd(row.contextUsd)}
+			{row.contextUsd > 0 && row.contextUsd < 0.01 ? '<$0.01' : formatUsd(row.contextUsd)}
 		</Basis>
 	)
+}
+
+/** "~9.0s", or a dash when the row has no timed call. */
+const approx = (ms: number | null): string => (ms === null ? '–' : `~${formatDuration(ms)}`)
+
+function Sr({ children }: { children: ReactNode }) {
+	return <span className="sr-only">{children}</span>
+}
+
+/** "Last 14 days" when the range ends today, else the day the 14 days end on. */
+function activityLabel(to: IsoDay, today: IsoDay): string {
+	return to === today ? `Last ${ACTIVITY_DAYS} days` : `${ACTIVITY_DAYS} days to ${formatDay(to)}`
 }
 
 /** Tool time per day; a day outside the range draws nothing, a day without calls draws a baseline tick. */
@@ -280,18 +309,25 @@ function Activity({ days }: { days: readonly (number | null)[] }) {
 	)
 }
 
-function Detail({ id, row, ceiling }: { id: string; row: ToolRow; ceiling: boolean }) {
+function Detail({ id, row, ceiling, activity }: { id: string; row: ToolRow; ceiling: boolean; activity: string }) {
 	const average = row.timed > 0 ? row.ms / row.timed : null
 	return (
 		<div id={id} className="flex flex-col gap-3 pb-3 pl-5 text-[13px]">
 			{row.shapes.length > 0 && (
-				<ul aria-label="Command shapes" className="flex flex-col gap-0.5 font-mono text-xs text-muted-foreground">
-					{row.shapes.map((shape) => (
-						<li key={shape} className="truncate">
-							{shape}
-						</li>
-					))}
-				</ul>
+				<div className="flex flex-col gap-1">
+					<span className="text-xs">
+						<Basis kind="sample" explain="The most called shapes of this command over all time: program, subcommand and flags, never arguments.">
+							all time
+						</Basis>
+					</span>
+					<ul aria-label="Command shapes" className="flex flex-col gap-0.5 font-mono text-xs text-muted-foreground">
+						{row.shapes.map((shape) => (
+							<li key={shape} className="truncate">
+								{shape}
+							</li>
+						))}
+					</ul>
+				</div>
 			)}
 			<div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
 				{average !== null && <Fact label="average" value={formatDuration(average)} />}
@@ -309,14 +345,30 @@ function Detail({ id, row, ceiling }: { id: string; row: ToolRow; ceiling: boole
 				/>
 				{row.family === 'shell' && <Fact label="in chains" value={formatShare(row.chained, row.calls)} />}
 				{row.background > 0 && <Fact label={row.background === 1 ? 'background start' : 'background starts'} value={formatCount(row.background)} />}
-				<span className="min-[900px]:hidden">
-					p90 ~{row.p90 === null ? '–' : formatDuration(row.p90)}
-				</span>
+				{row.contextUnpricedTokens > 0 && row.contextUnpricedTokens < row.contextTokens && (
+					<Fact
+						label="context with no price"
+						value={
+							<Basis kind="noPrice" explain="Results read by models without a price: their context cost is left out of the dollars.">
+								{formatTokens(row.contextUnpricedTokens)}
+							</Basis>
+						}
+					/>
+				)}
+				<span className="min-[900px]:hidden">p90 {approx(row.p90)}</span>
+			</div>
+			<div className="flex items-center gap-2 text-xs text-muted-foreground min-[900px]:hidden">
+				<Activity days={row.activity} />
+				<span>{activity}</span>
 			</div>
 			{row.slowest.length > 0 && (
 				<div className="flex flex-col gap-1">
-					<h3 className="text-xs font-medium text-muted-foreground">Slowest calls</h3>
-					<ul className="flex flex-col">
+					<h3 className="text-xs font-medium text-muted-foreground">
+						<Basis kind="sample" explain="From the slow calls the ledger keeps: the 20 slowest of each day and the 5 slowest of each command per month.">
+							Slowest calls
+						</Basis>
+					</h3>
+					<ul className="flex max-w-[720px] flex-col">
 						{row.slowest.map((call) => (
 							<SlowCallRow key={`${call.session}|${call.span}`} call={call} cls={row.label} />
 						))}
@@ -340,11 +392,11 @@ function SlowCallRow({ call, cls }: { call: SlowCall; cls: string }) {
 		<li>
 			<a
 				href={routeHref({ kind: 'call', id: call.session, spanId: call.span })}
-				className="-mx-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 rounded-sm px-1.5 py-1 hover:bg-muted/60 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,auto)_72px]"
+				className="-mx-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 rounded-sm px-1.5 py-1 hover:bg-muted/60 min-[900px]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_72px]"
 			>
 				<span className="truncate font-mono text-[13px]">{call.shape ?? cls}</span>
 				<span className="text-right font-medium tabular-nums min-[900px]:order-last">{formatDuration(call.ms)}</span>
-				<span className="col-span-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground min-[900px]:col-span-1 min-[900px]:justify-end">
+				<span className="col-span-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground min-[900px]:col-span-1">
 					<span aria-hidden className="ck-dot" style={{ backgroundColor: harnessColor(call.harness) }} />
 					<span className="truncate">
 						{call.repo ?? 'Others'} · {formatDay(call.day)}

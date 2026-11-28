@@ -451,7 +451,10 @@ export interface ToolsPart extends PartBase<'tools'> {
 		readonly sessions: number[]
 		/** Estimated: result tokens carried by later requests. */
 		readonly contextTokens: number[]
+		/** Dollars of the priced carries; `null` when none was priced. */
 		readonly contextUsd: (number | null)[]
+		/** The part of `contextTokens` carried by requests without a price. */
+		readonly contextUnpricedTokens: number[]
 		/** Durations of the timed calls; sum rows with `addHistogram`. */
 		readonly hist: SparseHistogram[]
 	}
@@ -896,6 +899,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		contextTokens: number
 		contextUsd: number
 		contextPriced: boolean
+		contextUnpricedTokens: number
 		hist: number[]
 		sessions: Set<string>
 	}
@@ -930,7 +934,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			const key = `${day}|${harness}|${repo}|${cls}`
 			let cell = toolCells.get(key)
 			if (cell === undefined) {
-				cell = { day, harness, repo, cls, calls: 0, ms: 0, timed: 0, errors: 0, chained: 0, background: 0, contextTokens: 0, contextUsd: 0, contextPriced: false, hist: new Array<number>(DURATION_BUCKETS).fill(0), sessions: new Set() }
+				cell = { day, harness, repo, cls, calls: 0, ms: 0, timed: 0, errors: 0, chained: 0, background: 0, contextTokens: 0, contextUsd: 0, contextPriced: false, contextUnpricedTokens: 0, hist: new Array<number>(DURATION_BUCKETS).fill(0), sessions: new Set() }
 				toolCells.set(key, cell)
 			}
 			const ms = spanMs(span)
@@ -949,7 +953,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			if (carry.carryUsd !== null) {
 				cell.contextUsd += carry.carryUsd
 				cell.contextPriced = true
-			}
+			} else cell.contextUnpricedTokens += carry.resultTokens * carry.carried
 			sessionToolCalls.set(ti.sessionId, (sessionToolCalls.get(ti.sessionId) ?? 0) + 1)
 			if (ms !== null) {
 				cell.ms += ms
@@ -965,7 +969,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			}
 		}
 	}
-	const toolDaily: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], hist: [] }
+	const toolDaily: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
 	for (const cell of toolCells.values()) {
 		toolDaily.day.push(cell.day)
 		toolDaily.harness.push(cell.harness)
@@ -981,11 +985,12 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		toolDaily.contextTokens.push(cell.contextTokens)
 		// Estimated, so four decimals carry all it says.
 		toolDaily.contextUsd.push(cell.contextPriced ? Math.round(cell.contextUsd * 1e4) / 1e4 : null)
+		toolDaily.contextUnpricedTokens.push(cell.contextUnpricedTokens)
 		toolDaily.hist.push(sparseHistogram(cell.hist))
 	}
 	const clsShapes = tDims.cls.values.map((_, cls) =>
 		[...(shapeCalls.get(cls) ?? [])]
-			.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+			.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
 			.slice(0, SHAPES_PER_CLASS)
 			.map(([shape]) => tDims.shape.id(shape)),
 	)

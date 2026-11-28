@@ -4,9 +4,9 @@ const pad = (n: number) => String(n).padStart(2, '0')
 export function formatDuration(ms: number): string {
 	if (ms < 1_000) return `${Math.round(ms)}ms`
 	const s = ms / 1_000
-	if (s < 10) return `${s.toFixed(1)}s`
-	if (s < 60) return `${Math.round(s)}s`
+	if (s < 9.95) return `${s.toFixed(1)}s`
 	const totalS = Math.round(s)
+	if (totalS < 60) return `${totalS}s`
 	const m = Math.floor(totalS / 60)
 	if (m < 60) return `${m}m ${pad(totalS % 60)}s`
 	const totalM = Math.round(s / 60)

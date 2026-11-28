@@ -41,7 +41,7 @@ function part(cells: Cell[], slow: Slow[] = [], clsShapes: Record<string, string
 		dims.clsShapes[i] = (clsShapes[name] ?? []).map((s) => id(dims.shape, s))
 		return i
 	}
-	const t: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], hist: [] }
+	const t: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
 	for (const c of cells) {
 		const durations = c.durations ?? []
 		const hist = new Array<number>(16).fill(0)
@@ -59,6 +59,7 @@ function part(cells: Cell[], slow: Slow[] = [], clsShapes: Record<string, string
 		t.sessions.push(c.sessions ?? 1)
 		t.contextTokens.push(c.contextTokens ?? 0)
 		t.contextUsd.push(c.contextUsd === undefined ? 0 : c.contextUsd)
+		t.contextUnpricedTokens.push(c.contextUsd === null ? (c.contextTokens ?? 0) : 0)
 		t.hist.push(sparseHistogram(hist))
 	}
 	const s: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [], shape: [] }
@@ -194,7 +195,7 @@ describe('rows and labels', () => {
 	})
 
 	test('durations read in two units at most', () => {
-		expect([640, 9_040, 59_000, 61_000, 46_560_000, 176_400_000].map(formatDuration)).toEqual(['640ms', '9.0s', '59s', '1m 01s', '12h 56m', '2d 1h'])
+		expect([640, 9_040, 9_980, 59_000, 59_700, 61_000, 46_560_000, 176_400_000].map(formatDuration)).toEqual(['640ms', '9.0s', '10s', '59s', '1m 00s', '1m 01s', '12h 56m', '2d 1h'])
 	})
 })
 
@@ -215,6 +216,18 @@ describe('ToolsView', () => {
 		expect(html).toContain('data-basis="estimated"')
 		expect(html).toContain('Not counted:')
 		expect(html).toMatch(/<h1[^>]*><span id="tools-total">Time in tools<\/span><\/h1><div class="flex flex-wrap items-baseline/)
+	})
+
+	test('a priced row that rounds to $0 reads <$0.01, not "no price"', () => {
+		const p = part([{ day: '2026-11-02', cls: 'ls', durations: [1], contextTokens: 10, contextUsd: 0.00001 }])
+		const html = renderToString(<ToolsView part={p} today={day('2026-11-27')} filters={{ range: { from: day('2026-11-01'), to: day('2026-11-27') }, harnesses: new Set(['claude']), repo: { kind: 'all' }, unit: 'usd', priced: true }} />)
+		expect(html).toContain('&lt;$0.01')
+		expect(html).not.toContain('no price')
+	})
+
+	test('a row with no priced context says "no price" with its tokens', () => {
+		const html = render(['codex'], 'usd')
+		expect(html).toMatch(/no price · (<!-- -->)?[\d.]+K tok/)
 	})
 
 	test('tokens mode shows context cost in tokens', () => {

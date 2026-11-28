@@ -54,7 +54,7 @@ export function fixtureToolsPart(today: IsoDay): ToolsPart {
 	const shapeDict: string[] = []
 	const shapeId = (s: string) => (shapeDict.includes(s) ? shapeDict.indexOf(s) : shapeDict.push(s) - 1)
 	const sessions: string[] = []
-	const t: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], hist: [] }
+	const t: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], sessions: [], contextTokens: [], contextUsd: [], contextUnpricedTokens: [], hist: [] }
 	const slow: (ToolsPart['slowest'] extends infer S ? { [K in keyof S]: S[K] extends (infer E)[] ? E : never } : never)[] = []
 	days.forEach((day, di) => {
 		const date = new Date(y, m - 1, d - (DAYS - 1 - di))
@@ -88,6 +88,7 @@ export function fixtureToolsPart(today: IsoDay): ToolsPart {
 				t.sessions.push(Math.max(1, Math.round(calls / 12)))
 				t.contextTokens.push(contextTokens)
 				t.contextUsd.push(harness === 1 ? null : Math.round(contextTokens * 0.000_004 * 1e4) / 1e4)
+				t.contextUnpricedTokens.push(harness === 1 ? contextTokens : 0)
 				t.hist.push(sparseHistogram(hist))
 				const session = `fixture-${di}-${ri}-${harness}`
 				if (!sessions.includes(session)) sessions.push(session)

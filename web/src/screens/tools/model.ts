@@ -131,9 +131,8 @@ export function toolsModel(part: ToolsPart, filter: ToolsFilter): ToolsModel {
 		acc.background += t.background[i]!
 		acc.sessions += t.sessions[i]!
 		acc.contextTokens += t.contextTokens[i]!
-		const usd = t.contextUsd[i]!
-		if (usd === null) acc.contextUnpricedTokens += t.contextTokens[i]!
-		else acc.contextUsd += usd
+		acc.contextUsd += t.contextUsd[i] ?? 0
+		acc.contextUnpricedTokens += t.contextUnpricedTokens[i]!
 		addHistogram(acc.hist, t.hist[i]!)
 		const day = dims.day[t.day[i]!]! as IsoDay
 		if (day >= activityFrom) acc.activity.set(day, (acc.activity.get(day) ?? 0) + t.ms[i]!)
