@@ -445,6 +445,7 @@ function dispatchEvent(state: Folded, cursor: Cursor, event: CodexEvent, ordinal
 // ---------- tool spans ----------
 
 const WINDOW_SLACK_MS = 100
+const MAX_OVERLAP_LOOKBACK = 32
 
 function attachByTime<T extends { start: number; end: number }>(drafts: readonly CallDraft[], items: readonly T[]): Map<CallDraft, T[]> {
 	const attached = new Map<CallDraft, T[]>()
@@ -464,11 +465,17 @@ function attachByTime<T extends { start: number; end: number }>(drafts: readonly
 	}
 	for (const item of items) {
 		// A call that was already running when the item started owns it; the slack only catches an item stamped just before its call.
-		const running = lastStartedBy(item.start)
-		const owner = running === -1 ? undefined : drafts[running]
-		// A call that never ended owns nothing by this rule: the item may belong to the call that follows it.
-		const owns = owner !== undefined && owner.end !== null && item.start <= owner.end && item.end <= owner.end + WINDOW_SLACK_MS
-		const found = owns ? running : lastStartedBy(item.start + WINDOW_SLACK_MS)
+		// Calls can overlap, so look back past a call that had already ended. A call that never ended owns nothing by this rule:
+		// the item may belong to the call that follows it.
+		let owner = -1
+		for (let at = lastStartedBy(item.start), back = 0; at !== -1 && back < MAX_OVERLAP_LOOKBACK; at -= 1, back += 1) {
+			const end = drafts[at]!.end
+			if (end !== null && item.start <= end && item.end <= end + WINDOW_SLACK_MS) {
+				owner = at
+				break
+			}
+		}
+		const found = owner !== -1 ? owner : lastStartedBy(item.start + WINDOW_SLACK_MS)
 		const draft = found === -1 ? undefined : drafts[found]
 		if (draft === undefined || item.start < draft.start - WINDOW_SLACK_MS) continue
 		if (draft.end !== null && item.end > draft.end + WINDOW_SLACK_MS) continue

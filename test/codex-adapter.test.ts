@@ -481,7 +481,7 @@ test('a patch that edits a browser test, or a grep for the word playwright, is n
 	assert.deepEqual(spans.map((span) => span.browser === true), [false, false, false])
 })
 
-test('request.effort is the turn_context value as written; max and ultra stay, and text or nothing is unknown', () => {
+test('request.effort is the turn_context value as written (case too); max and ultra stay, and text or nothing is unknown', () => {
 	const b = new RolloutBuilder(UUID_A).meta(0)
 	const turn = (sec: number, effort: unknown): void => {
 		b.raw('event_msg', { type: 'task_started', turn_attribution: { turn_trigger: 'composer' } }, sec)
@@ -489,7 +489,7 @@ test('request.effort is the turn_context value as written; max and ultra stay, a
 		b.request(sec + 1, { input: 10, cached: 0, output: 1 })
 	}
 	turn(1, 'low')
-	turn(3, 'xhigh')
+	turn(3, 'XHigh')
 	turn(5, 'max')
 	turn(7, 'ultra')
 	turn(9, undefined)
@@ -498,7 +498,7 @@ test('request.effort is the turn_context value as written; max and ultra stay, a
 	turn(15, `please ${SENTINEL_PRIVATE} think`)
 	assert.deepEqual(
 		fold(b).requests.map((request) => request.effort),
-		['low', 'xhigh', 'max', 'ultra', 'unknown', 'minimal', 'unknown', 'unknown'],
+		['low', 'XHigh', 'max', 'ultra', 'unknown', 'minimal', 'unknown', 'unknown'],
 	)
 })
 
@@ -680,4 +680,35 @@ test('a command that starts just after its call ended, stamped before the next c
 			['b', 'git status', false],
 		],
 	)
+})
+
+test('a command that ran while an earlier, shorter call was also open belongs to the call that was running', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	const wrapper = (id: string, sec: number): void => {
+		b.raw('response_item', { type: 'custom_tool_call', name: 'exec', call_id: id, input: 'await tools.exec_command({})' }, sec)
+	}
+	const done = (id: string, sec: number): void => {
+		b.raw('response_item', { type: 'custom_tool_call_output', call_id: id, output: 'Script completed' }, sec)
+	}
+	// A runs 1 to 6 s; B runs 2 to 2.5 s inside it; A's command runs 3 to 5.5 s.
+	wrapper('a', 1)
+	wrapper('b', 2)
+	done('b', 2.5)
+	b.raw('event_msg', { type: 'item_completed', started_at_ms: b.baseMs + 3000, completed_at_ms: b.baseMs + 5500, item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', 'bun test'], exit_code: 0 } }, 5.5)
+	done('a', 6)
+	assert.deepEqual(
+		fold(b).timeline.toolSpans.map((span) => [span.toolUseId, span.cls]),
+		[
+			['a', 'bun test'],
+			['b', undefined],
+		],
+	)
+})
+
+test('limit id and plan type are short identifiers; text in those fields is not stored', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.request(2, { input: 10, cached: 0, output: 1 }, { fivePct: 5, weekPct: 1, limitId: `${SENTINEL_PRIVATE} with spaces`, planType: `/${SENTINEL_PRIVATE}/path` })
+	const { windowSamples } = fold(b)
+	assert.equal(windowSamples.length, 2)
+	assert.ok(windowSamples.every((sample) => sample.limitId === undefined && sample.planType === undefined))
 })

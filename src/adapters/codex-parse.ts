@@ -151,6 +151,12 @@ function creditsJsonOf(value: unknown): string | null {
 	return JSON.stringify({ has_credits: hasCredits, unlimited, balance })
 }
 
+/** Limit ids and plan names are short identifiers; anything else in those fields is not stored. */
+function identifier(value: unknown): string | null {
+	const text = str(value)
+	return text !== null && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(text) ? text : null
+}
+
 export function parseTokenCount(payload: Rec): CodexTokenCount {
 	const info = isRec(payload.info) ? payload.info : null
 	const limits = isRec(payload.rate_limits) ? payload.rate_limits : null
@@ -159,8 +165,8 @@ export function parseTokenCount(payload: Rec): CodexTokenCount {
 		total: parseUsage(info?.total_token_usage),
 		last: parseUsage(info?.last_token_usage),
 		windows: windows.filter((window): window is CodexRateWindow => window !== null),
-		planType: str(limits?.plan_type),
-		limitId: str(limits?.limit_id),
+		planType: identifier(limits?.plan_type),
+		limitId: identifier(limits?.limit_id),
 		creditsJson: creditsJsonOf(limits?.credits),
 	}
 }

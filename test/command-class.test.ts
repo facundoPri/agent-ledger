@@ -180,3 +180,50 @@ test('a very long command is classified on its first part and in bounded time', 
 	assert.equal(cls('"\\'.repeat(40_000)), 'other')
 	assert.ok(Date.now() - started < 2_000)
 })
+
+test('a redirection target is not the command, with or without a space', () => {
+	const cases: readonly (readonly [string, string])[] = [
+		['exec > /tmp/Private.log 2>&1', 'other'],
+		['>> Private.log git status', 'git status'],
+		['< Private.txt cat', 'cat'],
+		['> out.txt echo hi', 'echo'],
+		['2> /dev/null git status', 'git status'],
+		['&> out.log bun test', 'bun test'],
+	]
+	for (const [command, expected] of cases) assert.equal(cls(command), expected, command)
+})
+
+test('prefix and runner flags that take a value do not make the value the program', () => {
+	const cases: readonly (readonly [string, string])[] = [
+		['sudo --user Private git status', 'git status'],
+		['env --chdir Private git status', 'git status'],
+		['xargs -a Private.txt rg x', 'rg'],
+		['timeout --signal KILL 30 git status', 'git status'],
+		['xargs --max-args 1 git status', 'git status'],
+		['caffeinate -t 3600 bun test', 'bun test'],
+		['/usr/bin/env git status', 'git status'],
+		['pnpm -C web test', 'pnpm test'],
+		['pnpm --filter web test', 'pnpm test'],
+		['npm --prefix web test', 'npm test'],
+		['bun --cwd web test', 'bun test'],
+	]
+	for (const [command, expected] of cases) assert.equal(cls(command), expected, command)
+})
+
+test('groups, conditions, case patterns, functions and arithmetic name no command of their own', () => {
+	const cases: readonly (readonly [string, string])[] = [
+		['(cd x && bun test)', 'bun test'],
+		['cd x && (git status)', 'git status'],
+		['if git diff --quiet; then echo clean; fi', 'git diff'],
+		['case $1 in\n alpha|Private) make;;\nesac', 'make'],
+		['Private () { ls; }', 'ls'],
+		['(( Private += 1 ))', 'other'],
+	]
+	for (const [command, expected] of cases) assert.equal(cls(command), expected, command)
+})
+
+test('a sh -c wrapper over the size cap is still looked through', () => {
+	const body = `rg needle ${'x'.repeat(30_000)}`
+	assert.equal(cls(`bash -lc '${body}'`), 'rg')
+	assert.equal(cls(`bash -lc "apply_patch <<'EOF'\n${'line\n'.repeat(5_000)}EOF"`), 'apply_patch')
+})
