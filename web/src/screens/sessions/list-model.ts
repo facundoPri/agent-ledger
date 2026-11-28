@@ -16,6 +16,8 @@ export interface SessionRow {
 	readonly tokens: number
 	readonly usd: number | null
 	readonly unpriced: number
+	/** Tokens of the requests with no price, shown next to the dollars. */
+	readonly unpricedTokens: number
 	readonly rebuilds: number
 	readonly topModel: string
 	readonly topClass: string | null
@@ -40,6 +42,7 @@ export function decodeSessions(part: SessionsPart): SessionRow[] {
 		tokens: s.uncached[i]! + s.cacheRead[i]! + s.cacheWrite[i]! + s.output[i]!,
 		usd: s.usd[i]!,
 		unpriced: s.unpriced[i]!,
+		unpricedTokens: s.unpricedTokens[i]!,
 		rebuilds: s.rebuilds[i]!,
 		topModel: d.model[s.topModel[i]!]!,
 		topClass: d.cls[s.topClass[i]!] ?? null,

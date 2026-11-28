@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 export const tok = (n: number): string => formatTokens(n).replace(/ tok$/, '')
 
 /** Dollars, or tokens in Tokens mode. No price is never $0: it shows its tokens with the no-price mark. */
-export function Amount({ usd, tokens, unit, unpriced = 0, className }: { usd: number | null; tokens: number; unit: Unit; unpriced?: number; className?: string }) {
+export function Amount({ usd, tokens, unit, unpriced = 0, unpricedTokens, className }: { usd: number | null; tokens: number; unit: Unit; unpriced?: number; unpricedTokens?: number; className?: string }) {
 	if (unit === 'tokens') return <span className={cn('tabular-nums', className)}>{formatTokens(tokens)}</span>
 	if (usd === null)
 		return (
@@ -24,8 +24,8 @@ export function Amount({ usd, tokens, unit, unpriced = 0, className }: { usd: nu
 			{unpriced > 0 && (
 				<>
 					{' '}
-					<Basis kind="noPrice" explain={`${unpriced.toLocaleString('en-US')} requests have no price and are left out of the dollars.`}>
-						<span className="sr-only">some requests have no price</span>
+					<Basis kind="noPrice" explain={`${unpriced.toLocaleString('en-US')} request${unpriced === 1 ? ' has' : 's have'} no price and ${unpriced === 1 ? 'is' : 'are'} left out of the dollars.`}>
+						{unpricedTokens === undefined ? <span className="sr-only">some requests have no price</span> : <span className="text-[0.85em] font-normal text-muted-foreground">+{formatTokens(unpricedTokens)}</span>}
 					</Basis>
 				</>
 			)}

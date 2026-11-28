@@ -68,7 +68,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 				</div>
 				<div className="mt-3 grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 					<Figure label={unit === 'usd' ? 'Cost' : 'Tokens'}>
-						<Amount usd={t.usd} tokens={tokens} unit={unit} unpriced={t.unpriced} />
+						<Amount usd={t.usd} tokens={tokens} unit={unit} unpriced={t.unpriced} unpricedTokens={row?.unpricedTokens} />
 					</Figure>
 					<Figure label={<Term explain="Time the model or a tool was running, threads in parallel counted once. Waiting on you is outside it.">Active</Term>}>
 						<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5 %.">

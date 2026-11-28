@@ -32,7 +32,7 @@ export function Ranking({ rows, unit, selected, total }: { rows: readonly Sessio
 						>
 							<span className="text-right text-[11px] text-muted-foreground tabular-nums">{i + 1}</span>
 							<span className="truncate text-[13px] font-medium">{sessionLabel(row)}</span>
-							<Amount className="text-[13px] font-semibold" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} />
+							<Amount className="text-[13px] font-semibold" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
 							<span />
 							<RowBar className="col-span-2 my-1" share={rankValue(row, unit) / max} />
 							<span />

@@ -16,7 +16,7 @@ const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(
 const filters = (from: string | null, to: string, harnesses = ['claude', 'codex']) => ({ range: { from: from as IsoDay | null, to: to as IsoDay }, harnesses: new Set(harnesses), repo: { kind: 'all' } as const })
 
 function row(partial: Partial<SessionRow> & Pick<SessionRow, 'id'>): SessionRow {
-	return { harness: 'claude', repo: 'owner/app', worktree: null, start: at('2026-11-10'), end: at('2026-11-10', 14), activeMs: 60_000, subagents: 0, requests: 1, tokens: 1_000, usd: 1, unpriced: 0, rebuilds: 0, topModel: 'claude-opus-5-5', topClass: null, classes: [], skills: [], pr: null, ...partial }
+	return { harness: 'claude', repo: 'owner/app', worktree: null, start: at('2026-11-10'), end: at('2026-11-10', 14), activeMs: 60_000, subagents: 0, requests: 1, tokens: 1_000, usd: 1, unpriced: 0, unpricedTokens: 0, rebuilds: 0, topModel: 'claude-opus-5-5', topClass: null, classes: [], skills: [], pr: null, ...partial }
 }
 
 describe('session list', () => {
@@ -26,7 +26,7 @@ describe('session list', () => {
 			version: 'v',
 			builtAt: 0,
 			dims: { harness: ['claude'], repo: ['owner/app', null], worktree: ['wt', null], model: ['m'], cls: [null, 'git'], pr: [null, 'owner/app#4'], skill: ['tdd'], repoResolution: ['git'] },
-			sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], start: [1], end: [2], threads: [1], subagents: [2], rebuilds: [0], compactions: [0], toolCalls: [3], topModel: [0], topClass: [1], pr: [1], repoResolution: [0], activeMs: [500], classes: [[1]], skills: [[0]], requests: [4], uncached: [1], cacheRead: [2], cacheWrite: [3], output: [4], usd: [null], unpriced: [4] },
+			sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], start: [1], end: [2], threads: [1], subagents: [2], rebuilds: [0], compactions: [0], toolCalls: [3], topModel: [0], topClass: [1], pr: [1], repoResolution: [0], activeMs: [500], classes: [[1]], skills: [[0]], requests: [4], uncached: [1], cacheRead: [2], cacheWrite: [3], output: [4], usd: [null], unpriced: [4], unpricedTokens: [10] },
 		} as unknown as SessionsPart
 		expect(decodeSessions(part)[0]).toMatchObject({ id: 'a', repo: 'owner/app', worktree: 'wt', tokens: 10, usd: null, topClass: 'git', classes: ['git'], skills: ['tdd'], pr: 'owner/app#4', activeMs: 500 })
 	})
