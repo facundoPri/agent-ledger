@@ -225,6 +225,58 @@ test('tools: calls, time, failures, chains and context cost by class; background
 	assert.equal(tools.dims.session[tools.slowest.session[0]!], 'a')
 })
 
+test('tools: context carried by requests without a price stays apart in a cell that also has priced carries', () => {
+	const threads = [thread('a'), thread('b')]
+	const later = (id: string, model: Request['model']) => [request(id, 0, T0, { model }), request(id, 1, T0 + 2 * MIN, { model }), request(id, 2, T0 + 3 * MIN, { model }), request(id, 3, T0 + 4 * MIN, { model })]
+	const requests = [...later('a', 'claude-opus-5-5' as Request['model']), ...later('b', 'unknown-model-x' as Request['model'])]
+	const spans = [span('a', 't1', T0 + 10_000, 2_000, { cls: 'git' }), span('b', 't2', T0 + 10_000, 2_000, { cls: 'git' })]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const git = tools.toolDaily.cls.findIndex((c) => tools.dims.cls[c] === 'git')
+	assert.ok(tools.toolDaily.contextUsd[git]! > 0)
+	assert.equal(tools.toolDaily.contextUnpricedTokens[git], 2 * resultTokensOf(spans[1]!, 'unknown-model-x'))
+	assert.equal(tools.toolDaily.contextTokens[git], 2 * resultTokensOf(spans[0]!, 'claude-opus-5-5') + 2 * resultTokensOf(spans[1]!, 'unknown-model-x'))
+})
+
+test('tools: a result carried first by priced and then by unpriced requests counts the unpriced carries apart', () => {
+	const opus = 'claude-opus-5-5' as Request['model']
+	const unpriced = 'unknown-model-x' as Request['model']
+	const threads = [thread('a')]
+	const requests = [request('a', 0, T0, { model: opus }), request('a', 1, T0 + 2 * MIN, { model: opus }), request('a', 2, T0 + 3 * MIN, { model: opus }), request('a', 3, T0 + 4 * MIN, { model: unpriced })]
+	const spans = [span('a', 't1', T0 + 10_000, 2_000, { cls: 'git' })]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const tokens = resultTokensOf(spans[0]!, 'claude-opus-5-5')
+	assert.equal(tools.toolDaily.contextTokens[0], 2 * tokens)
+	assert.equal(tools.toolDaily.contextUnpricedTokens[0], tokens, 'the last carry has no price')
+	assert.ok(tools.toolDaily.contextUsd[0]! > 0)
+})
+
+test('tools: sessions per cell, example shapes per class, and the shape of each slow call', () => {
+	const threads = [thread('a'), thread('b')]
+	const requests = [request('a', 0, T0), request('b', 0, T0 + MIN)]
+	const spans = [
+		span('a', 't1', T0 + 10_000, 9_000, { cls: 'bun test', shape: 'bun run typecheck' }),
+		span('a', 't2', T0 + 20_000, 1_000, { cls: 'bun test', shape: 'bun test -t' }),
+		span('b', 't3', T0 + 70_000, 2_000, { cls: 'bun test', shape: 'bun test -t' }),
+		span('b', 't4', T0 + 80_000, 3_000, { cls: 'bun test', shape: 'bun test' }),
+		span('b', 't5', T0 + 90_000, 500, { cls: 'sed' }),
+	]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const bun = tools.dims.cls.indexOf('bun test')
+	const sed = tools.dims.cls.indexOf('sed')
+	assert.equal(tools.toolDaily.sessions[tools.toolDaily.cls.indexOf(bun)], 2)
+	assert.equal(tools.toolDaily.sessions[tools.toolDaily.cls.indexOf(sed)], 1)
+	assert.deepEqual(
+		tools.dims.clsShapes[bun]!.map((i) => tools.dims.shape[i]),
+		['bun test -t', 'bun run typecheck'],
+		'the most called shape first; a shape equal to its class is not an example',
+	)
+	assert.deepEqual(tools.dims.clsShapes[sed], [])
+	const slow = (span: string) => tools.slowest.shape[tools.slowest.span.indexOf(span)]!
+	assert.equal(tools.dims.shape[slow('t1')], 'bun run typecheck')
+	assert.equal(slow('t4'), -1)
+	assert.equal(slow('t5'), -1)
+})
+
 test('skills: invocations and runs of consecutive requests with an active-window histogram', () => {
 	const threads = [thread('a')]
 	const requests = [
