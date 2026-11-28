@@ -518,6 +518,28 @@ export function createClaudeV2Fixture(claudeDir: string): { readonly claudeDir: 
 		assistant('u-d1', '00:42', 'msg_v2_d', 'claude-opus-5-5', [
 			{ type: 'tool_use', id: 'toolu_v2_skill', name: 'Skill', input: { skill: 'v2-tool-skill', args: SENTINEL_PRIVATE } },
 		], { perTurnEffort: 'xhigh', thinkingDurationMs: 250 }),
+		// A flushed slash skill is not repeated by later requests.
+		assistant('u-f1', '00:50', 'msg_v2_f', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// A skill listed in the catalog counts without the body marker.
+		JSON.stringify({
+			...base,
+			type: 'attachment',
+			timestamp: '2026-11-24T11:00:55.000Z',
+			attachment: { type: 'skill_listing', content: `- v2-catalog-skill: ${SENTINEL_PRIVATE} description` },
+		}),
+		user('00:56', '<command-name>/v2-catalog-skill</command-name>'),
+		user('00:57', [{ type: 'text', text: `Meta body ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		assistant('u-g1', '00:58', 'msg_v2_g', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// A slash skill pending when the context is compacted belongs to no later request.
+		user('01:00', '<command-name>/v2-compacted-skill</command-name>'),
+		user('01:01', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		JSON.stringify({ ...base, type: 'system', subtype: 'compact_boundary', timestamp: '2026-11-24T11:01:02.000Z' }),
+		assistant('u-h1', '01:03', 'msg_v2_h', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// A meta record after an assistant reply does not start a skill.
+		user('01:10', '<command-name>/v2-late-skill</command-name>'),
+		assistant('u-i1', '01:11', 'msg_v2_i', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		user('01:12', [{ type: 'text', text: `Base directory for this skill: ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		assistant('u-j1', '01:13', 'msg_v2_j', 'claude-opus-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }]),
 	]
 	writeFileSync(join(projectDir, 'sess-v2-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
 	return { claudeDir }

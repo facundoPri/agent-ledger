@@ -676,11 +676,15 @@ test('slash commands of skills write skill rows with via slash, and built-in com
 		const dRequest = corpus.requests.find((r) => r.id === ('msg_v2_d' as RequestId))
 		assert.ok(dRequest)
 
+		const gRequest = corpus.requests.find((r) => r.id === ('msg_v2_g' as RequestId))
+		assert.ok(gRequest)
+
 		assert.deepEqual(
 			corpus.skillInvocations.map(({ seq, name, toolUseId, via }) => ({ seq, name, toolUseId, via })),
 			[
 				{ seq: dRequest.seq, name: 'v2-skill', toolUseId: null, via: 'slash' },
 				{ seq: dRequest.seq, name: 'v2-tool-skill', toolUseId: 'toolu_v2_skill', via: 'tool' },
+				{ seq: gRequest.seq, name: 'v2-catalog-skill', toolUseId: null, via: 'slash' },
 			],
 		)
 	})
@@ -709,7 +713,7 @@ test('the cache stores the v2 Claude facts and nothing from the command text', a
 			const turn = data.requests.find((r) => r.id === ('msg_v2_a' as RequestId))
 			assert.equal(turn?.effort, 'medium')
 			assert.equal(turn?.thinkingMs, 6067)
-			assert.deepEqual(data.skillInvocations.map((s) => s.via).sort(), ['slash', 'tool'])
+			assert.deepEqual(data.skillInvocations.map((s) => s.via).sort(), ['slash', 'slash', 'tool'])
 			const span = data.timeline.toolSpans.find((s) => s.toolUseId === 'toolu_v2_chain')
 			assert.equal(span?.cls, classifyCommand(V2_FIXTURE_COMMANDS.chained).cls)
 			assert.equal(span?.chain, true)
