@@ -112,7 +112,7 @@ interface WorkerRuntime {
 	/** `seq` of the reply `lastPlan` came from: a tick and a plan job both write it. */
 	planSeq: number
 	/**
-	 * A cap saved while the thread was busy, laid over every plan answer until the refresh sent after the write lands.
+	 * The last cap saved, laid over every plan answer until the refresh sent after the write settles.
 	 * A tick reply that read the config before the write would otherwise publish the old cap.
 	 */
 	capOverlay: { readonly cap: number | null } | null
@@ -327,7 +327,11 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 	const overlay = cap === undefined ? null : { cap }
 	if (overlay !== null) runtime.capOverlay = overlay
 	const refreshed = refreshPlan(runtime, orca).then(() => {
-		if (overlay !== null && runtime.capOverlay === overlay) runtime.capOverlay = null
+		if (overlay === null || runtime.capOverlay !== overlay) return
+		// A refresh that failed left the plan from before the write: keep the saved cap on it.
+		const last = runtime.lastPlan
+		if (last !== null && last.budget.capUsd !== overlay.cap) runtime.lastPlan = { ...last, budget: applyCap(last.budget, overlay.cap) }
+		runtime.capOverlay = null
 	})
 	if (runtime.threadBusy > 0) {
 		// The refresh queues behind the sync; plan.changed tells the panel when it lands.
