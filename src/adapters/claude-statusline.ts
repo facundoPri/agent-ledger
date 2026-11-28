@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { WindowSample } from '../domain.ts'
 
@@ -55,13 +55,20 @@ export function statuslineFile(ledgerHome: string): string {
 	return join(ledgerHome, STATUSLINE_FILENAME)
 }
 
+/** Why a statusline document gave no reading. Each one is written to the diagnostics file, so a silent exit leaves a trace. */
+export type NoReadingReason = 'empty' | 'not_json' | 'not_object' | 'no_rate_limits' | 'unreadable_rate_limits'
+
+/** Key names and value types of a document, never its values. */
+export type Shape = { readonly [key: string]: string | Shape }
+
 /** One statusline run that stored nothing: why, and the shape of what it got. Never a value from the document. */
 export interface StatuslineDiagnostic {
 	/** Epoch ms of the run. */
 	readonly at: number
-	/** A `NoReadingReason` from the record, or `error` when the record itself failed. */
-	readonly reason: string
-	readonly shape?: unknown
+	/** Why the document held no reading, or `error` when the record itself failed. */
+	readonly reason: NoReadingReason | 'error'
+	readonly shape?: Shape
+	/** With `error`: the error's code or name, never its message (which can hold a path). */
 	readonly message?: string
 }
 
@@ -74,10 +81,15 @@ export function statuslineDiagnosticsFile(ledgerHome: string): string {
 /** The newest diagnostic, or `null` with none. Reads only the tail of the file. */
 export function lastStatuslineDiagnostic(ledgerHome: string): StatuslineDiagnostic | null {
 	const path = statuslineDiagnosticsFile(ledgerHome)
-	if (!existsSync(path)) return null
-	const fd = openSync(path, 'r')
+	let fd: number
 	try {
-		const size = statSync(path).size
+		fd = openSync(path, 'r')
+	} catch {
+		// Missing, or moved to `.1` by a rotation since: no diagnostic to report.
+		return null
+	}
+	try {
+		const size = fstatSync(fd).size
 		const length = Math.min(size, TAIL_BYTES)
 		const buffer = Buffer.alloc(length)
 		readSync(fd, buffer, 0, length, size - length)
@@ -279,7 +291,7 @@ export interface StatuslineDoctor {
 	readonly ageMs: number | null
 	readonly fresh: boolean
 	/** The newest run that stored nothing, so a statusline that runs without a reading is told from one that never runs. */
-	readonly lastSkip: { readonly at: number; readonly reason: string } | null
+	readonly lastSkip: { readonly at: number; readonly reason: StatuslineDiagnostic['reason'] } | null
 }
 
 export function readStatuslineDoctor(ledgerHome: string, nowMs: number): StatuslineDoctor {
@@ -305,7 +317,8 @@ export function formatAge(ms: number): string {
 
 export function withStatuslineDoctor(output: string, format: 'text' | 'json' | 'summary', stats: StatuslineDoctor): string {
 	if (format === 'json') return JSON.stringify({ ...(JSON.parse(output) as object), statusline: stats }, null, 2)
-	const skip = stats.lastSkip === null ? '' : ` last_skip=${new Date(stats.lastSkip.at).toISOString()} reason=${stats.lastSkip.reason}`
+	// Every session's first draw comes before its first response and has no reading, so a skip older than the last reading is routine.
+	const skip = stats.lastSkip === null || (stats.lastReadingAt !== null && stats.lastSkip.at <= stats.lastReadingAt) ? '' : ` last_skip=${new Date(stats.lastSkip.at).toISOString()} reason=${stats.lastSkip.reason}`
 	if (stats.lastReadingAt === null)
 		return stats.lastSkip === null
 			? `${output}\nstatusline: no readings (run \`agent-ledger statusline install\`, then open an interactive claude session: Orca and SDK sessions do not run the statusline)`

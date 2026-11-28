@@ -29,6 +29,7 @@ function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
 		averageExhaustsAt: null,
 		averageProjectedAtResetPercent: null,
 		pctPerUsd: 0.22,
+		spentUsd: 180,
 		reading: { usedPercent: 35, at: NOW - 10 * MIN, source: 'statusline' },
 		...overrides,
 	}
@@ -76,12 +77,8 @@ describe('gauges', () => {
 		expect(gaugeOf(windowOf({ status: 'idle', current: null, startsAt: null, resetsAt: null }), NOW).kind).toBe('idle')
 	})
 
-	test('a gauge shows the reading itself, never an estimate on top, and draws it to now as measured', () => {
-		const g = reading(gaugeOf(windowOf(), NOW))
-		expect(g.used).toBe(35)
-		expect(g.window.points.every((p) => p.basis === 'exact')).toBe(true)
-		expect(burndownOf(g.window, NOW)!.left).toBe(65)
-		expect(burndownOf(g.window, NOW)!.estimated).toHaveLength(0)
+	test('a gauge shows the reading itself, never the estimate', () => {
+		expect(reading(gaugeOf(windowOf(), NOW)).used).toBe(35)
 	})
 
 	test('with no reading that holds, a gauge has no percent: only the spend in the window and its reset', () => {

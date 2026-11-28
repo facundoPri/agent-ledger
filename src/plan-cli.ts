@@ -142,7 +142,7 @@ const num = (v: number | null, digits = 1) => (v === null ? 'null' : v.toFixed(d
 function formatWindow(w: WindowBurndown): string {
 	const used = w.current === null ? 'null' : `${num(w.current.usedPercent)}%`
 	return [
-		`${label(w)} status=${w.status} used=${used} basis=${w.current?.basis ?? 'null'} resets_at=${iso(w.resetsAt)}${w.resetsAt !== null && !w.resetKnown ? ' reset=estimated' : ''}`,
+		`${label(w)} status=${w.status} reading=${w.reading === null ? 'none' : `${num(w.reading.usedPercent)}%@${iso(w.reading.at)}`} used=${used} basis=${w.current?.basis ?? 'null'} resets_at=${iso(w.resetsAt)}${w.resetsAt !== null && !w.resetKnown ? ' reset=estimated' : ''}`,
 		`  pace_now=${num(w.pace.currentPctPerHour, 2)}%/h pace_avg=${num(w.pace.averagePctPerHour, 2)}%/h sustainable=${num(w.pace.sustainablePctPerHour, 2)}%/h usd_now=${num(w.pace.currentUsdPerHour, 2)}/h usd_avg=${num(w.pace.averageUsdPerHour, 2)}/h`,
 		`  exhausts_at=${iso(w.exhaustsAt)} projected_at_reset=${num(w.projectedAtResetPercent)}% avg_exhausts_at=${iso(w.averageExhaustsAt)} avg_projected_at_reset=${num(w.averageProjectedAtResetPercent)}% rate=${num(w.pctPerUsd, 3)}%/$ last_sample_at=${iso(w.lastSampleAt)}`,
 	].join('\n')

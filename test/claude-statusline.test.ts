@@ -132,6 +132,11 @@ test('a statusline run that stores nothing leaves one diagnostic line, which doc
 		await runStatuslineRecord({ ledgerHome: home, nowMs: NOW + MINUTE }, async () => statuslineDocument())
 		assert.equal(diagnostics(home).length, 1, 'a reading writes no diagnostic')
 		assert.equal(readStatuslineLines(home).length, 1)
+		assert.doesNotMatch(withStatuslineDoctor('status: ok', 'text', readStatuslineDoctor(home, NOW + MINUTE)), /last_skip/, 'a skip before the last reading is routine')
+		appendFileSync(statuslineDiagnosticsFile(home), '{"at":1,"reas')
+		await runStatuslineRecord({ ledgerHome: home, nowMs: NOW + 2 * MINUTE }, async () => '{}')
+		const rows = readFileSync(statuslineDiagnosticsFile(home), 'utf8').trim().split('\n')
+		assert.deepEqual([rows.length, rows[1], JSON.parse(rows[2]!).reason], [3, '{"at":1,"reas', 'no_rate_limits'], 'a torn last line gets a newline before the next diagnostic')
 	})
 })
 
@@ -217,7 +222,7 @@ test('the record command exits 0 on garbage, on empty input, on a failing stdin 
 			0,
 		)
 		assert.ok(!existsSync(statuslineFile(join(root, 'ok'))), 'a failed read records no reading')
-		assert.deepEqual(diagnostics(join(root, 'ok')), [{ at: diagnostics(join(root, 'ok'))[0]!.at, reason: 'error', message: 'stdin failed' }])
+		assert.deepEqual(diagnostics(join(root, 'ok')), [{ at: diagnostics(join(root, 'ok'))[0]!.at, reason: 'error', message: 'Error' }])
 	})
 })
 

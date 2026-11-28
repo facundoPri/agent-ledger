@@ -9,7 +9,7 @@ const NOW = Date.UTC(2026, 10, 26, 15)
 const TZ = 'UTC'
 
 function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
-	const w: Omit<WindowBurndown, 'reading'> = {
+	const w: Omit<WindowBurndown, 'reading'> & { reading?: WindowBurndown['reading'] } = {
 		windowMinutes: 300,
 		status: 'on_track',
 		startsAt: NOW - 2 * HOUR,
@@ -28,6 +28,7 @@ function windowOf(overrides: Partial<WindowBurndown> = {}): WindowBurndown {
 		averageExhaustsAt: null,
 		averageProjectedAtResetPercent: null,
 		pctPerUsd: 0.22,
+		spentUsd: 180,
 		...overrides,
 	}
 	const reading = w.current === null ? null : { usedPercent: w.current.usedPercent, at: w.current.at, source: 'statusline' as const }

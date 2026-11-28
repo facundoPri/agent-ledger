@@ -130,6 +130,8 @@ export interface WindowBurndown {
 	readonly pctPerUsd: number | null
 	/** The provider's own reading of the open window when it still holds now, `null` when there is none (see `liveReading`). */
 	readonly reading: WindowReading | null
+	/** Local spend in the open window, `null` with no window open. */
+	readonly spentUsd: number | null
 }
 
 /** A reading of the open window that a view can show as the window's state, with no estimate added. */
@@ -141,8 +143,6 @@ export interface WindowReading {
 
 /** A reading younger than this is the window's state whatever was spent since. */
 export const READING_FRESH_MS = 15 * 60_000
-/** Sources that write a reading with every request they see, so with no local spend since, an old one still holds. */
-const PER_REQUEST: ReadonlySet<WindowSampleSource> = new Set(['statusline', 'codex_rollout'])
 
 export interface FiveHourAllowance {
 	/** 5 h windows that can still open before the weekly reset, counting the open one. */
@@ -331,6 +331,7 @@ export function buildWindowBurndown(
 			averageProjectedAtResetPercent: null,
 			pctPerUsd,
 			reading: null,
+			spentUsd: null,
 		}
 	}
 	const points: BurnPoint[] = []
@@ -346,8 +347,10 @@ export function buildWindowBurndown(
 	const anchor = points.at(-1)!
 	const opensWindow = !open.resetKnown && anchor === points[0]
 	const spendSince = spendBetween(spend, anchor.at, nowMs, opensWindow)
+	const reading = liveReading(open, rejection, spend, nowMs)
 	let current: BurnPoint
-	if (spendSince <= USD_EPSILON) current = { at: nowMs, usedPercent: anchor.usedPercent, basis: anchor.basis }
+	// A reading that holds is the window's state now: no estimate is added on top, so the status and the projections match it.
+	if (reading !== null || spendSince <= USD_EPSILON) current = { at: nowMs, usedPercent: anchor.usedPercent, basis: reading !== null ? 'exact' : anchor.basis }
 	else if (pctPerUsd === null) current = { at: nowMs, usedPercent: anchor.usedPercent, basis: 'held' }
 	else current = { at: nowMs, usedPercent: Math.min(100, anchor.usedPercent + pctPerUsd * spendSince), basis: 'estimated' }
 	if (current.at > anchor.at) points.push(current)
@@ -415,14 +418,17 @@ export function buildWindowBurndown(
 		averageExhaustsAt,
 		averageProjectedAtResetPercent,
 		pctPerUsd,
-		reading: liveReading(open, rejection, spend, nowMs),
+		reading,
+		spentUsd: spendBetween(spend, open.startsAt, nowMs, true),
 	}
 }
 
 /**
  * The newest reading of the open window, when it is still the window's state: a refusal (the window is full until it
- * resets), a reading under 15 minutes old, or a reading from a source that writes one per request with no local spend
- * after it. Claude Code's cached usage is polled, so an old one may miss use elsewhere and never holds past 15 minutes.
+ * resets), a reading under 15 minutes old, a Codex reading (every Codex request reports the windows, and a sample is
+ * stored only when the value changes, so local spend after it re-reported the same value), or a statusline reading with
+ * no local spend after it (Orca and SDK sessions spend without drawing the statusline). Claude Code's cached usage is
+ * polled, so an old one may miss use elsewhere and never holds past 15 minutes.
  */
 function liveReading(open: OpenWindow, rejection: QuotaRejection | undefined, spend: SpendIndex, nowMs: number): WindowReading | null {
 	if (rejection !== undefined) return { usedPercent: 100, at: rejection.at, source: 'quota_rejected' }
@@ -430,7 +436,8 @@ function liveReading(open: OpenWindow, rejection: QuotaRejection | undefined, sp
 	if (last === undefined) return null
 	const reading = { usedPercent: last.usedPercent, at: last.at, source: last.source }
 	if (nowMs - last.at < READING_FRESH_MS) return reading
-	if (PER_REQUEST.has(last.source) && spendBetween(spend, last.at, nowMs) <= USD_EPSILON) return reading
+	if (last.source === 'codex_rollout') return reading
+	if (last.source === 'statusline' && spendBetween(spend, last.at, nowMs) <= USD_EPSILON) return reading
 	return null
 }
 

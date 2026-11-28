@@ -75,7 +75,7 @@ function describeWindow(w: WindowBurndown, nowMs: number, timeZone: string): str
 	const reset = `resets ${formatClock(w.resetsAt!, nowMs, timeZone)}`
 	const projection = (label: string, pctPerHour: number | null, exhaustsAt: number | null, atReset: number | null): string | null => {
 		if (pctPerHour === null) return null
-		const end = exhaustsAt !== null ? `out ${formatClock(exhaustsAt, nowMs, timeZone)}` : atReset === null ? reset : `~${Math.max(0, Math.round(100 - atReset))}% left at reset`
+		const end = exhaustsAt !== null ? `out ${formatClock(exhaustsAt, nowMs, timeZone)}` : atReset === null ? reset : `${Math.max(0, Math.round(100 - atReset))}% left at reset`
 		return `${label} ${pctPerHour.toFixed(1)}%/h ${end}`
 	}
 	if (w.windowMinutes === 10080) {

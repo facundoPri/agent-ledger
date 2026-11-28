@@ -7,6 +7,8 @@ import {
 	sanitizeRateLimits,
 	statuslineDiagnosticsFile,
 	statuslineFile,
+	type NoReadingReason,
+	type Shape,
 	type StatuslineDiagnostic,
 	STATUSLINE_RETENTION_MS,
 	type StatuslineLine,
@@ -28,8 +30,6 @@ const STDIN_LIMIT_BYTES = 1_000_000
 const STDIN_TIMEOUT_MS = 2_000
 const LOCK_TIMEOUT_MS = 1_000
 
-/** Why a statusline document gave no reading. Each one is written to the diagnostics file, so a silent exit leaves a trace. */
-export type NoReadingReason = 'empty' | 'not_json' | 'not_object' | 'no_rate_limits' | 'unreadable_rate_limits'
 
 /**
  * What one statusline document holds: the line to store, or why there is none. `shape` names the fields that were there,
@@ -38,8 +38,6 @@ export type NoReadingReason = 'empty' | 'not_json' | 'not_object' | 'no_rate_lim
 export type RecordInput =
 	| { readonly kind: 'reading'; readonly line: StatuslineLine }
 	| { readonly kind: 'no_reading'; readonly reason: NoReadingReason; readonly shape: Shape | null }
-
-export type Shape = { readonly [key: string]: string | Shape }
 
 const SHAPE_KEY = /^[A-Za-z0-9_]{1,64}$/
 const SHAPE_KEYS = 40
@@ -190,7 +188,9 @@ export async function runStatuslineRecord(options: StatuslineRecordOptions = {},
 		const result = await recordStatusline(await stdin(), { ...options, nowMs })
 		if (typeof result === 'object') writeDiagnostic(options, { at: nowMs, reason: result.reason, ...(result.shape === null ? {} : { shape: result.shape }) })
 	} catch (error) {
-		writeDiagnostic(options, { at: nowMs, reason: 'error', message: (error instanceof Error ? error.message : String(error)).slice(0, 300) })
+		// The code or the name only: an fs message carries the ledger home's path.
+		const code = (error as { code?: unknown } | null)?.code
+		writeDiagnostic(options, { at: nowMs, reason: 'error', message: typeof code === 'string' ? code : error instanceof Error ? error.name : 'unknown' })
 	}
 	return 0
 }
@@ -203,8 +203,10 @@ function writeDiagnostic(options: StatuslineRecordOptions, entry: StatuslineDiag
 		const home = resolveLedgerHome(options)
 		mkdirSync(home, { recursive: true, mode: 0o700 })
 		const path = statuslineDiagnosticsFile(home)
+		// No lock: two runs that rotate at once can lose a few diagnostic lines, which is harmless.
 		if (existsSync(path) && statSync(path).size > DIAGNOSTICS_LIMIT_BYTES) renameSync(path, `${path}.1`)
-		appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 })
+		const prefix = existsSync(path) && !endsWithNewline(path) ? '\n' : ''
+		appendFileSync(path, `${prefix}${JSON.stringify(entry)}\n`, { mode: 0o600 })
 	} catch {
 		// A home that cannot be written takes no diagnostics either; the prompt line is still never touched.
 	}

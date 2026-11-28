@@ -153,6 +153,7 @@ function burndown(minutes: 300 | 10080, now: number, source: WindowSampleSource,
 		averageExhaustsAt: null,
 		averageProjectedAtResetPercent: null,
 		pctPerUsd: 0.2,
+		spentUsd: (minutes === 300 ? 30 : 12) * (opts.elapsed / HOUR_MS),
 		reading: now - opts.exactUntil < READING_FRESH_MS ? { usedPercent: current.basis === 'exact' ? opts.used : points.findLast((p) => p.basis === 'exact')!.usedPercent, at: opts.exactUntil, source } : null,
 	}
 }

@@ -224,10 +224,7 @@ export function gaugeOf(window: WindowBurndown, now: number): Gauge {
 	if (!open) return { kind: 'idle', minutes, window }
 	const startsAt = window.startsAt!
 	const resetsAt = window.resetsAt!
-	if (window.reading === null) {
-		const avg = window.pace.averageUsdPerHour
-		return { kind: 'none', minutes, window, resetsAt, spentUsd: avg === null ? null : (avg * (now - startsAt)) / HOUR_MS }
-	}
+	if (window.reading === null) return { kind: 'none', minutes, window, resetsAt, spentUsd: window.spentUsd }
 	const used = clamp(window.reading.usedPercent, 0, 100)
 	const pace = clamp(((now - startsAt) / (resetsAt - startsAt)) * 100, 0, 100)
 	const outcome: ReadingGauge['outcome'] =
@@ -239,10 +236,7 @@ export function gaugeOf(window: WindowBurndown, now: number): Gauge {
 					? { kind: 'at-reset', percent: window.projectedAtResetPercent }
 					: { kind: 'resets', at: resetsAt }
 	const tone = outcome.kind === 'used-up' ? 'crit' : outcome.kind === 'runs-out' ? 'warn' : 'ok'
-	// The reading holds now, so the chart draws it to now as measured, with no estimated stretch after it.
-	const shown: WindowBurndown =
-		window.current!.basis === 'exact' ? window : { ...window, current: { at: now, usedPercent: used, basis: 'exact' }, points: [...window.points.filter((p) => p.basis === 'exact' && p.at < now), { at: now, usedPercent: used, basis: 'exact' }] }
-	return { kind: 'reading', minutes, window: shown, used, pace, tone, outcome }
+	return { kind: 'reading', minutes, window, used, pace, tone, outcome }
 }
 
 function readingOf(sub: Subscription, plan: PlanData, view: PlanView | null): Reading {

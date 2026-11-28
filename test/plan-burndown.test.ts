@@ -123,6 +123,24 @@ test('a window shows a reading only while it holds: fresh, or per request with n
 	assert.deepEqual(pinned.reading, { usedPercent: 100, at: at + 2 * HOUR, source: 'quota_rejected' })
 })
 
+test('a reading that holds is the window state: status and projections follow it, not an estimate on top', () => {
+	const reset = T0 + 5 * HOUR
+	const at = T0 + HOUR
+	const w = buildWindowBurndown(300, [sample(300, at, 40, reset)], [{ at: at + 5 * MIN, costUsd: 15 }], at + 10 * MIN, 4)
+	assert.deepEqual(w.reading, { usedPercent: 40, at, source: 'statusline' })
+	assert.deepEqual(w.current, { at: at + 10 * MIN, usedPercent: 40, basis: 'exact' })
+	assert.notEqual(w.status, 'exhausted')
+	assert.equal(w.spentUsd, 15)
+})
+
+test('a Codex reading holds through Codex use: a sample is stored only when the value changes', () => {
+	const reset = T0 + 3 * DAY
+	const codex = { ...sample(10080, T0, 71, reset), provider: 'codex' as const, source: 'codex_rollout' as const }
+	const w = buildWindowBurndown(10080, [codex], spendEvery(T0, T0 + 3 * HOUR, 10 * MIN, 2), T0 + 3 * HOUR, 0.1)
+	assert.deepEqual(w.reading, { usedPercent: 71, at: T0, source: 'codex_rollout' })
+	assert.equal(w.current?.usedPercent, 71)
+})
+
 test('the case of #155: a three-day-old Claude app reading and heavy use since show no reading, and the 5 h window opens with the first use after its reset', () => {
 	const now = T0 + 3 * DAY
 	const weekReset = now + 2 * DAY
