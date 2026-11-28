@@ -1,0 +1,91 @@
+// Server rendering of Plan on the synthetic fixtures: what the reader sees in each case of v2-screens.md, "Plan".
+import { renderToString } from 'react-dom/server'
+import { describe, expect, test, vi } from 'vitest'
+import { resolveRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
+import { PlanBody } from '../plan'
+import { planFixture, type Scenario } from './fixtures'
+
+vi.mock('@/orca', () => ({ host: { request: async () => ({}), on: () => ({ dispose() {} }) } }))
+
+const NOW = new Date(2026, 10, 26, 15).getTime()
+const today = '2026-11-26' as IsoDay
+
+function render(opts: { scenario?: Scenario; harnesses?: string[]; unit?: Unit; wide?: boolean; repo?: RepoFilter } = {}) {
+	const f = planFixture(NOW, opts.scenario ?? 'full')
+	const filters = { range: resolveRange({ kind: 'preset', preset: 'this-month' }, today), harnesses: new Set(opts.harnesses ?? ['claude', 'codex']), repo: opts.repo ?? { kind: 'all' as const }, unit: opts.unit ?? 'usd', priced: true }
+	return renderToString(<PlanBody core={f.core} hourly={f.hourly} plan={{ kind: 'ready', plan: f.plan, timeZone: 'UTC', errorName: null }} sessions={f.sessions} filters={filters} today={today} now={NOW} wide={opts.wide ?? true} onPickDay={() => undefined} />).replaceAll('<!-- -->', '')
+}
+
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+
+describe('Plan', () => {
+	test('Limits: a row per subscription with 5 h and Week meters, the monthly cap, and the account mark', () => {
+		const t = text(render({ harnesses: ['claude', 'codex', 'opencode'] }))
+		expect(t).toContain('Limits per account, right now')
+		expect(t).toMatch(/Claude Max 20x .*5 h .*Week /)
+		expect(t).toMatch(/Codex Plus/)
+		expect(t).toMatch(/Acme Enterprise \(Claude Team\) \$\d+ of \$300 cap Month/)
+		expect(t).toContain('Not shown, no activity in 30 days: opencode')
+	})
+
+	test('a stale CodexBar reading names its source and age and marks every number estimated', () => {
+		const html = render()
+		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?estimated, CodexBar 40m ago/)
+		expect(text(html)).toMatch(/5 h ~\d+%/)
+	})
+
+	test('a fresh statusline reading carries no estimate mark', () => {
+		const t = text(render({ scenario: 'statusline', harnesses: ['claude'] }))
+		expect(t).toMatch(/statusline, 3m ago/)
+		expect(t).toMatch(/5 h \d+%/)
+	})
+
+	test('wide: the burndown of the most committed subscription is open, with Total | By model', () => {
+		const html = render()
+		expect(html).toContain('Weekly window')
+		expect(html).toMatch(/aria-pressed="true"[^>]*>Total<\/button><button[^>]*>By model/)
+	})
+
+	test('narrow: no detail until a tap, and no Where it went', () => {
+		const html = render({ wide: false })
+		expect(html).not.toContain('Weekly window')
+		expect(html).not.toContain('Where it went')
+		expect(render()).toContain('Where it went')
+	})
+
+	test('a monthly plan without windows shows the month meter and its cumulative spend against the cap', () => {
+		const t = text(render({ scenario: 'monthly', harnesses: ['claude'] }))
+		expect(t).toMatch(/Month \d+%/)
+		expect(t).toContain('This month')
+		expect(t).toContain('Cap')
+	})
+
+	test('missing prices read "no price" with tokens, never $0', () => {
+		const t = text(render())
+		expect(t).toMatch(/Codex: no price, [\d.]+[KMB] tok/)
+		expect(t).not.toMatch(/Codex \$0/)
+	})
+
+	test('Usage: total, change against the prior period, month-end figure marked estimated, three views and the heatmap', () => {
+		const html = render()
+		const t = text(html)
+		expect(t).toMatch(/Usage \$[\d,]+ [▲▼] \d+% vs prior 26 d/)
+		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?by Nov 30/)
+		for (const v of ['Total', 'By model', 'Stacked']) expect(t).toContain(v)
+		expect(t).toContain('By weekday and hour')
+	})
+
+	test('Tokens mode adds the token mix', () => {
+		const t = text(render({ unit: 'tokens' }))
+		for (const k of ['Input', 'Output', 'Cache read', 'Cache write']) expect(t).toContain(k)
+	})
+
+	test('with a repo chosen, Limits say they are not per repo', () => {
+		expect(text(render({ repo: { kind: 'repo', id: 'agent-ledger' } }))).toContain('Limits are not per repo.')
+	})
+
+	test('no refresh, no retry text, no conclusion sentences', () => {
+		const t = text(render())
+		for (const gone of ['Refresh', 'retry', 'You should', 'consider']) expect(t).not.toContain(gone)
+	})
+})

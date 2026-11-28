@@ -428,7 +428,7 @@ test('runtime import graph of the panel web app (web/src/main.tsx) never reaches
 		}
 	}
 
-	assert.ok(visited.has(resolve(SRC_ROOT, 'plugin/plan-chart.js')), 'expected the walk to reach plan-chart.js')
+	assert.ok(visited.has(resolve(REPO_ROOT, 'web/src/screens/plan.tsx')), 'expected the walk to reach the Plan screen')
 	assert.deepEqual(violations, [])
 })
 
