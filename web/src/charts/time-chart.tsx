@@ -174,7 +174,13 @@ function crosses([x1, y1, x2, y2]: Seg, r: { x0: number; y0: number; x1: number;
 	return true
 }
 
-/** Right or left of the point, above or below, then further out: the spot that crosses the fewest marks. */
+/** The callout's box reaches this far past its text on each side. */
+const CALLOUT_PAD = 5
+
+/**
+ * Right or left of the point, above or below, then further out: the spot inside the plot that crosses the fewest marks.
+ * Leaving the plot clips the text, so it loses to any number of crossings; when nothing fits, the label slides inside.
+ */
 export function placeLabel(px: number, py: number, tw: number, box: { l: number; r: number; t: number; b: number }, segs: readonly Seg[]): { x: number; y: number; anchor: 'start' | 'end' } {
 	const options: { x: number; y: number; anchor: 'start' | 'end' }[] = []
 	for (const dy of [-9, 17, -24, 32]) for (const side of [1, -1] as const) options.push({ x: px + side * 9, y: py + dy, anchor: side === 1 ? 'start' : 'end' })
@@ -182,15 +188,17 @@ export function placeLabel(px: number, py: number, tw: number, box: { l: number;
 	let bestScore = Infinity
 	for (const [i, o] of options.entries()) {
 		const x0 = o.anchor === 'start' ? o.x : o.x - tw
-		const rect = { x0: x0 - 2, x1: x0 + tw + 2, y0: o.y - 11, y1: o.y + 3 }
+		const rect = { x0: x0 - CALLOUT_PAD, x1: x0 + tw + CALLOUT_PAD, y0: o.y - 12, y1: o.y + 5 }
 		const outside = rect.x0 < box.l || rect.x1 > box.r || rect.y0 < box.t || rect.y1 > box.b
-		const score = (outside ? 100 : 0) + segs.filter((s) => crosses(s, rect)).length * 10 + i * 0.1
+		const score = (outside ? 1e6 : 0) + segs.filter((s) => crosses(s, rect)).length * 10 + i * 0.1
 		if (score < bestScore) {
 			bestScore = score
 			best = o
 		}
 	}
-	return best
+	const x0 = best.anchor === 'start' ? best.x : best.x - tw
+	const shift = Math.max(box.l + CALLOUT_PAD - x0, Math.min(0, box.r - CALLOUT_PAD - (x0 + tw)))
+	return { ...best, x: best.x + shift, y: Math.max(box.t + 12, Math.min(best.y, box.b - 5)) }
 }
 
 function Callout({ x, y, text, sx, sy, box, segs }: Point & { text: string; sx: (v: number) => number; sy: (v: number) => number; box: { l: number; r: number; t: number; b: number }; segs: readonly Seg[] }) {
@@ -202,7 +210,7 @@ function Callout({ x, y, text, sx, sy, box, segs }: Point & { text: string; sx: 
 	return (
 		<g data-mark="callout">
 			<circle cx={px} cy={py} r={4} fill="var(--chart-ink)" stroke="var(--chart-surface)" strokeWidth={2} />
-			<rect x={left - 5} y={at.y - 12} width={tw + 10} height={17} rx={5} fill="var(--chart-surface)" fillOpacity={0.92} stroke="var(--chart-hair)" />
+			<rect x={left - CALLOUT_PAD} y={at.y - 12} width={tw + 2 * CALLOUT_PAD} height={17} rx={5} fill="var(--chart-surface)" fillOpacity={0.92} stroke="var(--chart-hair)" />
 			<text x={at.x} y={at.y} textAnchor={at.anchor} fontSize={11} fontWeight={600} fill="var(--chart-ink)">
 				{text}
 			</text>

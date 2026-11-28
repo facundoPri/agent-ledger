@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { modelLabel } from '@/shell/format'
 import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 import { Legend, TipRow, type Series } from '@/charts/base'
 import { PackedLanes, type Lane, type LaneMarker, type LaneSpan } from '@/charts/packed-lanes'
@@ -42,7 +43,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 			}
 			const m = lookups.get(thread)?.(start) ?? null
 			if (m !== null) seen.add(m)
-			model.push({ id: `m${i}`, start, durMs, color: m === null ? 'var(--chart-ring)' : palette.color(m), ring: m === null ? false : palette.ring(m), tip: <TipRow label={m ?? 'model'} value={`${clock(start)} · ${formatDuration(a.ms[i]!)}`} /> })
+			model.push({ id: `m${i}`, start, durMs, color: m === null ? 'var(--chart-ring)' : palette.color(m), ring: m === null ? false : palette.ring(m), tip: <TipRow label={m === null ? 'model' : modelLabel(m)} value={`${clock(start)} · ${formatDuration(a.ms[i]!)}`} /> })
 		}
 		const s = d.spans.rows
 		const tools: LaneSpan[] = []
@@ -77,7 +78,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 				const tip = (
 					<>
 						<TipRow label={r.type} value={formatDuration(r.ms)} />
-						<TipRow label={[r.model, r.effort].filter(Boolean).join(' · ')} value={<Amount usd={r.usd} tokens={r.tokens} unit={unit} />} />
+						<TipRow label={[r.model === null ? null : modelLabel(r.model), r.effort].filter(Boolean).join(' · ')} value={<Amount usd={r.usd} tokens={r.tokens} unit={unit} />} />
 					</>
 				)
 				return (stretches.get(r.id) ?? [{ start: r.start!, end: r.end! }]).map((s, k) => ({
@@ -103,7 +104,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 		return { lanes, markers, models: [...seen], anyTool: tools.some((t) => t.color !== STATUS.crit), anyFailed: tools.some((t) => t.color === STATUS.crit), anyYou: you.length > 0 }
 	}, [d, views, subagents, palette, unit, onCall, onGroup])
 	const legend: Series[] = [
-		...palette.order(models).map((m) => ({ key: m, label: m, color: palette.color(m), ring: palette.ring(m) })),
+		...palette.order(models).map((m) => ({ key: m, label: modelLabel(m), color: palette.color(m), ring: palette.ring(m) })),
 		...(anyTool ? [{ key: 'tool', label: 'tool call', color: TIME_KIND.tool.color }] : []),
 		...(anyFailed ? [{ key: 'failed', label: 'failed tool call', color: STATUS.crit }] : []),
 		...(anyYou ? [{ key: 'you', label: 'waiting on you', color: TIME_KIND.wait.color }] : []),

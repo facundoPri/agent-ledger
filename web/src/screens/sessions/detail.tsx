@@ -5,7 +5,7 @@ import { SegmentedBar } from '@/charts/segmented-bar'
 import { STATUS, TIME_KIND, type ModelPalette } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
 import type { Unit } from '@/shell/filters'
-import { formatUsd } from '@/shell/format'
+import { formatUsd, modelLabel } from '@/shell/format'
 import { harnessColor } from '@/shell/snapshot'
 import { cn } from '@/lib/utils'
 import { ContextChart } from './context-chart'
@@ -74,7 +74,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 						<Amount usd={t.usd} tokens={tokens} unit={unit} unpriced={t.unpriced} unpricedTokens={row?.unpricedTokens} />
 					</Figure>
 					<Figure label={<Term explain="Time the model or a tool was running, threads in parallel counted once. Waiting on you is outside it.">Active</Term>}>
-						<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5 %.">
+						<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5%.">
 							{formatDuration(t.time.activeMs)}
 						</Basis>
 					</Figure>
@@ -108,7 +108,7 @@ function TimeSplit({ detail: d }: { detail: SessionDetail }) {
 	if (parts.every((p) => p.value <= 0)) return null
 	return (
 		<section aria-label="Where the time went">
-			<SectionTitle aside={<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5 %.">estimated, ±5 %</Basis>}>Where the time went</SectionTitle>
+			<SectionTitle aside={<Basis kind="estimated" explain="From the gaps between requests and tool calls: about ±5%.">estimated, ±5%</Basis>}>Where the time went</SectionTitle>
 			<SegmentedBar parts={parts} height={20} label="Where the time went" />
 			<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
 				<Legend items={parts} values={Object.fromEntries(parts.map((p) => [p.key, p.text]))} />
@@ -272,7 +272,7 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 				)}
 				<span>⫽ idle past 5 min</span>
 				<span>┆ {d.totals.breakAnalysis ? 'compaction' : 'context reset'}</span>
-				<span>▲ model change</span>
+				<span>▲ model switch</span>
 			</div>
 			{addedTotal > 0 && (
 				<div className="mt-4">
@@ -384,7 +384,7 @@ function ModelsSection({ detail: d, views, unit, palette }: { detail: SessionDet
 					<li key={`${r.model}|${r.role}`} className="grid grid-cols-[minmax(0,1fr)_auto_4.5rem] items-center gap-3">
 						<span className="flex min-w-0 items-center gap-1.5">
 							<Swatch color={palette.color(r.model)} ring={palette.ring(r.model)} />
-							<span className="truncate">{r.model}</span>
+							<span className="truncate">{modelLabel(r.model)}</span>
 							<span className="text-muted-foreground">{r.role}</span>
 						</span>
 						<span className="text-muted-foreground tabular-nums">{r.requests.toLocaleString('en-US')} req</span>
@@ -426,7 +426,7 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 									{r.model !== null && <Swatch color={palette.color(r.model)} ring={palette.ring(r.model)} />}
 									<span className="truncate">{r.type}</span>
 								</div>
-								<div className={cn('truncate text-muted-foreground', r.model !== null && 'pl-[14px]')}>{[r.model, r.effort].filter(Boolean).join(' · ')}</div>
+								<div className={cn('truncate text-muted-foreground', r.model !== null && 'pl-[14px]')}>{[r.model === null ? null : modelLabel(r.model), r.effort].filter(Boolean).join(' · ')}</div>
 							</td>
 							<td className="py-1.5 text-right tabular-nums">{formatDuration(r.ms)}</td>
 							<td className="py-1.5 text-right tabular-nums">{r.tools.toLocaleString('en-US')}</td>

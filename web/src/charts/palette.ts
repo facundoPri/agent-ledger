@@ -39,67 +39,58 @@ export const STATUS = { warn: 'var(--chart-warn)', crit: 'var(--chart-crit)' } a
 /** White or near-black, whichever reads better inside a filled hex. */
 export const inkOn = (hex: Hex): string => (contrast(hex, '#ffffff') >= contrast(hex, '#111111') ? '#ffffff' : '#111111')
 
-/** One model's use in the current filter. Tokens, not dollars, so the `$ | Tokens` switch never recolors a model. */
-export interface ModelUse {
-	model: string
-	tokens: number
-	priced: boolean
-}
-
 export interface ModelPalette {
 	/** The slot a model holds, or undefined for a ring. */
 	slot(model: string): ModelSlot | undefined
 	/** A CSS color: the slot's token, or the ring's. */
 	color(model: string): string
-	/** A long-tail model, drawn as a hollow ring and named next to it. */
+	/** A model outside the slots, drawn as a hollow ring and named next to it. */
 	ring(model: string): boolean
 	/** Bottom-first stack order: slotted models with the best color-blind neighbors, then rings on top. */
 	order(models: readonly string[]): string[]
 }
 
-/** Families keep one slot whenever they rank, so a filter change does not repaint them. */
-const PREFERRED: readonly (readonly [RegExp, ModelSlot])[] = [
+/** Each family owns one slot on every screen, filter and machine, so a model never changes color and Codex never takes Claude's. */
+const FAMILY_SLOT: readonly (readonly [RegExp, ModelSlot])[] = [
 	[/opus/i, 1],
 	[/sonnet/i, 2],
 	[/fable/i, 3],
+	[/haiku/i, 4],
+	[/gpt(?!-oss)|codex|^o\d/i, 5],
 ]
-const MIN_SHARE = 0.01
-/** Models outside the families take the slots no family claims first, so a family's hue stays its own. */
-const FILL_ORDER: readonly ModelSlot[] = [4, 5, 1, 2, 3]
+
+const familySlot = (model: string): ModelSlot | undefined => FAMILY_SLOT.find(([re]) => re.test(model))?.[1]
+/** A dated id and its alias are one model: "claude-opus-4-5-20251101" is "claude-opus-4-5". */
+const undated = (model: string): string => model.replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, '')
+/** The version numbers in a name, without parameter counts ("120b"). */
+const versionOf = (model: string): number[] => (undated(model).match(/\d+(?:\.\d+)*(?!\d*b)/gi) ?? []).flatMap((v) => v.split('.').map(Number))
+
+/** Newer first: the version numbers in the name compared in order, then the shorter name. */
+function newer(a: string, b: string): boolean {
+	const va = versionOf(a)
+	const vb = versionOf(b)
+	for (let i = 0; i < Math.max(va.length, vb.length); i++) {
+		const d = (va[i] ?? -1) - (vb[i] ?? -1)
+		if (d !== 0) return d > 0
+	}
+	return a.length < b.length || (a.length === b.length && a < b)
+}
 
 /**
- * Slots go to priced models by tokens in the filter; unpriced models get one only when no priced model ranks (Claude
- * and Codex together: Codex has no price, so its models are rings; Codex alone gets color). A model gets a slot only
- * above 1 % of the filter's tokens. Families keep their slot; others fill 4, 5, then the free family slots.
+ * The colors of the models the ledger knows (pass every model, not the current filter's). A family's newest model takes
+ * the family's slot; older versions and models of no family are named rings. Depends on names only, so every screen and
+ * filter colors a model the same, and `$ | Tokens` never recolors.
  */
-export function modelPalette(use: readonly ModelUse[]): ModelPalette {
-	const byModel = new Map<string, ModelUse>()
-	for (const u of use) {
-		const prev = byModel.get(u.model)
-		byModel.set(u.model, { model: u.model, tokens: (prev?.tokens ?? 0) + u.tokens, priced: (prev?.priced ?? false) || u.priced })
+export function modelPalette(models: readonly string[]): ModelPalette {
+	const holder = new Map<ModelSlot, string>()
+	for (const m of new Set(models.map(undated))) {
+		const s = familySlot(m)
+		if (s === undefined) continue
+		const held = holder.get(s)
+		if (held === undefined || newer(m, held)) holder.set(s, m)
 	}
-	const total = [...byModel.values()].reduce((sum, u) => sum + u.tokens, 0)
-	const eligible = [...byModel.values()].filter((u) => u.model !== 'unknown' && total > 0 && u.tokens / total > MIN_SHARE)
-	const anyPriced = eligible.some((u) => u.priced)
-	const ranked = eligible
-		.filter((u) => u.priced || !anyPriced)
-		.sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model))
-		.slice(0, SLOTS.length)
-	const slots = new Map<string, ModelSlot>()
-	const free = new Set(FILL_ORDER)
-	for (const u of ranked) {
-		const pref = PREFERRED.find(([re]) => re.test(u.model))?.[1]
-		if (pref !== undefined && free.has(pref)) {
-			slots.set(u.model, pref)
-			free.delete(pref)
-		}
-	}
-	for (const u of ranked) {
-		if (slots.has(u.model)) continue
-		const next = [...free][0]!
-		slots.set(u.model, next)
-		free.delete(next)
-	}
+	const byName = new Map([...holder].map(([s, m]) => [m, s]))
+	const slots = new Map(models.flatMap((m) => (byName.has(undated(m)) ? [[m, byName.get(undated(m))!] as const] : [])))
 	return {
 		slot: (m) => slots.get(m),
 		color: (m) => {
@@ -110,9 +101,8 @@ export function modelPalette(use: readonly ModelUse[]): ModelPalette {
 		order: (models) => {
 			const unique = [...new Set(models)]
 			const slotted = unique.filter((m) => slots.has(m))
-			const bySlot = new Map(slotted.map((m) => [slots.get(m)!, m]))
-			const best = bestStack(slotted.map((m) => slots.get(m)!))
-			return [...best.map((s) => bySlot.get(s)!), ...unique.filter((m) => !slots.has(m))]
+			const best = bestStack([...new Set(slotted.map((m) => slots.get(m)!))])
+			return [...best.flatMap((s) => slotted.filter((m) => slots.get(m) === s)), ...unique.filter((m) => !slots.has(m))]
 		},
 	}
 }

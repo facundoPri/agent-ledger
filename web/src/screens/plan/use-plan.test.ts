@@ -65,3 +65,26 @@ describe('watchPlan', () => {
 		expect(states).toEqual([{ kind: 'error', errorName: 'Boom' }])
 	})
 })
+
+describe('watchPlan after a reset', () => {
+	test('asks again just after the next window reset, so a window that is over is not shown as current', async () => {
+		vi.useFakeTimers()
+		try {
+			const t = Date.UTC(2026, 10, 26, 15)
+			const reset = t + 30 * 60_000
+			const window = { ...plan.codex!.fiveHour, resetsAt: reset }
+			const withReset = { ...plan, claude: null, codex: { ...plan.codex!, fiveHour: window, weekly: { ...window, resetsAt: t + 3 * 86_400_000 } } }
+			const s = source()
+			const stop = watchPlan(s as never, () => {}, () => t)
+			s.pending[0]!({ status: 'ready', plan: withReset, timeZone: 'UTC' })
+			await vi.advanceTimersByTimeAsync(0)
+			await vi.advanceTimersByTimeAsync(reset - t - 1)
+			expect(s.pending).toHaveLength(1)
+			await vi.advanceTimersByTimeAsync(10_000)
+			expect(s.pending).toHaveLength(2)
+			stop()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+})

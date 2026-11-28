@@ -21,7 +21,7 @@ const tok = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `
 
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'gpt-6.2-sol', 'gemini-4-neon']
 const WEIGHT = [40, 26, 12, 9, 7, 0.6]
-const palette = modelPalette(MODELS.map((model, i) => ({ model, tokens: WEIGHT[i]! * 1e6, priced: true })))
+const palette = modelPalette(MODELS)
 const order = palette.order(MODELS)
 const short = (m: string) => m.replace(/^claude-/, '')
 const modelSeries = order.map((m) => ({ key: m, label: short(m), color: palette.color(m), ring: palette.ring(m) }))

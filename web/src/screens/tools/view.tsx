@@ -58,10 +58,10 @@ export function ToolsView({ part, filters, today }: ToolsViewProps) {
 		<div className="flex flex-col gap-6 pb-2">
 			<section aria-labelledby="tools-total" className="flex flex-col gap-3">
 				<ScreenTitle>
-					<span id="tools-total">Time in tools</span>
+					<span id="tools-total">Tools</span>
 				</ScreenTitle>
 				<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
-					<span className="text-[32px] leading-none font-semibold tracking-[-0.02em] tabular-nums">{model.ms === 0 ? '0s' : formatDuration(model.ms)}</span>
+					<span className="text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular-nums">{model.ms === 0 ? '0s' : formatDuration(model.ms)}</span>
 					<span className="text-[13px] text-muted-foreground tabular-nums">
 						{formatCount(model.calls)} {model.calls === 1 ? 'call' : 'calls'}
 					</span>

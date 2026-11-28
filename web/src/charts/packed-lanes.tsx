@@ -30,7 +30,7 @@ export interface LaneMarker {
 
 export interface PackedLanesProps {
 	lanes: readonly Lane[]
-	/** Model switches: a small ▼ over the lanes. */
+	/** Model switches: a small ▲ over the lanes, the context chart's mark (▼ is a cache rebuild). */
 	markers?: readonly LaneMarker[]
 	/** Idle stretches longer than this fold to a dotted line. */
 	foldOverMs?: number
@@ -148,7 +148,7 @@ export function PackedLanes({ lanes, markers = [], foldOverMs = 180_000, label, 
 						return <line key={i} data-fold x1={gx} x2={gx} y1={TOP - 2} y2={lanesH} stroke="var(--chart-ink-3)" strokeWidth={1} strokeDasharray="2 2" />
 					})}
 					{markers.map((m, i) => (
-						<path key={i} data-marker d={`M${LABEL_W + axis.x(m.at) * w - 4},2h8l-4,7z`} fill="var(--chart-ink)" {...frame.bind(m.tip)} />
+						<path key={i} data-marker d={`M${LABEL_W + axis.x(m.at) * w - 4},9h8l-4,-7z`} fill="var(--chart-ink)" {...frame.bind(m.tip)} />
 					))}
 					{rows.map((row, ri) => {
 						const y = TOP + ri * (ROW_H + ROW_GAP)

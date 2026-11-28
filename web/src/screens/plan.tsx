@@ -7,7 +7,7 @@ import type { ResolvedFilters } from '@/shell/snapshot'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import type { CorePart, HourlyPart, SessionsPart } from '../../../src/engine/snapshot.ts'
 import { LimitsSection } from './plan/limits'
-import { coreRows, hourRows, limitsOf, matches, rowTokens, spendingSubscriptions, subscriptionsFromCore, type UsageFilter } from './plan/model'
+import { coreRows, hourRows, limitsOf, spendingSubscriptions, subscriptionsFromCore, type UsageFilter } from './plan/model'
 import { UsageSection } from './plan/usage'
 import { usePlan, type PlanState } from './plan/use-plan'
 import { WhereItWent } from './plan/where'
@@ -26,12 +26,17 @@ function useWide(): boolean {
 	return wide
 }
 
-/** The clock the meters and projections read, a minute at a time. */
+/** The clock the meters and projections read, a minute at a time and at once when a hidden panel shows again. */
 function useNow(): number {
 	const [now, setNow] = useState(() => Date.now())
 	useEffect(() => {
-		const timer = setInterval(() => setNow(Date.now()), 60_000)
-		return () => clearInterval(timer)
+		const tick = () => setNow(Date.now())
+		const timer = setInterval(tick, 60_000)
+		document.addEventListener('visibilitychange', tick)
+		return () => {
+			clearInterval(timer)
+			document.removeEventListener('visibilitychange', tick)
+		}
 	}, [])
 	return now
 }
@@ -70,8 +75,7 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 	const rows = useMemo(() => coreRows(core), [core])
 	const hours = useMemo(() => (hourly === null ? null : hourRows(hourly)), [hourly])
 	const filter: UsageFilter = useMemo(() => ({ range: filters.range, harnesses: filters.harnesses, repo: filters.repo }), [filters.range, filters.harnesses, filters.repo])
-	// One palette for the screen: slots by tokens in the filter, so `$ | Tokens` never recolors a model.
-	const palette = useMemo(() => modelPalette(rows.filter((r) => matches(r, filter)).map((r) => ({ model: r.model, tokens: rowTokens(r), priced: r.usd !== null && (r.harness === 'claude' || !filter.harnesses.has('claude')) }))), [rows, filter])
+	const palette = useMemo(() => modelPalette(core.dims.model), [core])
 	const spending = useMemo(() => spendingSubscriptions(core), [core])
 	const planData = plan.kind === 'ready' ? plan.plan : null
 	const limits = useMemo(() => {

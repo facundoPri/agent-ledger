@@ -36,8 +36,8 @@ describe('shell', () => {
 		['#settings', 'Settings'],
 		// The list stays the page; the session opens beside it, and a request or a tool call in a dialog over it.
 		['#sessions/s1', 'Sessions', 'aria-label="Loading the session"'],
-		['#sessions/s1/req/r4', 'Sessions', '<dialog aria-label="Request"'],
-		['#sessions/s1/call/sp2', 'Sessions', '<dialog aria-label="Tool call"'],
+		['#sessions/s1/req/r4', 'Sessions', '<dialog tabindex="-1" aria-label="Request"'],
+		['#sessions/s1/call/sp2', 'Sessions', '<dialog tabindex="-1" aria-label="Tool call"'],
 	])('%s renders the title %s with fixtures', (hash, expected, mark?: string) => {
 		const html = render(hash)
 		expect(title(html)).toBe(expected)

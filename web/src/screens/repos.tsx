@@ -63,21 +63,17 @@ export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
 		)
 	}
 
-	const detailOf = (row: RepoRow) => <Detail key={rowKey(row.repo)} row={row} detail={view.detail(row.repo)} failed={failed} unit={unit} range={range} today={today} />
+	const detailOf = (row: RepoRow) => <Detail key={rowKey(row.repo)} row={row} detail={view.detail(row.repo)} failed={failed} unit={unit} today={today} />
 	return (
 		<div className="space-y-5">
 			<ScreenTitle>Repos</ScreenTitle>
-			<CoverageSection coverage={view.coverage} failed={failed} unit={unit} range={range} />
+			<CoverageSection coverage={view.coverage} failed={failed} unit={unit} />
 			<div className="border-t" />
 			<div className={cn(wide && 'grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-8')}>
 				<section aria-labelledby="repos-ranking" className="min-w-0">
 					<SectionTitle
 						id="repos-ranking"
-						note={
-							<>
-								{range}, <Money amount={view.total} unit={unit} />
-							</>
-						}
+						note={<Money amount={view.total} unit={unit} />}
 					>
 						Spend by repo
 					</SectionTitle>
@@ -168,7 +164,7 @@ const COVERAGE_PARTS = [
 	{ key: 'outside', label: 'Outside any repo', fill: NEUTRAL[4]! },
 ] as const
 
-function CoverageSection({ coverage, failed, unit, range }: { coverage: Coverage | null; failed: string | null; unit: Unit; range: string }) {
+function CoverageSection({ coverage, failed, unit }: { coverage: Coverage | null; failed: string | null; unit: Unit }) {
 	const held =
 		coverage?.held != null ? (
 			<Basis kind="sample" explain="Only sessions that start and end in the range count here; the ranking below holds every request.">
@@ -177,7 +173,7 @@ function CoverageSection({ coverage, failed, unit, range }: { coverage: Coverage
 		) : undefined
 	return (
 		<section aria-labelledby="repos-coverage" className="space-y-2">
-			<SectionTitle id="repos-coverage" note={range} aside={held}>
+			<SectionTitle id="repos-coverage" aside={held}>
 				How much is tied to a PR
 			</SectionTitle>
 			{coverage === null ? (
@@ -242,12 +238,12 @@ function RepoButton({ row, rank, max, unit, open, wide, onPick }: { row: RepoRow
 	)
 }
 
-function Detail({ row, detail, failed, unit, range, today }: { row: RepoRow; detail: RepoDetail | null; failed: string | null; unit: Unit; range: string; today: IsoDay }) {
+function Detail({ row, detail, failed, unit, today }: { row: RepoRow; detail: RepoDetail | null; failed: string | null; unit: Unit; today: IsoDay }) {
 	if (detail === null) return <p className="text-xs text-muted-foreground">{failed === null ? 'Reading sessions…' : `Sessions could not be read (${failed})`}</p>
 	if (row.repo === null) {
 		return (
 			<p className="text-[13px] text-muted-foreground tabular-nums">
-				{detail.sessions} {detail.sessions === 1 ? 'session' : 'sessions'} in {range}
+				{detail.sessions} {detail.sessions === 1 ? 'session' : 'sessions'}
 			</p>
 		)
 	}
@@ -257,7 +253,6 @@ function Detail({ row, detail, failed, unit, range, today }: { row: RepoRow; det
 		<div className="space-y-6">
 			<section className="space-y-2.5">
 				<SectionTitle
-					note={range}
 					aside={
 						detail.prs.length > 0 ? (
 							<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
@@ -290,7 +285,7 @@ function Detail({ row, detail, failed, unit, range, today }: { row: RepoRow; det
 			</section>
 			{detail.worktrees.length > 0 && (
 				<section className="space-y-2.5">
-					<SectionTitle note={range}>Worktrees</SectionTitle>
+					<SectionTitle>Worktrees</SectionTitle>
 					<Capped items={detail.worktrees} limit={10} className="space-y-1.5" render={(w) => <WorktreeLine key={w.name} worktree={w} max={wmax} unit={unit} />} />
 				</section>
 			)}
@@ -350,9 +345,11 @@ function WorktreeLine({ worktree, max, unit }: { worktree: WorktreeRow; max: num
 	const prs = worktree.prs.length === 0 ? null : `PR ${worktree.prs.join(', ')}`
 	return (
 		<li className="grid grid-cols-[minmax(0,1fr)_minmax(2.5rem,6rem)_auto] items-center gap-x-3 text-xs min-[900px]:grid-cols-[minmax(0,1fr)_8rem_5rem]">
-			<span className="min-w-0 [overflow-wrap:anywhere]">
-				<span className="text-[13px] text-foreground">{worktree.name}</span>{' '}
-				<span className="text-muted-foreground tabular-nums">
+			<span className="min-w-0">
+				<span className="block truncate text-[13px] text-foreground" title={worktree.name}>
+					{worktree.name}
+				</span>
+				<span className="block truncate text-muted-foreground tabular-nums">
 					{[prs, `${worktree.sessions} ${worktree.sessions === 1 ? 'session' : 'sessions'}`].filter(Boolean).join(', ')}
 				</span>
 			</span>

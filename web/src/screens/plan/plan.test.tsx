@@ -69,7 +69,7 @@ describe('Plan', () => {
 	test('Usage: total, change against the prior period, month-end figure marked estimated, three views and the heatmap', () => {
 		const html = render()
 		const t = text(html)
-		expect(t).toMatch(/Usage \$[\d,]+ [▲▼] \d+% vs prior 26 d/)
+		expect(t).toMatch(/Usage \$[\d,]+ [↑↓] \d+% vs prior 26 d/)
 		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?by Nov 30/)
 		for (const v of ['Total', 'By model', 'Stacked']) expect(t).toContain(v)
 		expect(t).toContain('By weekday and hour')

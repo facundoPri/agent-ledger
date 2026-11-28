@@ -5,16 +5,16 @@ import { modelPalette, NEUTRAL, type ModelPalette } from '@/charts/palette'
 import { SegmentedBar } from '@/charts/segmented-bar'
 import { cn } from '@/lib/utils'
 import { Basis } from '@/shell/basis'
-import { rangeLabel, type Unit } from '@/shell/filters'
-import { formatTokens, formatUsd } from '@/shell/format'
+import type { Unit } from '@/shell/filters'
+import { formatTokens, formatUsd, modelLabel } from '@/shell/format'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { SHADE_MIX, shadeAt, shadeOf } from './models/shade'
 import { effortColumns, modelsView, UNKNOWN_EFFORT, valueOf, type Amount, type ModelRow, type Part } from './models/view'
 
-export function ModelsScreen({ core, filters, today }: ScreenProps) {
+export function ModelsScreen({ core, filters }: ScreenProps) {
 	const { unit } = filters
 	const view = useMemo(() => modelsView(core, filters, unit), [core, filters, unit])
-	const palette = useMemo(() => modelPalette(view.rows.map((r) => ({ model: r.model, tokens: r.all.total.tokens, priced: r.priced }))), [view])
+	const palette = useMemo(() => modelPalette(core.dims.model), [core])
 	const shown = unit === 'usd' ? view.rows.filter((r) => r.priced) : view.rows
 	const folded = unit === 'usd' ? view.rows.filter((r) => !r.priced) : []
 	const [open, setOpen] = useState(false)
@@ -23,10 +23,7 @@ export function ModelsScreen({ core, filters, today }: ScreenProps) {
 	return (
 		<div className="space-y-4">
 			<header className="space-y-1">
-				<div className="flex flex-wrap items-baseline gap-x-2">
-					<ScreenTitle>Models</ScreenTitle>
-					<span className="num text-xs text-muted-foreground">{rangeLabel(filters.range, today)}</span>
-				</div>
+				<ScreenTitle>Models</ScreenTitle>
 				{view.rows.length > 0 && (
 					<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 						{(unit === 'tokens' || view.total.tokens > view.total.unpricedTokens) && <span className="num text-[28px] leading-tight font-semibold tracking-[-0.02em]">{amountText(view.total, unit)}</span>}
@@ -59,7 +56,6 @@ const compactUsd = (usd: number): string => (usd >= 999_500 ? `$${(usd / 1e6).to
 const effortLabel = (e: string, narrow: boolean): string => (e === UNKNOWN_EFFORT ? (narrow ? '?' : 'unknown') : e)
 const ROLE_LABEL = { main: 'Main agent', sub: 'Subagents' } as const
 const OTHER_ROLES = 'Auto-review and automation threads: neither the main agent nor a subagent.'
-const shortName = (model: string): string => model.replace(/^claude-/, '')
 
 interface TableProps {
 	readonly rows: readonly ModelRow[]
@@ -152,7 +148,7 @@ function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) 
 			</table>
 			<div className="min-[900px]:hidden">
 				{rows.map((r) => (
-					<section key={r.model} className="space-y-2 border-t py-3 first:border-t-0 first:pt-0" aria-label={shortName(r.model)}>
+					<section key={r.model} className="space-y-2 border-t py-3 first:border-t-0 first:pt-0" aria-label={modelLabel(r.model)}>
 						<div className="flex items-baseline justify-between gap-3">
 							<ModelName model={r.model} palette={palette} />
 							<span className="num text-[15px] font-semibold">
@@ -206,7 +202,7 @@ function ModelName({ model, palette }: { model: string; palette: ModelPalette })
 	return (
 		<span className="inline-flex min-w-0 items-center gap-2 text-[15px] font-medium" title={model}>
 			<Swatch color={palette.color(model)} ring={palette.ring(model)} />
-			<span className="truncate">{shortName(model)}</span>
+			<span className="truncate">{modelLabel(model)}</span>
 		</span>
 	)
 }
@@ -347,7 +343,7 @@ function EffortCoverage({ known, requests }: { known: number; requests: number }
 	const pct = share >= 1 ? '100' : share >= 0.999 ? '>99.9' : (Math.floor(share * 1000) / 10).toFixed(1)
 	return (
 		<span>
-			Effort recorded on {pct}&nbsp;% of requests
+			Effort recorded on {pct}% of requests
 			{share < 1 && <span>, the rest under unknown</span>}
 		</span>
 	)
