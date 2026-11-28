@@ -31,7 +31,7 @@ import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } f
 import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
 import { runStatuslineRecord } from './statusline-record.ts'
-import { formatUsageApiStatus, readUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
+import { formatUsageApiStatus, readUsageApiState, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -1899,6 +1899,7 @@ export async function runCli(
 		case 'claude-usage-api': {
 			const home = resolveLedgerHome(syncOptions)
 			if (command.action !== 'status') await writeUsageApiEnabled(home, command.action === 'enable')
+			if (command.action === 'enable') resetUsageApiState(home)
 			if (command.action === 'enable') io.stdout(USAGE_API_ENABLE_NOTE)
 			if (command.action === 'disable') io.stdout('claude usage api: off. Claude windows come from the statusline and Claude Code\'s cached usage only.')
 			if (command.action === 'status') io.stdout(formatUsageApiStatus(usageApiEnabled(home), readUsageApiState(home), Date.now()))

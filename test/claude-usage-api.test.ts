@@ -10,6 +10,8 @@ import {
 	readUsageApiLines,
 	readUsageApiState,
 	refreshClaudeUsageApi,
+	resetUsageApiState,
+	UsageApiError,
 	USAGE_API_MIN_INTERVAL_MS,
 	USAGE_API_URL,
 	usageApiSamples,
@@ -112,16 +114,62 @@ test('a failure backs off, honours Retry-After, keeps only a code, and success r
 		await writeUsageApiEnabled(home, true)
 		const limited = fakeFetch(() => new Response(`{"error":"${TOKEN}"}`, { status: 429, headers: { 'retry-after': '1200' } }))
 		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: limited.fetch, readToken: token }), { kind: 'failed', code: 'http_429' })
-		assert.deepEqual(readUsageApiState(home), { nextAt: NOW + 20 * MIN, failures: 1, lastOkAt: null, lastError: { at: NOW, code: 'http_429' } })
+		assert.deepEqual(readUsageApiState(home, NOW), { nextAt: NOW + 20 * MIN, failures: 1, lastOkAt: null, lastError: { at: NOW, code: 'http_429' }, stopped: null })
 		const down = fakeFetch(() => {
 			throw new Error(`connect failed with ${TOKEN}`)
 		})
 		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 20 * MIN, fetch: down.fetch, readToken: token }), { kind: 'failed', code: 'network' })
-		assert.equal(readUsageApiState(home).nextAt, NOW + 20 * MIN + 10 * MIN, 'the second failure waits twice as long')
+		assert.equal(readUsageApiState(home, NOW).nextAt, NOW + 20 * MIN + 10 * MIN, 'the second failure waits twice as long')
 		assertNoTokenOnDisk(home)
 		const ok = fakeFetch(() => json(ANSWER))
 		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 31 * MIN, fetch: ok.fetch, readToken: token })
-		assert.equal(readUsageApiState(home).failures, 0)
+		assert.equal(readUsageApiState(home, NOW).failures, 0)
+	})
+})
+
+test('a Keychain refusal stops the source until it is enabled again, so macOS never asks from the background twice', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const f = fakeFetch(() => json(ANSWER))
+		let reads = 0
+		const refused = async (): Promise<OAuthToken> => {
+			reads += 1
+			throw new UsageApiError('keychain')
+		}
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: f.fetch, readToken: refused }), { kind: 'failed', code: 'keychain' })
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 2 * 60 * MIN, fetch: f.fetch, readToken: refused }), { kind: 'stopped', code: 'keychain' })
+		assert.equal(reads, 1)
+		resetUsageApiState(home)
+		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 2 * 60 * MIN, fetch: f.fetch, readToken: async () => ({ accessToken: TOKEN, expiresAt: null }) }), { kind: 'recorded', at: NOW + 2 * 60 * MIN })
+	})
+})
+
+test('a cancelled tick is not a failure of the source, and a redirect is refused', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const controller = new AbortController()
+		const f = fakeFetch(() => {
+			controller.abort()
+			throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+		})
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: f.fetch, readToken: token, signal: controller.signal })
+		assert.equal(readUsageApiState(home, NOW).failures, 0)
+		let init: RequestInit | undefined
+		const capture = (async (_url: string | URL | Request, options?: RequestInit) => {
+			init = options
+			return json(ANSWER)
+		}) as typeof fetch
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 6 * MIN, fetch: capture, readToken: token })
+		assert.equal(init?.redirect, 'error')
+	})
+})
+
+test('the state file is clamped: a negative failure count or a far-future next request cannot bypass or silence the throttle', async () => {
+	await withHome(async (home) => {
+		const { writeFileSync } = await import('node:fs')
+		writeFileSync(join(home, 'claude-usage-api.state.json'), JSON.stringify({ nextAt: NOW + 400 * 24 * 60 * MIN, failures: -5, stopped: 'bogus' }))
+		const state = readUsageApiState(home, NOW)
+		assert.deepEqual([state.failures, state.nextAt, state.stopped], [0, NOW + 24 * 60 * MIN, null])
 	})
 })
 
