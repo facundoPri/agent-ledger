@@ -9,7 +9,7 @@ import { Basis } from '@/shell/basis'
 import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens } from '@/shell/format'
 import { cn } from '@/lib/utils'
-import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow } from './model'
+import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced } from './model'
 import { SectionTitle, Seg, amount, axisValue, harnessColor, harnessLabel, modelLabel } from './ui'
 
 export interface UsageProps {
@@ -45,7 +45,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 	const weekly = days > WEEKLY_OVER_DAYS
 	const byHarness = useMemo(() => aggBy(inFilter, (r) => r.harness), [inFilter])
 	const harnesses = [...byHarness.keys()].sort((a, b) => measure(byHarness.get(b)!, unit) - measure(byHarness.get(a)!, unit) || byHarness.get(b)!.tokens - byHarness.get(a)!.tokens)
-	const unpricedHarnesses = unit === 'usd' ? harnesses.filter((h) => byHarness.get(h)!.unpricedTokens > 0) : []
+	const unpricedHarnesses = unit === 'usd' ? harnesses.filter((h) => hasUnpriced(byHarness.get(h)!)) : []
 
 	const harnessSeries: Series[] = harnesses.map((h) => ({ key: h, label: harnessLabel(h), color: harnessColor(h) }))
 	// By model and Stacked: the palette's slotted models in its color-blind order, the long tail as one ring on top.
@@ -81,7 +81,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 			const values: Record<string, number> = {}
 			const notes: string[] = []
 			for (const [k, a] of slot) {
-				if (unit === 'usd' && a.unpricedTokens > 0) notes.push(`${view === 'total' ? harnessLabel(k) : k === OTHER ? 'Other models' : modelLabel(k)}: no price, ${formatTokens(a.unpricedTokens)}`)
+				if (unit === 'usd' && hasUnpriced(a)) notes.push(`${view === 'total' ? harnessLabel(k) : k === OTHER ? 'Other models' : modelLabel(k)}: no price, ${formatTokens(a.unpricedTokens)}`)
 				const v = measure(a, unit)
 				if (v > 0) values[k] = v
 			}

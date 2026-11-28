@@ -238,6 +238,7 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 		cacheWrite: ss.map(([, c]) => Math.round(c.tokens * 0.07)),
 		usd: ss.map(([, c]) => (c.harness === 'claude' ? Math.round(c.tokens * 5e-6 * 100) / 100 : null)),
 		unpriced: ss.map(([, c]) => (c.harness === 'claude' ? 0 : 1)),
+		unpricedTokens: ss.map(([, c]) => (c.harness === 'claude' ? 0 : Math.round(c.tokens * 0.04) + Math.round(c.tokens * 0.03) + Math.round(c.tokens * 0.86) + Math.round(c.tokens * 0.07))),
 	}
 	const sessions = { part: 'sessions', version: `fixture-${scenario}`, builtAt: now, dims: Object.fromEntries(Object.entries(sessionDims).map(([k, v]) => [k, v.values])), sessions: s } as unknown as SessionsPart
 	return { core, hourly, sessions, plan, timeZone: core.timeZone }

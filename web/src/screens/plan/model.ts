@@ -132,6 +132,8 @@ export function aggBy<K>(rows: readonly UsageRow[], key: (r: UsageRow) => K): Ma
 
 /** Anything with a price in it. */
 export const priced = (a: Agg): boolean => a.tokens > a.unpricedTokens
+/** Some tokens have no price; under half a token reads as none. */
+export const hasUnpriced = (a: Pick<Agg, 'unpricedTokens'>): boolean => a.unpricedTokens >= 0.5
 export const measure = (a: Agg, unit: Unit): number => (unit === 'usd' ? a.usd : a.tokens)
 
 // ---------- days ----------

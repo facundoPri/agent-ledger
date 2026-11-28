@@ -4,7 +4,7 @@ import { HARNESSES, harnessColor as kitHarnessColor, type Harness } from '@/char
 import type { Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
-import type { Agg } from './model'
+import { hasUnpriced, type Agg } from './model'
 
 const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', pi: 'Pi' }
 export const harnessLabel = (id: string): string => (Object.hasOwn(HARNESS_LABEL, id) ? HARNESS_LABEL[id]! : id)
@@ -81,7 +81,7 @@ export function NoPrice({ tokens }: { tokens: number }) {
 
 /** Dollars that leave out some tokens: "+ no price, 12M tok" after the figure. Under half a token reads as none. */
 export function AlsoUnpriced({ tokens }: { tokens: number }) {
-	if (!(tokens >= 0.5)) return null
+	if (!hasUnpriced({ unpricedTokens: tokens })) return null
 	return (
 		<span className="ml-1.5 text-xs font-normal text-muted-foreground">
 			+ <NoPrice tokens={tokens} />
