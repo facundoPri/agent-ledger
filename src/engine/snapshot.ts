@@ -1,0 +1,1080 @@
+// v2 snapshot: the rollups every panel screen filters in memory. Pure: the sync thread hands in the corpus and the
+// price table, and gets back columnar parts with dictionary-coded dimensions. Dollars are priced per request here,
+// from the table passed in, so no part ever carries a price older than its `version`.
+import type {
+	Addition,
+	CodexThreadFacts,
+	Evidence,
+	PrefixMutationEvent,
+	PullRequest,
+	Request,
+	SkillInvocation,
+	Thread,
+	ThreadId,
+	TimelineFacts,
+	ToolSpan,
+} from '../domain.ts'
+import { analyzeCacheBreaks, type CacheBreakEvent } from './breaks.ts'
+import { priceRequest, resolveRequestTierPrices, type PriceSnapshot } from './cost.ts'
+import { defaultRatioFor, modelFamily } from './ledger.ts'
+import { linkSessionToPrs, type PrCandidate, type SessionPrLink } from './project.ts'
+
+export const SNAPSHOT_PARTS = ['core', 'hourly', 'tools', 'skills', 'repos', 'sessions'] as const
+export type SnapshotPartName = (typeof SNAPSHOT_PARTS)[number]
+
+/** Orca answers at most 1 MiB per request; every part and every `session` answer stays under it. */
+export const ANSWER_MAX_BYTES = 1024 * 1024
+export const HOURLY_DAYS = 90
+/** The slowest calls kept: the 20 of each day, and the 5 of each class and calendar month. */
+export const SLOWEST_PER_DAY = 20
+export const SLOWEST_PER_CLASS_MONTH = 5
+
+/** 16 log-2 buckets of call or run duration. Bucket `i < 15` holds durations under `DURATION_BUCKET_UPPER_MS[i]`. */
+export const DURATION_BUCKETS = 16
+export const DURATION_BUCKET_UPPER_MS: readonly number[] = Array.from({ length: DURATION_BUCKETS - 1 }, (_, i) => 32 * 2 ** i)
+
+export function durationBucket(ms: number): number {
+	for (let i = 0; i < DURATION_BUCKET_UPPER_MS.length; i += 1) if (ms < DURATION_BUCKET_UPPER_MS[i]!) return i
+	return DURATION_BUCKETS - 1
+}
+
+/** A histogram as the parts store it: `[bucket, count, bucket, count, …]` for the non-empty buckets. */
+export type SparseHistogram = number[]
+
+export function sparseHistogram(dense: readonly number[]): SparseHistogram {
+	const sparse: number[] = []
+	for (let i = 0; i < dense.length; i += 1) if (dense[i]! > 0) sparse.push(i, dense[i]!)
+	return sparse
+}
+
+/** Adds a sparse histogram into a dense one of `DURATION_BUCKETS`, so rows of a filter sum before a quantile. */
+export function addHistogram(dense: number[], sparse: SparseHistogram): number[] {
+	for (let i = 0; i < sparse.length; i += 2) dense[sparse[i]!] = (dense[sparse[i]!] ?? 0) + sparse[i + 1]!
+	return dense
+}
+
+/**
+ * Approximate quantile of one dense 16-bucket histogram (the UI labels it as approximate): the geometric middle of the
+ * bucket the quantile falls in. `null` for an empty histogram.
+ */
+export function histogramQuantile(hist: readonly number[], q: number): number | null {
+	const total = hist.reduce((sum, n) => sum + n, 0)
+	if (total === 0) return null
+	const target = q * total
+	let seen = 0
+	for (let i = 0; i < hist.length; i += 1) {
+		seen += hist[i]!
+		if (seen >= target && hist[i]! > 0) {
+			const upper = DURATION_BUCKET_UPPER_MS[i] ?? DURATION_BUCKET_UPPER_MS.at(-1)! * 2
+			const lower = i === 0 ? upper / 2 : DURATION_BUCKET_UPPER_MS[i - 1]!
+			return Math.round(Math.sqrt(lower * upper))
+		}
+	}
+	return null
+}
+
+// ---------- dictionaries ----------
+
+/** Interns dimension values; a column stores the index. */
+export class Dict<T extends string | null = string> {
+	readonly values: T[] = []
+	private readonly index = new Map<T, number>()
+	id(value: T): number {
+		let i = this.index.get(value)
+		if (i === undefined) {
+			i = this.values.length
+			this.values.push(value)
+			this.index.set(value, i)
+		}
+		return i
+	}
+}
+
+const roundUsd = (usd: number): number => Math.round(usd * 1e6) / 1e6
+
+// ---------- shared per-request facts ----------
+
+export type Role = 'main' | 'subagent' | 'workflow' | 'auto-review' | 'automation'
+
+const AUTOMATION_SOURCES: ReadonlySet<string> = new Set(['automation', 'pull_request_fix_automation'])
+
+export function roleOf(thread: Thread | undefined, codex: CodexThreadFacts | undefined): Role {
+	if (thread === undefined) return 'main'
+	if (thread.provider === 'codex') {
+		const source = codex?.threadSource ?? thread.source
+		if (source === 'guardian_review') return 'auto-review'
+		if (source === 'subagent') return 'subagent'
+		if (AUTOMATION_SOURCES.has(source)) return 'automation'
+		return 'main'
+	}
+	if (thread.source === 'subagent' || thread.parent !== null) return thread.source === 'workflow' ? 'workflow' : 'subagent'
+	if (thread.source === 'workflow') return 'workflow'
+	return 'main'
+}
+
+export type ToolFamily = 'shell' | 'mcp' | 'subagent' | 'builtin'
+
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['Bash', 'exec', 'exec_command', 'shell', 'local_shell', 'unified_exec'])
+const SUBAGENT_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'spawn_agent'])
+
+/** What the Tools table groups by: the command class of a shell call, `mcp:server.tool`, or the tool name. */
+export function toolClassOf(span: ToolSpan): { readonly cls: string; readonly family: ToolFamily } {
+	if (span.tool.startsWith('mcp:')) return { cls: span.mcpTool === undefined ? span.tool : `${span.tool}.${span.mcpTool}`, family: 'mcp' }
+	if (span.cls !== undefined) return { cls: span.cls, family: 'shell' }
+	if (SHELL_TOOLS.has(span.tool)) return { cls: span.tool, family: 'shell' }
+	if (SUBAGENT_TOOLS.has(span.tool)) return { cls: span.tool, family: 'subagent' }
+	return { cls: span.tool, family: 'builtin' }
+}
+
+export function spanMs(span: ToolSpan): number | null {
+	if (span.background || span.end === null) return null
+	return Math.max(0, span.end - span.start)
+}
+
+export function promptOf(request: Request): number {
+	const t = request.tokens
+	return t.uncached + t.cacheRead + t.cacheWrite5m + t.cacheWrite1h
+}
+
+export function priceOf(snapshots: readonly PriceSnapshot[], request: Request): number | null {
+	const priced = priceRequest(snapshots, request)
+	return priced.kind === 'priced' ? priced.costUsd : null
+}
+
+/** Estimated tokens of a tool result, from its characters at the default ratio of the reading model. */
+export function resultTokensOf(span: ToolSpan, model: string): number {
+	return Math.round(span.resultChars / defaultRatioFor('tool_result', modelFamily(model)))
+}
+
+/** Where a tool call sits among its thread's requests: the request that asked for it, the first that read it, how many carried it. */
+export interface SpanCarry {
+	readonly calledBy: number | null
+	readonly firstReadBy: number | null
+	/** Requests from the first read to the next compaction or the end of the thread. */
+	readonly carried: number
+	readonly resultTokens: number
+	/** Estimated: result tokens times each carrying request's cache-read price. `null` when none of them has a price. */
+	readonly carryUsd: number | null
+}
+
+/** Sorted by time; `upperBound` gives the first index with `at > t`. */
+function upperBound(requests: readonly Request[], t: number): number {
+	let lo = 0
+	let hi = requests.length
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1
+		if (requests[mid]!.at <= t) lo = mid + 1
+		else hi = mid
+	}
+	return lo
+}
+
+/**
+ * The carry of each span of one thread. `requests` are the thread's requests sorted by time; `segmentEnds[i]` is the
+ * index after the last request of request i's context (the next compaction or the thread end).
+ */
+export function spanCarries(
+	spans: readonly ToolSpan[],
+	requests: readonly Request[],
+	segmentEnds: readonly number[],
+	cacheReadRate: (request: Request) => number | null,
+): SpanCarry[] {
+	return spans.map((span) => {
+		const after = upperBound(requests, span.start)
+		const calledBy = after > 0 ? after - 1 : null
+		const readAt = span.end ?? span.start
+		const first = upperBound(requests, readAt)
+		if (first >= requests.length) {
+			return { calledBy, firstReadBy: null, carried: 0, resultTokens: resultTokensOf(span, requests[calledBy ?? 0]?.model ?? ''), carryUsd: null }
+		}
+		const end = segmentEnds[first]!
+		const resultTokens = resultTokensOf(span, requests[first]!.model)
+		let usd = 0
+		let priced = false
+		for (let i = first; i < end; i += 1) {
+			const rate = cacheReadRate(requests[i]!)
+			if (rate === null) continue
+			priced = true
+			usd += (resultTokens * rate) / 1e6
+		}
+		return { calledBy, firstReadBy: first, carried: end - first, resultTokens, carryUsd: priced ? usd : null }
+	})
+}
+
+/** Cache-read price per million tokens of a request's model on its day, memoized by model and day. */
+export function cacheReadRates(snapshots: readonly PriceSnapshot[]): (request: Request) => number | null {
+	const memo = new Map<string, number | null>()
+	return (request) => {
+		const key = `${request.model}|${Math.floor(request.at / 86_400_000)}`
+		let rate = memo.get(key)
+		if (rate === undefined) {
+			rate = resolveRequestTierPrices(snapshots, request.model, request.at, { uncached: 0, cacheRead: 1, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, reasoning: 0 })?.prices.cacheRead ?? null
+			memo.set(key, rate)
+		}
+		return rate
+	}
+}
+
+/** True when request `curr` starts a new context: a compaction (Claude), or a prompt drop that resets it (Codex). */
+export function startsNewContext(prev: Request, curr: Request, codex: boolean): boolean {
+	if (curr.segment > prev.segment) return true
+	if (!codex) return false
+	const loss = promptOf(prev) - promptOf(curr)
+	return loss > 2_000 && loss > promptOf(prev) * 0.05
+}
+
+/** For each request (sorted by time), the index after the last request of its context. */
+export function segmentEndsOf(requests: readonly Request[], codex: boolean): number[] {
+	const ends = new Array<number>(requests.length)
+	let end = requests.length
+	for (let i = requests.length - 1; i >= 0; i -= 1) {
+		ends[i] = end
+		if (i > 0 && startsNewContext(requests[i - 1]!, requests[i]!, codex)) end = i
+	}
+	return ends
+}
+
+// ---------- local time ----------
+
+export function localDayKeyer(): (at: number) => string {
+	const memo = new Map<number, string>()
+	return (at) => {
+		// Every real UTC offset is a multiple of 15 minutes, so one entry per quarter hour is exact.
+		const quarter = Math.floor(at / 900_000)
+		let day = memo.get(quarter)
+		if (day === undefined) {
+			const d = new Date(at)
+			day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+			memo.set(quarter, day)
+		}
+		return day
+	}
+}
+
+// ---------- input ----------
+
+export interface SnapshotInput {
+	readonly threads: readonly Thread[]
+	/** Deduplicated by `dedupeRequests`: replays carry `replayOf` and are left out here. */
+	readonly requests: readonly Request[]
+	readonly additions: readonly Addition[]
+	readonly skillInvocations: readonly SkillInvocation[]
+	readonly prefixMutations: readonly PrefixMutationEvent[]
+	readonly timeline: TimelineFacts
+	readonly evidence: readonly Evidence[]
+	readonly codexThreads: readonly CodexThreadFacts[]
+	readonly pullRequests: readonly PullRequest[]
+	readonly subscriptions: readonly SnapshotSubscription[]
+	readonly snapshots: readonly PriceSnapshot[]
+	readonly priceWarnings: readonly string[]
+	readonly version: string
+	readonly builtAt: number
+	readonly timeZone: string
+}
+
+interface PartBase<N extends SnapshotPartName> {
+	readonly part: N
+	/** Cache identity and price version. Equal versions mean equal data. */
+	readonly version: string
+	readonly builtAt: number
+}
+
+/** A missing price is `null`, never 0. `unpriced` counts the requests of the row without a price. */
+export interface TokenColumns {
+	readonly requests: number[]
+	readonly uncached: number[]
+	readonly cacheRead: number[]
+	readonly cacheWrite: number[]
+	readonly output: number[]
+	readonly usd: (number | null)[]
+	readonly unpriced: number[]
+}
+
+export interface UsageDims {
+	readonly harness: string[]
+	readonly subscription: (string | null)[]
+	readonly model: string[]
+	readonly effort: string[]
+	readonly role: string[]
+	/** `null` is Others: outside any repo. */
+	readonly repo: (string | null)[]
+}
+
+export interface UsageColumns extends TokenColumns {
+	readonly harness: number[]
+	readonly subscription: number[]
+	readonly model: number[]
+	readonly effort: number[]
+	readonly role: number[]
+	readonly repo: number[]
+}
+
+/** The fields of a detected subscription (`src/adapters/subscriptions.ts`) the snapshot reads. */
+export interface SnapshotSubscription {
+	readonly id: string
+	readonly harness: string
+	readonly label: string
+	readonly limitBucket: string
+	readonly kind: 'windows' | 'monthly' | 'payg'
+	readonly lastActivityAt: number | null
+	readonly inactive: boolean
+}
+
+const MAIN_BUCKETS: ReadonlySet<string> = new Set(['default', 'codex'])
+
+/** The subscription a harness's requests spend: its main bucket with the newest activity. */
+export function requestSubscriptions(subscriptions: readonly SnapshotSubscription[]): Map<string, string> {
+	const byHarness = new Map<string, SnapshotSubscription>()
+	for (const subscription of subscriptions) {
+		if (!MAIN_BUCKETS.has(subscription.limitBucket) && subscription.harness !== 'opencode') continue
+		const known = byHarness.get(subscription.harness)
+		if (known === undefined || (subscription.lastActivityAt ?? 0) > (known.lastActivityAt ?? 0)) byHarness.set(subscription.harness, subscription)
+	}
+	return new Map([...byHarness].map(([harness, subscription]) => [harness, subscription.id]))
+}
+
+export interface CoverageRow {
+	readonly harness: string
+	readonly requests: number
+	readonly effortKnown: number
+	readonly repoResolved: number
+	readonly priced: number
+	readonly timeOwn: number
+	readonly timeInterpolated: number
+	readonly timeNone: number
+	readonly replaysDropped: number
+}
+
+export interface CorePart extends PartBase<'core'> {
+	readonly timeZone: string
+	readonly dims: UsageDims & { readonly day: string[] }
+	readonly daily: UsageColumns & { readonly day: number[] }
+	readonly subscriptions: readonly SnapshotSubscription[]
+	readonly coverage: readonly CoverageRow[]
+	readonly priceWarnings: readonly string[]
+}
+
+export interface HourlyPart extends PartBase<'hourly'> {
+	readonly dims: UsageDims
+	/** `hour` is the UTC hour start in hours since the epoch (multiply by 3,600,000 for ms). */
+	readonly hourly: UsageColumns & { readonly hour: number[] }
+}
+
+export interface ToolsPart extends PartBase<'tools'> {
+	readonly dims: {
+		readonly day: string[]
+		readonly harness: string[]
+		readonly repo: (string | null)[]
+		readonly cls: string[]
+		/** Family of each class, aligned with `cls`. */
+		readonly family: ToolFamily[]
+		readonly session: string[]
+	}
+	readonly toolDaily: {
+		readonly day: number[]
+		readonly harness: number[]
+		readonly repo: number[]
+		readonly cls: number[]
+		readonly calls: number[]
+		/** Summed duration of calls with an end, background calls excluded. */
+		readonly ms: number[]
+		readonly timed: number[]
+		readonly errors: number[]
+		readonly chained: number[]
+		readonly background: number[]
+		/** Estimated: result tokens carried by later requests. */
+		readonly contextTokens: number[]
+		readonly contextUsd: (number | null)[]
+		/** Durations of the timed calls; sum rows with `addHistogram`. */
+		readonly hist: SparseHistogram[]
+	}
+	/** The 20 slowest calls of each day and the 5 slowest of each class and month: filter by range and take the top 50. */
+	readonly slowest: {
+		readonly day: number[]
+		readonly harness: number[]
+		readonly repo: number[]
+		readonly cls: number[]
+		readonly ms: number[]
+		readonly session: number[]
+		readonly span: string[]
+	}
+}
+
+export interface SkillsPart extends PartBase<'skills'> {
+	readonly dims: { readonly day: string[]; readonly harness: string[]; readonly repo: (string | null)[]; readonly skill: string[] }
+	readonly skillDaily: {
+		readonly day: number[]
+		readonly harness: number[]
+		readonly repo: number[]
+		readonly skill: number[]
+		readonly invocations: number[]
+		/** Runs of consecutive requests attributed to the skill (`request.skill`). */
+		readonly runs: number[]
+		readonly activeMs: number[]
+		/** Run windows; sum rows with `addHistogram`. */
+		readonly hist: SparseHistogram[]
+	}
+}
+
+export interface PrInfo {
+	readonly repo: string
+	readonly number: number
+	readonly state: PullRequest['state'] | null
+	readonly createdAt: number | null
+	readonly mergedAt: number | null
+	readonly via: SessionPrLink['via']
+}
+
+export interface ReposPart extends PartBase<'repos'> {
+	readonly dims: { readonly day: string[]; readonly repo: (string | null)[]; readonly worktree: (string | null)[]; readonly pr: (string | null)[] }
+	/** `dims.pr` keys (`repo#number`) aligned with `prs`; index 0 is `null`, no PR. */
+	readonly prs: readonly (PrInfo | null)[]
+	/** Spend by day, repo, worktree and the session's first linked PR. A session linked to several PRs counts toward the first. */
+	readonly prDaily: TokenColumns & { readonly day: number[]; readonly repo: number[]; readonly worktree: number[]; readonly pr: number[] }
+}
+
+export interface SessionsPart extends PartBase<'sessions'> {
+	readonly dims: {
+		readonly harness: string[]
+		readonly repo: (string | null)[]
+		readonly worktree: (string | null)[]
+		readonly model: string[]
+		readonly cls: (string | null)[]
+		readonly pr: (string | null)[]
+	}
+	readonly sessions: TokenColumns & {
+		readonly id: string[]
+		readonly harness: number[]
+		readonly repo: number[]
+		readonly worktree: number[]
+		readonly start: number[]
+		readonly end: number[]
+		readonly threads: number[]
+		readonly subagents: number[]
+		/** Cache rebuilds that are not compactions (after idle, model switch, prefix change, unexplained). Codex: 0. */
+		readonly rebuilds: number[]
+		readonly compactions: number[]
+		readonly toolCalls: number[]
+		readonly topModel: number[]
+		/** The class with the most tool time. */
+		readonly topClass: number[]
+		readonly pr: number[]
+	}
+}
+
+export type SnapshotPart = CorePart | HourlyPart | ToolsPart | SkillsPart | ReposPart | SessionsPart
+
+export interface Snapshot {
+	readonly version: string
+	readonly builtAt: number
+	readonly parts: { readonly [K in SnapshotPartName]: Extract<SnapshotPart, { part: K }> }
+}
+
+// ---------- builders ----------
+
+class TokenAcc {
+	requests = 0
+	uncached = 0
+	cacheRead = 0
+	cacheWrite = 0
+	output = 0
+	usd = 0
+	priced = 0
+	unpriced = 0
+	add(request: Request, usd: number | null): void {
+		const t = request.tokens
+		this.requests += 1
+		this.uncached += t.uncached
+		this.cacheRead += t.cacheRead
+		this.cacheWrite += t.cacheWrite5m + t.cacheWrite1h
+		this.output += t.output
+		if (usd === null) this.unpriced += 1
+		else {
+			this.usd += usd
+			this.priced += 1
+		}
+	}
+}
+
+function emptyTokenColumns(): TokenColumns {
+	return { requests: [], uncached: [], cacheRead: [], cacheWrite: [], output: [], usd: [], unpriced: [] }
+}
+
+function pushTokens(cols: TokenColumns, acc: TokenAcc): void {
+	cols.requests.push(acc.requests)
+	cols.uncached.push(acc.uncached)
+	cols.cacheRead.push(acc.cacheRead)
+	cols.cacheWrite.push(acc.cacheWrite)
+	cols.output.push(acc.output)
+	cols.usd.push(acc.priced === 0 ? null : roundUsd(acc.usd))
+	cols.unpriced.push(acc.unpriced)
+}
+
+interface ThreadInfo {
+	readonly thread: Thread
+	readonly harness: string
+	readonly role: Role
+	readonly repo: string | null
+	readonly worktree: string | null
+	readonly sessionId: string
+}
+
+/** One thread's repo falls back to its session's main thread, so subagents land in the same repo. */
+function threadInfos(threads: readonly Thread[], codexThreads: readonly CodexThreadFacts[]): Map<ThreadId, ThreadInfo> {
+	const codexById = new Map(codexThreads.map((facts) => [facts.thread, facts]))
+	const sessionRepo = new Map<string, { repo: string | null; worktree: string | null }>()
+	for (const thread of threads) {
+		if (thread.repoKey === undefined) continue
+		const known = sessionRepo.get(thread.sessionId)
+		if (known === undefined || thread.parent === null) sessionRepo.set(thread.sessionId, { repo: thread.repoKey, worktree: thread.worktree ?? null })
+	}
+	const infos = new Map<ThreadId, ThreadInfo>()
+	for (const thread of threads) {
+		const fallback = sessionRepo.get(thread.sessionId)
+		infos.set(thread.id, {
+			thread,
+			harness: thread.provider,
+			role: roleOf(thread, codexById.get(thread.id)),
+			repo: thread.repoKey ?? fallback?.repo ?? null,
+			worktree: thread.worktree ?? fallback?.worktree ?? null,
+			sessionId: thread.sessionId,
+		})
+	}
+	return infos
+}
+
+const UNKNOWN_THREAD = (thread: ThreadId): ThreadInfo => ({
+	thread: { id: thread, provider: 'claude', sessionId: thread, parent: null, agentType: null, source: 'main', startedAt: 0, file: '' },
+	harness: 'claude',
+	role: 'main',
+	repo: null,
+	worktree: null,
+	sessionId: thread,
+})
+
+export type TimeBasis = 'own' | 'interpolated' | 'none'
+
+/**
+ * Codex writes many token counts with one timestamp. A request keeps its own time when no other request of its thread
+ * shares it; otherwise the requests sharing it are spread across their turn, from the turn's start (its wake) to that
+ * timestamp, and marked interpolated. Without a turn start they have no time. Claude requests always keep theirs.
+ */
+export function requestTimes(requests: readonly Request[], wakeStarts: readonly number[], codex: boolean): { at: (number | null)[]; basis: TimeBasis[] } {
+	const at: (number | null)[] = requests.map((request) => request.at)
+	const basis: TimeBasis[] = requests.map(() => 'own')
+	if (!codex) return { at, basis }
+	let i = 0
+	while (i < requests.length) {
+		let j = i + 1
+		while (j < requests.length && requests[j]!.at === requests[i]!.at) j += 1
+		if (j - i > 1) {
+			const t = requests[i]!.at
+			let start: number | null = null
+			for (const wake of wakeStarts) if (wake < t) start = wake
+			for (let k = i; k < j; k += 1) {
+				if (start === null) {
+					at[k] = null
+					basis[k] = 'none'
+				} else {
+					at[k] = Math.round(start + ((t - start) * (k - i + 1)) / (j - i))
+					basis[k] = 'interpolated'
+				}
+			}
+		}
+		i = j
+	}
+	return { at, basis }
+}
+
+function groupBy<T, K>(items: readonly T[], key: (item: T) => K): Map<K, T[]> {
+	const map = new Map<K, T[]>()
+	for (const item of items) {
+		const k = key(item)
+		const list = map.get(k)
+		if (list === undefined) map.set(k, [item])
+		else list.push(item)
+	}
+	return map
+}
+
+function byTime(a: Request, b: Request): number {
+	return a.at - b.at || a.seq - b.seq
+}
+
+/** Requests of each thread, replays left out, sorted by time. */
+export function liveRequestsByThread(requests: readonly Request[]): Map<ThreadId, Request[]> {
+	const map = groupBy(
+		requests.filter((request) => request.replayOf === null),
+		(request) => request.thread,
+	)
+	for (const list of map.values()) list.sort(byTime)
+	return map
+}
+
+function usageGrain(subscriptionOf: ReadonlyMap<string, string>): {
+	dims: UsageDims
+	keyOf: (info: ThreadInfo, request: Request) => number[]
+} {
+	const dims = {
+		harness: new Dict<string>(),
+		subscription: new Dict<string | null>(),
+		model: new Dict<string>(),
+		effort: new Dict<string>(),
+		role: new Dict<string>(),
+		repo: new Dict<string | null>(),
+	}
+	return {
+		dims: {
+			harness: dims.harness.values,
+			subscription: dims.subscription.values,
+			model: dims.model.values,
+			effort: dims.effort.values,
+			role: dims.role.values,
+			repo: dims.repo.values,
+		},
+		keyOf: (info, request) => [
+			dims.harness.id(info.harness),
+			dims.subscription.id(subscriptionOf.get(info.harness) ?? null),
+			dims.model.id(request.model),
+			dims.effort.id(request.effort ?? 'unknown'),
+			dims.role.id(info.role),
+			dims.repo.id(info.repo),
+		],
+	}
+}
+
+function usageColumns(): UsageColumns {
+	return { harness: [], subscription: [], model: [], effort: [], role: [], repo: [], ...emptyTokenColumns() }
+}
+
+function pushUsageKey(cols: UsageColumns, key: readonly number[]): void {
+	cols.harness.push(key[0]!)
+	cols.subscription.push(key[1]!)
+	cols.model.push(key[2]!)
+	cols.effort.push(key[3]!)
+	cols.role.push(key[4]!)
+	cols.repo.push(key[5]!)
+}
+
+/** Breaks per session, Codex left out: it never writes cache, so its prompt drops are context resets, not rebuilds. */
+export function sessionBreaks(input: Pick<SnapshotInput, 'threads' | 'requests' | 'prefixMutations' | 'snapshots'>): Map<string, CacheBreakEvent[]> {
+	const threads = input.threads.filter((thread) => thread.provider !== 'codex')
+	const ids = new Set(threads.map((thread) => thread.id))
+	const analysis = analyzeCacheBreaks({
+		threads,
+		requests: input.requests.filter((request) => ids.has(request.thread)),
+		prefixMutations: input.prefixMutations,
+		snapshots: input.snapshots,
+	})
+	return groupBy(analysis.breaks, (event) => event.sessionId)
+}
+
+function prKey(link: { repo: string; number: number }): string {
+	return `${link.repo}#${link.number}`
+}
+
+/** Builds every part from one corpus and one price table. */
+export function buildSnapshot(input: SnapshotInput): Snapshot {
+	const base = { version: input.version, builtAt: input.builtAt }
+	const dayOf = localDayKeyer()
+	const infos = threadInfos(input.threads, input.codexThreads)
+	const info = (thread: ThreadId) => infos.get(thread) ?? UNKNOWN_THREAD(thread)
+	const byThread = liveRequestsByThread(input.requests)
+	const usdById = new Map<Request, number | null>()
+	for (const list of byThread.values()) for (const request of list) usdById.set(request, priceOf(input.snapshots, request))
+	const usd = (request: Request) => usdById.get(request) ?? null
+
+	// core and hourly
+	const subscriptionOf = requestSubscriptions(input.subscriptions)
+	const daily = usageGrain(subscriptionOf)
+	const hourly = usageGrain(subscriptionOf)
+	const dayDict = new Dict<string>()
+	const dailyCells = new Map<string, { key: number[]; day: number; acc: TokenAcc }>()
+	const hourlyCells = new Map<string, { key: number[]; hour: number; acc: TokenAcc }>()
+	const hourlyFrom = input.builtAt - HOURLY_DAYS * 86_400_000
+	const coverage = new Map<string, { requests: number; effortKnown: number; repoResolved: number; priced: number; own: number; interpolated: number; none: number; replays: number }>()
+	const coverageOf = (harness: string) => {
+		let row = coverage.get(harness)
+		if (row === undefined) {
+			row = { requests: 0, effortKnown: 0, repoResolved: 0, priced: 0, own: 0, interpolated: 0, none: 0, replays: 0 }
+			coverage.set(harness, row)
+		}
+		return row
+	}
+	for (const request of input.requests) if (request.replayOf !== null) coverageOf(info(request.thread).harness).replays += 1
+
+	const wakesByThread = groupBy(input.timeline.wakes, (wake) => wake.thread)
+	for (const [thread, list] of byThread) {
+		const ti = info(thread)
+		const times = requestTimes(
+			list,
+			(wakesByThread.get(thread) ?? []).map((wake) => wake.at).sort((a, b) => a - b),
+			ti.harness === 'codex',
+		)
+		const cov = coverageOf(ti.harness)
+		for (let i = 0; i < list.length; i += 1) {
+			const request = list[i]!
+			const price = usd(request)
+			cov.requests += 1
+			if (request.effort !== undefined && request.effort !== 'unknown') cov.effortKnown += 1
+			if (ti.repo !== null) cov.repoResolved += 1
+			if (price !== null) cov.priced += 1
+			cov[times.basis[i]!] += 1
+			const at = request.at
+			const dKey = daily.keyOf(ti, request)
+			const day = dayDict.id(dayOf(at))
+			const dk = `${day}|${dKey.join(',')}`
+			let dc = dailyCells.get(dk)
+			if (dc === undefined) {
+				dc = { key: dKey, day, acc: new TokenAcc() }
+				dailyCells.set(dk, dc)
+			}
+			dc.acc.add(request, price)
+			if (at >= hourlyFrom) {
+				const hKey = hourly.keyOf(ti, request)
+				const hour = Math.floor(at / 3_600_000)
+				const hk = `${hour}|${hKey.join(',')}`
+				let hc = hourlyCells.get(hk)
+				if (hc === undefined) {
+					hc = { key: hKey, hour, acc: new TokenAcc() }
+					hourlyCells.set(hk, hc)
+				}
+				hc.acc.add(request, price)
+			}
+		}
+	}
+	const dailyCols = { day: [] as number[], ...usageColumns() }
+	for (const cell of dailyCells.values()) {
+		dailyCols.day.push(cell.day)
+		pushUsageKey(dailyCols, cell.key)
+		pushTokens(dailyCols, cell.acc)
+	}
+	const hourlyCols = { hour: [] as number[], ...usageColumns() }
+	for (const cell of hourlyCells.values()) {
+		hourlyCols.hour.push(cell.hour)
+		pushUsageKey(hourlyCols, cell.key)
+		pushTokens(hourlyCols, cell.acc)
+	}
+
+	const core: CorePart = {
+		part: 'core',
+		...base,
+		timeZone: input.timeZone,
+		dims: { day: dayDict.values, ...daily.dims },
+		daily: dailyCols,
+		subscriptions: input.subscriptions,
+		coverage: [...coverage].map(([harness, c]) => ({
+			harness,
+			requests: c.requests,
+			effortKnown: c.effortKnown,
+			repoResolved: c.repoResolved,
+			priced: c.priced,
+			timeOwn: c.own,
+			timeInterpolated: c.interpolated,
+			timeNone: c.none,
+			replaysDropped: c.replays,
+		})),
+		priceWarnings: input.priceWarnings,
+	}
+	const hourlyPart: HourlyPart = { part: 'hourly', ...base, dims: hourly.dims, hourly: hourlyCols }
+
+	// tools
+	const rates = cacheReadRates(input.snapshots)
+	const tDims = { day: new Dict<string>(), harness: new Dict<string>(), repo: new Dict<string | null>(), cls: new Dict<string>(), session: new Dict<string>() }
+	const families: ToolFamily[] = []
+	const clsId = (span: ToolSpan) => {
+		const { cls, family } = toolClassOf(span)
+		const id = tDims.cls.id(cls)
+		families[id] = family
+		return id
+	}
+	interface ToolCell {
+		day: number
+		harness: number
+		repo: number
+		cls: number
+		calls: number
+		ms: number
+		timed: number
+		errors: number
+		chained: number
+		background: number
+		contextTokens: number
+		contextUsd: number
+		contextPriced: boolean
+		hist: number[]
+	}
+	const toolCells = new Map<string, ToolCell>()
+	type SlowCall = { ms: number; day: number; harness: number; repo: number; cls: number; span: string }
+	const slowGroups = new Map<string, { keep: number; calls: SlowCall[] }>()
+	const keepSlow = (group: string, keep: number, call: SlowCall) => {
+		let entry = slowGroups.get(group)
+		if (entry === undefined) slowGroups.set(group, (entry = { keep, calls: [] }))
+		entry.calls.push(call)
+		if (entry.calls.length > keep * 8) {
+			entry.calls.sort((a, b) => b.ms - a.ms)
+			entry.calls.length = keep
+		}
+	}
+	const slowSession = new Map<SlowCall, string>()
+	const sessionToolMs = new Map<string, Map<number, number>>()
+	const sessionToolCalls = new Map<string, number>()
+	const spansByThread = groupBy(input.timeline.toolSpans, (span) => span.thread)
+	for (const [thread, spans] of spansByThread) {
+		const ti = info(thread)
+		const requests = byThread.get(thread) ?? []
+		const carries = spanCarries(spans, requests, segmentEndsOf(requests, ti.harness === 'codex'), rates)
+		const harness = tDims.harness.id(ti.harness)
+		const repo = tDims.repo.id(ti.repo)
+		for (let i = 0; i < spans.length; i += 1) {
+			const span = spans[i]!
+			const carry = carries[i]!
+			const cls = clsId(span)
+			const day = tDims.day.id(dayOf(span.start))
+			const key = `${day}|${harness}|${repo}|${cls}`
+			let cell = toolCells.get(key)
+			if (cell === undefined) {
+				cell = { day, harness, repo, cls, calls: 0, ms: 0, timed: 0, errors: 0, chained: 0, background: 0, contextTokens: 0, contextUsd: 0, contextPriced: false, hist: new Array<number>(DURATION_BUCKETS).fill(0) }
+				toolCells.set(key, cell)
+			}
+			const ms = spanMs(span)
+			cell.calls += 1
+			if (span.isError) cell.errors += 1
+			if (span.chain === true) cell.chained += 1
+			if (span.background) cell.background += 1
+			cell.contextTokens += carry.resultTokens * carry.carried
+			if (carry.carryUsd !== null) {
+				cell.contextUsd += carry.carryUsd
+				cell.contextPriced = true
+			}
+			sessionToolCalls.set(ti.sessionId, (sessionToolCalls.get(ti.sessionId) ?? 0) + 1)
+			if (ms !== null) {
+				cell.ms += ms
+				cell.timed += 1
+				cell.hist[durationBucket(ms)]! += 1
+				const perSession = sessionToolMs.get(ti.sessionId) ?? new Map<number, number>()
+				perSession.set(cls, (perSession.get(cls) ?? 0) + ms)
+				sessionToolMs.set(ti.sessionId, perSession)
+				const call: SlowCall = { ms, day, harness, repo, cls, span: span.toolUseId }
+				keepSlow(`d${day}`, SLOWEST_PER_DAY, call)
+				keepSlow(`c${cls}|${dayOf(span.start).slice(0, 7)}`, SLOWEST_PER_CLASS_MONTH, call)
+				slowSession.set(call, ti.sessionId)
+			}
+		}
+	}
+	const toolDaily: ToolsPart['toolDaily'] = { day: [], harness: [], repo: [], cls: [], calls: [], ms: [], timed: [], errors: [], chained: [], background: [], contextTokens: [], contextUsd: [], hist: [] }
+	for (const cell of toolCells.values()) {
+		toolDaily.day.push(cell.day)
+		toolDaily.harness.push(cell.harness)
+		toolDaily.repo.push(cell.repo)
+		toolDaily.cls.push(cell.cls)
+		toolDaily.calls.push(cell.calls)
+		toolDaily.ms.push(cell.ms)
+		toolDaily.timed.push(cell.timed)
+		toolDaily.errors.push(cell.errors)
+		toolDaily.chained.push(cell.chained)
+		toolDaily.background.push(cell.background)
+		toolDaily.contextTokens.push(cell.contextTokens)
+		// Estimated, so four decimals carry all it says.
+		toolDaily.contextUsd.push(cell.contextPriced ? Math.round(cell.contextUsd * 1e4) / 1e4 : null)
+		toolDaily.hist.push(sparseHistogram(cell.hist))
+	}
+	const slowest: ToolsPart['slowest'] = { day: [], harness: [], repo: [], cls: [], ms: [], session: [], span: [] }
+	const kept = new Set<SlowCall>()
+	for (const { keep, calls } of slowGroups.values()) for (const call of calls.sort((a, b) => b.ms - a.ms).slice(0, keep)) kept.add(call)
+	for (const call of [...kept].sort((a, b) => b.ms - a.ms)) {
+		slowest.day.push(call.day)
+		slowest.harness.push(call.harness)
+		slowest.repo.push(call.repo)
+		slowest.cls.push(call.cls)
+		slowest.ms.push(call.ms)
+		slowest.session.push(tDims.session.id(slowSession.get(call)!))
+		slowest.span.push(call.span)
+	}
+	const tools: ToolsPart = {
+		part: 'tools',
+		...base,
+		dims: { day: tDims.day.values, harness: tDims.harness.values, repo: tDims.repo.values, cls: tDims.cls.values, family: families, session: tDims.session.values },
+		toolDaily,
+		slowest,
+	}
+
+	// skills
+	const sDims = { day: new Dict<string>(), harness: new Dict<string>(), repo: new Dict<string | null>(), skill: new Dict<string>() }
+	const skillCells = new Map<string, { day: number; harness: number; repo: number; skill: number; invocations: number; runs: number; activeMs: number; hist: number[] }>()
+	const skillCell = (day: string, ti: ThreadInfo, skill: string) => {
+		const ids = [sDims.day.id(day), sDims.harness.id(ti.harness), sDims.repo.id(ti.repo), sDims.skill.id(skill)] as const
+		const key = ids.join('|')
+		let cell = skillCells.get(key)
+		if (cell === undefined) {
+			cell = { day: ids[0], harness: ids[1], repo: ids[2], skill: ids[3], invocations: 0, runs: 0, activeMs: 0, hist: new Array<number>(DURATION_BUCKETS).fill(0) }
+			skillCells.set(key, cell)
+		}
+		return cell
+	}
+	const seqAt = new Map<ThreadId, Map<number, number>>()
+	for (const [thread, list] of byThread) seqAt.set(thread, new Map(list.map((request) => [request.seq, request.at])))
+	for (const invocation of input.skillInvocations) {
+		const list = byThread.get(invocation.thread)
+		const at = seqAt.get(invocation.thread)?.get(invocation.seq) ?? list?.find((request) => request.seq >= invocation.seq)?.at ?? list?.at(-1)?.at
+		if (at === undefined) continue
+		skillCell(dayOf(at), info(invocation.thread), invocation.name).invocations += 1
+	}
+	for (const [thread, list] of byThread) {
+		const ti = info(thread)
+		let i = 0
+		while (i < list.length) {
+			const skill = list[i]!.skill
+			let j = i + 1
+			while (j < list.length && list[j]!.skill === skill) j += 1
+			if (skill !== null) {
+				const window = list[j - 1]!.at - list[i]!.at
+				const cell = skillCell(dayOf(list[i]!.at), ti, skill)
+				cell.runs += 1
+				cell.activeMs += window
+				cell.hist[durationBucket(window)]! += 1
+			}
+			i = j
+		}
+	}
+	const skillDaily: SkillsPart['skillDaily'] = { day: [], harness: [], repo: [], skill: [], invocations: [], runs: [], activeMs: [], hist: [] }
+	for (const cell of skillCells.values()) {
+		skillDaily.day.push(cell.day)
+		skillDaily.harness.push(cell.harness)
+		skillDaily.repo.push(cell.repo)
+		skillDaily.skill.push(cell.skill)
+		skillDaily.invocations.push(cell.invocations)
+		skillDaily.runs.push(cell.runs)
+		skillDaily.activeMs.push(cell.activeMs)
+		skillDaily.hist.push(sparseHistogram(cell.hist))
+	}
+	const skills: SkillsPart = {
+		part: 'skills',
+		...base,
+		dims: { day: sDims.day.values, harness: sDims.harness.values, repo: sDims.repo.values, skill: sDims.skill.values },
+		skillDaily,
+	}
+
+	// sessions and repos
+	const breaks = sessionBreaks(input)
+	const prCandidates: PrCandidate[] = input.pullRequests.map((pr) => ({ repo: pr.repo, number: pr.number, branch: pr.branch }))
+	const prByKey = new Map(input.pullRequests.map((pr) => [prKey(pr).toLowerCase(), pr]))
+	const evidenceByThread = groupBy(
+		input.evidence.filter((evidence) => evidence.source === 'pr_link'),
+		(evidence) => evidence.thread,
+	)
+	const sessionThreads = groupBy([...infos.values()], (ti) => ti.sessionId)
+	const rDims = { day: new Dict<string>(), repo: new Dict<string | null>(), worktree: new Dict<string | null>(), pr: new Dict<string | null>() }
+	const prs: (PrInfo | null)[] = []
+	rDims.pr.id(null)
+	prs[0] = null
+	const prDailyCells = new Map<string, { day: number; repo: number; worktree: number; pr: number; acc: TokenAcc }>()
+	const ssDims = { harness: new Dict<string>(), repo: new Dict<string | null>(), worktree: new Dict<string | null>(), model: new Dict<string>(), cls: new Dict<string | null>(), pr: new Dict<string | null>() }
+	ssDims.pr.id(null)
+	const sessionCols: SessionsPart['sessions'] = {
+		id: [],
+		harness: [],
+		repo: [],
+		worktree: [],
+		start: [],
+		end: [],
+		threads: [],
+		subagents: [],
+		rebuilds: [],
+		compactions: [],
+		toolCalls: [],
+		topModel: [],
+		topClass: [],
+		pr: [],
+		...emptyTokenColumns(),
+	}
+	for (const [sessionId, members] of sessionThreads) {
+		const requests = members.flatMap((ti) => byThread.get(ti.thread.id) ?? [])
+		if (requests.length === 0) continue
+		const main = members.find((ti) => ti.thread.parent === null) ?? members[0]!
+		const branchKeys = new Set(requests.map((request) => request.branch).filter((branch): branch is string => branch !== null))
+		const prRefs = members.flatMap((ti) => (evidenceByThread.get(ti.thread.id) ?? []).map((evidence) => evidence.ref))
+		const links = linkSessionToPrs({ repoKey: main.repo, prRefs, branchKeys }, prCandidates)
+		const first = links[0]
+		let prIndex = 0
+		if (first !== undefined) {
+			const key = prKey(first)
+			prIndex = rDims.pr.id(key)
+			if (prs[prIndex] === undefined) {
+				const pr = prByKey.get(key.toLowerCase())
+				prs[prIndex] = { repo: first.repo, number: first.number, state: pr?.state ?? null, createdAt: pr?.createdAt ?? null, mergedAt: pr?.mergedAt ?? null, via: first.via }
+			}
+		}
+		const acc = new TokenAcc()
+		const modelTokens = new Map<string, number>()
+		let compactions = 0
+		for (const ti of members) {
+			const list = byThread.get(ti.thread.id) ?? []
+			for (let i = 1; i < list.length; i += 1) if (startsNewContext(list[i - 1]!, list[i]!, ti.harness === 'codex')) compactions += 1
+		}
+		for (const request of requests) {
+			const ti = info(request.thread)
+			const price = usd(request)
+			acc.add(request, price)
+			modelTokens.set(request.model, (modelTokens.get(request.model) ?? 0) + promptOf(request) + request.tokens.output)
+			const day = rDims.day.id(dayOf(request.at))
+			const repo = rDims.repo.id(ti.repo)
+			const worktree = rDims.worktree.id(ti.worktree)
+			const key = `${day}|${repo}|${worktree}|${prIndex}`
+			let cell = prDailyCells.get(key)
+			if (cell === undefined) {
+				cell = { day, repo, worktree, pr: prIndex, acc: new TokenAcc() }
+				prDailyCells.set(key, cell)
+			}
+			cell.acc.add(request, price)
+		}
+		const topModel = [...modelTokens].sort((a, b) => b[1] - a[1])[0]![0]
+		const toolMs = sessionToolMs.get(sessionId)
+		const topCls = toolMs === undefined ? null : [...toolMs].sort((a, b) => b[1] - a[1])[0]![0]
+		sessionCols.id.push(sessionId)
+		sessionCols.harness.push(ssDims.harness.id(main.harness))
+		sessionCols.repo.push(ssDims.repo.id(main.repo))
+		sessionCols.worktree.push(ssDims.worktree.id(main.worktree))
+		sessionCols.start.push(Math.min(...requests.map((request) => request.at)))
+		sessionCols.end.push(Math.max(...requests.map((request) => request.at)))
+		sessionCols.threads.push(members.length)
+		sessionCols.subagents.push(members.filter((ti) => ti.role === 'subagent').length)
+		sessionCols.rebuilds.push((breaks.get(sessionId) ?? []).filter((event) => event.cause !== 'compaction').length)
+		sessionCols.compactions.push(compactions)
+		sessionCols.toolCalls.push(sessionToolCalls.get(sessionId) ?? 0)
+		sessionCols.topModel.push(ssDims.model.id(topModel))
+		sessionCols.topClass.push(ssDims.cls.id(topCls === null ? null : tDims.cls.values[topCls]!))
+		sessionCols.pr.push(ssDims.pr.id(first === undefined ? null : prKey(first)))
+		pushTokens(sessionCols, acc)
+	}
+	const prDaily: ReposPart['prDaily'] = { day: [], repo: [], worktree: [], pr: [], ...emptyTokenColumns() }
+	for (const cell of prDailyCells.values()) {
+		prDaily.day.push(cell.day)
+		prDaily.repo.push(cell.repo)
+		prDaily.worktree.push(cell.worktree)
+		prDaily.pr.push(cell.pr)
+		pushTokens(prDaily, cell.acc)
+	}
+	const repos: ReposPart = {
+		part: 'repos',
+		...base,
+		dims: { day: rDims.day.values, repo: rDims.repo.values, worktree: rDims.worktree.values, pr: rDims.pr.values },
+		prs,
+		prDaily,
+	}
+	const sessions: SessionsPart = {
+		part: 'sessions',
+		...base,
+		dims: {
+			harness: ssDims.harness.values,
+			repo: ssDims.repo.values,
+			worktree: ssDims.worktree.values,
+			model: ssDims.model.values,
+			cls: ssDims.cls.values,
+			pr: ssDims.pr.values,
+		},
+		sessions: sessionCols,
+	}
+
+	return { ...base, parts: { core, hourly: hourlyPart, tools, skills, repos, sessions } }
+}

@@ -1,0 +1,357 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { Evidence, ModelId, PullRequest, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan, Wake } from '../src/domain.ts'
+import { parsePriceSnapshot, type PriceSnapshot } from '../src/engine/cost.ts'
+import { dedupeRequests } from '../src/engine/dedupe.ts'
+import { branchKey } from '../src/engine/project.ts'
+import {
+	addHistogram,
+	ANSWER_MAX_BYTES,
+	buildSnapshot,
+	DURATION_BUCKETS,
+	durationBucket,
+	histogramQuantile,
+	requestTimes,
+	resultTokensOf,
+	SNAPSHOT_PARTS,
+	sparseHistogram,
+	type SnapshotInput,
+} from '../src/engine/snapshot.ts'
+import { registerSnapshotHandlers } from '../src/plugin/snapshot-handler.ts'
+
+const T0 = Date.UTC(2026, 10, 20, 12)
+const MIN = 60_000
+
+const PRICES: readonly PriceSnapshot[] = [
+	parsePriceSnapshot({
+		asOf: '2026-01-01',
+		source: 'test',
+		models: { 'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 } },
+	}),
+]
+
+function tokens(partial: Partial<TokenCounts> = {}): TokenCounts {
+	return { uncached: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, reasoning: 0, ...partial }
+}
+
+function thread(id: string, partial: Partial<Thread> = {}): Thread {
+	return { id: id as ThreadId, provider: 'claude', sessionId: id, parent: null, agentType: null, source: 'main', startedAt: T0, file: `${id}.jsonl`, ...partial }
+}
+
+function request(threadId: string, seq: number, at: number, partial: Partial<Request> = {}): Request {
+	return {
+		id: `${threadId}:${seq}` as RequestId,
+		thread: threadId as ThreadId,
+		seq,
+		segment: 0,
+		at,
+		model: 'claude-opus-5-5' as ModelId,
+		tokens: tokens({ uncached: 1_000, output: 100 }),
+		usageTrust: 'exact',
+		skill: null,
+		branch: null,
+		cwd: null,
+		replayOf: null,
+		window: null,
+		effort: 'high',
+		...partial,
+	}
+}
+
+function span(threadId: string, id: string, start: number, ms: number | null, partial: Partial<ToolSpan> = {}): ToolSpan {
+	return {
+		thread: threadId as ThreadId,
+		toolUseId: id,
+		tool: 'Bash',
+		program: null,
+		sub: null,
+		start,
+		end: ms === null ? null : start + ms,
+		background: false,
+		resultChars: 3_600,
+		isError: false,
+		subagentType: null,
+		subagentModel: null,
+		...partial,
+	}
+}
+
+function input(partial: Partial<SnapshotInput>): SnapshotInput {
+	return {
+		threads: [],
+		requests: [],
+		additions: [],
+		skillInvocations: [],
+		prefixMutations: [],
+		timeline: { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+		evidence: [],
+		codexThreads: [],
+		pullRequests: [],
+		subscriptions: [],
+		snapshots: PRICES,
+		priceWarnings: [],
+		version: 'v1',
+		builtAt: T0 + 60 * MIN,
+		timeZone: 'UTC',
+		...partial,
+	}
+}
+
+const sum = (values: readonly (number | null)[]) => values.reduce<number>((acc, v) => acc + (v ?? 0), 0)
+
+test('a forked transcript that copies its history counts once', () => {
+	const original = [request('a', 0, T0), request('a', 1, T0 + MIN)]
+	// The fork copies both requests (same ids) and adds one of its own.
+	const fork = [{ ...original[0]!, thread: 'b' as ThreadId }, { ...original[1]!, thread: 'b' as ThreadId }, request('b', 2, T0 + 2 * MIN)]
+	const threads = [thread('a'), thread('b', { startedAt: T0 + 30_000 })]
+	const deduped = dedupeRequests(threads, [...original, ...fork])
+	const snapshot = buildSnapshot(input({ threads, requests: deduped.requests }))
+	const { core, sessions } = snapshot.parts
+	assert.equal(sum(core.daily.requests), 3)
+	assert.equal(sum(sessions.sessions.requests), 3)
+	assert.equal(core.coverage.find((row) => row.harness === 'claude')?.replaysDropped, 2)
+	const usd = (1_000 * 4 + 100 * 20) / 1e6
+	assert.equal(Math.round(sum(core.daily.usd) * 1e6), Math.round(3 * usd * 1e6))
+})
+
+test('every part carries the version and is columnar with dictionary-coded dimensions', () => {
+	const threads = [thread('a', { repoKey: 'owner/demo', worktree: 'demo-wt' }), thread('c', { provider: 'codex', sessionId: 'c', source: 'cli' })]
+	const requests = [request('a', 0, T0), request('a', 1, T0 + MIN, { effort: 'xhigh' }), request('c', 0, T0, { model: 'gpt-x' as ModelId })]
+	const snapshot = buildSnapshot(input({ threads, requests }))
+	for (const name of SNAPSHOT_PARTS) assert.equal(snapshot.parts[name].version, 'v1', name)
+	const { daily, dims } = snapshot.parts.core
+	assert.deepEqual([...dims.harness].sort(), ['claude', 'codex'])
+	assert.deepEqual(dims.repo.includes(null), true, 'Others is a value of the repo dimension')
+	const rows = daily.requests.length
+	for (const column of [daily.day, daily.harness, daily.model, daily.effort, daily.role, daily.repo, daily.usd]) assert.equal(column.length, rows)
+	const codexRow = daily.harness.findIndex((h) => dims.harness[h] === 'codex')
+	assert.equal(daily.usd[codexRow], null, 'a missing price is null, never 0')
+	assert.equal(daily.unpriced[codexRow], 1)
+	assert.deepEqual(dims.repo[daily.repo[codexRow]!], null)
+})
+
+test('dollars come from the price table the snapshot is built with', () => {
+	const threads = [thread('a')]
+	const requests = [request('a', 0, T0)]
+	const cheap = buildSnapshot(input({ threads, requests }))
+	const doubled = parsePriceSnapshot({ asOf: '2026-01-01', source: 'override', models: { 'claude-opus-5-5': { input: 8, output: 40, cacheRead: 0.4, cacheWrite5m: 10, cacheWrite1h: 16 } } })
+	const dear = buildSnapshot(input({ threads, requests, snapshots: [doubled] }))
+	assert.equal(dear.parts.core.daily.usd[0], cheap.parts.core.daily.usd[0]! * 2)
+})
+
+test('Codex request times: own when distinct, interpolated inside the turn when shared, none without a turn', () => {
+	const list = [request('c', 0, T0 + MIN), request('c', 1, T0 + 10 * MIN), request('c', 2, T0 + 10 * MIN), request('c', 3, T0 + 10 * MIN)]
+	const { at, basis } = requestTimes(list, [T0 + 4 * MIN], true)
+	assert.deepEqual(basis, ['own', 'interpolated', 'interpolated', 'interpolated'])
+	assert.deepEqual(at, [T0 + MIN, T0 + 6 * MIN, T0 + 8 * MIN, T0 + 10 * MIN])
+	assert.deepEqual(requestTimes(list, [], true).basis, ['own', 'none', 'none', 'none'])
+	assert.deepEqual(requestTimes(list, [], false).basis, ['own', 'own', 'own', 'own'], 'Claude keeps its own times')
+})
+
+test('the 16-bucket histogram gives approximate quantiles', () => {
+	const hist = new Array<number>(DURATION_BUCKETS).fill(0)
+	for (const ms of [10, 20, 40, 100, 5_000]) hist[durationBucket(ms)]! += 1
+	assert.equal(durationBucket(0), 0)
+	assert.equal(durationBucket(10 ** 9), DURATION_BUCKETS - 1)
+	const p50 = histogramQuantile(hist, 0.5)!
+	assert.ok(p50 >= 32 && p50 <= 64, `p50 ${p50} sits in the 32 to 64 ms bucket`)
+	assert.equal(histogramQuantile(new Array(DURATION_BUCKETS).fill(0), 0.5), null)
+	const sparse = sparseHistogram(hist)
+	assert.deepEqual(sparse, [0, 2, 1, 1, 2, 1, 8, 1])
+	assert.deepEqual(addHistogram(new Array(DURATION_BUCKETS).fill(0), sparse), hist)
+})
+
+test('tools: calls, time, failures, chains and context cost by class; background calls have no time', () => {
+	const threads = [thread('a')]
+	const requests = [request('a', 0, T0), request('a', 1, T0 + 2 * MIN), request('a', 2, T0 + 3 * MIN), request('a', 3, T0 + 4 * MIN)]
+	const spans = [
+		span('a', 't1', T0 + 10_000, 2_000, { cls: 'git', chain: true }),
+		span('a', 't2', T0 + 20_000, 4_000, { cls: 'git', isError: true }),
+		span('a', 't3', T0 + 30_000, null, { cls: 'git', background: true }),
+		span('a', 't4', T0 + 40_000, 500, { tool: 'mcp:claude_ai_Linear', mcpTool: 'save_issue' }),
+	]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	const git = tools.toolDaily.cls.findIndex((c) => tools.dims.cls[c] === 'git')
+	assert.equal(tools.toolDaily.calls[git], 3)
+	assert.equal(tools.toolDaily.ms[git], 6_000)
+	assert.equal(tools.toolDaily.timed[git], 2)
+	assert.equal(tools.toolDaily.errors[git], 1)
+	assert.equal(tools.toolDaily.chained[git], 1)
+	assert.equal(tools.toolDaily.background[git], 1)
+	// Each git result is read by request 1 and carried by requests 1 to 3.
+	assert.equal(tools.toolDaily.contextTokens[git], 3 * 3 * resultTokensOf(spans[0]!, 'claude-opus-5-5'))
+	assert.ok(tools.toolDaily.contextUsd[git]! > 0)
+	assert.equal(tools.toolDaily.hist.length, tools.toolDaily.calls.length)
+	assert.ok(tools.dims.cls.includes('mcp:claude_ai_Linear.save_issue'))
+	assert.equal(tools.dims.family[tools.dims.cls.indexOf('mcp:claude_ai_Linear.save_issue')], 'mcp')
+	assert.deepEqual(
+		tools.slowest.span.slice(0, 2).sort(),
+		['t1', 't2'],
+		'the slowest calls name their span, background calls left out',
+	)
+	assert.equal(tools.dims.session[tools.slowest.session[0]!], 'a')
+})
+
+test('skills: invocations and runs of consecutive requests with an active-window histogram', () => {
+	const threads = [thread('a')]
+	const requests = [
+		request('a', 0, T0, { skill: 'tdd' }),
+		request('a', 1, T0 + 2 * MIN, { skill: 'tdd' }),
+		request('a', 2, T0 + 3 * MIN),
+		request('a', 3, T0 + 4 * MIN, { skill: 'tdd' }),
+	]
+	const { skills } = buildSnapshot(input({ threads, requests, skillInvocations: [{ thread: 'a' as ThreadId, seq: 0, name: 'tdd', toolUseId: null, via: 'slash' }] })).parts
+	assert.deepEqual(skills.dims.skill, ['tdd'])
+	assert.equal(skills.skillDaily.invocations[0], 1)
+	assert.equal(skills.skillDaily.runs[0], 2)
+	assert.equal(skills.skillDaily.activeMs[0], 2 * MIN)
+})
+
+test('repos and sessions: PR from pr-link evidence first, else the branch; cache read, write and rebuilds per session', () => {
+	const pr = (number: number, branch: string): PullRequest => ({
+		repo: 'owner/demo',
+		number,
+		branch,
+		baseBranch: 'main',
+		state: 'open',
+		createdAt: T0,
+		mergedAt: null,
+		closedAt: null,
+		additions: 0,
+		deletions: 0,
+		changedFiles: 0,
+		commits: [],
+		checks: [],
+		reviews: [],
+		comments: [],
+		reviewThreads: { total: 0, resolved: 0 },
+		forcePushes: [],
+		incompleteChecks: false,
+	})
+	const threads = [thread('a', { repoKey: 'owner/demo' }), thread('b', { repoKey: 'owner/demo' }), thread('o')]
+	const requests = [
+		request('a', 0, T0, { branch: branchKey('feat-x'), tokens: tokens({ uncached: 100, cacheWrite5m: 50_000 }) }),
+		// An hour later the whole prefix is written again: a rebuild after idle.
+		request('a', 1, T0 + 60 * MIN, { branch: branchKey('feat-x'), tokens: tokens({ uncached: 100, cacheWrite5m: 50_000 }) }),
+		request('b', 0, T0, { branch: branchKey('feat-x'), tokens: tokens({ cacheRead: 40_000 }) }),
+		request('o', 0, T0),
+	]
+	const evidence: Evidence[] = [{ thread: 'b' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#9', source: 'pr_link' }]
+	const { repos, sessions } = buildSnapshot(input({ threads, requests, evidence, pullRequests: [pr(7, 'feat-x'), pr(9, 'other')] })).parts
+	const s = sessions.sessions
+	const prOf = (id: string) => sessions.dims.pr[s.pr[s.id.indexOf(id)]!]
+	assert.equal(prOf('a'), 'owner/demo#7', 'matched by branch')
+	assert.equal(prOf('b'), 'owner/demo#9', 'pr-link evidence wins over the branch')
+	assert.equal(prOf('o'), null)
+	assert.equal(s.rebuilds[s.id.indexOf('a')], 1)
+	assert.equal(s.cacheWrite[s.id.indexOf('a')], 100_000)
+	assert.equal(s.cacheRead[s.id.indexOf('b')], 40_000)
+	assert.equal(sessions.dims.repo[s.repo[s.id.indexOf('o')]!], null)
+	assert.equal(repos.prs[repos.dims.pr.indexOf('owner/demo#7')]?.via, 'branch')
+	assert.equal(sum(repos.prDaily.requests), 4)
+})
+
+test('each part stays under 1 MiB on a corpus the size of this Mac (synthetic)', () => {
+	const threads: Thread[] = []
+	const requests: Request[] = []
+	const spans: ToolSpan[] = []
+	const wakes: Wake[] = []
+	const models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.2-sol']
+	const efforts = ['low', 'medium', 'high', 'xhigh']
+	const classes = ['git', 'test', 'build', 'browser', 'grep', 'ls', 'cat', 'node', 'npm', 'gh']
+	for (let s = 0; s < 1_500; s += 1) {
+		const id = `s${s}`
+		const start = T0 - (s % 120) * 86_400_000
+		threads.push(thread(id, { repoKey: `owner/repo-${s % 12}`, worktree: `wt-${s % 40}` }))
+		wakes.push({ thread: id as ThreadId, at: start, source: 'human', detail: 'user:human' })
+		for (let r = 0; r < 60; r += 1) {
+			requests.push(request(id, r, start + r * MIN, { model: models[(s + r) % 4] as ModelId, effort: efforts[r % 4] }))
+			spans.push(span(id, `${id}-t${r}`, start + r * MIN + 1_000, 100 + ((s * 7 + r * 13) % 10_000), { cls: classes[(s + r) % classes.length] }))
+		}
+	}
+	const snapshot = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes, compactions: [], errors: [], outOfOrder: 0 }, builtAt: T0 }))
+	for (const name of SNAPSHOT_PARTS) {
+		const bytes = Buffer.byteLength(JSON.stringify(snapshot.parts[name]))
+		assert.ok(bytes < ANSWER_MAX_BYTES, `${name} is ${bytes} bytes`)
+	}
+})
+
+// ---------- the request thread's handler ----------
+
+type Handler = (input: unknown) => Promise<unknown>
+
+function handlerHarness(replies: ((job: { type: string; known: string | null }) => { seq: number; reply: unknown })[]) {
+	const handlers = new Map<string, Handler>()
+	const orca = { panels: { handle: (name: string, handler: Handler) => (handlers.set(name, handler), { dispose: () => handlers.delete(name) }) } }
+	const state = { busy: false, notified: 0, calls: [] as { type: string; known: string | null }[], gates: [] as (() => void)[] }
+	const deps = {
+		call: (job: { type: string; known: string | null }) => {
+			state.calls.push(job)
+			const next = replies.shift()!
+			return new Promise((resolve) => state.gates.push(() => resolve(next(job))))
+		},
+		busy: () => state.busy,
+		disposed: () => false,
+		notify: () => (state.notified += 1),
+	}
+	registerSnapshotHandlers(orca as never, deps as never)
+	const ask = (name: string, input: unknown) => {
+		const answer = handlers.get(name)!(input)
+		return answer
+	}
+	const release = async () => {
+		while (state.gates.length > 0) state.gates.shift()!()
+		await new Promise((resolve) => setImmediate(resolve))
+	}
+	return { ask, state, release }
+}
+
+const corePart = (version: string) => ({ part: 'core', version }) as never
+
+test('snapshot handler: idle asks the thread, a held version answers unchanged, and an older reply never wins', async () => {
+	const h = handlerHarness([
+		() => ({ seq: 10, reply: { type: 'snapshot', version: 'v2', part: corePart('v2'), errorName: null } }),
+		(job) => ({ seq: 11, reply: { type: 'snapshot', version: 'v2', part: job.known === 'v2' ? null : corePart('v2'), errorName: null } }),
+		() => ({ seq: 9, reply: { type: 'snapshot', version: 'v1', part: corePart('v1'), errorName: null } }),
+		(job) => ({ seq: 12, reply: { type: 'snapshot', version: 'v2', part: job.known === 'v2' ? null : corePart('v2'), errorName: null } }),
+	])
+	const first = h.ask('snapshot', { part: 'core' })
+	await h.release()
+	assert.deepEqual(await first, { status: 'ready', version: 'v2', unchanged: false, part: corePart('v2') })
+	const again = h.ask('snapshot', { part: 'core', version: 'v2' })
+	await h.release()
+	assert.deepEqual(await again, { status: 'ready', version: 'v2', unchanged: true, part: null })
+	assert.equal(h.state.calls[1]!.known, 'v2', 'the thread is asked with the version held')
+	const late = h.ask('snapshot', { part: 'core' })
+	await h.release()
+	assert.equal(((await late) as { version: string }).version, 'v2', 'a reply with an older seq is dropped')
+	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'nope' })), /part must be one of/)
+})
+
+test('snapshot handler: during a sync it answers at once, asks behind it, and notifies once when the part lands', async () => {
+	const h = handlerHarness([
+		() => ({ seq: 3, reply: { type: 'snapshot', version: 'v1', part: corePart('v1'), errorName: null } }),
+		(job) => ({ seq: 4, reply: { type: 'snapshot', version: 'v1', part: job.known === 'v1' ? null : corePart('v1'), errorName: null } }),
+	])
+	h.state.busy = true
+	assert.deepEqual(await h.ask('snapshot', { part: 'core' }), { status: 'syncing', version: null, unchanged: false, part: null })
+	await h.release()
+	assert.equal(h.state.notified, 1)
+	assert.deepEqual(await h.ask('snapshot', { part: 'core' }), { status: 'syncing', version: 'v1', unchanged: false, part: corePart('v1') })
+	await h.release()
+	assert.equal(h.state.notified, 1, 'an unchanged version does not notify again')
+})
+
+test('session handler: not found, syncing, and a thread error', async () => {
+	const h = handlerHarness([
+		() => ({ seq: 1, reply: { type: 'session', version: 'v1', found: false, answer: null } }),
+		() => ({ seq: 2, reply: { type: 'snapshot', version: null, part: null, errorName: 'PriceSnapshotLoadError' } }),
+	])
+	const missing = h.ask('session', { id: 'nope' })
+	await h.release()
+	assert.deepEqual(await missing, { status: 'not_found', answer: null })
+	const failed = h.ask('snapshot', { part: 'tools' })
+	await h.release()
+	assert.deepEqual(await failed, { status: 'error', errorName: 'PriceSnapshotLoadError', version: null, unchanged: false, part: null })
+	await assert.rejects(Promise.resolve().then(() => h.ask('session', { id: 's', req: 'a', span: 'b' })), /not both/)
+})

@@ -1,0 +1,304 @@
+// The v2 snapshot and session detail, on both sides of the thread split. The sync thread builds the snapshot once per
+// version and answers parts and sessions from it; the request thread keeps the last answer of each part and session and
+// never waits on a sync for them.
+import type { Disposable, OrcaWorkerApi } from 'orca/worker'
+import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan, Wake } from '../domain.ts'
+import type { PriceSnapshot } from '../engine/cost.ts'
+import { buildSessionAnswer, type SessionAnswer, type SessionQuery } from '../engine/session-detail.ts'
+import { buildSnapshot, SNAPSHOT_PARTS, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
+import type { PriceTable } from '../prices/load.ts'
+import type { CacheStore } from '../store.ts'
+import type { ClaudeSyncResult } from '../sync.ts'
+import type { SessionRequestInput, SessionResponse, SnapshotRequestInput, SnapshotResponse } from './protocol.ts'
+import type { ThreadJob, ThreadReply } from './sync-thread.ts'
+
+// ---------- sync thread side ----------
+
+/** The snapshot as the sync thread holds it: the parts, and the prices they were built with for session answers. */
+export interface ThreadSnapshot extends Snapshot {
+	readonly prices: readonly PriceSnapshot[]
+}
+
+/** Adds the opencode rows to the corpus `loadClaudeFromCache` read (Claude and Codex). */
+export function mergeOtherHarnesses(store: CacheStore, loaded: ClaudeSyncResult): ClaudeSyncResult {
+	const extra = store.loadClaudeData({ provider: 'opencode', includeTimeline: true, includeEvidence: false, includeDispatches: false, includeCostStates: false, includeParseErrors: false })
+	if (extra.threads.length === 0) return loaded
+	return {
+		...loaded,
+		threads: [...loaded.threads, ...extra.threads],
+		requests: [...loaded.requests, ...extra.requests],
+		additions: [...loaded.additions, ...extra.additions],
+		skillInvocations: [...loaded.skillInvocations, ...extra.skillInvocations],
+		prefixMutations: [...loaded.prefixMutations, ...extra.prefixMutations],
+		timeline: {
+			toolSpans: [...loaded.timeline.toolSpans, ...extra.timeline.toolSpans],
+			wakes: [...loaded.timeline.wakes, ...extra.timeline.wakes],
+			compactions: [...loaded.timeline.compactions, ...extra.timeline.compactions],
+			errors: [...loaded.timeline.errors, ...extra.timeline.errors],
+			outOfOrder: loaded.timeline.outOfOrder + extra.timeline.outOfOrder,
+		},
+	}
+}
+
+export interface PanelSnapshotOptions {
+	readonly version: string
+	readonly prices: PriceTable
+	readonly subscriptions: readonly SnapshotSubscription[]
+	readonly builtAt: number
+	readonly timeZone: string
+}
+
+export function buildPanelSnapshot(store: CacheStore, full: ClaudeSyncResult, options: PanelSnapshotOptions): ThreadSnapshot {
+	const snapshot = buildSnapshot({
+		threads: full.threads,
+		requests: full.requests,
+		additions: full.additions,
+		skillInvocations: full.skillInvocations,
+		prefixMutations: full.prefixMutations,
+		timeline: full.timeline,
+		evidence: full.evidence,
+		codexThreads: full.codex?.threads ?? [],
+		pullRequests: store.loadPullRequests(),
+		subscriptions: options.subscriptions,
+		snapshots: options.prices.snapshots,
+		priceWarnings: options.prices.warnings.map((warning) => warning.code),
+		version: options.version,
+		builtAt: options.builtAt,
+		timeZone: options.timeZone,
+	})
+	return { ...snapshot, prices: options.prices.snapshots }
+}
+
+interface SessionSlice {
+	readonly threads: Thread[]
+	readonly requests: Request[]
+	readonly additions: Addition[]
+	readonly prefixMutations: PrefixMutationEvent[]
+	readonly toolSpans: ToolSpan[]
+	readonly wakes: Wake[]
+}
+
+export type SessionIndex = ReadonlyMap<string, SessionSlice>
+
+export function indexSessions(full: ClaudeSyncResult): SessionIndex {
+	const index = new Map<string, SessionSlice>()
+	const sliceOf = new Map<ThreadId, SessionSlice>()
+	for (const thread of full.threads) {
+		let slice = index.get(thread.sessionId)
+		if (slice === undefined) {
+			slice = { threads: [], requests: [], additions: [], prefixMutations: [], toolSpans: [], wakes: [] }
+			index.set(thread.sessionId, slice)
+		}
+		slice.threads.push(thread)
+		sliceOf.set(thread.id, slice)
+	}
+	for (const request of full.requests) sliceOf.get(request.thread)?.requests.push(request)
+	for (const addition of full.additions) sliceOf.get(addition.thread)?.additions.push(addition)
+	for (const mutation of full.prefixMutations) sliceOf.get(mutation.thread)?.prefixMutations.push(mutation)
+	for (const span of full.timeline.toolSpans) sliceOf.get(span.thread)?.toolSpans.push(span)
+	for (const wake of full.timeline.wakes) sliceOf.get(wake.thread)?.wakes.push(wake)
+	return index
+}
+
+export function sessionAnswer(full: ClaudeSyncResult, index: SessionIndex, snapshot: ThreadSnapshot, query: SessionQuery): SessionAnswer | null {
+	const slice = index.get(query.id)
+	if (slice === undefined) return null
+	const ids = new Set(slice.threads.map((thread) => thread.id))
+	return buildSessionAnswer(
+		{
+			sessionId: query.id,
+			threads: slice.threads,
+			codexThreads: (full.codex?.threads ?? []).filter((facts) => ids.has(facts.thread)),
+			requests: slice.requests,
+			additions: slice.additions,
+			prefixMutations: slice.prefixMutations,
+			timeline: { toolSpans: slice.toolSpans, wakes: slice.wakes, compactions: [], errors: [], outOfOrder: 0 },
+			snapshots: snapshot.prices,
+			version: snapshot.version,
+		},
+		query,
+	)
+}
+
+// ---------- request thread side ----------
+
+type SnapshotJob = Extract<ThreadJob, { type: 'snapshot' | 'session' }>
+
+export interface SnapshotHandlerDeps {
+	readonly call: (job: SnapshotJob) => Promise<{ seq: number; reply: ThreadReply }>
+	/** A tick or journal sync is running: a job sent now would wait behind it. */
+	readonly busy: () => boolean
+	readonly disposed: () => boolean
+	/** Tells open panels to refetch (`ledger.changed`). */
+	readonly notify: () => void
+}
+
+interface PartEntry {
+	readonly version: string
+	readonly part: SnapshotPart
+	readonly seq: number
+}
+
+interface SessionEntry {
+	readonly version: string
+	/** `null`: not in that snapshot. */
+	readonly answer: SessionAnswer | null
+	readonly seq: number
+}
+
+const SESSION_CACHE_MAX = 24
+const MAX_ID_LENGTH = 256
+
+function makeHostError(message: string): Error & { code: string } {
+	return Object.assign(new Error(message), { code: 'invalid_params' })
+}
+
+function toErrorName(error: unknown): string {
+	return error instanceof Error && error.name.length > 0 ? error.name : 'Error'
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null
+}
+
+function parseSnapshotInput(input: unknown): { part: SnapshotPartName; version: string | null } {
+	if (!isRecord(input) || !SNAPSHOT_PARTS.includes(input.part as SnapshotPartName)) throw makeHostError(`part must be one of ${SNAPSHOT_PARTS.join(', ')}`)
+	if (input.version !== undefined && input.version !== null && typeof input.version !== 'string') throw makeHostError('version must be a string')
+	return { part: input.part as SnapshotPartName, version: (input.version as string | undefined) ?? null }
+}
+
+function parseSessionInput(input: unknown): SessionQuery {
+	const isId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH
+	if (!isRecord(input) || !isId(input.id)) throw makeHostError('id must be a session id')
+	if (input.req !== undefined && !isId(input.req)) throw makeHostError('req must be a request id')
+	if (input.span !== undefined && !isId(input.span)) throw makeHostError('span must be a tool call id')
+	if (input.req !== undefined && input.span !== undefined) throw makeHostError('ask for req or span, not both')
+	return { id: input.id, ...(input.req === undefined ? {} : { req: input.req }), ...(input.span === undefined ? {} : { span: input.span }) }
+}
+
+/**
+ * Registers `snapshot` and `session`. Each answer comes from the last result the sync thread sent. When the thread is
+ * idle the handler asks it first (a cheap version check when nothing changed); while it syncs, the handler answers
+ * the last result at once, asks behind the sync, and posts `ledger.changed` when something newer lands.
+ *
+ * Every write after a thread call keeps only a reply newer (`seq`) than the entry it replaces, so a reply from before
+ * a respawn or a slower job never overwrites a newer one.
+ */
+export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHandlerDeps): Disposable[] {
+	const parts = new Map<SnapshotPartName, PartEntry>()
+	const partFetches = new Map<SnapshotPartName, Promise<boolean>>()
+	const sessions = new Map<string, SessionEntry>()
+	const sessionFetches = new Map<string, Promise<boolean>>()
+	/** The newest snapshot version any reply reported, with its seq. */
+	let current: { version: string | null; seq: number } = { version: null, seq: 0 }
+
+	const noteVersion = (version: string | null, seq: number): void => {
+		if (seq > current.seq) current = { version, seq }
+	}
+	const ask = async <T extends SnapshotJob['type']>(job: Extract<SnapshotJob, { type: T }>): Promise<{ seq: number; reply: Extract<ThreadReply, { type: T }> }> => {
+		const { seq, reply } = await deps.call(job)
+		if (reply.type !== job.type) throw Object.assign(new Error('unexpected reply'), { name: 'SyncThreadReply' })
+		return { seq, reply: reply as Extract<ThreadReply, { type: T }> }
+	}
+
+	/** Asks the thread for one part. Resolves true when the cache now holds a version it did not hold before. */
+	const fetchPart = (part: SnapshotPartName): Promise<boolean> => {
+		const running = partFetches.get(part)
+		if (running !== undefined) return running
+		const known = parts.get(part)
+		const fetch = ask<'snapshot'>({ type: 'snapshot', part, known: known?.version ?? null })
+			.then(({ seq, reply }) => {
+				if (deps.disposed()) return false
+				noteVersion(reply.version, seq)
+				if (reply.version === null && reply.errorName !== null) throw Object.assign(new Error(reply.errorName), { name: reply.errorName })
+				const entry = parts.get(part)
+				if (entry !== undefined && seq <= entry.seq) return false
+				if (reply.version === null) return false
+				if (reply.part === null) {
+					// `known` is still current; a newer entry written meanwhile already won the seq check above.
+					if (entry !== undefined && entry.version === reply.version) parts.set(part, { ...entry, seq })
+					return false
+				}
+				parts.set(part, { version: reply.version, part: reply.part, seq })
+				return entry?.version !== reply.version
+			})
+			.finally(() => partFetches.delete(part))
+		partFetches.set(part, fetch)
+		return fetch
+	}
+
+	const sessionKey = (query: SessionQuery): string => `${query.id}\0${query.req ?? ''}\0${query.span ?? ''}`
+
+	const fetchSession = (query: SessionQuery): Promise<boolean> => {
+		const key = sessionKey(query)
+		const running = sessionFetches.get(key)
+		if (running !== undefined) return running
+		const known = sessions.get(key)
+		const fetch = ask<'session'>({ type: 'session', query, known: known?.version ?? null })
+			.then(({ seq, reply }) => {
+				if (deps.disposed()) return false
+				noteVersion(reply.version, seq)
+				const entry = sessions.get(key)
+				if (entry !== undefined && seq <= entry.seq) return false
+				if (reply.version === null) return false
+				if (reply.found && reply.answer === null) {
+					if (entry !== undefined && entry.version === reply.version) sessions.set(key, { ...entry, seq })
+					return false
+				}
+				sessions.delete(key)
+				if (sessions.size >= SESSION_CACHE_MAX) {
+					const oldest = sessions.keys().next().value
+					if (oldest !== undefined) sessions.delete(oldest)
+				}
+				sessions.set(key, { version: reply.version, answer: reply.answer, seq })
+				return entry?.version !== reply.version
+			})
+			.finally(() => sessionFetches.delete(key))
+		sessionFetches.set(key, fetch)
+		return fetch
+	}
+
+	/** Idle: wait for the thread. Busy: ask behind the sync and notify if it brings something new. */
+	const refresh = async (fetch: () => Promise<boolean>): Promise<string | null> => {
+		if (deps.disposed()) return null
+		if (!deps.busy()) {
+			try {
+				await fetch()
+				return null
+			} catch (error) {
+				return toErrorName(error)
+			}
+		}
+		void fetch().then(
+			(changed) => {
+				if (changed && !deps.disposed()) deps.notify()
+			},
+			() => undefined,
+		)
+		return null
+	}
+
+	const handleSnapshot = async (input: SnapshotRequestInput): Promise<SnapshotResponse> => {
+		const { part, version } = parseSnapshotInput(input)
+		const errorName = await refresh(() => fetchPart(part))
+		const entry = parts.get(part) ?? null
+		if (errorName !== null) return { status: 'error', errorName, version: entry?.version ?? null, unchanged: false, part: entry?.part ?? null }
+		if (entry === null) return { status: 'syncing', version: null, unchanged: false, part: null }
+		const status = deps.busy() || (current.version !== null && current.version !== entry.version) ? 'syncing' : 'ready'
+		if (version === entry.version) return { status, version: entry.version, unchanged: true, part: null }
+		return { status, version: entry.version, unchanged: false, part: entry.part }
+	}
+
+	const handleSession = async (input: SessionRequestInput): Promise<SessionResponse> => {
+		const query = parseSessionInput(input)
+		const errorName = await refresh(() => fetchSession(query))
+		const entry = sessions.get(sessionKey(query)) ?? null
+		if (errorName !== null) return { status: 'error', errorName, answer: entry?.answer ?? null }
+		if (entry === null) return { status: 'syncing', answer: null }
+		const stale = deps.busy() || (current.version !== null && current.version !== entry.version)
+		if (entry.answer === null) return stale ? { status: 'syncing', answer: null } : { status: 'not_found', answer: null }
+		return { status: stale ? 'syncing' : 'ready', answer: entry.answer }
+	}
+
+	return [orca.panels.handle('snapshot', handleSnapshot), orca.panels.handle('session', handleSession)]
+}

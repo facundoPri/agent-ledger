@@ -1,13 +1,18 @@
 // The sync thread: owns the cache, the loaded corpus, and every view build, so the request thread never runs them.
 import { isMainThread, parentPort, workerData, type MessagePort } from 'node:worker_threads'
-import type { TimeRange } from '../domain.ts'
+import { detectSubscriptions } from '../adapters/subscriptions.ts'
+import { syncCodexCache } from '../codex-sync.ts'
+import type { ThreadId, TimeRange } from '../domain.ts'
 import { analyzeLedger } from '../engine/ledger.ts'
 import { ALL_TIME_RANGE, resolveTimeRange } from '../engine/range.ts'
+import type { SessionAnswer, SessionQuery } from '../engine/session-detail.ts'
+import type { SnapshotPart, SnapshotPartName } from '../engine/snapshot.ts'
 import { computeTodaySpend, getLocalDayBounds, type TodaySpendSummary, type WaitingSummary } from '../engine/status.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { filterCorpusByWorkspace, type WorkspaceCorpus } from '../engine/workspace.ts'
 import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanData, type PlanSpend } from '../plan-cli.ts'
+import { loadPriceTable } from '../prices/load.ts'
 import { CacheStore } from '../store.ts'
 import { loadClaudeFromCache, syncCache, syncOrca, type ClaudeSyncResult } from '../sync.ts'
 import {
@@ -23,6 +28,7 @@ import {
 } from '../views.ts'
 import { loadWaitingFacts } from '../waiting.ts'
 import type { LedgerView, ViewName } from './protocol.ts'
+import { buildPanelSnapshot, indexSessions, mergeOtherHarnesses, sessionAnswer, type SessionIndex, type ThreadSnapshot } from './snapshot-handler.ts'
 
 export const SYNC_THREAD_ROLE = 'agent-ledger-sync'
 
@@ -54,6 +60,8 @@ export type ThreadJob =
 	| { readonly type: 'orca' }
 	| { readonly type: 'view'; readonly query: ViewQuery }
 	| { readonly type: 'plan' }
+	| { readonly type: 'snapshot'; readonly part: SnapshotPartName; readonly known: string | null }
+	| { readonly type: 'session'; readonly query: SessionQuery; readonly known: string | null }
 	| { readonly type: 'close' }
 
 export type ThreadMessage = ({ readonly id: number } & ThreadJob) | { readonly type: 'abort' }
@@ -85,6 +93,10 @@ export type ThreadReply =
 			readonly view: LedgerView | null
 	  }
 	| { readonly type: 'plan'; readonly outcome: PlanOutcome | null }
+	/** `part` is null when there is no snapshot yet (`version` null) or `known` is still current. */
+	| { readonly type: 'snapshot'; readonly version: string | null; readonly part: SnapshotPart | null; readonly errorName: string | null }
+	/** `answer` is null when `known` is still current, or `found` is false. */
+	| { readonly type: 'session'; readonly version: string | null; readonly found: boolean; readonly answer: SessionAnswer | null }
 	| { readonly type: 'close' }
 
 /** Every reply carries `seq`, the order the thread finished jobs in, so the request thread can drop an older write. */
@@ -115,7 +127,15 @@ function formatCacheIdentity(store: CacheStore): string | null {
 
 interface ThreadState {
 	readonly store: CacheStore
+	/** What the Ledger views read: the Claude corpus. */
 	corpus: ClaudeSyncResult | null
+	/** Every harness, with tool spans: what the snapshot and session details read. */
+	full: ClaudeSyncResult | null
+	snapshot: ThreadSnapshot | null
+	/** Built on the first `session` job of a snapshot version. */
+	sessions: SessionIndex | null
+	/** Why the last snapshot build failed, until one succeeds. */
+	snapshotError: string | null
 	spend: PlanSpend | null
 	generation: number
 	dataAt: number | null
@@ -235,6 +255,7 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 	state.abort = controller
 	try {
 		const cacheSync = await syncCache({ store: state.store, signal: controller.signal, includeJournal: true })
+		const codexSync = await syncCodexCache(state.store, { signal: controller.signal })
 		const nextIdentity = formatCacheIdentity(state.store)
 		const unchanged =
 			!force &&
@@ -243,24 +264,32 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 			cacheSync.mode === 'incremental' &&
 			cacheSync.filesChanged === 0 &&
 			cacheSync.filesRemoved === 0 &&
+			codexSync.filesChanged === 0 &&
+			codexSync.filesRemoved === 0 &&
 			nextIdentity !== null &&
 			nextIdentity === state.cacheIdentity
 
 		let defaults: DefaultViews | null = null
 		if (!unchanged) {
-			const corpus = await loadClaudeFromCache({
+			const loaded = await loadClaudeFromCache({
 				store: state.store,
 				skipSync: true,
 				signal: controller.signal,
+				includeCodex: true,
+				includeTimeline: true,
 				includeCostStates: false,
 				includeParseErrors: false,
 				includeEvidence: true,
 				includeDispatches: true,
 			})
+			const full = mergeOtherHarnesses(state.store, loaded)
+			const corpus = claudeOnly(full)
 			const generatedAt = Date.now()
 			defaults = buildDefaults(corpus, generatedAt)
 			state.corpus = corpus
-			state.spend = planSpend(corpus.threads, corpus.requests, corpus.snapshots)
+			state.full = full
+			state.snapshot = null
+			state.spend = planSpend(full.threads, full.requests, full.snapshots)
 			state.generation += 1
 			state.dataAt = generatedAt
 			state.cacheIdentity = nextIdentity
@@ -268,13 +297,15 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 				`claude synced: ${defaults.summary.totals.threads} threads, ${defaults.summary.totals.requests} requests, ${defaults.summary.totals.replays} replays, ${defaults.tools.tool.totals.calls} tool results, ${defaults.skills.all.totals.distinctCatalogs} catalogs (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms, build=${Date.now() - generatedAt}ms)`,
 			)
 		}
+		const snapshotBuilt = refreshSnapshot(state, nextIdentity, logs)
 		state.lastTickFailed = false
 		const nowMs = Date.now()
 		const waiting = await refreshWaiting(state, !unchanged, nowMs, logs)
 		return {
 			type: 'tick',
 			generation: state.generation,
-			changed: !unchanged,
+			// A price change rebuilds the snapshot with the same corpus: the panel still has to refetch.
+			changed: !unchanged || snapshotBuilt,
 			dataAt: state.dataAt,
 			defaults,
 			planReady: state.spend !== null,
@@ -305,6 +336,50 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 	} finally {
 		if (state.abort === controller) state.abort = null
 	}
+}
+
+const CLAUDE_VIEW_PROVIDERS: ReadonlySet<string> = new Set(['codex', 'opencode'])
+
+/** The Ledger views and the status bar stay on Claude data, as before the snapshot read every harness. */
+function claudeOnly(full: ClaudeSyncResult): ClaudeSyncResult {
+	const ids = new Set(full.threads.filter((thread) => !CLAUDE_VIEW_PROVIDERS.has(thread.provider)).map((thread) => thread.id))
+	const keep = <T extends { readonly thread: ThreadId }>(rows: readonly T[]) => rows.filter((row) => ids.has(row.thread))
+	return {
+		...full,
+		threads: full.threads.filter((thread) => ids.has(thread.id)),
+		requests: keep(full.requests),
+		additions: keep(full.additions),
+		skillInvocations: keep(full.skillInvocations),
+		prefixMutations: keep(full.prefixMutations),
+		timeline: { toolSpans: [], wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+	}
+}
+
+/**
+ * Builds the snapshot when the corpus or the price table changed since the last build, from one price table read.
+ * Returns whether it built one.
+ */
+function refreshSnapshot(state: ThreadState, identity: string | null, logs: string[]): boolean {
+	if (state.full === null) return false
+	const prices = loadPriceTable()
+	const version = `${identity ?? `g${state.generation}`}|${prices.version}`
+	if (state.snapshot?.version === version) return false
+	const started = Date.now()
+	try {
+		const sources = readPlanSources(state.store, undefined)
+		const spend = state.spend ?? planSpend(state.full.threads, state.full.requests, prices.snapshots)
+		const subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+		state.snapshot = buildPanelSnapshot(state.store, state.full, { version, prices, subscriptions, builtAt: started, timeZone: localTimeZone() })
+	} catch (error) {
+		// The Ledger views still publish; the snapshot answers the error until a later tick builds one.
+		state.snapshotError = toErrorName(error)
+		logs.push(`snapshot build failed (${state.snapshotError})`)
+		return false
+	}
+	state.snapshotError = null
+	state.sessions = null
+	logs.push(`snapshot built: ${version} (${Date.now() - started}ms${prices.warnings.length > 0 ? `, price warnings: ${prices.warnings.map((w) => w.code).join(',')}` : ''})`)
+	return true
 }
 
 async function runOrca(state: ThreadState): Promise<readonly string[]> {
@@ -353,6 +428,18 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 		}
 		case 'plan':
 			return { type: 'plan', outcome: refreshPlan(state, Date.now(), []) }
+		case 'snapshot': {
+			const snapshot = state.snapshot
+			if (snapshot === null) return { type: 'snapshot', version: null, part: null, errorName: state.snapshotError }
+			return { type: 'snapshot', version: snapshot.version, part: job.known === snapshot.version ? null : snapshot.parts[job.part], errorName: null }
+		}
+		case 'session': {
+			const snapshot = state.snapshot
+			if (snapshot === null || state.full === null) return { type: 'session', version: null, found: false, answer: null }
+			if (job.known === snapshot.version) return { type: 'session', version: snapshot.version, found: true, answer: null }
+			const built = sessionAnswer(state.full, (state.sessions ??= indexSessions(state.full)), snapshot, job.query)
+			return { type: 'session', version: snapshot.version, found: built !== null, answer: built }
+		}
 		case 'close':
 			state.store.close()
 			return { type: 'close' }
@@ -363,6 +450,10 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 	const state: ThreadState = {
 		store: new CacheStore(),
 		corpus: null,
+		full: null,
+		snapshot: null,
+		sessions: null,
+		snapshotError: null,
 		spend: null,
 		// A respawned thread continues the request thread's counters, so an old view or plan never looks current.
 		generation: start.generation,
