@@ -1,6 +1,6 @@
+import { Worker } from 'node:worker_threads'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { TimeRange } from '../domain.ts'
-import { analyzeLedger } from '../engine/ledger.ts'
 import {
 	ALL_TIME_RANGE,
 	isBoundedTimeRange,
@@ -8,50 +8,24 @@ import {
 	resolveTimeRange,
 } from '../engine/range.ts'
 import {
-	computeTodaySpend,
 	formatStatusBarPresentation,
 	pickUrgentWindow,
 	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
+	type TodaySpendSummary,
 	type WaitingSummary,
 } from '../engine/status.ts'
-import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from '../engine/tools.ts'
 import {
-	filterCorpusByWorkspace,
 	formatWorkspaceOption,
-	type WorkspaceCorpus,
 	type WorkspaceDescriptor,
 	type WorkspaceOption,
 } from '../engine/workspace.ts'
-import { probe } from '../runtime.ts'
+import { probe, type RuntimeProbe } from '../runtime.ts'
 import { isValidCap, writeMonthlyCap } from '../budget-config.ts'
-import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanCliOptions, type PlanData, type PlanSpend } from '../plan-cli.ts'
-import { CacheStore, resolveLedgerHome } from '../store.ts'
-import { loadWaitingFacts } from '../waiting.ts'
-import {
-	loadClaudeFromCache,
-	syncCache,
-	syncOrca,
-	type ClaudeSyncResult,
-	type OrcaSyncResult,
-	type SyncCacheOptions,
-	type SyncOrcaOptions,
-} from '../sync.ts'
-import {
-	buildCacheView,
-	buildSkillsView,
-	buildSummaryView,
-	buildToolsView,
-	buildWasteView,
-	buildWorkView,
-	type CacheView,
-	type SkillsView,
-	type SummaryView,
-	type ToolsView,
-	type WasteView,
-	type WorkView,
-} from '../views.ts'
+import { applyCap } from '../engine/budget.ts'
+import { localTimeZone, type PlanData } from '../plan-cli.ts'
+import { resolveLedgerHome } from '../store.ts'
 import {
 	DEFAULT_VIEW_PAGE_LIMIT,
 	MAX_VIEW_PAGE_LIMIT,
@@ -66,6 +40,19 @@ import {
 	type PlanResponse,
 	type ViewResponse,
 } from './protocol.ts'
+import {
+	SYNC_THREAD_ROLE,
+	rangeAnchor,
+	type DefaultViews,
+	type SyncThreadData,
+	type PlanOutcome,
+	type ThreadJob,
+	type ThreadMessage,
+	type ThreadReply,
+	type ThreadResponse,
+	type TickReply,
+	type ViewQuery,
+} from './sync-thread.ts'
 
 export const ORCA_SYNC_INTERVAL_MS = 10 * 60 * 1000
 export const CLAUDE_SYNC_INTERVAL_MS = 60 * 1000
@@ -75,45 +62,69 @@ const WORKSPACES_REFRESH_TTL_MS = 10 * 1000
 const MAX_WORKSPACE_OPTIONS = 200
 const RANGE_VIEW_CACHE_MAX = 32
 
-const EMPTY_WORKSPACE_CORPUS: WorkspaceCorpus = {
-	threads: [],
-	requests: [],
-	additions: [],
-	catalogs: [],
-	skillInvocations: [],
-	prefixMutations: [],
-	evidence: [],
-	dispatches: [],
-}
-
 type SyncTriggerReason = 'initial' | 'interval' | 'event' | 'refresh'
 
+type ReplyOf<T extends ThreadJob['type']> = Extract<ThreadReply, { type: T }>
+
+interface ThreadCall {
+	readonly resolve: (response: { seq: number; reply: ThreadReply }) => void
+	readonly reject: (error: Error) => void
+}
+
+interface SyncThread {
+	readonly worker: Worker
+	readonly calls: Map<number, ThreadCall>
+	nextId: number
+}
+
+interface CachedView {
+	readonly generation: number
+	/** The key without a rolling range's bounds, so a view from an older anchor can stand in while the new one builds. */
+	readonly staleKey: string
+	readonly view: LedgerView
+}
+
+/**
+ * The request thread's state. Everything the sync thread computed is an immutable result published here;
+ * handlers read it and never wait on a tick (see `threadBusy`).
+ */
 interface WorkerRuntime {
 	disposed: boolean
-	cacheStore: CacheStore
-	lastCacheIdentity: string | null
-	lastOrcaSync: OrcaSyncResult | null
-	lastSynced: ClaudeSyncResult | null
-	lastSyncedAt: number | null
+	thread: SyncThread | null
+	/** Tick and Orca jobs in flight. While above zero, a job sent now would queue behind a sync. */
+	threadBusy: number
+	/** Highest `seq` seen, so a respawned thread keeps counting up. */
+	lastSeq: number
+	/** Data generation of `defaults` and of the views in `viewCache` that are current. */
+	generation: number
+	/** When the current corpus was loaded: the anchor for rolling ranges. Unchanged ticks keep it. */
+	dataAt: number | null
+	defaults: DefaultViews | null
+	today: TodaySpendSummary | null
 	// P5
-	waitingFacts: WaitingFacts | null
-	waitingFactsStale: boolean
 	waiting: WaitingSummary | null
 	lastStatusBar: StatusBarPresentation
 	lastPushedStatusBar: StatusBarPresentation | null
-	lastWaste: WasteView | null
-	lastSummary: SummaryView | null
-	lastCache: CacheView | null
-	lastTools: Readonly<Record<ToolsGroupBy, ToolsView>> | null
-	lastSkills: { readonly all: SkillsView; readonly unused: SkillsView } | null
-	lastWork: WorkView | null
-	/** Priced spend of `lastSynced`, kept so the per-tick plan rebuild skips pricing. */
-	planSpend: PlanSpend | null
+	statusBarPushSeq: number
+	planReady: boolean
 	lastPlan: PlanData | null
 	planErrorName: string | null
-	/** Plan requests still running, so `deactivate()` waits for them before closing the cache. */
+	/** `seq` of the reply `lastPlan` came from: a tick and a plan job both write it. */
+	planSeq: number
+	/**
+	 * The last cap saved, laid over every plan answer until the refresh sent after the write settles.
+	 * A tick reply that read the config before the write would otherwise publish the old cap.
+	 */
+	capOverlay: { readonly cap: number | null } | null
+	/** Plan requests still running, so `deactivate()` waits for them. */
 	planInFlight: Set<Promise<unknown>>
-	rangeViewCache: Map<string, LedgerView>
+	viewCache: Map<string, CachedView>
+	viewBuilds: Map<string, Promise<LedgerView | null>>
+	/** Builds that failed since the last tick was sent, by build key, so a refetch answers the error instead of retrying. */
+	viewErrors: Map<string, string>
+	/** Ticks sent to the thread. A view job queued now builds against the corpus of the last tick sent before it. */
+	ticksSent: number
+	probe: Promise<RuntimeProbe> | null
 	workspacesLoaded: boolean
 	workspacesLoadedAt: number
 	workspacesById: Map<string, WorkspaceDescriptor>
@@ -122,7 +133,6 @@ interface WorkerRuntime {
 	claudeErrorName: string | null
 	orcaInFlight: Promise<void> | null
 	claudeInFlight: Promise<void> | null
-	claudeAbort: AbortController | null
 	pendingClaudeSync: boolean
 	pendingClaudeReason: SyncTriggerReason
 	pendingClaudeForceReload: boolean
@@ -148,6 +158,65 @@ function makeHostError(code: string, message: string): Error & { code: string } 
 	return error
 }
 
+function namedError(name: string): Error {
+	const error = new Error(name)
+	error.name = name
+	return error
+}
+
+function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
+	const worker = new Worker(new URL('./sync-thread.ts', import.meta.url), {
+		workerData: { role: SYNC_THREAD_ROLE, generation: runtime.generation, seq: runtime.lastSeq } satisfies SyncThreadData,
+	})
+	const thread: SyncThread = { worker, calls: new Map(), nextId: 1 }
+	worker.on('message', (response: ThreadResponse) => {
+		const call = thread.calls.get(response.id)
+		if (call === undefined) return
+		thread.calls.delete(response.id)
+		runtime.lastSeq = Math.max(runtime.lastSeq, response.seq)
+		if (response.ok) call.resolve({ seq: response.seq, reply: response.reply })
+		else call.reject(namedError(response.errorName))
+	})
+	worker.on('error', (error) => {
+		const code = (error as { code?: unknown }).code
+		if (!runtime.disposed) orca.log(`sync thread failed (${toErrorName(error)}${typeof code === 'string' ? ` ${code}` : ''})`)
+	})
+	worker.on('exit', () => {
+		if (runtime.thread === thread) runtime.thread = null
+		for (const call of thread.calls.values()) call.reject(namedError('SyncThreadExit'))
+		thread.calls.clear()
+	})
+	return thread
+}
+
+/** Sends one job to the sync thread. The thread runs jobs one at a time, in send order. */
+function sendJob<T extends ThreadJob['type']>(
+	thread: SyncThread,
+	job: Extract<ThreadJob, { type: T }>,
+): Promise<{ seq: number; reply: ReplyOf<T> }> {
+	const id = thread.nextId++
+	return new Promise((resolve, reject) => {
+		thread.calls.set(id, { resolve: resolve as ThreadCall['resolve'], reject })
+		thread.worker.postMessage({ id, ...job } satisfies ThreadMessage)
+	})
+}
+
+function callThread<T extends ThreadJob['type']>(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	job: Extract<ThreadJob, { type: T }>,
+): Promise<{ seq: number; reply: ReplyOf<T> }> {
+	// After deactivate, a late caller must not start a thread nobody will close.
+	if (runtime.thread === null && runtime.disposed) return Promise.reject(namedError('SyncThreadClosed'))
+	try {
+		runtime.thread ??= spawnThread(runtime, orca)
+	} catch (error) {
+		// A synchronous spawn failure must reach the caller as a rejection, like every other thread failure.
+		return Promise.reject(error instanceof Error ? error : namedError('SyncThreadSpawn'))
+	}
+	return sendJob(runtime.thread, job)
+}
+
 function statusBarsEqual(
 	a: StatusBarPresentation | null,
 	b: StatusBarPresentation | null,
@@ -170,6 +239,7 @@ async function pushStatusBarUpdate(
 	if (!orca.host.has('statusBar.update')) {
 		return
 	}
+	const push = ++runtime.statusBarPushSeq
 	try {
 		await orca.host.call('statusBar.update', {
 			id: STATUS_BAR_ITEM_ID,
@@ -178,7 +248,8 @@ async function pushStatusBarUpdate(
 			tone: presentation.tone,
 			tooltip: presentation.tooltip,
 		})
-		if (!runtime.disposed) {
+		// An older push that resolves late must not record its text as the one on screen.
+		if (!runtime.disposed && push === runtime.statusBarPushSeq) {
 			runtime.lastPushedStatusBar = presentation
 		}
 	} catch (error) {
@@ -192,21 +263,16 @@ function computeStatusBarForRuntime(
 	runtime: WorkerRuntime,
 	nowMs: number,
 ): StatusBarPresentation {
-	if (runtime.lastSynced === null) {
+	if (runtime.today === null) {
 		return formatStatusBarPresentation({
 			synced: false,
 			today: null,
 			errorName: runtime.claudeErrorName,
 		})
 	}
-	const today = computeTodaySpend(
-		runtime.lastSynced.requests,
-		runtime.lastSynced.snapshots,
-		nowMs,
-	)
 	return formatStatusBarPresentation({
 		synced: true,
-		today,
+		today: runtime.today,
 		errorName: runtime.claudeErrorName,
 		waiting: runtime.waiting,
 		urgentWindow: pickUrgentWindow(runtime.lastPlan?.claude ?? null, nowMs, localTimeZone()),
@@ -214,32 +280,69 @@ function computeStatusBarForRuntime(
 	})
 }
 
-/** Rebuilds the plan views against the clock. CodexBar and the cap change outside the transcripts, so they are re-read each time. */
-function refreshPlan(runtime: WorkerRuntime, orca: OrcaWorkerApi, nowMs: number, syncOptions?: PlanCliOptions): void {
-	if (runtime.planSpend === null) return
+function applyPlan(runtime: WorkerRuntime, seq: number, outcome: PlanOutcome | null): void {
+	if (outcome === null || runtime.disposed || seq <= runtime.planSeq) return
+	runtime.planSeq = seq
+	runtime.planErrorName = outcome.errorName
+	if (outcome.plan !== null) runtime.lastPlan = outcome.plan
+}
+
+/** Asks the thread for a plan built against the clock now. */
+async function refreshPlan(runtime: WorkerRuntime, orca: OrcaWorkerApi): Promise<void> {
 	try {
-		runtime.lastPlan = buildPlanData(runtime.planSpend, readPlanSources(runtime.cacheStore, syncOptions), nowMs, localTimeZone())
-		runtime.planErrorName = null
+		const { seq, reply } = await callThread(runtime, orca, { type: 'plan' })
+		applyPlan(runtime, seq, reply.outcome)
 	} catch (error) {
+		if (runtime.disposed) return
 		runtime.planErrorName = toErrorName(error)
 		orca.log(`plan refresh failed (${runtime.planErrorName})`)
 	}
 }
 
+function planAnswer(runtime: WorkerRuntime): PlanResponse {
+	const timeZone = localTimeZone()
+	const overlay = runtime.capOverlay
+	const last = runtime.lastPlan
+	const plan = last === null || overlay === null ? last : { ...last, budget: applyCap(last.budget, overlay.cap) }
+	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan, timeZone }
+	if (plan === null) return { status: 'syncing', plan: null, timeZone }
+	return { status: 'ready', plan, timeZone }
+}
+
 async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, input: unknown): Promise<PlanResponse> {
 	// A request the host delivers after deactivate collected its pending work must not write the config either.
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
+	let cap: number | null | undefined
 	if (isRecord(input) && Object.hasOwn(input, 'capUsd')) {
-		const cap = input.capUsd
-		if (cap !== null && !isValidCap(cap)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
+		const requested = input.capUsd
+		if (requested !== null && !isValidCap(requested)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
+		cap = requested as number | null
 		await writeMonthlyCap(resolveLedgerHome(), cap)
 	}
-	// A deactivate that ran during the cap write closed the cache: do not reopen it.
+	// A deactivate that ran during the cap write closed the sync thread: do not send it more work.
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
-	if (runtime.planSpend === null) return { status: 'syncing', plan: null, timeZone: localTimeZone() }
-	refreshPlan(runtime, orca, Date.now())
-	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan: runtime.lastPlan, timeZone: localTimeZone() }
-	return { status: 'ready', plan: runtime.lastPlan!, timeZone: localTimeZone() }
+	if (!runtime.planReady) return { status: 'syncing', plan: null, timeZone: localTimeZone() }
+	// The cap just written is laid over every answer until the refresh sent after the write lands, so the field
+	// does not snap back and a tick that read the config before the write cannot publish the old cap.
+	const overlay = cap === undefined ? null : { cap }
+	if (overlay !== null) runtime.capOverlay = overlay
+	const refreshed = refreshPlan(runtime, orca).then(() => {
+		if (overlay === null || runtime.capOverlay !== overlay) return
+		// A refresh that failed left the plan from before the write: keep the saved cap on it.
+		const last = runtime.lastPlan
+		if (last !== null && last.budget.capUsd !== overlay.cap) runtime.lastPlan = { ...last, budget: applyCap(last.budget, overlay.cap) }
+		runtime.capOverlay = null
+	})
+	if (runtime.threadBusy > 0) {
+		// The refresh queues behind the sync; plan.changed tells the panel when it lands.
+		void refreshed.then(() => {
+			if (!runtime.disposed && runtime.lastPlan !== null) orca.panels.post('plan.changed', { updatedAt: runtime.lastPlan.budget.generatedAt })
+		})
+		return planAnswer(runtime)
+	}
+	await refreshed
+	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
+	return planAnswer(runtime)
 }
 
 function trackPlanRequest<T>(runtime: WorkerRuntime, request: Promise<T>): Promise<T> {
@@ -251,30 +354,6 @@ function trackPlanRequest<T>(runtime: WorkerRuntime, request: Promise<T>): Promi
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** P5: reload the facts when a sync changed them, and re-evaluate against the clock on every tick. */
-async function refreshWaiting(
-	runtime: WorkerRuntime,
-	orca: OrcaWorkerApi,
-	reload: boolean,
-	nowMs: number,
-	syncOptions?: SyncCacheOptions,
-): Promise<void> {
-	try {
-		if (reload || runtime.waitingFacts === null || runtime.waitingFactsStale) {
-			// Clear first: a journal sync that lands during the load sets the flag again.
-			runtime.waitingFactsStale = false
-			runtime.waitingFacts = await loadWaitingFacts({ ...syncOptions, store: runtime.cacheStore })
-		}
-		const { rows } = waitingNow(runtime.waitingFacts, nowMs)
-		const count = (waitingFor: string) => rows.filter((row) => row.waitingFor === waitingFor).length
-		runtime.waiting = { owner: count('owner'), coordinator: count('coordinator'), unknown: count('unknown') }
-	} catch (error) {
-		runtime.waitingFactsStale = true
-		runtime.waiting = null
-		orca.log(`waiting refresh failed (${toErrorName(error)})`)
-	}
 }
 
 async function refreshWorkspaces(runtime: WorkerRuntime, orca: OrcaWorkerApi): Promise<void> {
@@ -346,26 +425,20 @@ async function refreshWorkspaces(runtime: WorkerRuntime, orca: OrcaWorkerApi): P
 	await job
 }
 
-function runBackgroundOrcaSync(
-	runtime: WorkerRuntime,
-	orca: OrcaWorkerApi,
-	syncOptions?: SyncOrcaOptions,
-): void {
+function runBackgroundOrcaSync(runtime: WorkerRuntime, orca: OrcaWorkerApi): void {
 	if (runtime.disposed || runtime.orcaInFlight !== null) return
 
 	const execute = async (): Promise<void> => {
+		runtime.threadBusy += 1
 		try {
-			const result = await syncOrca(syncOptions)
+			const { reply } = await callThread(runtime, orca, { type: 'orca' })
 			if (runtime.disposed) return
-			runtime.lastOrcaSync = result
-			runtime.waitingFactsStale = true
-			orca.log(
-				`orca journal synced: ${result.appended} appended, ${result.stats.dispatches} dispatches (${result.stats.dispatchesJoined} joined)`,
-			)
+			for (const line of reply.logs) orca.log(line)
 		} catch (error) {
 			if (runtime.disposed) return
 			orca.log(`orca journal sync failed (${toErrorName(error)})`)
 		} finally {
+			runtime.threadBusy -= 1
 			if (runtime.orcaInFlight === job) {
 				runtime.orcaInFlight = null
 			}
@@ -374,12 +447,6 @@ function runBackgroundOrcaSync(
 
 	const job = execute()
 	runtime.orcaInFlight = job
-}
-
-function formatCacheIdentity(store: CacheStore): string | null {
-	const id = store.getHandleIdentity()
-	if (!id) return null
-	return `${id.dev}:${id.ino}:${id.dataVersion}:${id.writeGeneration}:${id.schemaVersion}`
 }
 
 function mergeTriggerReason(
@@ -399,20 +466,52 @@ function scheduleAgentDoneSync(runtime: WorkerRuntime, orca: OrcaWorkerApi): voi
 	}
 	runtime.agentDoneDebounceTimer = setTimeout(() => {
 		runtime.agentDoneDebounceTimer = null
-		// P5: item moves reach the status bar only through the journal, so sync it before the Claude sync reads it.
+		// P5: item moves reach the status bar only through the journal. The thread runs jobs in order, so the journal sync lands before the Claude sync reads it.
 		runBackgroundOrcaSync(runtime, orca)
-		void (runtime.orcaInFlight ?? Promise.resolve()).then(() => {
-			if (!runtime.disposed) runBackgroundClaudeSync(runtime, orca, 'event')
-		})
+		runBackgroundClaudeSync(runtime, orca, 'event')
 	}, AGENT_DONE_DEBOUNCE_MS)
 	runtime.agentDoneDebounceTimer.unref?.()
+}
+
+/** Publishes one tick's results. Returns whether open panels should reload their views. */
+async function applyTick(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	seq: number,
+	tick: TickReply,
+	reason: SyncTriggerReason,
+): Promise<boolean> {
+	for (const line of tick.logs) orca.log(line)
+	runtime.today = tick.today
+	runtime.planReady = tick.planReady
+	const nowMs = Date.now()
+	if (tick.errorName !== null) {
+		runtime.claudeErrorName = tick.errorName
+		await pushStatusBarUpdate(runtime, orca, computeStatusBarForRuntime(runtime, nowMs), false)
+		return true
+	}
+	runtime.claudeErrorName = null
+	runtime.generation = tick.generation
+	runtime.dataAt = tick.dataAt
+	if (tick.defaults !== null) runtime.defaults = tick.defaults
+	runtime.waiting = tick.waiting
+	applyPlan(runtime, seq, tick.plan)
+	const presentation = computeStatusBarForRuntime(runtime, nowMs)
+	if (tick.changed) {
+		await pushStatusBarUpdate(runtime, orca, presentation, true)
+		return true
+	}
+	const asked = reason === 'event' || reason === 'refresh'
+	if (asked || !statusBarsEqual(runtime.lastPushedStatusBar, presentation)) {
+		await pushStatusBarUpdate(runtime, orca, presentation, asked)
+	}
+	return asked
 }
 
 function runBackgroundClaudeSync(
 	runtime: WorkerRuntime,
 	orca: OrcaWorkerApi,
 	reason: SyncTriggerReason,
-	syncOptions?: SyncCacheOptions,
 	forceReload = false,
 ): void {
 	if (runtime.disposed) return
@@ -423,227 +522,29 @@ function runBackgroundClaudeSync(
 		return
 	}
 
-	const controller = new AbortController()
-	runtime.claudeAbort = controller
-
 	const execute = async (): Promise<void> => {
 		let shouldNotify = false
-		let updatedAt = Date.now()
+		runtime.threadBusy += 1
 		try {
-			const cacheSync = await syncCache({
-				...syncOptions,
-				store: runtime.cacheStore,
-				signal: controller.signal,
-				includeJournal: true,
-			})
-			if (runtime.disposed || controller.signal.aborted) return
-
-			const nextIdentity = formatCacheIdentity(runtime.cacheStore)
-			const unchanged =
-				!forceReload &&
-				runtime.lastSummary !== null &&
-				runtime.lastWork !== null &&
-				runtime.claudeErrorName === null &&
-				cacheSync.mode === 'incremental' &&
-				cacheSync.filesChanged === 0 &&
-				cacheSync.filesRemoved === 0 &&
-				nextIdentity !== null &&
-				nextIdentity === runtime.lastCacheIdentity
-
-			if (unchanged) {
-				// Advance the preset-window anchor on no-change syncs and drop stale preset cache entries.
-				const nowMs = Date.now()
-				runtime.lastSyncedAt = nowMs
-				if (runtime.rangeViewCache.size > 0) {
-					runtime.rangeViewCache.clear()
-				}
-				await refreshWaiting(runtime, orca, false, nowMs, syncOptions)
-				if (runtime.disposed || controller.signal.aborted) return
-				refreshPlan(runtime, orca, nowMs, syncOptions)
-				const presentation = computeStatusBarForRuntime(runtime, nowMs)
-				const statusChanged = !statusBarsEqual(runtime.lastPushedStatusBar, presentation)
-				if (statusChanged || reason === 'event' || reason === 'refresh') {
-					await pushStatusBarUpdate(
-						runtime,
-						orca,
-						presentation,
-						reason === 'event' || reason === 'refresh',
-					)
-				}
-				if (reason === 'event' || reason === 'refresh') {
-					updatedAt = nowMs
-					shouldNotify = true
-				}
-			} else {
-				const synced = await loadClaudeFromCache({
-					...syncOptions,
-					store: runtime.cacheStore,
-					skipSync: true,
-					signal: controller.signal,
-					includeCostStates: false,
-					includeParseErrors: false,
-					includeEvidence: true,
-					includeDispatches: true,
-				})
-				if (runtime.disposed || controller.signal.aborted) return
-
-				const generatedAt = Date.now()
-				const summary = buildSummaryView({
-					threads: synced.threads,
-					requests: synced.requests,
-					snapshots: synced.snapshots,
-					range: ALL_TIME_RANGE,
-					generatedAt,
-				})
-				const cache = buildCacheView({
-					threads: synced.threads,
-					requests: synced.requests,
-					prefixMutations: synced.prefixMutations,
-					snapshots: synced.snapshots,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxWorstBreaks: Number.POSITIVE_INFINITY,
-				})
-				const ledger = analyzeLedger({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					snapshots: synced.snapshots,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-				})
-				const toolsByMode: Record<ToolsGroupBy, ToolsView> = {
-					tool: buildToolsView({
-						threads: synced.threads,
-						requests: synced.requests,
-						additions: synced.additions,
-						snapshots: synced.snapshots,
-						by: 'tool',
-						ledger,
-						range: ALL_TIME_RANGE,
-						nowMs: generatedAt,
-						generatedAt,
-						maxRows: Number.POSITIVE_INFINITY,
-					}),
-					program: buildToolsView({
-						threads: synced.threads,
-						requests: synced.requests,
-						additions: synced.additions,
-						snapshots: synced.snapshots,
-						by: 'program',
-						ledger,
-						range: ALL_TIME_RANGE,
-						nowMs: generatedAt,
-						generatedAt,
-						maxRows: Number.POSITIVE_INFINITY,
-					}),
-					mcp: buildToolsView({
-						threads: synced.threads,
-						requests: synced.requests,
-						additions: synced.additions,
-						snapshots: synced.snapshots,
-						by: 'mcp',
-						ledger,
-						range: ALL_TIME_RANGE,
-						nowMs: generatedAt,
-						generatedAt,
-						maxRows: Number.POSITIVE_INFINITY,
-					}),
-				}
-				const skillsAll = buildSkillsView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					catalogs: synced.catalogs,
-					invocations: synced.skillInvocations,
-					snapshots: synced.snapshots,
-					unusedOnly: false,
-					ledger,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxRows: Number.POSITIVE_INFINITY,
-				})
-				const skillsUnused = buildSkillsView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					catalogs: synced.catalogs,
-					invocations: synced.skillInvocations,
-					snapshots: synced.snapshots,
-					unusedOnly: true,
-					ledger,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxRows: Number.POSITIVE_INFINITY,
-				})
-				const waste = buildWasteView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					catalogs: synced.catalogs,
-					invocations: synced.skillInvocations,
-					prefixMutations: synced.prefixMutations,
-					snapshots: synced.snapshots,
-					ledger,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-				})
-				const work = buildWorkView({
-					threads: synced.threads,
-					requests: synced.requests,
-					additions: synced.additions,
-					evidence: synced.evidence,
-					dispatches: synced.dispatches,
-					prefixMutations: synced.prefixMutations,
-					snapshots: synced.snapshots,
-					range: ALL_TIME_RANGE,
-					nowMs: generatedAt,
-					generatedAt,
-					maxRows: Number.POSITIVE_INFINITY,
-				})
-
-				runtime.lastSynced = synced
-				runtime.planSpend = planSpend(synced.threads, synced.requests, synced.snapshots)
-				runtime.lastSyncedAt = generatedAt
-				runtime.lastWaste = waste
-				runtime.lastSummary = summary
-				runtime.lastCache = cache
-				runtime.lastTools = toolsByMode
-				runtime.lastSkills = { all: skillsAll, unused: skillsUnused }
-				runtime.lastWork = work
-				runtime.rangeViewCache.clear()
-				runtime.lastCacheIdentity = nextIdentity
-				runtime.claudeErrorName = null
-				updatedAt = generatedAt
-				shouldNotify = true
-
-				await refreshWaiting(runtime, orca, true, generatedAt, syncOptions)
-				if (runtime.disposed || controller.signal.aborted) return
-				refreshPlan(runtime, orca, generatedAt, syncOptions)
-				const presentation = computeStatusBarForRuntime(runtime, generatedAt)
-				await pushStatusBarUpdate(runtime, orca, presentation, true)
-
-				orca.log(
-					`claude synced: ${summary.totals.threads} threads, ${summary.totals.requests} requests, ${summary.totals.replays} replays, ${cache.totals.breaks} breaks, ${toolsByMode.tool.totals.calls} tool results, ${skillsAll.totals.distinctCatalogs} catalogs, ${work.totals.totalRefs} work refs, ${waste.totals.driverCount} waste drivers (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms)`,
-				)
+			let response: { seq: number; reply: TickReply }
+			try {
+				runtime.ticksSent += 1
+				runtime.viewErrors.clear()
+				response = await callThread(runtime, orca, { type: 'tick', force: forceReload })
+			} finally {
+				// Before the notify below, so a panel that reloads on it finds the thread idle.
+				runtime.threadBusy -= 1
 			}
+			if (runtime.disposed) return
+			shouldNotify = await applyTick(runtime, orca, response.seq, response.reply, reason)
+			if (runtime.disposed) return
 		} catch (error) {
-			if (runtime.disposed || controller.signal.aborted) return
-			const errorName = toErrorName(error)
-			runtime.claudeErrorName = errorName
-			updatedAt = Date.now()
+			if (runtime.disposed) return
+			runtime.claudeErrorName = toErrorName(error)
 			shouldNotify = true
-			const presentation = computeStatusBarForRuntime(runtime, updatedAt)
-			await pushStatusBarUpdate(runtime, orca, presentation, false)
-			orca.log(`claude sync failed (${errorName})`)
+			await pushStatusBarUpdate(runtime, orca, computeStatusBarForRuntime(runtime, Date.now()), false)
+			orca.log(`claude sync failed (${runtime.claudeErrorName})`)
 		} finally {
-			if (runtime.claudeAbort === controller) {
-				runtime.claudeAbort = null
-			}
 			if (runtime.claudeInFlight === job) {
 				runtime.claudeInFlight = null
 			}
@@ -651,7 +552,7 @@ function runBackgroundClaudeSync(
 
 		// Notify after clearing claudeInFlight so panel refetch immediately observes the settled state.
 		if (shouldNotify && !runtime.disposed) {
-			orca.panels.post('ledger.changed', { updatedAt })
+			orca.panels.post('ledger.changed', { updatedAt: runtime.dataAt ?? Date.now() })
 		}
 		// Every tick moves the plan's estimated reading, so the panel's Plan section hears each one; the Ledger views wait for ledger.changed.
 		if (runtime.lastPlan !== null && !runtime.disposed) {
@@ -664,7 +565,7 @@ function runBackgroundClaudeSync(
 			runtime.pendingClaudeSync = false
 			runtime.pendingClaudeReason = 'interval'
 			runtime.pendingClaudeForceReload = false
-			runBackgroundClaudeSync(runtime, orca, nextReason, syncOptions, nextForceReload)
+			runBackgroundClaudeSync(runtime, orca, nextReason, nextForceReload)
 		}
 	}
 
@@ -758,137 +659,80 @@ function parsePageParams(raw: Record<string, unknown>): {
 	return { offset, limit }
 }
 
-function buildViewForQuery(
+
+function viewCacheKeys(query: ViewQuery): { readonly key: string; readonly staleKey: string } {
+	const variant = query.name === 'tools' ? query.by : query.name === 'skills' ? String(query.unusedOnly) : ''
+	const { range } = query
+	const identity = [query.name, variant, query.workspacePath, range.kind, range.preset, range.explicitDays, range.label]
+	const bounds = [range.sinceMs, range.untilMs]
+	return {
+		key: JSON.stringify([...identity, ...bounds]),
+		staleKey: JSON.stringify(range.kind === 'preset' ? identity : [...identity, ...bounds]),
+	}
+}
+
+
+function staleView(runtime: WorkerRuntime, staleKey: string): LedgerView | null {
+	let found: LedgerView | null = null
+	for (const entry of runtime.viewCache.values()) {
+		if (entry.staleKey === staleKey) found = entry.view
+	}
+	return found
+}
+
+/** The view for `query` built from the current generation, or null when it has not been built yet. */
+function currentView(runtime: WorkerRuntime, query: ViewQuery, key: string): LedgerView | null {
+	const defaults = runtime.defaults
+	if (defaults !== null && query.workspacePath === null && !isBoundedTimeRange(query.range)) {
+		if (query.name === 'summary') return defaults.summary
+		if (query.name === 'tools') return defaults.tools[query.by]
+		if (query.name === 'skills') return query.unusedOnly ? defaults.skills.unused : defaults.skills.all
+	}
+	const hit = runtime.viewCache.get(key)
+	return hit !== undefined && hit.generation === runtime.generation ? hit.view : null
+}
+
+function rememberView(runtime: WorkerRuntime, key: string, entry: CachedView): void {
+	runtime.viewCache.delete(key)
+	if (runtime.viewCache.size >= RANGE_VIEW_CACHE_MAX) {
+		const oldestKey = runtime.viewCache.keys().next().value
+		if (oldestKey !== undefined) runtime.viewCache.delete(oldestKey)
+	}
+	runtime.viewCache.set(key, entry)
+}
+
+/** Builds one view in the sync thread, once per key and tick sent however many requests ask. */
+function buildView(
 	runtime: WorkerRuntime,
-	input: ViewRequestInput,
-	range: TimeRange,
-	workspace: WorkspaceDescriptor | null,
-	workspaceId: string | null,
-	nowMs: number,
-): LedgerView | null {
-	if (workspaceId === null && !isBoundedTimeRange(range)) {
-		if (input.name === 'waste') return runtime.lastWaste
-		if (input.name === 'summary') return runtime.lastSummary
-		if (input.name === 'cache') return runtime.lastCache
-		if (input.name === 'skills') {
-			if (!runtime.lastSkills) return null
-			return input.unusedOnly === true ? runtime.lastSkills.unused : runtime.lastSkills.all
-		}
-		if (input.name === 'work') return runtime.lastWork
-		const by: ToolsGroupBy = input.by ?? 'tool'
-		return runtime.lastTools ? runtime.lastTools[by] : null
-	}
-
-	const synced = runtime.lastSynced
-	if (!synced) return null
-
-	const generatedAt = runtime.lastSyncedAt ?? nowMs
-	const variantKey =
-		input.name === 'tools'
-			? (input.by ?? 'tool')
-			: input.name === 'skills'
-				? String(input.unusedOnly === true)
-				: ''
-	const workspaceCacheKey =
-		workspaceId === null ? 'all' : `${workspaceId}:${workspace?.path ?? '<missing>'}`
-	const cacheKey = `${input.name}|${variantKey}|${workspaceCacheKey}|${range.kind}|${range.preset}|${range.sinceMs ?? ''}|${range.untilMs ?? ''}|${range.explicitDays ?? ''}|${range.label}`
-	const hit = runtime.rangeViewCache.get(cacheKey)
-	if (hit) return hit
-
-	const scoped: WorkspaceCorpus =
-		workspaceId === null
-			? synced
-			: workspace !== null
-				? filterCorpusByWorkspace(synced, workspace.path)
-				: EMPTY_WORKSPACE_CORPUS
-
-	let computed: LedgerView
-	if (input.name === 'waste') {
-		computed = buildWasteView({
-			threads: scoped.threads,
-			requests: scoped.requests,
-			additions: scoped.additions,
-			catalogs: scoped.catalogs,
-			invocations: scoped.skillInvocations,
-			prefixMutations: scoped.prefixMutations,
-			snapshots: synced.snapshots,
-			range,
-			nowMs: generatedAt,
-			generatedAt,
-		})
-	} else if (input.name === 'summary') {
-		computed = buildSummaryView({
-			threads: scoped.threads,
-			requests: scoped.requests,
-			snapshots: synced.snapshots,
-			range,
-			generatedAt,
-		})
-	} else if (input.name === 'cache') {
-		computed = buildCacheView({
-			threads: scoped.threads,
-			requests: scoped.requests,
-			prefixMutations: scoped.prefixMutations,
-			snapshots: synced.snapshots,
-			range,
-			nowMs: generatedAt,
-			generatedAt,
-			maxWorstBreaks: Number.POSITIVE_INFINITY,
-		})
-	} else if (input.name === 'tools') {
-		computed = buildToolsView({
-			threads: scoped.threads,
-			requests: scoped.requests,
-			additions: scoped.additions,
-			snapshots: synced.snapshots,
-			by: input.by ?? 'tool',
-			range,
-			nowMs: generatedAt,
-			generatedAt,
-			maxRows: Number.POSITIVE_INFINITY,
-		})
-	} else if (input.name === 'skills') {
-		computed = buildSkillsView({
-			threads: scoped.threads,
-			requests: scoped.requests,
-			additions: scoped.additions,
-			catalogs: scoped.catalogs,
-			invocations: scoped.skillInvocations,
-			snapshots: synced.snapshots,
-			unusedOnly: input.unusedOnly === true,
-			range,
-			nowMs: generatedAt,
-			generatedAt,
-			maxRows: Number.POSITIVE_INFINITY,
-		})
-	} else {
-		// Pass the full corpus with scopeThreadIds so children in this workspace still inherit parent evidence.
-		const scopeThreadIds =
-			workspaceId === null ? null : new Set(scoped.threads.map((thread) => thread.id))
-		computed = buildWorkView({
-			threads: synced.threads,
-			requests: synced.requests,
-			additions: synced.additions,
-			evidence: synced.evidence,
-			dispatches: synced.dispatches,
-			prefixMutations: synced.prefixMutations,
-			snapshots: synced.snapshots,
-			scopeThreadIds,
-			range,
-			nowMs: generatedAt,
-			generatedAt,
-			maxRows: Number.POSITIVE_INFINITY,
-		})
-	}
-
-	if (runtime.rangeViewCache.size >= RANGE_VIEW_CACHE_MAX) {
-		const oldestKey = runtime.rangeViewCache.keys().next().value
-		if (oldestKey !== undefined) {
-			runtime.rangeViewCache.delete(oldestKey)
-		}
-	}
-	runtime.rangeViewCache.set(cacheKey, computed)
-	return computed
+	orca: OrcaWorkerApi,
+	query: ViewQuery,
+	keys: { readonly key: string; readonly staleKey: string },
+): Promise<LedgerView | null> {
+	// A rolling range is keyed without its bounds: the thread resolves them against the corpus it builds from.
+	const buildKey = `${runtime.ticksSent}|${keys.staleKey}`
+	const existing = runtime.viewBuilds.get(buildKey)
+	if (existing !== undefined) return existing
+	const build = callThread(runtime, orca, { type: 'view', query })
+		.then(
+			({ reply }) => {
+				// A tick that loaded a newer corpus while this view was built makes it stale: keep it out of the cache.
+				if (!runtime.disposed && reply.view !== null && reply.generation === runtime.generation) {
+					rememberView(runtime, viewCacheKeys(reply.query).key, { generation: reply.generation, staleKey: keys.staleKey, view: reply.view })
+				}
+				return reply.view
+			},
+			(error: unknown) => {
+				const errorName = toErrorName(error)
+				// A thread that exited is respawned on the next job, so its exit is not this view's error to remember.
+				if (!runtime.disposed && errorName !== 'SyncThreadExit' && buildKey.startsWith(`${runtime.ticksSent}|`)) {
+					runtime.viewErrors.set(buildKey, errorName)
+				}
+				throw error
+			},
+		)
+		.finally(() => runtime.viewBuilds.delete(buildKey))
+	runtime.viewBuilds.set(buildKey, build)
+	return build
 }
 
 async function handleViewRequest(
@@ -916,10 +760,11 @@ async function handleViewRequest(
 
 	const workspaceId = parseWorkspaceIdParam(raw.workspaceId)
 	const { offset, limit } = parsePageParams(raw)
-	const anchorNowMs = runtime.lastSyncedAt ?? Date.now()
-	const range = parseViewRangeParam(raw.range, anchorNowMs)
-
 	const nowMs = Date.now()
+	// Moves only when the data changes or a new local day starts, so a tick that changed nothing keeps every cached view.
+	const anchorMs = rangeAnchor(runtime.dataAt, nowMs)
+	const range = parseViewRangeParam(raw.range, anchorMs)
+
 	const shouldRefreshWorkspaces =
 		!runtime.workspacesLoaded ||
 		nowMs - runtime.workspacesLoadedAt >= WORKSPACES_REFRESH_TTL_MS ||
@@ -931,54 +776,59 @@ async function handleViewRequest(
 	const workspace = workspaceId !== null ? (runtime.workspacesById.get(workspaceId) ?? null) : null
 	const workspaceNotFound =
 		workspaceId !== null && runtime.workspacesLoaded && workspace === null
-	const cached = buildViewForQuery(runtime, input, range, workspace, workspaceId, anchorNowMs)
+	const query: ViewQuery = {
+		name: input.name,
+		by: input.name === 'tools' ? (input.by ?? 'tool') : 'tool',
+		unusedOnly: input.name === 'skills' && input.unusedOnly === true,
+		range,
+		workspacePath: workspaceId === null ? null : (workspace?.path ?? 'missing'),
+		nowMs: anchorMs,
+	}
+	const keys = viewCacheKeys(query)
+	const { key } = keys
+	const meta = { workspaces: runtime.workspaceOptions, workspaceId, workspaceNotFound, offset, limit }
+	let view = currentView(runtime, query, key)
+	// A view from an older generation or anchor, shown while the current one is built.
+	const stale = () => view ?? staleView(runtime, keys.staleKey)
+	let buildErrorName = runtime.viewErrors.get(`${runtime.ticksSent}|${keys.staleKey}`) ?? null
 
 	if (input.refresh === true && !runtime.disposed) {
 		runtime.claudeErrorName = null
-		runBackgroundClaudeSync(runtime, orca, 'refresh', undefined, true)
-		return paginateViewResponse({
-			status: 'syncing',
-			view: cached,
-			workspaces: runtime.workspaceOptions,
-			workspaceId,
-			workspaceNotFound,
-			offset,
-			limit,
-		})
+		runBackgroundClaudeSync(runtime, orca, 'refresh', true)
+		return paginateViewResponse({ status: 'syncing', view: stale(), ...meta })
+	}
+
+	if (view === null && buildErrorName === null && runtime.dataAt !== null && !runtime.disposed) {
+		if (runtime.threadBusy === 0) {
+			try {
+				view = await buildView(runtime, orca, query, keys)
+			} catch (error) {
+				buildErrorName = toErrorName(error)
+			}
+		} else {
+			// Never wait on a sync: answer now, build behind it, and tell the panel when the view or its error lands.
+			const notify = () => {
+				if (!runtime.disposed) orca.panels.post('ledger.changed', { updatedAt: runtime.dataAt ?? Date.now() })
+			}
+			void buildView(runtime, orca, query, keys).then(
+				(built) => {
+					if (built !== null) notify()
+				},
+				notify,
+			)
+		}
 	}
 
 	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
-		return paginateViewResponse({
-			status: 'error',
-			errorName: runtime.claudeErrorName,
-			view: cached,
-			workspaces: runtime.workspaceOptions,
-			workspaceId,
-			workspaceNotFound,
-			offset,
-			limit,
-		})
+		return paginateViewResponse({ status: 'error', errorName: runtime.claudeErrorName, view: stale(), ...meta })
 	}
-	if (cached !== null) {
-		return paginateViewResponse({
-			status: 'ready',
-			view: cached,
-			workspaces: runtime.workspaceOptions,
-			workspaceId,
-			workspaceNotFound,
-			offset,
-			limit,
-		})
+	if (buildErrorName !== null) {
+		return paginateViewResponse({ status: 'error', errorName: buildErrorName, view: stale(), ...meta })
 	}
-	return paginateViewResponse({
-		status: 'syncing',
-		view: null,
-		workspaces: runtime.workspaceOptions,
-		workspaceId,
-		workspaceNotFound,
-		offset,
-		limit,
-	})
+	if (view !== null) {
+		return paginateViewResponse({ status: 'ready', view, ...meta })
+	}
+	return paginateViewResponse({ status: 'syncing', view: stale(), ...meta })
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -988,27 +838,28 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 	const runtime: WorkerRuntime = {
 		disposed: false,
-		cacheStore: new CacheStore(),
-		lastCacheIdentity: null,
-		lastOrcaSync: null,
-		lastSynced: null,
-		lastSyncedAt: null,
-		waitingFacts: null,
-		waitingFactsStale: true,
+		thread: null,
+		threadBusy: 0,
+		lastSeq: 0,
+		generation: 0,
+		dataAt: null,
+		defaults: null,
+		today: null,
 		waiting: null,
 		lastStatusBar: formatStatusBarPresentation({ synced: false, today: null }),
 		lastPushedStatusBar: null,
-		lastWaste: null,
-		lastSummary: null,
-		lastCache: null,
-		lastTools: null,
-		lastSkills: null,
-		lastWork: null,
-		planSpend: null,
+		statusBarPushSeq: 0,
+		planReady: false,
 		lastPlan: null,
 		planErrorName: null,
+		planSeq: 0,
+		capOverlay: null,
 		planInFlight: new Set(),
-		rangeViewCache: new Map(),
+		viewCache: new Map(),
+		viewBuilds: new Map(),
+		viewErrors: new Map(),
+		ticksSent: 0,
+		probe: null,
 		workspacesLoaded: false,
 		workspacesLoadedAt: 0,
 		workspacesById: new Map(),
@@ -1017,7 +868,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 		claudeErrorName: null,
 		orcaInFlight: null,
 		claudeInFlight: null,
-		claudeAbort: null,
 		pendingClaudeSync: false,
 		pendingClaudeReason: 'interval',
 		pendingClaudeForceReload: false,
@@ -1030,7 +880,19 @@ export default function activate(orca: OrcaWorkerApi): void {
 	activeRuntime = runtime
 
 	runtime.disposables = [
-		orca.panels.handle('ledger.ping', () => probe()),
+		// The probe's facts do not change while the worker runs; answering from the first one keeps ping a measure of this thread's responsiveness.
+		orca.panels.handle('ledger.ping', () => {
+			const pending = (runtime.probe ??= probe())
+			// Keep only a passing probe: a first one that failed, say on a cold-start timeout, runs again next time.
+			// A Node too old never passes, so it keeps its first answer instead of spawning a probe thread per ping.
+			const forget = () => {
+				if (runtime.probe === pending) runtime.probe = null
+			}
+			void pending.then((result) => {
+				if (!result.ok && result.nodeSupported) forget()
+			}, forget)
+			return pending
+		}),
 		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
 		orca.panels.handle('plan', (input) => trackPlanRequest(runtime, handlePlanRequest(runtime, orca, input))),
 		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => runtime.lastStatusBar.text),
@@ -1084,24 +946,29 @@ export async function deactivate(): Promise<void> {
 		runtime.claudeIntervalTimer = null
 	}
 
-	runtime.claudeAbort?.abort()
-	runtime.claudeAbort = null
+	// Stop the running sync at its next check. Terminating the thread instead could leave the cache's write lock held under this live PID.
+	runtime.thread?.worker.postMessage({ type: 'abort' } satisfies ThreadMessage)
 
 	for (const disposable of runtime.disposables) {
 		disposable.dispose()
 	}
 	runtime.disposables = []
 
-	const pending: Promise<unknown>[] = [...runtime.planInFlight]
+	const pending: Promise<unknown>[] = [...runtime.planInFlight, ...runtime.viewBuilds.values()]
 	if (runtime.orcaInFlight !== null) pending.push(runtime.orcaInFlight)
 	if (runtime.claudeInFlight !== null) pending.push(runtime.claudeInFlight)
 	if (runtime.workspacesInFlight !== null) pending.push(runtime.workspacesInFlight)
 	if (pending.length > 0) {
 		await Promise.allSettled(pending)
 	}
-	runtime.lastSynced = null
-	runtime.rangeViewCache.clear()
+	const thread = runtime.thread
+	if (thread !== null) {
+		await sendJob(thread, { type: 'close' }).catch(() => undefined)
+		await thread.worker.terminate()
+		runtime.thread = null
+	}
+	runtime.defaults = null
+	runtime.viewCache.clear()
 	runtime.workspacesById.clear()
 	runtime.workspaceOptions = []
-	runtime.cacheStore.close()
 }
