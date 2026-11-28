@@ -9,6 +9,7 @@ import {
 } from '../engine/range.ts'
 import {
 	formatStatusBarPresentation,
+	getLocalDayBounds,
 	pickUrgentWindow,
 	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
@@ -77,6 +78,8 @@ interface SyncThread {
 
 interface CachedView {
 	readonly generation: number
+	/** The key without a rolling range's bounds, so a view from an older anchor can stand in while the new one builds. */
+	readonly staleKey: string
 	readonly view: LedgerView
 }
 
@@ -111,6 +114,10 @@ interface WorkerRuntime {
 	planInFlight: Set<Promise<unknown>>
 	viewCache: Map<string, CachedView>
 	viewBuilds: Map<string, Promise<LedgerView | null>>
+	/** Builds that failed since the last tick was sent, by build key, so a refetch answers the error instead of retrying. */
+	viewErrors: Map<string, string>
+	/** Ticks sent to the thread. A view job queued now builds against the corpus of the last tick sent before it. */
+	ticksSent: number
 	probe: Promise<RuntimeProbe> | null
 	workspacesLoaded: boolean
 	workspacesLoadedAt: number
@@ -165,7 +172,8 @@ function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
 		else call.reject(namedError(response.errorName))
 	})
 	worker.on('error', (error) => {
-		if (!runtime.disposed) orca.log(`sync thread failed (${toErrorName(error)})`)
+		const code = (error as { code?: unknown }).code
+		if (!runtime.disposed) orca.log(`sync thread failed (${toErrorName(error)}${typeof code === 'string' ? ` ${code}` : ''})`)
 	})
 	worker.on('exit', () => {
 		if (runtime.thread === thread) runtime.thread = null
@@ -194,7 +202,13 @@ function callThread<T extends ThreadJob['type']>(
 ): Promise<{ seq: number; reply: ReplyOf<T> }> {
 	// After deactivate, a late caller must not start a thread nobody will close.
 	if (runtime.thread === null && runtime.disposed) return Promise.reject(namedError('SyncThreadClosed'))
-	return sendJob(runtime.thread ??= spawnThread(runtime, orca), job)
+	try {
+		runtime.thread ??= spawnThread(runtime, orca)
+	} catch (error) {
+		// A synchronous spawn failure must reach the caller as a rejection, like every other thread failure.
+		return Promise.reject(error instanceof Error ? error : namedError('SyncThreadSpawn'))
+	}
+	return sendJob(runtime.thread, job)
 }
 
 function statusBarsEqual(
@@ -289,9 +303,11 @@ function planAnswer(runtime: WorkerRuntime): PlanResponse {
 async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, input: unknown): Promise<PlanResponse> {
 	// A request the host delivers after deactivate collected its pending work must not write the config either.
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
+	let cap: number | null | undefined
 	if (isRecord(input) && Object.hasOwn(input, 'capUsd')) {
-		const cap = input.capUsd
-		if (cap !== null && !isValidCap(cap)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
+		const requested = input.capUsd
+		if (requested !== null && !isValidCap(requested)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
+		cap = requested as number | null
 		await writeMonthlyCap(resolveLedgerHome(), cap)
 	}
 	// A deactivate that ran during the cap write closed the sync thread: do not send it more work.
@@ -302,7 +318,13 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 		void refreshPlan(runtime, orca).then(() => {
 			if (!runtime.disposed && runtime.lastPlan !== null) orca.panels.post('plan.changed', { updatedAt: runtime.lastPlan.budget.generatedAt })
 		})
-		return planAnswer(runtime)
+		const answer = planAnswer(runtime)
+		// The cap just written is shown at once, so the field does not snap back; the rest of the budget follows with the refresh.
+		if (cap !== undefined && answer.plan !== null) {
+			const budget = answer.plan.budget
+			return { ...answer, plan: { ...answer.plan, budget: { ...budget, capUsd: cap, remainingUsd: cap === null ? null : cap - budget.spentUsd } } } as PlanResponse
+		}
+		return answer
 	}
 	await refreshPlan(runtime, orca)
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
@@ -492,6 +514,8 @@ function runBackgroundClaudeSync(
 		try {
 			let response: { seq: number; reply: TickReply }
 			try {
+				runtime.ticksSent += 1
+				runtime.viewErrors.clear()
 				response = await callThread(runtime, orca, { type: 'tick', force: forceReload })
 			} finally {
 				// Before the notify below, so a panel that reloads on it finds the thread idle.
@@ -622,20 +646,32 @@ function parsePageParams(raw: Record<string, unknown>): {
 }
 
 
-function viewCacheKey(query: ViewQuery): string {
+function viewCacheKeys(query: ViewQuery): { readonly key: string; readonly staleKey: string } {
 	const variant = query.name === 'tools' ? query.by : query.name === 'skills' ? String(query.unusedOnly) : ''
 	const { range } = query
-	return JSON.stringify([
-		query.name,
-		variant,
-		query.workspacePath,
-		range.kind,
-		range.preset,
-		range.sinceMs,
-		range.untilMs,
-		range.explicitDays,
-		range.label,
-	])
+	const identity = [query.name, variant, query.workspacePath, range.kind, range.preset, range.explicitDays, range.label]
+	const bounds = [range.sinceMs, range.untilMs]
+	return {
+		key: JSON.stringify([...identity, ...bounds]),
+		staleKey: JSON.stringify(range.kind === 'preset' ? identity : [...identity, ...bounds]),
+	}
+}
+
+/**
+ * The clock rolling ranges resolve against. It moves only when the data changes or a new local day starts,
+ * so a tick that changed nothing keeps every cached view, and a 7d window is never more than a day behind.
+ */
+function rangeAnchor(runtime: WorkerRuntime, nowMs: number): number {
+	if (runtime.dataAt === null) return nowMs
+	return Math.max(runtime.dataAt, getLocalDayBounds(nowMs).startMs)
+}
+
+function staleView(runtime: WorkerRuntime, staleKey: string): LedgerView | null {
+	let found: LedgerView | null = null
+	for (const entry of runtime.viewCache.values()) {
+		if (entry.staleKey === staleKey) found = entry.view
+	}
+	return found
 }
 
 /** The view for `query` built from the current generation, or null when it has not been built yet. */
@@ -659,19 +695,30 @@ function rememberView(runtime: WorkerRuntime, key: string, entry: CachedView): v
 	runtime.viewCache.set(key, entry)
 }
 
-/** Builds one view in the sync thread, once per generation and key however many requests ask. */
-function buildView(runtime: WorkerRuntime, orca: OrcaWorkerApi, query: ViewQuery, key: string): Promise<LedgerView | null> {
-	const buildKey = `${runtime.generation}|${key}`
+/** Builds one view in the sync thread, once per key and tick sent however many requests ask. */
+function buildView(
+	runtime: WorkerRuntime,
+	orca: OrcaWorkerApi,
+	query: ViewQuery,
+	keys: { readonly key: string; readonly staleKey: string },
+): Promise<LedgerView | null> {
+	const buildKey = `${runtime.ticksSent}|${keys.key}`
 	const existing = runtime.viewBuilds.get(buildKey)
 	if (existing !== undefined) return existing
 	const build = callThread(runtime, orca, { type: 'view', query })
-		.then(({ reply }) => {
-			// A tick that loaded a newer corpus while this view was built makes it stale: keep it out of the cache.
-			if (!runtime.disposed && reply.view !== null && reply.generation === runtime.generation) {
-				rememberView(runtime, key, { generation: reply.generation, view: reply.view })
-			}
-			return reply.view
-		})
+		.then(
+			({ reply }) => {
+				// A tick that loaded a newer corpus while this view was built makes it stale: keep it out of the cache.
+				if (!runtime.disposed && reply.view !== null && reply.generation === runtime.generation) {
+					rememberView(runtime, keys.key, { generation: reply.generation, staleKey: keys.staleKey, view: reply.view })
+				}
+				return reply.view
+			},
+			(error: unknown) => {
+				if (!runtime.disposed && buildKey.startsWith(`${runtime.ticksSent}|`)) runtime.viewErrors.set(buildKey, toErrorName(error))
+				throw error
+			},
+		)
 		.finally(() => runtime.viewBuilds.delete(buildKey))
 	runtime.viewBuilds.set(buildKey, build)
 	return build
@@ -702,9 +749,10 @@ async function handleViewRequest(
 
 	const workspaceId = parseWorkspaceIdParam(raw.workspaceId)
 	const { offset, limit } = parsePageParams(raw)
-	const range = parseViewRangeParam(raw.range, runtime.dataAt ?? Date.now())
-
 	const nowMs = Date.now()
+	const anchorMs = rangeAnchor(runtime, nowMs)
+	const range = parseViewRangeParam(raw.range, anchorMs)
+
 	const shouldRefreshWorkspaces =
 		!runtime.workspacesLoaded ||
 		nowMs - runtime.workspacesLoadedAt >= WORKSPACES_REFRESH_TTL_MS ||
@@ -722,12 +770,15 @@ async function handleViewRequest(
 		unusedOnly: input.name === 'skills' && input.unusedOnly === true,
 		range,
 		workspacePath: workspaceId === null ? null : (workspace?.path ?? 'missing'),
+		nowMs: anchorMs,
 	}
-	const key = viewCacheKey(query)
+	const keys = viewCacheKeys(query)
+	const { key } = keys
 	const meta = { workspaces: runtime.workspaceOptions, workspaceId, workspaceNotFound, offset, limit }
 	let view = currentView(runtime, query, key)
-	// A view from an older generation, shown while the current one is built.
-	const stale = () => view ?? runtime.viewCache.get(key)?.view ?? null
+	// A view from an older generation or anchor, shown while the current one is built.
+	const stale = () => view ?? staleView(runtime, keys.staleKey)
+	let buildErrorName = runtime.viewErrors.get(`${runtime.ticksSent}|${key}`) ?? null
 
 	if (input.refresh === true && !runtime.disposed) {
 		runtime.claudeErrorName = null
@@ -735,24 +786,32 @@ async function handleViewRequest(
 		return paginateViewResponse({ status: 'syncing', view: stale(), ...meta })
 	}
 
-	if (view === null && runtime.dataAt !== null && !runtime.disposed) {
+	if (view === null && buildErrorName === null && runtime.dataAt !== null && !runtime.disposed) {
 		if (runtime.threadBusy === 0) {
-			view = await buildView(runtime, orca, query, key).catch(() => null)
+			try {
+				view = await buildView(runtime, orca, query, keys)
+			} catch (error) {
+				buildErrorName = toErrorName(error)
+			}
 		} else {
-			// Never wait on a sync: answer now, build behind it, and tell the panel when the view lands.
-			void buildView(runtime, orca, query, key).then(
+			// Never wait on a sync: answer now, build behind it, and tell the panel when the view or its error lands.
+			const notify = () => {
+				if (!runtime.disposed) orca.panels.post('ledger.changed', { updatedAt: runtime.dataAt ?? Date.now() })
+			}
+			void buildView(runtime, orca, query, keys).then(
 				(built) => {
-					if (built !== null && !runtime.disposed && runtime.viewCache.get(key)?.generation === runtime.generation) {
-						orca.panels.post('ledger.changed', { updatedAt: runtime.dataAt ?? Date.now() })
-					}
+					if (built !== null && runtime.viewCache.get(key)?.generation === runtime.generation) notify()
 				},
-				() => {},
+				notify,
 			)
 		}
 	}
 
 	if (runtime.claudeErrorName !== null && runtime.claudeInFlight === null) {
 		return paginateViewResponse({ status: 'error', errorName: runtime.claudeErrorName, view: stale(), ...meta })
+	}
+	if (buildErrorName !== null) {
+		return paginateViewResponse({ status: 'error', errorName: buildErrorName, view: stale(), ...meta })
 	}
 	if (view !== null) {
 		return paginateViewResponse({ status: 'ready', view, ...meta })
@@ -785,6 +844,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 		planInFlight: new Set(),
 		viewCache: new Map(),
 		viewBuilds: new Map(),
+		viewErrors: new Map(),
+		ticksSent: 0,
 		probe: null,
 		workspacesLoaded: false,
 		workspacesLoadedAt: 0,
@@ -807,7 +868,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 	runtime.disposables = [
 		// The probe's facts do not change while the worker runs; answering from the first one keeps ping a measure of this thread's responsiveness.
-		orca.panels.handle('ledger.ping', () => (runtime.probe ??= probe())),
+		orca.panels.handle('ledger.ping', () => {
+			const pending = (runtime.probe ??= probe())
+			// Keep only a passing probe: a first one that failed, say on a cold-start timeout, runs again next time.
+			void pending.then((result) => {
+				if (!result.ok && runtime.probe === pending) runtime.probe = null
+			})
+			return pending
+		}),
 		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
 		orca.panels.handle('plan', (input) => trackPlanRequest(runtime, handlePlanRequest(runtime, orca, input))),
 		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => runtime.lastStatusBar.text),

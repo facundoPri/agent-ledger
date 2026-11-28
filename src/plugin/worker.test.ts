@@ -833,6 +833,57 @@ function holdCacheLock(): () => void {
 	return () => rmSync(lock, { force: true })
 }
 
+/** One transcript with `count` priced requests, heavy enough that loading it and building the views takes a while. */
+function createLargeClaudeFixture(claudeDir: string, count: number): void {
+	const projectDir = join(claudeDir, 'projects', 'proj-large')
+	mkdirSync(projectDir, { recursive: true })
+	const baseAtMs = Date.now() - 2 * 86_400_000
+	const lines: string[] = []
+	for (let i = 0; i < count; i += 1) {
+		lines.push(
+			JSON.stringify({
+				parentUuid: `u${i}`,
+				sessionId: 'sess-large',
+				cwd: '/tmp/synthetic-large',
+				gitBranch: 'main',
+				timestamp: new Date(baseAtMs + i * 1_000).toISOString(),
+				message: {
+					id: `msg_large_${i}`,
+					type: 'message',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'tool_use', id: `toolu_large_${i}`, name: 'Bash', input: { command: `bun test ${i % 50}` } }],
+					usage: { input_tokens: 10, cache_read_input_tokens: 1_000 + i, cache_creation_input_tokens: 100, output_tokens: 20 },
+				},
+				type: 'assistant',
+			}),
+		)
+	}
+	writeFileSync(join(projectDir, 'sess-large.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+}
+
+test('the request thread keeps its event loop free while a sync loads the corpus and builds the views', async () => {
+	createLargeClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!, 8_000)
+	let maxGapMs = 0
+	let last = performance.now()
+	const probe = setInterval(() => {
+		const now = performance.now()
+		maxGapMs = Math.max(maxGapMs, now - last)
+		last = now
+	}, 5)
+	try {
+		const startedAt = performance.now()
+		worker = await mountWorker(workerModule)
+		await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')), 60_000)
+		const syncMs = performance.now() - startedAt
+		const build = Number(/build=(\d+)ms/.exec(worker.logs.find((line) => line.includes('claude synced:'))!)?.[1])
+		assert.ok(build >= 100, `the fixture is heavy enough to block a thread (view build ${build} ms)`)
+		assert.ok(maxGapMs < build / 2, `longest stall ${maxGapMs.toFixed(0)} ms during a ${syncMs.toFixed(0)} ms sync with a ${build} ms build`)
+	} finally {
+		clearInterval(probe)
+	}
+})
+
 test('answers ping, views and plan at once while a sync waits, and builds a missed view after it lands', async () => {
 	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
 	createMinimalClaudeFixture(claudeDir)
@@ -875,6 +926,52 @@ test('answers ping, views and plan at once while a sync waits, and builds a miss
 	assert.equal(cache.status, 'ready')
 	assert.equal(cache.view.view, 'cache')
 	assert.deepEqual(worker.refusals, [])
+})
+
+test('a cap saved during a sync answers with the new cap at once', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	assert.equal((await worker.request('plan', {})).status, 'ready')
+
+	const release = holdCacheLock()
+	try {
+		appendThirdRequest(claudeDir)
+		await worker.request('view', { name: 'summary', refresh: true })
+		const capped = await worker.request('plan', { capUsd: 300 })
+		assert.equal(capped.status, 'ready')
+		assert.equal(capped.plan?.budget.capUsd, 300)
+		assert.equal(worker.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the sync is still waiting')
+	} finally {
+		release()
+	}
+	await waitFor(() => worker!.logs.filter((line) => line.includes('claude synced:')).length === 2, 8_000)
+	assert.equal((await worker.request('plan', {})).plan?.budget.capUsd, 300)
+})
+
+test('deactivate stops a waiting sync and the work queued behind it', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+
+	const release = holdCacheLock()
+	try {
+		appendThirdRequest(claudeDir)
+		await worker.request('view', { name: 'summary', refresh: true })
+		assert.equal((await worker.request('view', { name: 'work' })).status, 'syncing', 'the Work build queues behind the sync')
+		await worker.request('view', { name: 'summary', refresh: true })
+		const startedAt = Date.now()
+		const target = worker
+		worker = undefined
+		await target.deactivate()
+		// The lock wait gives up after 5 s; an abort that reached the sync returns well before.
+		assert.ok(Date.now() - startedAt < 3_000, `deactivate took ${Date.now() - startedAt} ms`)
+		assert.equal(target.logs.filter((line) => line.includes('claude synced:')).length, 1, 'no queued sync ran after deactivate')
+	} finally {
+		release()
+	}
 })
 
 test('a sync whose cache.db did not change keeps every cached view', async () => {

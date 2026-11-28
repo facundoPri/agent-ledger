@@ -40,6 +40,8 @@ export interface ViewQuery {
 	readonly range: TimeRange
 	/** `null` is every workspace; `missing` is a workspace id the host does not list, which matches nothing. */
 	readonly workspacePath: string | null | 'missing'
+	/** The clock the view is built against: the same anchor the range was resolved with. */
+	readonly nowMs: number
 }
 
 export interface PlanOutcome {
@@ -116,6 +118,8 @@ interface ThreadState {
 	waitingFacts: WaitingFacts | null
 	waitingFactsStale: boolean
 	abort: AbortController | null
+	/** Set by the first abort: the request thread is shutting down, so queued syncs and builds must not start. */
+	closing: boolean
 }
 
 function buildDefaults(corpus: ClaudeSyncResult, generatedAt: number): DefaultViews {
@@ -141,8 +145,8 @@ function buildDefaults(corpus: ClaudeSyncResult, generatedAt: number): DefaultVi
 	}
 }
 
-export function buildView(corpus: ClaudeSyncResult, query: ViewQuery, generatedAt: number): LedgerView {
-	const { range, workspacePath } = query
+export function buildView(corpus: ClaudeSyncResult, query: ViewQuery): LedgerView {
+	const { range, workspacePath, nowMs: generatedAt } = query
 	const scoped: WorkspaceCorpus =
 		workspacePath === null ? corpus : workspacePath === 'missing' ? EMPTY_WORKSPACE_CORPUS : filterCorpusByWorkspace(corpus, workspacePath)
 	const common = { threads: scoped.threads, requests: scoped.requests, snapshots: corpus.snapshots, range, generatedAt }
@@ -307,7 +311,14 @@ async function runOrca(state: ThreadState): Promise<readonly string[]> {
 	}
 }
 
+function abortError(): Error {
+	const error = new Error('the request thread is shutting down')
+	error.name = 'AbortError'
+	return error
+}
+
 async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> {
+	if (state.closing && job.type !== 'close') throw abortError()
 	switch (job.type) {
 		case 'tick':
 			return runTick(state, job.force)
@@ -317,7 +328,7 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 			return {
 				type: 'view',
 				generation: state.generation,
-				view: state.corpus === null ? null : buildView(state.corpus, job.query, state.dataAt ?? Date.now()),
+				view: state.corpus === null ? null : buildView(state.corpus, job.query),
 			}
 		case 'plan':
 			return { type: 'plan', outcome: refreshPlan(state, Date.now(), []) }
@@ -340,12 +351,14 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 		waitingFacts: null,
 		waitingFactsStale: true,
 		abort: null,
+		closing: false,
 	}
 	let seq = start.seq
 	let chain: Promise<void> = Promise.resolve()
 	port.on('message', (message: ThreadMessage) => {
 		// Abort skips the queue: it must reach the sync that is running now.
 		if (message.type === 'abort') {
+			state.closing = true
 			state.abort?.abort()
 			return
 		}
@@ -357,7 +370,12 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 			} catch (error) {
 				response = { id, seq: ++seq, ok: false, errorName: toErrorName(error) }
 			}
-			port.postMessage(response)
+			try {
+				port.postMessage(response)
+			} catch (error) {
+				// A reply that cannot be cloned must still settle its call, or the thread dies on every tick.
+				port.postMessage({ id, seq: response.seq, ok: false, errorName: toErrorName(error) } satisfies ThreadResponse)
+			}
 		})
 	})
 }
