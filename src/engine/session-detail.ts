@@ -107,10 +107,14 @@ export interface RequestRows {
 		readonly output: number[]
 		/** The largest single prompt in the row, never a sum. */
 		readonly maxPrompt: number[]
+		/** Cache write plus uncached input of that same largest request: what of `maxPrompt` did not come from cache. */
+		readonly freshOfLargest: number[]
 		readonly usd: (number | null)[]
 		readonly compactions: number[]
 		/** The largest break of the row: cause index, `full` or `partial`, lost tokens, ~$ lost, `high` or `low`. */
 		readonly breakCause: number[]
+		/** The request that break happened on (a merged row's `id` is its first request). */
+		readonly breakId: (string | null)[]
 		readonly breakKind: (('full' | 'partial') | null)[]
 		readonly lostTokens: (number | null)[]
 		readonly wasteUsd: (number | null)[]
@@ -133,8 +137,9 @@ export interface SpanMarks {
 		readonly n: number[]
 		readonly ms: number[]
 		readonly errors: number[]
-		/** The slowest call of the mark, for the group drill-down. */
+		/** The slowest call of the mark, for the group drill-down, and how long it took. */
 		readonly slowest: string[]
+		readonly slowestMs: number[]
 	}
 }
 
@@ -464,9 +469,11 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 		cacheWrite: [],
 		output: [],
 		maxPrompt: [],
+		freshOfLargest: [],
 		usd: [],
 		compactions: [],
 		breakCause: [],
+		breakId: [],
 		breakKind: [],
 		lostTokens: [],
 		wasteUsd: [],
@@ -501,10 +508,12 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 			rows.cacheWrite.push(group.reduce((acc, f) => acc + f.request.tokens.cacheWrite5m + f.request.tokens.cacheWrite1h, 0))
 			rows.output.push(group.reduce((acc, f) => acc + f.request.tokens.output, 0))
 			rows.maxPrompt.push(promptOf(largest.request))
+			rows.freshOfLargest.push(largest.request.tokens.uncached + largest.request.tokens.cacheWrite5m + largest.request.tokens.cacheWrite1h)
 			rows.usd.push(priced ? roundUsd(usd) : null)
 			rows.compactions.push(group.filter((f) => f.compaction).length)
 			const event = worst?.breakEvent ?? null
 			rows.breakCause.push(event === null ? -1 : cause.id(event.cause))
+			rows.breakId.push(event === null ? null : worst!.request.id)
 			rows.breakKind.push(event?.kind ?? null)
 			rows.lostTokens.push(event?.lossTokens ?? null)
 			rows.wasteUsd.push(event?.wasteUsd === null || event === null ? null : roundUsd(event.wasteUsd))
@@ -533,7 +542,7 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 	const { first, toolCalls } = spanExtent(models)
 	const cls = new Dict<string>()
 	const family: ToolFamily[] = []
-	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [] }
+	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [], slowestMs: [] }
 	for (const model of models) {
 		const thread = threadDict.id(model.thread.id)
 		const marks = new Map<string, { cls: number; start: number; end: number; n: number; ms: number; errors: number; slowest: string; slowestMs: number }>()
@@ -567,6 +576,7 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 			rows.ms.push(mark.ms)
 			rows.errors.push(mark.errors)
 			rows.slowest.push(mark.slowest)
+			rows.slowestMs.push(mark.slowestMs)
 		}
 	}
 	return { bucketMs, toolCalls, marks: rows.n.length, dims: { thread: threadDict.values, cls: cls.values, family }, rows }

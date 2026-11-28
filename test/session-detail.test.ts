@@ -180,11 +180,14 @@ test('request and tool call drill-downs answer in full', () => {
 
 test('spans merge per time bucket and every call is counted', () => {
 	const spans: ToolSpan[] = []
-	for (let k = 0; k < 6_180; k += 1) spans.push(span('s', `t${k}`, T0 + k * 2_000, 900, { cls: k % 3 === 0 ? 'test' : 'git' }))
+	for (let k = 0; k < 6_180; k += 1) spans.push(span('s', `t${k}`, T0 + k * 2_000, k === 4_001 ? 60_000 : 900, { cls: k % 3 === 0 ? 'test' : 'git' }))
 	const d = detail(input({ requests: [request('s', 0, T0)], timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
 	assert.equal(d.spans.toolCalls, 6_180)
 	assert.ok(d.spans.marks < 6_180 && d.spans.marks <= 2 * 1_500, `${d.spans.marks} marks`)
 	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 6_180)
+	const slow = d.spans.rows.slowest.indexOf('t4001')
+	assert.ok(d.spans.rows.n[slow]! > 1)
+	assert.equal(d.spans.rows.slowestMs[slow], 60_000, 'the slowest call, not the mark average')
 })
 
 test('a session too large for 1 MiB merges request rows and keeps the largest single prompt', () => {
@@ -199,6 +202,27 @@ test('a session too large for 1 MiB merges request rows and keeps the largest si
 	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 30_000)
 	assert.equal(Math.max(...d.requests.rows.maxPrompt), 900_010, 'the largest prompt, not a sum')
 	assert.ok(d.requests.rows.maxPrompt.every((p) => p <= 900_010))
+	const big = d.requests.rows.maxPrompt.indexOf(900_010)
+	assert.equal(d.requests.rows.freshOfLargest[big], 10, 'what of that prompt was not cached, not the group sum')
+	assert.ok(d.requests.rows.uncached[big]! > 10)
+})
+
+test('a merged row points at the request its break happened on', () => {
+	const requests: Request[] = []
+	let at = T0
+	for (let k = 0; k < 30_000; k += 1) {
+		// 70 minutes away before request 5003: the cache expired and the prefix is written again.
+		at += k === 5_003 ? 70 * MIN : 1_000
+		requests.push(request('s', k, at, { tokens: tokens({ uncached: 10, ...(k === 0 || k === 5_003 ? { cacheWrite5m: 50_000 } : { cacheRead: 50_000 }), output: 5 }) }))
+	}
+	const d = detail(input({ requests }))
+	assert.equal(d.requests.merged, true)
+	const rows = d.requests.rows
+	const row = rows.breakId.indexOf('s:5003')
+	assert.ok(row >= 0)
+	assert.equal(d.requests.dims.cause[rows.breakCause[row]!], 'ttl_expiry')
+	assert.notEqual(rows.id[row], 's:5003', 'the row starts on an earlier request')
+	assert.equal(rows.breakId.filter((id) => id !== null).length, rows.breakCause.filter((c) => c >= 0).length)
 })
 
 test('a merged row with an unpriced request has no dollar sum', () => {
