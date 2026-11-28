@@ -87,7 +87,7 @@ export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
 							return (
 								<li key={rowKey(row.repo)}>
 									<RepoButton row={row} rank={i + 1} max={valueOf(view.repos[0]!.amount, unit)} unit={unit} open={isOpen} wide={wide} onPick={() => pick(row)} />
-									{!wide && isOpen && <div className="px-2 pt-2 pb-5">{detailOf(row)}</div>}
+									{!wide && isOpen && <div className="pt-2 pr-2 pb-5 pl-[2.125rem]">{detailOf(row)}</div>}
 								</li>
 							)
 						})}
@@ -349,9 +349,9 @@ function Capped<T>({ items, limit, render, className }: { items: readonly T[]; l
 function WorktreeLine({ worktree, max, unit }: { worktree: WorktreeRow; max: number; unit: Unit }) {
 	const prs = worktree.prs.length === 0 ? null : `PR ${worktree.prs.join(', ')}`
 	return (
-		<li className="grid grid-cols-[minmax(0,1fr)_minmax(3rem,7rem)_4.5rem] items-center gap-x-3 text-xs min-[900px]:grid-cols-[minmax(0,1fr)_8rem_5rem]">
-			<span className="min-w-0 truncate">
-				<span className="text-foreground">{worktree.name}</span>{' '}
+		<li className="grid grid-cols-[minmax(0,1fr)_minmax(2.5rem,6rem)_auto] items-center gap-x-3 text-xs min-[900px]:grid-cols-[minmax(0,1fr)_8rem_5rem]">
+			<span className="min-w-0 [overflow-wrap:anywhere]">
+				<span className="text-[13px] text-foreground">{worktree.name}</span>{' '}
 				<span className="text-muted-foreground tabular-nums">
 					{[prs, `${worktree.sessions} ${worktree.sessions === 1 ? 'session' : 'sessions'}`].filter(Boolean).join(', ')}
 				</span>
