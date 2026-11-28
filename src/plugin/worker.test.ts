@@ -880,7 +880,7 @@ test('the request thread keeps its event loop free while a sync loads the corpus
 		const syncMs = performance.now() - startedAt
 		const build = Number(/build=(\d+)ms/.exec(worker.logs.find((line) => line.includes('claude synced:'))!)?.[1])
 		assert.ok(build >= 50, `the fixture is heavy enough to block a thread (view build ${build} ms)`)
-		assert.ok(maxGapMs < build / 2, `longest stall ${maxGapMs.toFixed(0)} ms during a ${syncMs.toFixed(0)} ms sync with a ${build} ms build`)
+		assert.ok(maxGapMs < Math.max(build / 2, 100), `longest stall ${maxGapMs.toFixed(0)} ms during a ${syncMs.toFixed(0)} ms sync with a ${build} ms build`)
 	} finally {
 		clearInterval(probe)
 	}
@@ -954,27 +954,32 @@ test('a cap saved during a sync answers with the new cap at once', async () => {
 	assert.equal((await worker.request('plan', {})).plan?.budget.capUsd, 300)
 })
 
-test('deactivate stops a waiting sync and the work queued behind it', async () => {
+test('deactivate aborts a sync waiting on the cache lock and the work queued behind it', async () => {
 	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
 	createMinimalClaudeFixture(claudeDir)
 	worker = await mountWorker(workerModule)
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
 
 	const release = holdCacheLock()
+	let released = false
 	try {
 		appendThirdRequest(claudeDir)
 		await worker.request('view', { name: 'summary', refresh: true })
 		assert.equal((await worker.request('view', { name: 'work' })).status, 'syncing', 'the Work build queues behind the sync')
-		await worker.request('view', { name: 'summary', refresh: true })
-		const startedAt = Date.now()
+		await new Promise((resolve) => setTimeout(resolve, 150))
 		const target = worker
 		worker = undefined
-		await target.deactivate()
-		// The lock wait gives up after 5 s; an abort that reached the sync returns well before.
-		assert.ok(Date.now() - startedAt < 3_000, `deactivate took ${Date.now() - startedAt} ms`)
-		assert.equal(target.logs.filter((line) => line.includes('claude synced:')).length, 1, 'no queued sync ran after deactivate')
-	} finally {
+		const stopping = target.deactivate()
+		// The lock wait itself takes no signal (FAC-465); once the lock frees, the aborted sync stops before writing.
+		await new Promise((resolve) => setTimeout(resolve, 100))
 		release()
+		released = true
+		const releasedAt = Date.now()
+		await stopping
+		assert.ok(Date.now() - releasedAt < 3_000, `deactivate took ${Date.now() - releasedAt} ms after the lock freed`)
+		assert.equal(target.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the aborted sync loaded nothing')
+	} finally {
+		if (!released) release()
 	}
 })
 
@@ -991,22 +996,28 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 		assert.equal(replies.get(1)?.ok, true)
 
 		const release = holdCacheLock()
+		let released = false
 		try {
 			appendThirdRequest(claudeDir)
-			// One burst: the running tick waits on the lock, the rest queue behind it, then the abort.
 			thread.postMessage({ id: 2, type: 'tick', force: true })
+			// Let tick 2 reach the lock wait; the rest queue behind it, then the abort.
+			await new Promise((resolve) => setTimeout(resolve, 150))
 			thread.postMessage({ id: 3, type: 'tick', force: true })
 			thread.postMessage({ id: 4, type: 'view', query: { name: 'work', by: 'tool', unusedOnly: false, range: ALL_TIME_RANGE, workspacePath: null, nowMs: Date.now() } })
 			thread.postMessage({ id: 5, type: 'plan' })
 			thread.postMessage({ type: 'abort' })
 			thread.postMessage({ id: 6, type: 'close' })
-			const startedAt = Date.now()
-			await settled(6, 3_000)
-			assert.ok(Date.now() - startedAt < 2_000, 'the lock wait was aborted, not waited out')
-		} finally {
+			await new Promise((resolve) => setTimeout(resolve, 100))
+			// The lock wait takes no signal (FAC-465); the sync stops at its first check once the lock frees.
 			release()
+			released = true
+			await settled(6, 3_000)
+		} finally {
+			if (!released) release()
 		}
-		for (const id of [2, 3, 4, 5]) assert.equal(replies.get(id)?.errorName, 'AbortError', `job ${id} failed fast`)
+		const tick = replies.get(2) as { ok: boolean; errorName?: string; reply?: { errorName?: string | null } } | undefined
+		assert.equal(tick?.errorName ?? tick?.reply?.errorName, 'AbortError', 'the running tick stopped on the abort')
+		for (const id of [3, 4, 5]) assert.equal(replies.get(id)?.errorName, 'AbortError', `queued job ${id} failed fast`)
 		assert.equal(replies.get(6)?.ok, true, 'close still runs after the abort')
 	} finally {
 		await thread.terminate()

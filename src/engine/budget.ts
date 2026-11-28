@@ -144,7 +144,8 @@ function withCap(base: UncappedBudget, cap: number | null, reachedAt: number | n
  * A cap already reached resolves to the start of the day spend crossed it, not the request that did.
  */
 export function applyCap(view: BudgetView, cap: number | null): BudgetView {
-	const day = cap === null ? undefined : view.days.find((d) => d.cumulativeUsd >= cap - USD_EPSILON)
+	// Spend reaches a cap only through a priced request, so a day with no spend yet never does, however small the cap.
+	const day = cap === null ? undefined : view.days.find((d) => d.cumulativeUsd > 0 && d.cumulativeUsd >= cap - USD_EPSILON)
 	return withCap(view, cap, day === undefined ? null : day.startsAt)
 }
 

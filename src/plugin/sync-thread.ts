@@ -328,10 +328,10 @@ export function rangeAnchor(dataAt: number | null, nowMs: number): number {
 }
 
 function anchorQuery(state: ThreadState, query: ViewQuery): ViewQuery {
-	if (query.range.kind !== 'preset') return query
 	const nowMs = rangeAnchor(state.dataAt, Date.now())
+	if (query.range.kind !== 'preset') return { ...query, nowMs }
 	const resolved = resolveTimeRange({ since: query.range.preset }, nowMs)
-	return resolved.ok ? { ...query, range: resolved.range, nowMs } : query
+	return resolved.ok ? { ...query, range: resolved.range, nowMs } : { ...query, nowMs }
 }
 
 function abortError(): Error {

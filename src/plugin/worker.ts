@@ -111,6 +111,11 @@ interface WorkerRuntime {
 	planErrorName: string | null
 	/** `seq` of the reply `lastPlan` came from: a tick and a plan job both write it. */
 	planSeq: number
+	/**
+	 * A cap saved while the thread was busy, laid over every plan answer until the refresh sent after the write lands.
+	 * A tick reply that read the config before the write would otherwise publish the old cap.
+	 */
+	capOverlay: { readonly cap: number | null } | null
 	/** Plan requests still running, so `deactivate()` waits for them. */
 	planInFlight: Set<Promise<unknown>>
 	viewCache: Map<string, CachedView>
@@ -298,7 +303,9 @@ function planAnswer(runtime: WorkerRuntime): PlanResponse {
 	const timeZone = localTimeZone()
 	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan: runtime.lastPlan, timeZone }
 	if (runtime.lastPlan === null) return { status: 'syncing', plan: null, timeZone }
-	return { status: 'ready', plan: runtime.lastPlan, timeZone }
+	const overlay = runtime.capOverlay
+	const plan = overlay === null ? runtime.lastPlan : { ...runtime.lastPlan, budget: applyCap(runtime.lastPlan.budget, overlay.cap) }
+	return { status: 'ready', plan, timeZone }
 }
 
 async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, input: unknown): Promise<PlanResponse> {
@@ -315,16 +322,15 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
 	if (!runtime.planReady) return { status: 'syncing', plan: null, timeZone: localTimeZone() }
 	if (runtime.threadBusy > 0) {
+		// The cap just written is shown at once over the last spend, so the field does not snap back; the refresh brings the new spend.
+		const overlay = cap === undefined ? null : { cap }
+		if (overlay !== null) runtime.capOverlay = overlay
 		// The refresh queues behind the sync; plan.changed tells the panel when it lands.
 		void refreshPlan(runtime, orca).then(() => {
+			if (overlay !== null && runtime.capOverlay === overlay) runtime.capOverlay = null
 			if (!runtime.disposed && runtime.lastPlan !== null) orca.panels.post('plan.changed', { updatedAt: runtime.lastPlan.budget.generatedAt })
 		})
-		const answer = planAnswer(runtime)
-		// The cap just written is shown at once over the last spend, so the field does not snap back; the refresh brings the new spend.
-		if (cap !== undefined && answer.plan !== null) {
-			return { ...answer, plan: { ...answer.plan, budget: applyCap(answer.plan.budget, cap) } } as PlanResponse
-		}
-		return answer
+		return planAnswer(runtime)
 	}
 	await refreshPlan(runtime, orca)
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
@@ -839,6 +845,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		lastPlan: null,
 		planErrorName: null,
 		planSeq: 0,
+		capOverlay: null,
 		planInFlight: new Set(),
 		viewCache: new Map(),
 		viewBuilds: new Map(),
