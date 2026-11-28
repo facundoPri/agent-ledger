@@ -1,4 +1,5 @@
 import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
+import type { PriceTier } from '../engine/cost.ts'
 import type { SessionAnswer } from '../engine/session-detail.ts'
 import type { SnapshotPart, SnapshotPartName } from '../engine/snapshot.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
@@ -104,6 +105,57 @@ export type SessionResponse =
 	| { readonly status: 'not_found'; readonly answer: null }
 	| { readonly status: 'error'; readonly errorName: string; readonly answer: SessionAnswer | null }
 
+/** One edit to `prices.local.json`. `usdPerMTok` null clears that tier's override; `long` targets the long-context rate. */
+export interface PriceEdit {
+	readonly model: string
+	readonly tier: PriceTier
+	readonly long: boolean
+	readonly usdPerMTok: number | null
+}
+
+/** `prices` request: no field reads the table; `edit` sets or clears one rate; `reset` drops every override of a model. */
+export interface PricesRequestInput {
+	readonly edit?: PriceEdit
+	readonly reset?: string
+}
+
+/** USD per 1M tokens. `null` is no price for that tier. */
+export type PriceRates = Readonly<Record<PriceTier, number | null>>
+
+/** A model's price in the dated table: the newest file that lists it. */
+export interface TablePrice {
+	readonly rates: PriceRates
+	/** Long-context rates, billed above `above` prompt tokens. */
+	readonly long: (PriceRates & { readonly above: number }) | null
+	readonly source: string
+	/** The day the source was read (its `accessed`), else the table's date. */
+	readonly asOf: string
+	readonly promoUntil: string | null
+	readonly derived: readonly PriceTier[]
+}
+
+export interface RateOverride {
+	readonly usdPerMTok: number
+	readonly setAt: string
+}
+
+export interface PriceRow {
+	readonly model: string
+	/** `null`: no table lists the model. */
+	readonly table: TablePrice | null
+	readonly overrides: Readonly<Partial<Record<PriceTier, RateOverride>>>
+	readonly longOverrides: Readonly<Partial<Record<PriceTier, RateOverride>>>
+}
+
+/**
+ * Every model the table lists or the owner priced by hand, after the edit when there was one. `version` is the price
+ * version the next snapshot is built with. An edit `prices.local.json` cannot take (the file is malformed or unreadable)
+ * answers `error` and writes nothing; an off-shape edit is rejected as `invalid_params`.
+ */
+export type PricesResponse =
+	| { readonly status: 'ready'; readonly version: string; readonly rows: readonly PriceRow[]; readonly warnings: readonly string[] }
+	| { readonly status: 'error'; readonly errorName: string }
+
 export interface LedgerChangedEvent {
 	readonly updatedAt: number
 }
@@ -115,6 +167,7 @@ declare module 'orca' {
 		plan: { input: PlanRequestInput; output: PlanResponse }
 		snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }
 		session: { input: SessionRequestInput; output: SessionResponse }
+		prices: { input: PricesRequestInput; output: PricesResponse }
 	}
 
 	interface PluginPanelEvents {
