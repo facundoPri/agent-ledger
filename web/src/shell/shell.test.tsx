@@ -5,11 +5,19 @@ import { describe, expect, test, vi } from 'vitest'
 import { Basis } from './basis'
 import { DEFAULT_FILTERS, type Filters, type IsoDay } from './filters'
 import { parseHash } from './route'
+import type { ScreenProps } from './screen'
 import { Shell } from './shell'
 import { fixtureSnapshot } from './snapshot'
 
 // The v1 plan cards talk to the host at import time; the shell only needs to place them.
 vi.mock('@/views/plan', () => ({ PlanPanel: ({ provider }: { provider: string }) => <div data-plan-provider={provider} /> }))
+const toolsProps = vi.hoisted(() => [] as ScreenProps[])
+vi.mock('@/screens/tools', () => ({
+	ToolsScreen: (props: ScreenProps) => {
+		toolsProps.push(props)
+		return <h1>Tools</h1>
+	},
+}))
 
 const snapshot = fixtureSnapshot(new Date(2026, 10, 27, 15).getTime())
 const columns = { day: [], harness: [], subscription: [], model: [], effort: [], role: [], repo: [], requests: [], uncached: [], cacheRead: [], cacheWrite: [], output: [], usd: [], unpriced: [] }
@@ -80,6 +88,16 @@ describe('shell', () => {
 	test('Plan shows the Codex cards only when Codex is the only harness', () => {
 		expect(render('#plan')).toContain('data-plan-provider="claude"')
 		expect(render('#plan', { ...DEFAULT_FILTERS, harnesses: ['codex'] })).toContain('data-plan-provider="codex"')
+	})
+
+	test('a screen gets the core part and can change the filters', () => {
+		const onFilters = vi.fn()
+		toolsProps.length = 0
+		renderToString(<Shell route={parseHash('#tools')} filters={DEFAULT_FILTERS} today={'2026-11-27' as IsoDay} snapshot={snapshot} core={core} onFilters={onFilters} />)
+		const props = toolsProps.at(-1)!
+		expect(props.core).toBe(core)
+		props.onFilters({ unit: 'tokens' })
+		expect(onFilters).toHaveBeenCalledWith({ unit: 'tokens' })
 	})
 
 	test('a Basis mark needs its explanation', () => {

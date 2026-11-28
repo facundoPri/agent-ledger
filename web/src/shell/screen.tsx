@@ -1,7 +1,7 @@
 import { ChevronLeftIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { CorePart } from '../../../src/engine/snapshot.ts'
-import type { IsoDay } from './filters'
+import type { Filters, IsoDay } from './filters'
 import type { Route } from './route'
 import type { ResolvedFilters, ShellSnapshot } from './snapshot'
 
@@ -12,6 +12,8 @@ export interface ScreenProps {
 	readonly snapshot: ShellSnapshot
 	readonly core: CorePart
 	readonly today: IsoDay
+	/** Changes the saved global filters (Plan narrows the range to a clicked day). */
+	readonly onFilters: (patch: Partial<Filters>) => void
 }
 
 export function ScreenTitle({ children }: { children: ReactNode }) {
