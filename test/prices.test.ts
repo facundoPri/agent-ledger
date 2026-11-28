@@ -245,15 +245,6 @@ test('an override can set the long-context rates, taking the threshold from the 
 	})
 })
 
-test('an overridden Claude kind stops being flagged as derived', () => {
-	withTempDir((dir) => {
-		const table = loadPriceTable({ overridesPath: writeOverrides(dir, overrideFile({ 'claude-haiku-5-5': { cacheRead: entry(0.02) } })) })
-		const card = table.snapshots.find((entry) => entry.asOf === '2026-11-25')!.models['claude-haiku-5-5']!
-		assert.equal(card.cacheRead, 0.02)
-		assert.deepEqual(card.derived, ['cacheWrite5m', 'cacheWrite1h'])
-	})
-})
-
 test('a malformed overrides file is ignored with a warning and prices stay on the table', () => {
 	const baseline = loadPriceTable({ overridesPath: null })
 	const bad: readonly [string, unknown][] = [
@@ -351,11 +342,18 @@ test('the price version changes when a table file changes', () => {
 
 test('doctor warns about a malformed prices.local.json and still runs on the table', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'agent-ledger-prices-doctor-'))
+	let restoreHome = () => {}
 	try {
 		const claudeDir = join(dir, 'claude')
 		const ledgerHome = join(dir, 'ledger-home')
 		createClaudeFixture(claudeDir)
 		mkdirSync(ledgerHome, { recursive: true })
+		const previousHome = process.env.AGENT_LEDGER_HOME
+		process.env.AGENT_LEDGER_HOME = ledgerHome
+		restoreHome = () => {
+			if (previousHome === undefined) delete process.env.AGENT_LEDGER_HOME
+			else process.env.AGENT_LEDGER_HOME = previousHome
+		}
 		const doctor = async (...argv: string[]) => {
 			const stdout: string[] = []
 			const code = await runCli(['doctor', ...argv], { stdout: (line) => stdout.push(line), stderr: () => {} }, { claudeDir, ledgerHome })
@@ -369,7 +367,7 @@ test('doctor warns about a malformed prices.local.json and still runs on the tab
 		writeFileSync(join(ledgerHome, PRICE_OVERRIDES_FILE_NAME), '{ nope', 'utf8')
 		const warned = await doctor('--summary')
 		assert.equal(warned.code, 0, 'a malformed overrides file never fails the run')
-		assert.match(warned.out, /^price_warning: Price overrides ignored: prices\.local\.json is malformed/m)
+		assert.match(warned.out, /^price_warning: Price overrides ignored: prices\.local\.json is malformed \(not valid JSON\)/m)
 
 		const json = JSON.parse((await doctor('--json')).out) as { priceWarnings: { code: string }[] }
 		assert.deepEqual(json.priceWarnings.map((warning) => warning.code), ['overrides_malformed'])
@@ -377,6 +375,58 @@ test('doctor warns about a malformed prices.local.json and still runs on the tab
 		writeFileSync(join(ledgerHome, PRICE_OVERRIDES_FILE_NAME), JSON.stringify(overrideFile({ 'gpt-5.5': { input: entry(6) } })), 'utf8')
 		assert.doesNotMatch((await doctor('--summary')).out, /price_warning/)
 	} finally {
+		restoreHome()
 		rmSync(dir, { recursive: true, force: true })
 	}
+})
+
+test('a JSON syntax error never echoes the file content into the warning', () => {
+	withTempDir((dir) => {
+		const table = loadPriceTable({ overridesPath: writeOverrides(dir, 'SYNTHETIC_SECRET_VALUE') })
+		assert.equal(table.warnings.length, 1)
+		assert.doesNotMatch(table.warnings[0]!.message, /SYNTHETIC_SECRET_VALUE/)
+	})
+})
+
+test('an override that sets its own long-context threshold keeps it', () => {
+	withTempDir((dir) => {
+		const table = loadPriceTable({
+			overridesPath: writeOverrides(dir, overrideFile({ 'gpt-5.5': { largePrompt: { above: 100_000, input: entry(11) } } })),
+		})
+		const card = table.snapshots.find((entry) => entry.asOf === '2026-11-27')!.models['gpt-5.5']!
+		assert.equal(card.largePrompt?.above, 100_000)
+		const priced = priceRequest(table.snapshots, request('gpt-5.5', AFTER_GPT_TABLE, { uncached: 200_000 }))
+		assert.equal(priced.kind, 'priced')
+		assert.equal(priced.usedLargePrompt, true)
+		assert.ok(Math.abs(priced.costUsd - 2.2) < 1e-12)
+	})
+})
+
+test('a tier stays derived until both its base and long-context prices are set by hand', () => {
+	withTempDir((dir) => {
+		const derivedOf = (override: unknown) => {
+			const table = loadPriceTable({ overridesPath: writeOverrides(dir, overrideFile({ 'claude-haiku-5-5': override })) })
+			return table.snapshots.find((entry) => entry.asOf === '2026-11-25')!.models['claude-haiku-5-5']!.derived
+		}
+		assert.deepEqual(derivedOf({ cacheRead: entry(0.02) }), ['cacheRead', 'cacheWrite5m', 'cacheWrite1h'])
+		assert.deepEqual(derivedOf({ largePrompt: { cacheRead: entry(0.06) } }), ['cacheRead', 'cacheWrite5m', 'cacheWrite1h'])
+		assert.deepEqual(derivedOf({ cacheRead: entry(0.02), largePrompt: { cacheRead: entry(0.06) } }), ['cacheWrite5m', 'cacheWrite1h'])
+	})
+})
+
+test('setAt must be an ISO date-time', () => {
+	withTempDir((dir) => {
+		const table = loadPriceTable({
+			overridesPath: writeOverrides(dir, overrideFile({ 'gpt-5.5': { input: { usdPerMTok: 6, setAt: '11/27/2026' } } })),
+		})
+		assert.equal(table.warnings[0]?.code, 'overrides_malformed')
+	})
+})
+
+test('the version does not depend on the order of the override entries', () => {
+	withTempDir((dir) => {
+		const a = loadPriceTable({ overridesPath: writeOverrides(dir, overrideFile({ 'gpt-5.5': { input: entry(6) }, 'gpt-5.4': { input: entry(3) } })) })
+		const b = loadPriceTable({ overridesPath: writeOverrides(dir, overrideFile({ 'gpt-5.4': { input: entry(3) }, 'gpt-5.5': { input: entry(6) } })) })
+		assert.equal(a.version, b.version)
+	})
 })

@@ -25,7 +25,7 @@ export const OVERRIDE_TIERS: readonly PriceTier[] = [
 	'cacheWrite5m',
 	'cacheWrite1h',
 ]
-const OVERRIDE_TIER_SET: ReadonlySet<string> = new Set(OVERRIDE_TIERS)
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/
 
 /** One hand-set price, USD per 1M tokens, with when the owner set it. */
 export interface PriceOverrideEntry {
@@ -60,7 +60,6 @@ export interface PriceTable {
 
 export interface LoadPriceTableOptions {
 	readonly pricesDir?: string
-	readonly ledgerHome?: string
 	/** Where `prices.local.json` lives. Defaults to the ledger home for the bundled table and to none for another `pricesDir`. `null` skips overrides. */
 	readonly overridesPath?: string | null
 }
@@ -117,7 +116,7 @@ function parseOverrideEntry(value: unknown, context: string): PriceOverrideEntry
 	if (typeof usdPerMTok !== 'number' || !Number.isFinite(usdPerMTok) || usdPerMTok < 0) {
 		throw new Error(`${context}.usdPerMTok: expected a non-negative number`)
 	}
-	if (typeof setAt !== 'string' || Number.isNaN(Date.parse(setAt))) {
+	if (typeof setAt !== 'string' || !ISO_DATE_TIME.test(setAt) || Number.isNaN(Date.parse(setAt))) {
 		throw new Error(`${context}.setAt: expected an ISO date`)
 	}
 	return { usdPerMTok, setAt }
@@ -184,7 +183,7 @@ function canonicalOverrides(overrides: PriceOverrides): string {
 		})
 	return JSON.stringify(
 		Object.keys(overrides)
-			.sort((a, b) => a.localeCompare(b))
+			.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 			.map((model) => {
 				const entry = overrides[model]!
 				return [
@@ -229,6 +228,7 @@ function overlayCard(
 	const overridden = overlayTiers(prices, override.tiers)
 
 	let largePrompt: LargePromptPriceCard | null = card?.largePrompt ?? null
+	let largeOverridden: readonly PriceTier[] = []
 	if (override.largePrompt !== null) {
 		const above = override.largePrompt.above ?? largePrompt?.above ?? null
 		if (above === null) {
@@ -238,12 +238,15 @@ function overlayCard(
 			})
 		} else {
 			const largePrices: TierPriceFields = largePrompt === null ? nullTiers() : { ...largePrompt }
-			overlayTiers(largePrices, override.largePrompt.tiers)
-			largePrompt = { above, ...largePrices }
+			largeOverridden = overlayTiers(largePrices, override.largePrompt.tiers)
+			largePrompt = { ...largePrices, above }
 		}
 	}
 
-	const derived = (card?.derived ?? []).filter((tier) => !overridden.includes(tier))
+	// A tier stays derived unless every price of it (base and long-context) was set by hand.
+	const derived = (card?.derived ?? []).filter(
+		(tier) => !(overridden.includes(tier) && (largePrompt === null || largeOverridden.includes(tier))),
+	)
 	return {
 		...prices,
 		derived,
@@ -286,6 +289,18 @@ interface OverridesRead {
 	readonly warnings: readonly PriceWarning[]
 }
 
+function malformed(reason: string): OverridesRead {
+	return {
+		overrides: {},
+		warnings: [
+			{
+				code: 'overrides_malformed',
+				message: `Price overrides ignored: ${PRICE_OVERRIDES_FILE_NAME} is malformed (${reason}).`,
+			},
+		],
+	}
+}
+
 function readOverrides(path: string): OverridesRead {
 	let text: string
 	try {
@@ -302,23 +317,22 @@ function readOverrides(path: string): OverridesRead {
 			],
 		}
 	}
+	let raw: unknown
 	try {
-		return { overrides: parsePriceOverrides(JSON.parse(text) as unknown), warnings: [] }
+		raw = JSON.parse(text)
+	} catch {
+		// The parser's own message can quote the file, so it is not repeated.
+		return malformed('not valid JSON')
+	}
+	try {
+		return { overrides: parsePriceOverrides(raw), warnings: [] }
 	} catch (error) {
-		return {
-			overrides: {},
-			warnings: [
-				{
-					code: 'overrides_malformed',
-					message: `Price overrides ignored: ${PRICE_OVERRIDES_FILE_NAME} is malformed (${(error as Error).message}).`,
-				},
-			],
-		}
+		return malformed((error as Error).message)
 	}
 }
 
-export function priceOverridesPath(ledgerHome?: string): string {
-	return join(resolveLedgerHome(ledgerHome === undefined ? undefined : { ledgerHome }), PRICE_OVERRIDES_FILE_NAME)
+export function priceOverridesPath(): string {
+	return join(resolveLedgerHome(), PRICE_OVERRIDES_FILE_NAME)
 }
 
 /**
@@ -330,7 +344,7 @@ export function loadPriceTable(options?: LoadPriceTableOptions): PriceTable {
 	const pricesDir = options?.pricesDir ?? PRICES_DIR
 	const table = loadTableFiles(pricesDir)
 	// A synthetic table directory prices from that directory alone unless a path is given.
-	const defaultOverridesPath = pricesDir === PRICES_DIR ? priceOverridesPath(options?.ledgerHome) : null
+	const defaultOverridesPath = pricesDir === PRICES_DIR ? priceOverridesPath() : null
 	const overridesPath = options?.overridesPath === undefined ? defaultOverridesPath : options.overridesPath
 	const read = overridesPath === null ? { overrides: {}, warnings: [] } : readOverrides(overridesPath)
 

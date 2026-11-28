@@ -1569,7 +1569,7 @@ export async function runCli(
 				timeline: synced.timeline,
 				parseErrors: synced.parseErrors,
 				snapshots: synced.snapshots,
-				priceWarnings: loadPriceTable({ pricesDir: syncOptions?.pricesDir, ledgerHome: syncOptions?.ledgerHome }).warnings,
+				priceWarnings: loadPriceTable({ pricesDir: syncOptions?.pricesDir }).warnings,
 				range: command.range,
 				nowMs,
 			})
