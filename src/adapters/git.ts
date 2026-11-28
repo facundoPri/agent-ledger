@@ -200,7 +200,7 @@ export function parseRemoteUrl(config: string): string | null {
 /**
  * Which repo holds `cwd`, read from `.git` and its config. Spawns nothing. A `cwd` that is gone but sat inside a hidden
  * folder of a repo (`.claude/worktrees/x`, `.local/wt/x`: a deleted linked worktree) answers with that repo and
- * `linked: true`. A deleted ordinary subfolder answers with the repo and no worktree. Null outside any repo.
+ * `linked: true`. Any other deleted path, and any path outside a repo, answers null.
  */
 export function readGitIdentity(cwd: string): GitIdentity | null {
 	let from = resolve(cwd)
@@ -211,15 +211,17 @@ export function readGitIdentity(cwd: string): GitIdentity | null {
 	}
 	const location = locateGit(from)
 	if (location === null) return null
+	const gone = from !== resolve(cwd)
+	// Only a hidden folder of the repo names a deleted worktree. Any other deleted path may sit under an unrelated repo
+	// further up, such as a dotfiles repo in the home folder.
+	if (gone && !/^\.[^/]/.test(relative(location.root, resolve(cwd)))) return null
 	const remoteUrl = parseRemoteUrl(readTextOrNull(join(location.commonDir, 'config')) ?? '')
 	const commonRoot = basename(location.commonDir) === '.git' ? dirname(location.commonDir) : location.commonDir
-	const gone = from !== resolve(cwd)
-	const hiddenWorktreeDir = gone && /^\.[^/]/.test(relative(location.root, resolve(cwd)))
 	return {
-		root: hiddenWorktreeDir ? resolve(cwd) : location.root,
+		root: gone ? resolve(cwd) : location.root,
 		commonRoot,
 		remoteUrl,
-		linked: hiddenWorktreeDir || location.commonDir !== location.gitDir,
+		linked: gone || location.commonDir !== location.gitDir,
 	}
 }
 
@@ -258,8 +260,8 @@ type GitHeadResult =
 	| { readonly status: 'benign_skip' }
 	| { readonly status: 'incomplete' }
 
-/** Settled `readGitHeadSha` answers by cwd. A tick with no changed repo finds every entry current and spawns no `git`. */
-const headCache = new Map<string, { readonly stamp: string; readonly result: Exclude<GitHeadResult, { status: 'incomplete' }> }>()
+/** Successful `readGitHeadSha` answers by cwd. A skip is not kept, since its cause can be the environment, not the repo. A tick with no changed repo finds every entry current and spawns no `git`. */
+const headCache = new Map<string, { readonly stamp: string; readonly result: Extract<GitHeadResult, { status: 'ok' }> }>()
 
 export async function readGitHeadSha(cwd: string, signal?: AbortSignal): Promise<GitHeadResult> {
 	if (signal?.aborted) return { status: 'incomplete' }
@@ -271,7 +273,7 @@ export async function readGitHeadSha(cwd: string, signal?: AbortSignal): Promise
 	const cached = headCache.get(cwd)
 	if (cached !== undefined && cached.stamp === stamp) return cached.result
 	const result = await spawnGitHeadSha(cwd, signal)
-	if (result.status !== 'incomplete') headCache.set(cwd, { stamp, result })
+	if (result.status === 'ok') headCache.set(cwd, { stamp, result })
 	return result
 }
 
