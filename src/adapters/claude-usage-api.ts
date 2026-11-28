@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { WindowSample } from '../domain.ts'
@@ -24,11 +24,15 @@ export const USAGE_API_MAX_BACKOFF_MS = 60 * MINUTE
 /** A longer `Retry-After` than this is read as this. */
 const RETRY_AFTER_CAP_MS = 24 * 60 * MINUTE
 const REQUEST_TIMEOUT_MS = 10_000
+/** A tick never waits long on the Keychain; `enable` waits for a person answering macOS's first dialog. */
 const KEYCHAIN_TIMEOUT_MS = 5_000
-const READINGS_TRIM_BYTES = 512 * 1024
+export const KEYCHAIN_FOREGROUND_TIMEOUT_MS = 120_000
+const READINGS_TRIM_BYTES = 64 * 1024
+/** Plan calibrates over the last 7 days, so a day more is kept. */
+const READINGS_RETENTION_MS = 8 * 24 * 60 * MINUTE
 
 /** Why a refresh got no reading. Codes only: a message could carry a path or a response body. */
-export type UsageApiFailure = 'local' | 'no_token' | 'token_expired' | 'keychain' | 'timeout' | 'network' | `http_${number}` | 'bad_response'
+export type UsageApiFailure = 'local' | 'no_token' | 'token_expired' | 'keychain' | 'keychain_timeout' | 'timeout' | 'network' | `http_${number}` | 'bad_response'
 
 export type UsageApiRefresh =
 	| { readonly kind: 'disabled' }
@@ -39,6 +43,8 @@ export type UsageApiRefresh =
 /** One stored reading: percent 0 to 100 and reset in epoch ms, per window the answer carried. */
 export interface UsageApiLine {
 	readonly at: number
+	/** The last time the same reading came back, on the newest line only. */
+	readonly seen_at?: number
 	readonly five_hour?: { readonly used_percentage: number; readonly resets_at: number }
 	readonly seven_day?: { readonly used_percentage: number; readonly resets_at: number }
 }
@@ -55,9 +61,11 @@ export interface UsageApiState {
 	 * request runs until the owner runs `enable` again.
 	 */
 	readonly stopped: 'keychain' | null
+	/** The slot a request in flight holds: its outcome is written only while the slot is still this one, so a reset wins. */
+	readonly slot: string | null
 }
 
-export const NO_USAGE_API_STATE: UsageApiState = { nextAt: 0, failures: 0, lastOkAt: null, lastError: null, stopped: null }
+export const NO_USAGE_API_STATE: UsageApiState = { nextAt: 0, failures: 0, lastOkAt: null, lastError: null, stopped: null, slot: null }
 const NO_STATE = NO_USAGE_API_STATE
 
 export class UsageApiError extends Error {
@@ -102,13 +110,20 @@ export function parseCredentials(text: string): OAuthToken {
  * only), `<claude dir>/.credentials.json` elsewhere. The token is never refreshed here: an expired one waits for Claude
  * Code to refresh it.
  */
-export async function readClaudeOAuthToken(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<OAuthToken> {
+export async function readClaudeOAuthToken(
+	options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): Promise<OAuthToken> {
 	if (platform === 'darwin') {
 		const text = await new Promise<string>((resolve, reject) => {
-			execFile('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { timeout: KEYCHAIN_TIMEOUT_MS, encoding: 'utf8' }, (error, stdout) => {
-				if (error === null) resolve(stdout)
-				// Exit 44: no such item. Anything else (a denied dialog, a timeout) is a Keychain failure.
-				else reject(new UsageApiError((error as { code?: unknown }).code === 44 ? 'no_token' : 'keychain'))
+			const run = { timeout: options.timeoutMs ?? KEYCHAIN_TIMEOUT_MS, encoding: 'utf8' as const, ...(options.signal === undefined ? {} : { signal: options.signal }) }
+			execFile('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], run, (error, stdout) => {
+				if (error === null) return resolve(stdout)
+				const failed = error as { code?: unknown; killed?: boolean }
+				// Exit 44: no such item. Killed (our timeout or the tick's abort): an unanswered dialog, retried with the backoff.
+				// Any other exit is a refusal, which stops the source.
+				reject(new UsageApiError(failed.code === 44 ? 'no_token' : failed.killed === true || failed.code === 'ABORT_ERR' ? 'keychain_timeout' : 'keychain'))
 			})
 		})
 		return parseCredentials(text)
@@ -144,6 +159,8 @@ export interface UsageApiOptions {
 	readonly fetch?: typeof fetch
 	readonly readToken?: () => Promise<OAuthToken>
 	readonly signal?: AbortSignal
+	/** How long the Keychain read may wait: short in a tick, long when a person runs `enable`. */
+	readonly keychainTimeoutMs?: number
 }
 
 /**
@@ -162,20 +179,36 @@ export async function refreshClaudeUsageApi(options: UsageApiOptions): Promise<U
 async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 	const home = options.ledgerHome
 	const nowMs = options.nowMs ?? Date.now()
+	const clock = () => options.nowMs ?? Date.now()
 	if (!usageApiEnabled(home)) return { kind: 'disabled' }
+	// Most ticks land inside the throttle: answered from the state file without taking the lock.
+	const seen = readUsageApiState(home, nowMs)
+	if (seen.stopped !== null) return { kind: 'stopped', code: seen.stopped }
+	if (nowMs < seen.nextAt) return { kind: 'throttled', nextAt: seen.nextAt }
+	const aborted = (): boolean => options.signal?.aborted === true
+	if (aborted()) return { kind: 'throttled', nextAt: seen.nextAt }
 	mkdirSync(home, { recursive: true, mode: 0o700 })
 	const statePath = join(home, USAGE_API_STATE_FILENAME)
+	const id = randomBytes(8).toString('hex')
 	const slot = await withFileLock(`${statePath}.lock`, () => {
 		const state = readUsageApiState(home, nowMs)
 		if (state.stopped !== null || nowMs < state.nextAt) return { taken: false as const, state }
-		writeState(home, { ...state, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS })
+		writeState(home, { ...state, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, slot: id })
 		return { taken: true as const, state }
 	})
 	if (!slot.taken) return slot.state.stopped !== null ? { kind: 'stopped', code: slot.state.stopped } : { kind: 'throttled', nextAt: slot.state.nextAt }
+	/** Writes the outcome only while this request still holds the slot: `enable` or `disable` in the meantime wins. */
+	const settle = (next: (state: UsageApiState) => UsageApiState) =>
+		withFileLock(`${statePath}.lock`, () => {
+			const state = readUsageApiState(home, clock())
+			if (state.slot !== id) return false
+			writeState(home, { ...next(state), slot: null })
+			return true
+		})
 	let line: UsageApiLine
 	let retryAfterMs = 0
 	try {
-		const token = await (options.readToken ?? (() => readClaudeOAuthToken()))()
+		const token = await (options.readToken ?? (() => readClaudeOAuthToken({ timeoutMs: options.keychainTimeoutMs, signal: options.signal })))()
 		if (token.expiresAt !== null && token.expiresAt <= nowMs) throw new UsageApiError('token_expired')
 		let response: Response
 		try {
@@ -204,17 +237,18 @@ async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 	} catch (error) {
 		const code: UsageApiFailure = error instanceof UsageApiError ? error.code : 'network'
 		// The tick was cancelled (the worker stopping): no failure of the source, and the slot already waits five minutes.
-		if (options.signal?.aborted === true) return { kind: 'failed', code }
-		await withFileLock(`${statePath}.lock`, () => {
-			const state = readUsageApiState(home, nowMs)
+		if (aborted()) return { kind: 'failed', code }
+		const endMs = clock()
+		await settle((state) => {
 			const failures = state.failures + 1
 			const backoff = Math.min(USAGE_API_MAX_BACKOFF_MS, USAGE_API_MIN_INTERVAL_MS * 2 ** (failures - 1))
-			writeState(home, { ...state, failures, nextAt: nowMs + Math.max(backoff, retryAfterMs), lastError: { at: nowMs, code }, stopped: code === 'keychain' ? 'keychain' : null })
+			return { ...state, failures, nextAt: endMs + Math.max(backoff, retryAfterMs), lastError: { at: endMs, code }, stopped: code === 'keychain' ? 'keychain' : null }
 		})
 		return { kind: 'failed', code }
 	}
-	appendReading(home, line)
-	await withFileLock(`${statePath}.lock`, () => writeState(home, { ...readUsageApiState(home, nowMs), failures: 0, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, lastOkAt: nowMs }))
+	const held = await settle((state) => ({ ...state, failures: 0, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, lastOkAt: nowMs }))
+	if (!held) return { kind: 'disabled' }
+	recordReading(home, line)
 	return { kind: 'recorded', at: nowMs }
 }
 
@@ -234,13 +268,14 @@ export function readUsageApiState(ledgerHome: string, nowMs: number = Date.now()
 		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
 		if (!isRecord(raw)) return NO_STATE
 		const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
-		const lastError = isRecord(raw.lastError) && typeof raw.lastError.code === 'string' ? { at: num(raw.lastError.at, 0), code: raw.lastError.code as UsageApiFailure } : null
+		const lastError = isRecord(raw.lastError) && typeof raw.lastError.code === 'string' && /^[a-z_0-9]{1,32}$/.test(raw.lastError.code) ? { at: num(raw.lastError.at, 0), code: raw.lastError.code as UsageApiFailure } : null
 		return {
 			nextAt: Math.min(num(raw.nextAt, 0), nowMs + RETRY_AFTER_CAP_MS),
 			failures: Math.max(0, Math.floor(num(raw.failures, 0))),
-			lastOkAt: typeof raw.lastOkAt === 'number' ? raw.lastOkAt : null,
+			lastOkAt: typeof raw.lastOkAt === 'number' && Number.isFinite(raw.lastOkAt) ? raw.lastOkAt : null,
 			lastError,
 			stopped: raw.stopped === 'keychain' ? 'keychain' : null,
+			slot: typeof raw.slot === 'string' ? raw.slot : null,
 		}
 	} catch {
 		return NO_STATE
@@ -259,22 +294,26 @@ function writeState(ledgerHome: string, state: UsageApiState): void {
 	}
 }
 
-/** Appends one reading. Past 512 KB the file is rewritten with only the readings of the last 30 days. */
-function appendReading(ledgerHome: string, line: UsageApiLine): void {
+/**
+ * Keeps one line per distinct reading, stamped when it was first seen; `seen_at` on the newest line says when it was last
+ * confirmed, so a flat reading still proves it is current without a line every five minutes. Past 64 KB only the last
+ * 8 days are kept. The file is rewritten through a private temp file and `rename()`; the slot makes this the only writer.
+ */
+function recordReading(ledgerHome: string, line: UsageApiLine): void {
 	const path = join(ledgerHome, USAGE_API_READINGS_FILENAME)
-	if (existsSync(path) && statSync(path).size > READINGS_TRIM_BYTES) {
-		const kept = readUsageApiLines(ledgerHome).filter((l) => line.at - l.at <= STATUSLINE_RETENTION_MS)
-		const temp = join(ledgerHome, `.${USAGE_API_READINGS_FILENAME}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
-		try {
-			writeFileSync(temp, kept.map((l) => `${JSON.stringify(l)}\n`).join(''), { mode: 0o600, flag: 'wx' })
-			renameSync(temp, path)
-		} catch (error) {
-			rmSync(temp, { force: true })
-			throw error
-		}
+	const lines = readUsageApiLines(ledgerHome)
+	const last = lines.at(-1)
+	const same = last !== undefined && JSON.stringify([last.five_hour, last.seven_day]) === JSON.stringify([line.five_hour, line.seven_day])
+	const next = same ? [...lines.slice(0, -1), { ...last, seen_at: line.at }] : [...lines, line]
+	const kept = existsSync(path) && statSync(path).size > READINGS_TRIM_BYTES ? next.filter((l) => line.at - (l.seen_at ?? l.at) <= READINGS_RETENTION_MS) : next
+	const temp = join(ledgerHome, `.${USAGE_API_READINGS_FILENAME}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+	try {
+		writeFileSync(temp, kept.map((l) => `${JSON.stringify(l)}\n`).join(''), { mode: 0o600, flag: 'wx' })
+		renameSync(temp, path)
+	} catch (error) {
+		rmSync(temp, { force: true })
+		throw error
 	}
-	const torn = existsSync(path) && statSync(path).size > 0 && !readFileSync(path, 'utf8').endsWith('\n')
-	appendFileSync(path, `${torn ? '\n' : ''}${JSON.stringify(line)}\n`, { mode: 0o600 })
 }
 
 // ---------- reading ----------
@@ -291,7 +330,7 @@ export function readUsageApiLines(ledgerHome: string): UsageApiLine[] {
 			const window = (v: unknown) => (isRecord(v) && typeof v.used_percentage === 'number' && typeof v.resets_at === 'number' ? { used_percentage: v.used_percentage, resets_at: v.resets_at } : null)
 			const five = window(raw.five_hour)
 			const seven = window(raw.seven_day)
-			lines.push({ at: raw.at, ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) })
+			lines.push({ at: raw.at, ...(typeof raw.seen_at === 'number' ? { seen_at: raw.seen_at } : {}), ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) })
 		} catch {
 			// A torn line: skip it.
 		}
@@ -303,13 +342,15 @@ export function readUsageApiLines(ledgerHome: string): UsageApiLine[] {
 export function usageApiSamples(lines: readonly UsageApiLine[], account: string, nowMs: number): WindowSample[] {
 	const samples: WindowSample[] = []
 	for (const line of lines) {
-		if (nowMs - line.at > STATUSLINE_RETENTION_MS || line.at > nowMs) continue
+		// A reading counts from the last time it was confirmed, so a flat value stays current.
+		const at = Math.min(line.seen_at ?? line.at, nowMs)
+		if (nowMs - at > STATUSLINE_RETENTION_MS || line.at > nowMs) continue
 		for (const [windowMinutes, reading] of [
 			[300, line.five_hour],
 			[10080, line.seven_day],
 		] as const) {
 			if (reading === undefined) continue
-			samples.push({ provider: 'claude', account, windowMinutes, at: line.at, usedPercent: reading.used_percentage, resetsAt: reading.resets_at, source: 'usage_api' })
+			samples.push({ provider: 'claude', account, windowMinutes, at, usedPercent: reading.used_percentage, resetsAt: reading.resets_at, source: 'usage_api' })
 		}
 	}
 	return samples.sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
@@ -326,16 +367,18 @@ export const USAGE_API_ENABLE_NOTE = [
 	'What this does:',
 	'- It calls https://api.anthropic.com/api/oauth/usage, the endpoint Claude Code polls. It is not documented and can change.',
 	'- It reads your Claude Code OAuth token from the macOS Keychain ("Claude Code-credentials") or ~/.claude/.credentials.json.',
-	'  The token is never stored, logged or sent anywhere but api.anthropic.com. If macOS asks for Keychain access, the request',
-	'  fails until you allow it; denying it only turns this source off in practice.',
+	'  The token is never stored, logged or sent anywhere but api.anthropic.com. If macOS asks for Keychain access now, choose',
+	'  "Always Allow": "Allow" asks again on every request, and "Deny" stops this source until you run enable again.',
 	'- It uses the network. On a failure it backs off up to an hour and Plan falls back to the statusline and the Claude app.',
 	'- Using your OAuth token outside Claude Code is subject to Anthropic\'s terms: https://code.claude.com/docs/en/legal-and-compliance',
 	'Turn it off with: agent-ledger claude-usage-api disable',
 ].join('\n')
 
-/** Turning it on again clears a stop and the backoff, so the next tick asks at once. */
-export function resetUsageApiState(ledgerHome: string): void {
-	rmSync(join(ledgerHome, USAGE_API_STATE_FILENAME), { force: true })
+/** Turning it on or off clears a stop, the backoff and any slot in flight (whose outcome is then dropped). */
+export async function resetUsageApiState(ledgerHome: string): Promise<void> {
+	mkdirSync(ledgerHome, { recursive: true, mode: 0o700 })
+	const statePath = join(ledgerHome, USAGE_API_STATE_FILENAME)
+	await withFileLock(`${statePath}.lock`, () => rmSync(statePath, { force: true }))
 }
 
 export function formatUsageApiStatus(enabled: boolean, state: UsageApiState, nowMs: number): string {

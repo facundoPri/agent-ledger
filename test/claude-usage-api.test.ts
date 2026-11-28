@@ -114,7 +114,7 @@ test('a failure backs off, honours Retry-After, keeps only a code, and success r
 		await writeUsageApiEnabled(home, true)
 		const limited = fakeFetch(() => new Response(`{"error":"${TOKEN}"}`, { status: 429, headers: { 'retry-after': '1200' } }))
 		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: limited.fetch, readToken: token }), { kind: 'failed', code: 'http_429' })
-		assert.deepEqual(readUsageApiState(home, NOW), { nextAt: NOW + 20 * MIN, failures: 1, lastOkAt: null, lastError: { at: NOW, code: 'http_429' }, stopped: null })
+		assert.deepEqual(readUsageApiState(home, NOW), { nextAt: NOW + 20 * MIN, failures: 1, lastOkAt: null, lastError: { at: NOW, code: 'http_429' }, stopped: null, slot: null })
 		const down = fakeFetch(() => {
 			throw new Error(`connect failed with ${TOKEN}`)
 		})
@@ -139,7 +139,7 @@ test('a Keychain refusal stops the source until it is enabled again, so macOS ne
 		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: f.fetch, readToken: refused }), { kind: 'failed', code: 'keychain' })
 		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 2 * 60 * MIN, fetch: f.fetch, readToken: refused }), { kind: 'stopped', code: 'keychain' })
 		assert.equal(reads, 1)
-		resetUsageApiState(home)
+		await resetUsageApiState(home)
 		assert.deepEqual(await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 2 * 60 * MIN, fetch: f.fetch, readToken: async () => ({ accessToken: TOKEN, expiresAt: null }) }), { kind: 'recorded', at: NOW + 2 * 60 * MIN })
 	})
 })
@@ -161,6 +161,56 @@ test('a cancelled tick is not a failure of the source, and a redirect is refused
 		}) as typeof fetch
 		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 6 * MIN, fetch: capture, readToken: token })
 		assert.equal(init?.redirect, 'error')
+	})
+})
+
+test('a Keychain dialog nobody answered is a plain backoff, not a stop', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const unanswered = async (): Promise<OAuthToken> => {
+			throw new UsageApiError('keychain_timeout')
+		}
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: fakeFetch(() => json(ANSWER)).fetch, readToken: unanswered })
+		assert.deepEqual([readUsageApiState(home, NOW).stopped, readUsageApiState(home, NOW).nextAt], [null, NOW + USAGE_API_MIN_INTERVAL_MS])
+	})
+})
+
+test('enable or disable during a request drops its outcome, so a stale failure never comes back after a reset', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		const refused = async (): Promise<OAuthToken> => {
+			await resetUsageApiState(home)
+			throw new UsageApiError('keychain')
+		}
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: fakeFetch(() => json(ANSWER)).fetch, readToken: refused })
+		assert.deepEqual(readUsageApiState(home, NOW), { nextAt: 0, failures: 0, lastOkAt: null, lastError: null, stopped: null, slot: null })
+	})
+})
+
+test('a flat reading is one line, confirmed by seen_at, and stays current; a change adds a line', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		let answer: unknown = ANSWER
+		const f = fakeFetch(() => json(answer))
+		for (const at of [NOW, NOW + 5 * MIN, NOW + 10 * MIN]) await refreshClaudeUsageApi({ ledgerHome: home, nowMs: at, fetch: f.fetch, readToken: token })
+		assert.deepEqual(
+			readUsageApiLines(home).map((l) => [l.at, l.seen_at]),
+			[[NOW, NOW + 10 * MIN]],
+		)
+		assert.equal(usageApiSamples(readUsageApiLines(home), 'acct', NOW + 12 * MIN)[0]!.at, NOW + 10 * MIN)
+		answer = { ...ANSWER, five_hour: { ...ANSWER.five_hour, utilization: 20 } }
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 15 * MIN, fetch: f.fetch, readToken: async () => ({ accessToken: TOKEN, expiresAt: null }) })
+		assert.equal(readUsageApiLines(home).length, 2)
+	})
+})
+
+test('turning the source on and off keeps every other config key', async () => {
+	await withHome(async (home) => {
+		const { writeFileSync } = await import('node:fs')
+		writeFileSync(join(home, 'config.json'), JSON.stringify({ budget: { monthlyUsd: 400 }, github: { repos: ['a/b'] } }))
+		await writeUsageApiEnabled(home, true)
+		await writeUsageApiEnabled(home, false)
+		assert.deepEqual(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')), { budget: { monthlyUsd: 400 }, github: { repos: ['a/b'] } })
 	})
 })
 

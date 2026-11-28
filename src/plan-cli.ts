@@ -113,7 +113,10 @@ export function localTimeZone(): string {
 
 export async function loadPlanData(options: PlanCliOptions | undefined, nowMs: number): Promise<PlanData> {
 	// Off unless the owner turned it on; throttled across processes, and a failure falls back to the local readings.
-	await refreshClaudeUsageApi({ ledgerHome: resolveLedgerHome(options), nowMs })
+	// A run pointed at a synthetic Claude directory (a fixture) never reaches the owner's token, as in `readSubscriptionSources`.
+	const synthetic = options?.claudeDir !== undefined || process.env.AGENT_LEDGER_CLAUDE_DIR !== undefined
+	const namesLedgerHome = options?.ledgerHome !== undefined || process.env.AGENT_LEDGER_HOME !== undefined
+	if (!synthetic || namesLedgerHome) await refreshClaudeUsageApi({ ledgerHome: resolveLedgerHome(options), nowMs })
 	const synced = await loadClaudeFromCache({
 		...options,
 		includeCodex: true,

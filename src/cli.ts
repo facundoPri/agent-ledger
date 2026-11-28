@@ -31,7 +31,7 @@ import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } f
 import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
 import { runStatuslineRecord } from './statusline-record.ts'
-import { formatUsageApiStatus, readUsageApiState, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
+import { formatUsageApiStatus, KEYCHAIN_FOREGROUND_TIMEOUT_MS, readUsageApiState, refreshClaudeUsageApi, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
 import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
@@ -1898,12 +1898,26 @@ export async function runCli(
 		}
 		case 'claude-usage-api': {
 			const home = resolveLedgerHome(syncOptions)
-			if (command.action !== 'status') await writeUsageApiEnabled(home, command.action === 'enable')
-			if (command.action === 'enable') resetUsageApiState(home)
-			if (command.action === 'enable') io.stdout(USAGE_API_ENABLE_NOTE)
-			if (command.action === 'disable') io.stdout('claude usage api: off. Claude windows come from the statusline and Claude Code\'s cached usage only.')
-			if (command.action === 'status') io.stdout(formatUsageApiStatus(usageApiEnabled(home), readUsageApiState(home), Date.now()))
-			return 0
+			try {
+				if (command.action === 'status') {
+					io.stdout(formatUsageApiStatus(usageApiEnabled(home), readUsageApiState(home), Date.now()))
+					return 0
+				}
+				await writeUsageApiEnabled(home, command.action === 'enable')
+				await resetUsageApiState(home)
+				if (command.action === 'disable') {
+					io.stdout('claude usage api: off. Claude windows come from the statusline and Claude Code\'s cached usage only.')
+					return 0
+				}
+				io.stdout(USAGE_API_ENABLE_NOTE)
+				// The first request runs here, in the foreground, so a Keychain dialog meets a person who can answer it.
+				const first = await refreshClaudeUsageApi({ ledgerHome: home, keychainTimeoutMs: KEYCHAIN_FOREGROUND_TIMEOUT_MS })
+				io.stdout(first.kind === 'recorded' ? 'first reading: ok' : `first reading: ${first.kind === 'failed' || first.kind === 'stopped' ? first.code : first.kind} (see agent-ledger claude-usage-api status)`)
+				return 0
+			} catch (error) {
+				io.stderr(error instanceof Error ? error.message : String(error))
+				return 1
+			}
 		}
 		case 'budget-set': {
 			await writeMonthlyCap(resolveLedgerHome(syncOptions), command.capUsd)
