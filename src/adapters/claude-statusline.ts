@@ -131,27 +131,32 @@ export function readStatuslineLines(ledgerHome: string): readonly StatuslineLine
 
 const TAIL_BYTES = 8192
 
-/** The newest complete line, found by reading the last few KB. Lines are about 250 bytes. */
-export function lastStatuslineLine(path: string): StatuslineLine | null {
+/** The complete lines in the last few KB of the file, oldest first. Lines are about 250 bytes. */
+export function recentStatuslineLines(path: string): readonly StatuslineLine[] {
 	const fd = openSync(path, 'r')
 	try {
 		const size = statSync(path).size
 		const length = Math.min(size, TAIL_BYTES)
-		if (length === 0) return null
+		if (length === 0) return []
 		const buffer = Buffer.alloc(length)
 		readSync(fd, buffer, 0, length, size - length)
 		const rows = buffer.toString('utf8').split('\n')
 		// The first row of a tail read can be cut in the middle; the last can be a torn append.
-		for (let i = rows.length - 1; i >= (size > length ? 1 : 0); i -= 1) {
-			const row = rows[i]!
-			if (row === '') continue
-			const line = parseStatuslineLine(row)
-			if (line !== null) return line
+		const lines: StatuslineLine[] = []
+		for (let i = size > length ? 1 : 0; i < rows.length; i += 1) {
+			if (rows[i] === '') continue
+			const line = parseStatuslineLine(rows[i]!)
+			if (line !== null) lines.push(line)
 		}
-		return null
+		return lines
 	} finally {
 		closeSync(fd)
 	}
+}
+
+/** The newest complete line of the file, or `null`. */
+export function lastStatuslineLine(path: string): StatuslineLine | null {
+	return recentStatuslineLines(path).at(-1) ?? null
 }
 
 /**
@@ -163,7 +168,7 @@ export function lastStatuslineLine(path: string): StatuslineLine | null {
 export function statuslineSamples(lines: readonly StatuslineLine[], account: string, nowMs: number): readonly WindowSample[] {
 	const byKey = new Map<string, WindowSample>()
 	// Oldest first, so a reading that a later line repeats from a cache is told from the real one it copies.
-	const highest = new Map<string, number>()
+	const seen = new Map<string, { top: number; values: Set<number> }>()
 	for (const line of [...lines].sort((a, b) => a.at - b.at)) {
 		if (nowMs - line.at > STATUSLINE_RETENTION_MS) continue
 		for (const [windowMinutes, reading] of [
@@ -174,9 +179,13 @@ export function statuslineSamples(lines: readonly StatuslineLine[], account: str
 			const resetsAt = reading.resets_at * 1000
 			if (resetsAt < line.at - 2 * MINUTE) continue
 			const resetKey = JSON.stringify([windowMinutes, resetsAt])
-			const top = highest.get(resetKey) ?? -Infinity
-			if (reading.used_percentage < top - REGRESSION_EPSILON) continue
-			highest.set(resetKey, Math.max(top, reading.used_percentage))
+			let history = seen.get(resetKey)
+			if (history === undefined) seen.set(resetKey, (history = { top: -Infinity, values: new Set() }))
+			// A lower value that an earlier line already carried is a redraw of that old reading. A lower value never seen
+			// before is a real drop (a plan change) and starts the new level.
+			if (reading.used_percentage < history.top && history.values.has(reading.used_percentage)) continue
+			history.top = reading.used_percentage
+			history.values.add(reading.used_percentage)
 			const key = JSON.stringify([windowMinutes, resetsAt, reading.used_percentage])
 			const known = byKey.get(key)
 			if (known !== undefined && known.at >= line.at) continue
@@ -184,33 +193,6 @@ export function statuslineSamples(lines: readonly StatuslineLine[], account: str
 		}
 	}
 	return [...byKey.values()].sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
-}
-
-const RESET_TOLERANCE_MS = 2 * MINUTE
-const REGRESSION_EPSILON = 0.05
-const RECENT_RESETS = 50
-
-/**
- * Drops a statusline reading that is lower than an earlier reading of the same window and reset. A window's percentage never
- * falls before its reset, so a lower one is a session that drew its statusline again from a cached `rate_limits` it got
- * earlier: the line is stamped with the time it was drawn, not the time the reading was made, and would pass for fresh.
- */
-export function withoutRegressions(samples: readonly WindowSample[]): readonly WindowSample[] {
-	const seen = new Map<number, { resetsAt: number; max: number }[]>()
-	const kept: WindowSample[] = []
-	for (const sample of samples) {
-		let resets = seen.get(sample.windowMinutes)
-		if (resets === undefined) seen.set(sample.windowMinutes, (resets = []))
-		let known: { resetsAt: number; max: number } | undefined
-		for (let i = resets.length - 1; i >= Math.max(0, resets.length - RECENT_RESETS) && known === undefined; i -= 1) {
-			if (Math.abs(resets[i]!.resetsAt - sample.resetsAt) <= RESET_TOLERANCE_MS) known = resets[i]
-		}
-		if (known !== undefined && sample.source === 'statusline' && sample.usedPercent < known.max - REGRESSION_EPSILON) continue
-		if (known === undefined) resets.push({ resetsAt: sample.resetsAt, max: sample.usedPercent })
-		else known.max = Math.max(known.max, sample.usedPercent)
-		kept.push(sample)
-	}
-	return kept
 }
 
 /**
@@ -234,7 +216,7 @@ const rank = (sample: WindowSample): number => SOURCE_RANK[sample.source] ?? 0
 /** CodexBar readings and statusline readings as one series, oldest first. At the same instant the better source sorts last. */
 export function mergeClaudeSamples(codexbar: readonly WindowSample[] | null, statusline: readonly WindowSample[]): readonly WindowSample[] | null {
 	if (statusline.length === 0) return codexbar
-	return withoutRegressions([...(codexbar ?? []), ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b)))
+	return [...(codexbar ?? []), ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
 }
 
 export interface ClaudeWindowsSourceView {

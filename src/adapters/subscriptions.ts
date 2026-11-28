@@ -183,8 +183,9 @@ const LIVE_RESETS_LOOKBACK_MS = 24 * 3_600_000
 /**
  * The one CodexBar Claude account that is the login Claude Code uses; the others (a second login, an old plan) are not
  * shown. CodexBar keys are opaque hashes, not the `accountUuid` of `~/.claude.json`, so the login is found by what it did:
- * the account whose 5 h windows equal the ones the statusline reported in its last day, when one account matches the most.
- * A window that just opened has no CodexBar reading yet, which is why every recent window counts, not only the newest.
+ * the statusline's 5 h resets of the last day, newest first, are looked up in each account's CodexBar readings, and the
+ * first reset that any account has names the login when only one does. A window that just opened has no CodexBar reading
+ * yet, which is why the walk goes on to older resets, and the newest match decides so a switch of login is seen at once.
  * Otherwise CodexBar's own `preferredAccountKey`, else the account with the newest reading.
  */
 export function activeClaudeAccount(samples: readonly WindowSample[], preferredKey: string | null, statusline: readonly StatuslineLine[]): string | null {
@@ -192,23 +193,14 @@ export function activeClaudeAccount(samples: readonly WindowSample[], preferredK
 	if (accounts.size === 0) return null
 	let newestLine = 0
 	for (const line of statusline) if (line.rate_limits.five_hour !== undefined) newestLine = Math.max(newestLine, line.at)
-	const live = new Set<number>()
+	const lives = new Set<number>()
 	for (const line of statusline) {
-		if (line.rate_limits.five_hour !== undefined && newestLine - line.at <= LIVE_RESETS_LOOKBACK_MS) live.add(Math.round((line.rate_limits.five_hour.resets_at * 1000) / RESET_MATCH_MS))
+		if (line.rate_limits.five_hour !== undefined && newestLine - line.at <= LIVE_RESETS_LOOKBACK_MS) lives.add(line.rate_limits.five_hour.resets_at * 1000)
 	}
-	if (live.size > 0) {
-		const matches = new Map<string, Set<number>>()
-		for (const sample of samples) {
-			if (sample.windowMinutes !== 300) continue
-			for (const bucket of [Math.floor(sample.resetsAt / RESET_MATCH_MS), Math.ceil(sample.resetsAt / RESET_MATCH_MS)]) {
-				if (!live.has(bucket)) continue
-				let hit = matches.get(sample.account)
-				if (hit === undefined) matches.set(sample.account, (hit = new Set()))
-				hit.add(bucket)
-			}
-		}
-		const ranked = [...matches].sort((a, b) => b[1].size - a[1].size)
-		if (ranked.length > 0 && (ranked.length === 1 || ranked[0]![1].size > ranked[1]![1].size)) return ranked[0]![0]
+	for (const reset of [...lives].sort((a, b) => b - a)) {
+		const named = new Set(samples.filter((sample) => sample.windowMinutes === 300 && Math.abs(sample.resetsAt - reset) <= RESET_MATCH_MS).map((sample) => sample.account))
+		if (named.size === 1) return [...named][0]!
+		if (named.size > 1) break
 	}
 	if (preferredKey !== null && accounts.has(preferredKey)) return preferredKey
 	let newest: WindowSample | null = null
@@ -273,24 +265,15 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 	// The same guard for the statusline readings: a fixture run must not read the owner's real `~/.agent-ledger`.
 	const statuslineLines = attempt<readonly StatuslineLine[]>([], () => (synthetic && !namesLedgerHome ? [] : readStatuslineLines(resolveLedgerHome(options))))
 	// Only the login Claude Code uses is a Claude subscription: the other CodexBar accounts are ignored.
-	let codexbarClaudeFailed = false
 	const claudeCodexbar = attempt<readonly WindowSample[]>([], () => {
-		const raw = (() => {
-			try {
-				return readCodexbarFile('claude', options)
-			} catch (error) {
-				codexbarClaudeFailed = true
-				throw error
-			}
-		})()
+		const raw = readCodexbarFile('claude', options)
 		const all = codexbarAccountSamples('claude', raw)
 		const preferred = isRecord(raw) && typeof raw.preferredAccountKey === 'string' ? raw.preferredAccountKey : null
 		const active = activeClaudeAccount(all, preferred, statuslineLines)
 		return all.filter((sample) => sample.account === active)
 	})
 	const codexbarSamples = [...claudeCodexbar, ...attempt<readonly WindowSample[]>([], () => readCodexbarAccounts('gemini', options))]
-	// With CodexBar unreadable (it is writing the file) the account cannot be told, and a guess would rename the subscription for one read.
-	const statusline = codexbarClaudeFailed ? [] : statuslineSamples(statuslineLines, statuslineAccount(claudeCodexbar, claudeAccount), options?.nowMs ?? Date.now())
+	const statusline = statuslineSamples(statuslineLines, statuslineAccount(claudeCodexbar, claudeAccount), options?.nowMs ?? Date.now())
 	const opencode = attempt<OpencodeSummary | null>(null, () => {
 		if (!opencodeEnabled(options ?? {}) || (synthetic && !namesOpencode)) return null
 		const reader = openOpencode(options)

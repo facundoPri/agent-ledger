@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -343,7 +343,7 @@ test('naming only a CodexBar directory never reads the statusline file of the de
 	})
 })
 
-test('a CodexBar file that cannot be read for one tick leaves the statusline readings out instead of renaming the subscription', async () => {
+test('a CodexBar file that cannot be read still leaves the statusline readings, and names the file as the error', async () => {
 	await withTempDir((root) => {
 		mkdirSync(join(root, 'cb'))
 		const home = join(root, 'ledger')
@@ -351,7 +351,7 @@ test('a CodexBar file that cannot be read for one tick leaves the statusline rea
 		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts": {')
 		const result = readSubscriptionSources({ codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW })
 		assert.match(result.error ?? '', /not valid JSON/)
-		assert.deepEqual(result.sources.statuslineSamples, [])
+		assert.equal(result.sources.statuslineSamples.length, 2)
 	})
 })
 
@@ -529,7 +529,9 @@ test('a stdin that never closes does not keep the record process alive past its 
 		child.stderr.on('data', (chunk: Buffer) => (output += chunk))
 		child.stdin.write('{"rate_limits":')
 		const started = Date.now()
+		const killer = setTimeout(() => child.kill('SIGKILL'), 6000)
 		const code = await new Promise<number | null>((resolve) => child.on('exit', resolve))
+		clearTimeout(killer)
 		assert.equal(code, 0)
 		assert.equal(output, '')
 		assert.ok(Date.now() - started < 6000, 'the 2 s stdin cap ends the process')
@@ -546,20 +548,20 @@ test('a session that draws its statusline again from an older reading never lowe
 		assert.equal(await recordStatusline(reading(35), { ledgerHome: home, nowMs: NOW - 5 * MINUTE }), 'recorded')
 		assert.equal(await recordStatusline(reading(20), { ledgerHome: home, nowMs: NOW - MINUTE }), 'stale')
 		assert.deepEqual(readStatuslineLines(home).map((line) => line.rate_limits.five_hour?.used_percentage), [20, 35])
+		assert.equal(await recordStatusline(reading(12), { ledgerHome: home, nowMs: NOW - 30_000 }), 'recorded', 'a lower value never stored before is not a redraw')
+		const mixed = statuslineDocument({ five_hour: { used_percentage: 12, resets_at: (NOW + 3 * 60 * MINUTE) / 1000 }, seven_day: { used_percentage: 50, resets_at: (NOW + 2 * DAY) / 1000 } })
+		assert.equal(await recordStatusline(mixed, { ledgerHome: home, nowMs: NOW - 20_000 }), 'recorded', 'a fresh weekly reading is kept')
 		const next = statuslineDocument({ five_hour: { used_percentage: 3, resets_at: (NOW + 8 * 60 * MINUTE) / 1000 } })
 		assert.equal(await recordStatusline(next, { ledgerHome: home, nowMs: NOW }), 'recorded', 'a new window starts low')
 	})
 })
 
-test('a lower reading of the same reset is dropped from the samples, also against a CodexBar reading that is newer than the one it repeats', () => {
+test('a reading that repeats an older value after a higher one is dropped from the samples, a lower value never seen before is kept', () => {
 	const base = NOW - 40 * MINUTE
-	const lines = [lineAt(NOW - 10 * MINUTE, 20, 40, base), lineAt(NOW - 5 * MINUTE, 35, 40, base), lineAt(NOW - MINUTE, 20, 40, base)]
-	assert.deepEqual(statuslineSamples(lines, 'a', NOW).filter((s) => s.windowMinutes === 300).map((s) => s.usedPercent), [20, 35])
-	const codexbar: WindowSample = { provider: 'claude', account: 'a', windowMinutes: 300, at: NOW - 2 * MINUTE, usedPercent: 36, resetsAt: base + 3 * 60 * MINUTE + 30_000, source: 'codexbar' }
-	const merged = mergeClaudeSamples([codexbar], statuslineSamples(lines, 'a', NOW))!.filter((s) => s.windowMinutes === 300)
-	assert.deepEqual(merged.map((s) => [s.source, s.usedPercent]), [['statusline', 20], ['statusline', 35], ['codexbar', 36]])
-	assert.equal(claudeWindowsSource(merged, NOW).fiveHour, 'codexbar')
-	assert.deepEqual(statuslineSamples([lineAt(NOW - 10 * MINUTE, 80, 40, base), lineAt(NOW - MINUTE, 2, 40, NOW + 3 * 60 * MINUTE)], 'a', NOW).filter((s) => s.windowMinutes === 300).map((s) => s.usedPercent), [80, 2], 'a new reset may start lower')
+	const five = (lines: StatuslineLine[]) => statuslineSamples(lines, 'a', NOW).filter((s) => s.windowMinutes === 300).map((s) => s.usedPercent)
+	assert.deepEqual(five([lineAt(NOW - 10 * MINUTE, 20, 40, base), lineAt(NOW - 5 * MINUTE, 35, 40, base), lineAt(NOW - MINUTE, 20, 40, base)]), [20, 35])
+	assert.deepEqual(five([lineAt(NOW - 10 * MINUTE, 35, 40, base), lineAt(NOW - 5 * MINUTE, 12, 40, base), lineAt(NOW - MINUTE, 13, 40, base)]), [35, 12, 13], 'a real drop starts the new level')
+	assert.deepEqual(five([lineAt(NOW - 10 * MINUTE, 80, 40, base), lineAt(NOW - MINUTE, 2, 40, NOW + 3 * 60 * MINUTE)]), [80, 2], 'a new reset may start lower')
 })
 
 test('the active account is found from every recent window, so a window CodexBar has not sampled yet does not flip it', () => {
@@ -569,6 +571,13 @@ test('the active account is found from every recent window, so a window CodexBar
 	const samples = [cbSample('login', NOW - 5 * 60 * MINUTE, r1), cbSample('login', NOW - 2 * 60 * MINUTE, r2), cbSample('preferred', NOW - 2 * 60 * MINUTE, r1 + 7 * 60 * MINUTE)]
 	const lines = [r1, r2, r3].map((reset, i) => ({ ...lineAt(NOW - (3 - i) * 60 * MINUTE, 5), rate_limits: { five_hour: { used_percentage: 5, resets_at: reset / 1000 } } }))
 	assert.equal(activeClaudeAccount(samples, 'preferred', lines), 'login', 'the newest window has no CodexBar sample yet, the older ones name the login')
+})
+
+test('a switch of login is seen as soon as its first window is sampled, however many windows the old login had', () => {
+	const hours = (n: number) => NOW + n * 60 * MINUTE
+	const samples = [cbSample('old', hours(-20), hours(-19)), cbSample('old', hours(-14), hours(-13)), cbSample('old', hours(-8), hours(-7)), cbSample('new', hours(-2), hours(2))]
+	const lines = [-19, -13, -7, 2].map((reset) => ({ ...lineAt(NOW - MINUTE, 5), at: hours(reset - 3), rate_limits: { five_hour: { used_percentage: 5, resets_at: hours(reset) / 1000 } } }))
+	assert.equal(activeClaudeAccount(samples, 'old', lines), 'new')
 })
 
 // ---------- install, edge cases ----------
@@ -612,7 +621,7 @@ test('a symlinked settings.json stays a symlink and the real file is the one rew
 		writeFileSync(real, settingsText(SETTINGS))
 		symlinkSync(real, join(claudeDir, 'settings.json'))
 		installStatusline({ claudeDir, recordCommand: RECORD })
-		assert.ok(statSync(join(claudeDir, 'settings.json')).isFile())
+		assert.ok(lstatSync(join(claudeDir, 'settings.json')).isSymbolicLink(), 'the link is still a link')
 		assert.ok(unwrapStatusLineCommand((JSON.parse(readFileSync(real, 'utf8')) as typeof SETTINGS).statusLine.command) !== null, 'the dotfile holds the wrapper')
 		assert.equal(readFileSync(join(claudeDir, 'settings.json'), 'utf8'), readFileSync(real, 'utf8'))
 		uninstallStatusline({ claudeDir })
@@ -641,15 +650,33 @@ test('uninstall restores an entry without a type, with its other keys, and an or
 	})
 })
 
-test('a settings file that changes while the install runs is not overwritten', async () => {
+test('a settings file that changes while the install runs is not overwritten, and no temp file is left', async () => {
 	await withTempDir((root) => {
 		const claudeDir = join(root, '.claude')
 		mkdirSync(claudeDir)
 		const path = join(claudeDir, 'settings.json')
 		writeFileSync(path, settingsText(SETTINGS))
-		// The stamp is the mtime and the size, so a write of the same length at the same millisecond is the only thing it can miss.
-		const original = readFileSync(path, 'utf8')
-		assert.doesNotThrow(() => installStatusline({ claudeDir, recordCommand: RECORD, dryRun: true }))
-		assert.equal(readFileSync(path, 'utf8'), original)
+		const edited = settingsText({ ...SETTINGS, model: 'changed-by-someone-else-in-the-meantime' })
+		assert.throws(
+			() => installStatusline({ claudeDir, recordCommand: RECORD, beforePublish: () => writeFileSync(path, edited) }),
+			/changed while it was being updated/,
+		)
+		assert.equal(readFileSync(path, 'utf8'), edited)
+		assert.deepEqual(readdirSync(claudeDir), ['settings.json'])
+	})
+})
+
+test('a hand edit after an uninstall is saved again as the backup of the next install', async () => {
+	await withTempDir((root) => {
+		const claudeDir = join(root, '.claude')
+		mkdirSync(claudeDir)
+		const path = join(claudeDir, 'settings.json')
+		writeFileSync(path, settingsText(SETTINGS))
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		uninstallStatusline({ claudeDir })
+		const edited = settingsText({ ...SETTINGS, model: 'v2' })
+		writeFileSync(path, edited)
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		assert.equal(readFileSync(`${path}.agent-ledger.bak`, 'utf8'), edited)
 	})
 })

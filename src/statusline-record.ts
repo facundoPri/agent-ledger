@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-	lastStatuslineLine,
+	recentStatuslineLines,
 	parseStatuslineLine,
 	sanitizeRateLimits,
 	statuslineFile,
@@ -51,17 +51,24 @@ function sameReading(a: StatuslineLine, b: StatuslineLine): boolean {
 }
 
 /**
- * A reading that is lower than the newest stored one for the same reset. Claude Code draws the statusline again with the
- * `rate_limits` its session received earlier (an idle session, a tool result, a timer), so another session's newer reading
- * is already stored and this one is old news, whatever time it is drawn at.
+ * A reading that repeats an older value of its reset after a higher one was stored. Claude Code draws the statusline again
+ * with the `rate_limits` its session received earlier (an idle session, a tool result, a timer), so another session's newer
+ * reading is already stored and this one is old news, whatever time it is drawn at. A lower value that was never stored for
+ * that reset is not a redraw (a plan change can lower it), so it is recorded. Judged per window; `recent` is the tail of the file.
  */
-function isStale(last: StatuslineLine, line: StatuslineLine): boolean {
+function staleWindows(recent: readonly StatuslineLine[], line: StatuslineLine): ReadonlySet<'five_hour' | 'seven_day'> {
+	const stale = new Set<'five_hour' | 'seven_day'>()
 	for (const key of ['five_hour', 'seven_day'] as const) {
-		const before = last.rate_limits[key]
 		const now = line.rate_limits[key]
-		if (before !== undefined && now !== undefined && before.resets_at === now.resets_at && now.used_percentage < before.used_percentage) return true
+		if (now === undefined) continue
+		const same = recent.flatMap((older) => {
+			const reading = older.rate_limits[key]
+			return reading !== undefined && reading.resets_at === now.resets_at ? [reading] : []
+		})
+		const newest = same.at(-1)
+		if (newest !== undefined && now.used_percentage < newest.used_percentage && same.some((reading) => reading.used_percentage === now.used_percentage)) stale.add(key)
 	}
-	return false
+	return stale
 }
 
 function endsWithNewline(path: string): boolean {
@@ -94,8 +101,12 @@ export async function recordStatusline(stdin: string, options: StatuslineRecordO
 		`${path}.lock`,
 		() => {
 			const exists = existsSync(path)
-			const last = exists ? lastStatuslineLine(path) : null
-			if (last !== null && isStale(last, line)) return 'stale'
+			const recent = exists ? recentStatuslineLines(path) : []
+			const last = recent.at(-1) ?? null
+			// A line is old news only when every window it carries is; a fresh weekly reading is kept with a stale 5 h one.
+			const stale = staleWindows(recent, line)
+			const carried = (['five_hour', 'seven_day'] as const).filter((key) => line.rate_limits[key] !== undefined)
+			if (carried.length > 0 && carried.every((key) => stale.has(key))) return 'stale'
 			if (last !== null && sameReading(last, line) && nowMs - last.at < HEARTBEAT_MS) return 'unchanged'
 			const prefix = exists && !endsWithNewline(path) ? '\n' : ''
 			appendFileSync(path, `${prefix}${JSON.stringify(line)}\n`, { mode: 0o600 })

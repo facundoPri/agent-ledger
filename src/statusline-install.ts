@@ -56,6 +56,8 @@ export interface StatuslineInstallOptions {
 	readonly claudeDir?: string
 	readonly recordCommand?: string
 	readonly dryRun?: boolean
+	/** Test seam: runs after the new text is written to its temp file and before the file is checked for changes. */
+	readonly beforePublish?: () => void
 }
 
 export type StatuslineInstallOutcome = 'installed' | 'updated' | 'unchanged' | 'removed' | 'not-installed'
@@ -126,19 +128,21 @@ function serialize(settings: LoadedSettings, next: Record<string, unknown>): str
 
 /**
  * Publishes through a private temp file and `rename()`, and refuses if the file changed since it was read. The first
- * install saves the file as it was to `settings.json.agent-ledger.bak`; later installs and uninstall leave that copy alone.
+ * install saves the file as it was to `settings.json.agent-ledger.bak`. While the file still holds the wrapper the copy is
+ * left alone, so it stays the file from before the install; a file the owner changed since (no wrapper) is saved again.
  */
-function publish(settings: LoadedSettings, text: string): string | null {
+function publish(settings: LoadedSettings, text: string, beforePublish?: () => void): string | null {
 	const dir = dirname(settings.path)
 	mkdirSync(dir, { recursive: true })
 	const temp = join(dir, `.settings.json.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
 	try {
 		writeFileSync(temp, text, { mode: settings.mode })
+		beforePublish?.()
 		if (stampOf(settings.path) !== settings.stamp) throw new StatuslineInstallError(`${settings.path} changed while it was being updated; nothing was written, run the command again`)
 		let backupPath: string | null = null
 		if (settings.text !== null) {
 			backupPath = `${settings.path}.agent-ledger.bak`
-			if (!existsSync(backupPath)) copyFileSync(settings.path, backupPath)
+			if (!existsSync(backupPath) || !settings.text.includes(HEADER)) copyFileSync(settings.path, backupPath)
 		}
 		renameSync(temp, settings.path)
 		return backupPath
@@ -189,7 +193,7 @@ export function installStatusline(options: StatuslineInstallOptions = {}): Statu
 	if (command === next) return { outcome: 'unchanged', settingsPath: settings.path, hadStatusLine, written: false, backupPath: null, command: next }
 	const data = { ...settings.data, statusLine: entry === null ? { type: 'command', command: next } : { ...entry, command: next } }
 	const written = options.dryRun !== true
-	const backupPath = written ? publish(settings, replaceCommand(settings, command, data, next)) : null
+	const backupPath = written ? publish(settings, replaceCommand(settings, command, data, next), options.beforePublish) : null
 	return { outcome: wrapped === null ? 'installed' : 'updated', settingsPath: settings.path, hadStatusLine, written, backupPath, command: next }
 }
 
@@ -204,7 +208,7 @@ export function uninstallStatusline(options: StatuslineInstallOptions = {}): Sta
 	if (created) delete data.statusLine
 	else data.statusLine = { ...entry, command: original }
 	const written = options.dryRun !== true
-	const backupPath = written ? publish(settings, created ? serialize(settings, data) : replaceCommand(settings, command, data, original)) : null
+	const backupPath = written ? publish(settings, created ? serialize(settings, data) : replaceCommand(settings, command, data, original), options.beforePublish) : null
 	return { outcome: 'removed', settingsPath: settings.path, hadStatusLine: original !== '', written, backupPath, command: original }
 }
 
