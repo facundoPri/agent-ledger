@@ -124,7 +124,7 @@ describe('section', () => {
 	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = []) =>
 		renderToString(
 			<PricesSection
-				prices={{ kind: 'ready', version: 'pv1', rows: PRICES, warnings }}
+				prices={{ kind: 'ready', version: 'pv1', rows: PRICES, warnings, savedAt: null }}
 				core={core}
 				filters={filters(unit)}
 				snapshot={snapshot}

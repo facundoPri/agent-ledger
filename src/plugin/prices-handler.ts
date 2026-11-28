@@ -19,7 +19,8 @@ import type { PriceEdit, PriceRates, PriceRow, PricesRequestInput, PricesRespons
 /** A rate above this is a typo, not a price: the dearest listed rate is 75. */
 export const MAX_USD_PER_MTOK = 10_000
 const MAX_MODEL_LENGTH = 200
-const MODEL_NAME = /^[\x21-\x7e]+$/
+// Any key the loader accepts, so a model the owner priced by hand can always be reset; control characters never.
+const CONTROL = /[\u0000-\u001f\u007f]/
 
 export type PriceChange = { readonly kind: 'edit'; readonly edit: PriceEdit } | { readonly kind: 'reset'; readonly model: string }
 
@@ -38,7 +39,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-const isModel = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_MODEL_LENGTH && MODEL_NAME.test(value)
+const isModel = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_MODEL_LENGTH && !CONTROL.test(value)
 
 export function isValidRate(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_USD_PER_MTOK
@@ -152,16 +153,20 @@ export function serializePriceOverrides(overrides: PriceOverrides): string {
 }
 
 /** Strict, unlike the loader: an edit must never replace a file the owner hand-wrote and got wrong. */
-function readOverridesStrict(path: string): { overrides: PriceOverrides; text: string | null } {
+function readOverridesStrict(path: string): { overrides: PriceOverrides } {
 	let text: string
 	try {
 		text = readFileSync(path, 'utf8')
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { overrides: Object.create(null) as PriceOverrides, text: null }
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { overrides: Object.create(null) as PriceOverrides }
 		throw new PriceOverridesFileError('PriceOverridesUnreadable', `cannot read ${basename(path)} (${(error as NodeJS.ErrnoException).code ?? 'error'})`)
 	}
 	try {
-		return { overrides: parsePriceOverrides(JSON.parse(text) as unknown), text }
+		const raw = JSON.parse(text) as unknown
+		// The loader ignores other top-level keys; a rewrite would drop them, so the file is refused instead.
+		const extra = typeof raw === 'object' && raw !== null ? Object.keys(raw).filter((key) => key !== 'version' && key !== 'models') : []
+		if (extra.length > 0) throw new Error(`unknown key "${extra[0]}"`)
+		return { overrides: parsePriceOverrides(raw) }
 	} catch (error) {
 		throw new PriceOverridesFileError('PriceOverridesMalformed', `${basename(path)} is malformed (${error instanceof SyntaxError ? 'not valid JSON' : (error as Error).message})`)
 	}
@@ -175,10 +180,11 @@ export async function writePriceChange(path: string, snapshots: readonly PriceSn
 	const dir = dirname(path)
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	return withFileLock(`${path}.lock`, () => {
-		const { overrides, text } = readOverridesStrict(path)
+		const { overrides } = readOverridesStrict(path)
 		const next = applyPriceChange(overrides, snapshots, change, new Date(nowMs).toISOString())
 		const body = serializePriceOverrides(next)
-		if (body === text || (text === null && Object.keys(next).length === 0)) return false
+		// Compared as overrides, not bytes: a hand-formatted file that this change leaves equal is not rewritten.
+		if (body === serializePriceOverrides(overrides)) return false
 		const temp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
 		try {
 			writeFileSync(temp, body, { mode: 0o600, flag: 'wx' })

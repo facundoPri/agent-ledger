@@ -3,7 +3,11 @@ import { cn } from '@/lib/utils'
 import { formatDay, formatRate, MAX_RATE, parseRate, type RateCell } from './prices-model'
 import type { SaveOutcome } from './use-prices'
 
-type Mode = { readonly kind: 'view' } | { readonly kind: 'edit'; readonly draft: string; readonly error: string | null } | { readonly kind: 'saving'; readonly value: number | null }
+/** `seed` is what the field opened with: leaving it unchanged sends nothing. `failed` is set after the worker refused a save. */
+type Mode =
+	| { readonly kind: 'view' }
+	| { readonly kind: 'edit'; readonly seed: string; readonly draft: string; readonly error: string | null; readonly failed: boolean }
+	| { readonly kind: 'saving'; readonly value: number | null }
 
 const INVALID = `0 to ${MAX_RATE.toLocaleString('en-US')}`
 
@@ -20,30 +24,54 @@ function describe(cell: RateCell, label: string): string {
 export function RateCellView({ cell, label, disabled, onSave }: { cell: RateCell; label: string; disabled: boolean; onSave: (value: number | null) => Promise<SaveOutcome> }) {
 	const [mode, setMode] = useState<Mode>({ kind: 'view' })
 	const input = useRef<HTMLInputElement>(null)
+	const button = useRef<HTMLButtonElement>(null)
 	const errorId = useId()
 	const done = useRef(false)
+	/** Enter or Escape closed the field: give focus back to the cell, so the keyboard stays in the table. */
+	const refocus = useRef(false)
 
 	useEffect(() => {
-		if (mode.kind !== 'edit') return
-		input.current?.focus()
-		done.current = false
+		if (mode.kind === 'edit') {
+			input.current?.focus()
+			done.current = false
+		} else if (mode.kind === 'view' && refocus.current) {
+			refocus.current = false
+			button.current?.focus()
+		}
 	}, [mode.kind])
 
-	const commit = async (draft: string) => {
+	// The file turned unreadable while the field was open: close it, the chip says why.
+	useEffect(() => {
+		if (disabled && mode.kind === 'edit') setMode({ kind: 'view' })
+	}, [disabled, mode.kind])
+
+	const commit = async (edit: Extract<Mode, { kind: 'edit' }>, how: 'enter' | 'blur') => {
 		if (done.current) return
-		const parsed = parseRate(draft)
+		if (how === 'enter') refocus.current = true
+		// After a refused save, leaving the field cancels; only Enter retries.
+		if (edit.draft === edit.seed || (edit.failed && how === 'blur')) {
+			done.current = true
+			setMode({ kind: 'view' })
+			return
+		}
+		const parsed = parseRate(edit.draft)
 		if (!parsed.ok) {
-			setMode({ kind: 'edit', draft, error: INVALID })
+			refocus.current = false
+			setMode({ ...edit, error: INVALID })
 			return
 		}
 		done.current = true
-		if (parsed.value === cell.value && (parsed.value !== null || cell.override === null)) {
+		if (parsed.value === null && cell.override === null) {
 			setMode({ kind: 'view' })
 			return
 		}
 		setMode({ kind: 'saving', value: parsed.value ?? cell.table })
 		const outcome = await onSave(parsed.value)
-		setMode(outcome.ok ? { kind: 'view' } : { kind: 'edit', draft, error: outcome.message })
+		if (outcome.ok) setMode({ kind: 'view' })
+		else {
+			refocus.current = false
+			setMode({ ...edit, error: outcome.message, failed: true })
+		}
 	}
 
 	if (mode.kind === 'edit') {
@@ -59,16 +87,17 @@ export function RateCellView({ cell, label, disabled, onSave }: { cell: RateCell
 					spellCheck={false}
 					value={mode.draft}
 					placeholder={cell.table === null ? '' : formatRate(cell.table)}
-					onChange={(e) => setMode({ kind: 'edit', draft: e.target.value, error: null })}
+					onChange={(e) => setMode({ ...mode, draft: e.target.value, error: null })}
 					onFocus={(e) => e.currentTarget.select()}
-					onBlur={() => void commit(mode.draft)}
+					onBlur={() => void commit(mode, 'blur')}
 					onKeyDown={(e) => {
 						if (e.key === 'Enter') {
 							e.preventDefault()
-							void commit(mode.draft)
+							void commit(mode, 'enter')
 						} else if (e.key === 'Escape') {
 							e.preventDefault()
 							done.current = true
+							refocus.current = true
 							setMode({ kind: 'view' })
 						}
 					}}
@@ -91,12 +120,17 @@ export function RateCellView({ cell, label, disabled, onSave }: { cell: RateCell
 	const edited = saving ? true : cell.override !== null
 	return (
 		<button
+			ref={button}
 			type="button"
 			disabled={disabled || saving}
 			aria-label={describe(cell, label)}
 			title={describe(cell, label)}
 			data-edited={edited || undefined}
-			onClick={() => setMode({ kind: 'edit', draft: cell.override === null ? '' : formatRate(cell.override.usdPerMTok), error: null })}
+			onClick={() => {
+				// The exact number, never a rounded one: opening and leaving a cell must not change the price.
+				const seed = cell.override === null ? '' : String(cell.override.usdPerMTok)
+				setMode({ kind: 'edit', seed, draft: seed, error: null, failed: false })
+			}}
 			className={cn(
 				'num inline-flex h-7 w-full items-center justify-end gap-1 rounded-md px-1.5 text-[13px] whitespace-nowrap transition-[background-color,opacity] duration-100 enabled:hover:bg-muted enabled:active:scale-[0.96] disabled:cursor-default',
 				saving && 'opacity-60',

@@ -5,7 +5,14 @@ import { host } from '@/orca'
 export type PricesState =
 	| { readonly kind: 'loading' }
 	| { readonly kind: 'error'; readonly errorName: string }
-	| { readonly kind: 'ready'; readonly version: string; readonly rows: readonly PriceRow[]; readonly warnings: readonly string[] }
+	| {
+			readonly kind: 'ready'
+			readonly version: string
+			readonly rows: readonly PriceRow[]
+			readonly warnings: readonly string[]
+			/** When this panel last saved a change, so the cost column can wait for the snapshot built after it. */
+			readonly savedAt: number | null
+	  }
 
 export type SaveOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string }
 
@@ -33,12 +40,15 @@ export function usePrices(): { state: PricesState; save: (edit: PriceEdit) => Pr
 			const answer = await host.request('prices', input)
 			if (answer.status === 'error') {
 				if (live.current && !held.current && ask > applied.current) setState({ kind: 'error', errorName: answer.errorName })
-				return { ok: false, message: FILE_ERRORS[answer.errorName] ?? `Not saved (${answer.errorName})` }
+				// The file may have broken since the last read: read again so the chip and the lock show.
+				if (live.current && (input.edit !== undefined || input.reset !== undefined)) void send({})
+				return { ok: false, message: Object.hasOwn(FILE_ERRORS, answer.errorName) ? FILE_ERRORS[answer.errorName]! : `Not saved (${answer.errorName})` }
 			}
 			if (live.current && ask > applied.current) {
 				applied.current = ask
 				held.current = true
-				setState({ kind: 'ready', version: answer.version, rows: answer.rows, warnings: answer.warnings })
+				const wrote = input.edit !== undefined || input.reset !== undefined
+				setState((prev) => ({ kind: 'ready', version: answer.version, rows: answer.rows, warnings: answer.warnings, savedAt: wrote ? Date.now() : prev.kind === 'ready' ? prev.savedAt : null }))
 			}
 			return { ok: true }
 		} catch (error) {

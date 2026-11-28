@@ -60,7 +60,9 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 	const ctx: RowContext = {
 		unit,
 		max: Math.max(0, ...rows.map((r) => (unit === 'usd' ? (r.use.usd ?? 0) : r.use.tokens))),
-		recomputing: !snapshotPricedWith(core.version, prices.version),
+		// Only after a save here, and only until a snapshot built after it arrives: a failed rebuild or a file edited
+		// elsewhere never leaves the column dimmed.
+		recomputing: prices.savedAt !== null && core.builtAt < prices.savedAt && !snapshotPricedWith(core.version, prices.version),
 		locked: prices.warnings.some((w) => Object.hasOwn(FILE_WARNINGS, w)),
 		palette: modelPalette(rows.map((r) => ({ model: r.model, tokens: r.use.tokens, priced: r.use.usd !== null }))),
 		today,
@@ -140,9 +142,11 @@ function UseValue({ use, ctx }: { use: Use; ctx: RowContext }) {
 	return (
 		<span aria-busy={ctx.recomputing || undefined} className={cn('flex min-w-0 flex-col items-end gap-1 transition-opacity duration-150', ctx.recomputing && ctx.unit === 'usd' && 'opacity-50')}>
 			<span className="num text-[13px] whitespace-nowrap">{label}</span>
-			<span aria-hidden className="h-1 w-full max-w-24 rounded-full bg-[var(--chart-track)]">
-				{share > 0 && <span className="block h-full rounded-full bg-[var(--chart-n2)]" style={{ width: `${Math.max(share * 100, 3)}%` } as CSSProperties} />}
-			</span>
+			{share > 0 && (
+				<span aria-hidden className="h-1 w-full max-w-24 rounded-full bg-[var(--chart-track)]">
+					<span className="block h-full rounded-full bg-[var(--chart-n2)]" style={{ width: `${Math.max(share * 100, 3)}%` } as CSSProperties} />
+				</span>
+			)}
 		</span>
 	)
 }
@@ -177,23 +181,33 @@ function Source({ row, ctx }: { row: ModelRow; ctx: RowContext }) {
 
 function ResetButton({ row, ctx }: { row: ModelRow; ctx: RowContext }) {
 	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState<string | null>(null)
 	if (row.editedAt === null) return null
 	return (
-		<button
-			type="button"
-			disabled={busy || ctx.locked}
-			onClick={async () => {
-				setBusy(true)
-				await ctx.reset(row.model)
-				setBusy(false)
-			}}
-			title={row.source === null ? `Remove the prices set for ${row.model}` : `Back to ${sourceLabel(row.source)}`}
-			aria-label={`Reset ${row.model} to the table`}
-			className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-[background-color,color,scale] duration-100 enabled:hover:bg-muted enabled:hover:text-foreground enabled:active:scale-[0.96] disabled:opacity-50"
-		>
-			<RotateCcwIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
-			Reset
-		</button>
+		<span className="inline-flex items-center gap-1.5">
+			{error !== null && (
+				<span role="alert" className="text-[11px] text-[var(--chart-crit)]">
+					{error}
+				</span>
+			)}
+			<button
+				type="button"
+				disabled={busy || ctx.locked}
+				onClick={async () => {
+					setBusy(true)
+					setError(null)
+					const outcome = await ctx.reset(row.model)
+					setBusy(false)
+					if (!outcome.ok) setError(outcome.message)
+				}}
+				title={row.source === null ? `Remove the prices set for ${row.model}` : `Back to ${sourceLabel(row.source)}`}
+				aria-label={`Reset ${row.model} to the table`}
+				className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-[background-color,color,scale] duration-100 enabled:hover:bg-muted enabled:hover:text-foreground enabled:active:scale-[0.96] disabled:opacity-50"
+			>
+				<RotateCcwIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
+				Reset
+			</button>
+		</span>
 	)
 }
 

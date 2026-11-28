@@ -31,7 +31,6 @@ test('input: a read, an edit, a reset; anything else is invalid_params', () => {
 		[],
 		{ edit: {}, reset: 'x' },
 		{ reset: '' },
-		{ reset: 'has space' },
 		{ edit: { model: 'm', tier: 'reasoning', long: false, usdPerMTok: 1 } },
 		{ edit: { model: 'm', tier: 'input', long: 'no', usdPerMTok: 1 } },
 		{ edit: { model: 'm', tier: 'input', long: false, usdPerMTok: -1 } },
@@ -145,3 +144,23 @@ test('the handler answers in arrival order, rebuilds after a change, and reports
 		assert.equal(after.status === 'ready' && after.warnings.includes('overrides_malformed'), true)
 		await assert.rejects(call({ edit: { model: 'gemini-3-pro', tier: 'input', long: false, usdPerMTok: -2 } }), { code: 'invalid_params' })
 	}))
+
+test('a hand-formatted file is left alone by a change that changes nothing, and other top-level keys are never dropped', () =>
+	withHome(async (path) => {
+		await writePriceChange(path, table, edit('gemini-3-pro', 'input', 1), NOW)
+		const compact = JSON.stringify(JSON.parse(readFileSync(path, 'utf8')))
+		writeFileSync(path, compact)
+		assert.equal(await writePriceChange(path, table, edit('claude-opus-5-5', 'input', null), NOW), false)
+		assert.equal(readFileSync(path, 'utf8'), compact)
+
+		const noted = JSON.stringify({ version: 1, note: 'keep me', models: {} })
+		writeFileSync(path, noted)
+		await assert.rejects(writePriceChange(path, table, edit('gemini-3-pro', 'input', 2), NOW), { name: 'PriceOverridesMalformed' })
+		assert.equal(readFileSync(path, 'utf8'), noted)
+	}))
+
+test('any model id the loader accepts can be edited and reset; control characters cannot', () => {
+	assert.deepEqual(parsePricesInput({ reset: 'my model' }), { kind: 'reset', model: 'my model' })
+	assert.throws(() => parsePricesInput({ reset: 'a\nb' }), { code: 'invalid_params' })
+	assert.throws(() => parsePricesInput({ reset: '   ' }), { code: 'invalid_params' })
+})
