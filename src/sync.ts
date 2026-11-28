@@ -1172,8 +1172,9 @@ export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOpt
 	}
 	if (reader === null) return SKIPPED_OPENCODE_SYNC
 	try {
+		const cached = store.getSourceFiles('opencode')
 		try {
-			first = opencodeChanged(reader.discover(), store.getSourceFiles('opencode'))
+			first = opencodeChanged(reader.discover(), cached)
 		} catch {
 			return SKIPPED_OPENCODE_SYNC
 		}
@@ -1182,10 +1183,11 @@ export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOpt
 		await store.withWriteLock(async (writer) => {
 			// Everything is read from opencode before the first write, so a database that turns busy or changes shape
 			// halfway skips the pass instead of failing the sync with some sessions rewritten.
+			const cachedNow = writer.getSourceFiles('opencode')
 			let read: { discovered: number; removed: string[]; parsed: { session: DiscoveredOpencodeSession; parsed: ParsedOpencodeSession }[] }
 			try {
 				const discovered = reader.discover()
-				const { changed, removed } = opencodeChanged(discovered, writer.getSourceFiles('opencode'))
+				const { changed, removed } = opencodeChanged(discovered, cachedNow)
 				const parsed = changed.flatMap((session) => {
 					const one = reader.parse(session)
 					return one === null ? [] : [{ session, parsed: one }]

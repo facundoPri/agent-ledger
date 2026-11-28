@@ -283,6 +283,22 @@ test('readSubscriptionSources reads the login, CodexBar and opencode from explic
 	})
 })
 
+test('naming only a CodexBar directory never reads the real login or the real opencode database, but naming them does', async () => {
+	await withTempDir((root) => {
+		mkdirSync(join(root, 'cb'))
+		const bare = readSubscriptionSources({ codexbarDir: join(root, 'cb') })
+		assert.deepEqual([bare.sources.claudeAccount, bare.sources.opencode, bare.error], [null, null, null])
+		const previous = process.env.AGENT_LEDGER_OPENCODE_DIR
+		process.env.AGENT_LEDGER_OPENCODE_DIR = join(root, 'missing')
+		try {
+			assert.match(readSubscriptionSources({ codexbarDir: join(root, 'cb') }).error ?? '', /opencode data directory not found/)
+		} finally {
+			if (previous === undefined) delete process.env.AGENT_LEDGER_OPENCODE_DIR
+			else process.env.AGENT_LEDGER_OPENCODE_DIR = previous
+		}
+	})
+})
+
 test('a torn .claude.json fails without quoting the file', async () => {
 	await withTempDir((root) => {
 		writeFileSync(join(root, 'claude.json'), `{"oauthAccount":{"emailAddress":"${SECRET_EMAIL}`)
@@ -486,6 +502,40 @@ test('a locked or corrupt opencode.db skips the pass: the Claude sync succeeds a
 			assert.deepEqual(cacheRows(ledger, "SELECT COUNT(*) AS n FROM source_file WHERE provider = 'opencode'"), [{ n: 1 }])
 		} finally {
 			store.close()
+		}
+	})
+})
+
+test('an opencode.db that fails after the lock is taken changes no cached row and does not fail the sync', async () => {
+	await withTempDir(async (root) => {
+		const dir = join(root, 'oc')
+		const ledger = join(root, 'ledger')
+		const claudeDir = join(root, 'claude')
+		mkdirSync(claudeDir)
+		const message = (id: string, cost: number) => ({ id, created: 1001, cost, tokens: { input: 10, output: 2, reasoning: 0, read: 0, write: 0 } })
+		const db = makeOpencode(dir, [
+			{ id: 'ses_a', parent: null, created: 1000, messages: [message('msg_a1', 2)] },
+			{ id: 'ses_b', parent: null, created: 2000, messages: [message('msg_b1', 3)] },
+		])
+		const store = new CacheStore({ ledgerHome: ledger })
+		try {
+			await syncCache({ store, claudeDir, opencodeDir: dir, includeJournal: false, orcaDir: join(root, 'orca') })
+			// A change and a removal are pending, so the first listing says there is work; then the table vanishes under the lock.
+			db.prepare("DELETE FROM message WHERE session_id = 'ses_b'").run()
+			db.prepare("DELETE FROM session WHERE id = 'ses_b'").run()
+			db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run('msg_a2', 'ses_a', 1500, 1500, JSON.stringify({ role: 'assistant', modelID: 'vendor/model-a', cost: 4, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }))
+			const lock = store.withWriteLock.bind(store)
+			store.withWriteLock = ((run: Parameters<typeof lock>[0]) => {
+				db.exec('ALTER TABLE message RENAME TO message_gone')
+				return lock(run)
+			}) as typeof store.withWriteLock
+			const result = await syncOpencodeCache(store, { claudeDir, opencodeDir: dir })
+			assert.equal(result.skipped, true)
+			assert.deepEqual(cacheRows(ledger, "SELECT session_id FROM thread WHERE provider = 'opencode' ORDER BY session_id"), [{ session_id: 'ses_a' }, { session_id: 'ses_b' }])
+			assert.deepEqual(cacheRows(ledger, "SELECT COUNT(*) AS n FROM request r JOIN thread t ON t.id = r.thread WHERE t.provider = 'opencode'"), [{ n: 2 }])
+		} finally {
+			store.close()
+			db.close()
 		}
 	})
 })

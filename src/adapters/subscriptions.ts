@@ -216,10 +216,12 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 	}
 	// A run that names its own CodexBar directory (a fixture) must not read the owner's real login or opencode database.
 	const synthetic = options?.codexbarDir !== undefined || process.env.AGENT_LEDGER_CODEXBAR_DIR !== undefined
-	const claudeAccount = attempt<ClaudeAccountFacts | null>(null, () => (synthetic && options?.claudeJsonPath === undefined ? null : readClaudeAccount(options)))
+	const namesClaudeJson = options?.claudeJsonPath !== undefined || process.env.AGENT_LEDGER_CLAUDE_JSON !== undefined
+	const namesOpencode = options?.opencodeDir !== undefined || process.env.AGENT_LEDGER_OPENCODE_DIR !== undefined
+	const claudeAccount = attempt<ClaudeAccountFacts | null>(null, () => (synthetic && !namesClaudeJson ? null : readClaudeAccount(options)))
 	const codexbarSamples = attempt<readonly WindowSample[]>([], () => [...readCodexbarAccounts('claude', options), ...readCodexbarAccounts('gemini', options)])
 	const opencode = attempt<OpencodeSummary | null>(null, () => {
-		if (!opencodeEnabled(options ?? {}) || (synthetic && options?.opencodeDir === undefined)) return null
+		if (!opencodeEnabled(options ?? {}) || (synthetic && !namesOpencode)) return null
 		const reader = openOpencode(options)
 		if (reader === null) return null
 		try {
