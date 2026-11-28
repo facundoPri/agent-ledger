@@ -60,7 +60,7 @@ El flujo de trabajo actual está en la sección "Tickets" de `AGENTS.md`.
 | FAC-442 | #88 | agent-ledger v2 W2-a: Plan screen | Done | cerrado (completed) |  | #76 |
 | FAC-443 | #89 | agent-ledger v2 W2-b: Models screen | Done | cerrado (completed) |  | #76 |
 | FAC-444 | #90 | agent-ledger v2 W2-c: Sessions screen with cache history and drill-downs | In Review | abierto |  | #76 |
-| FAC-445 | #91 | agent-ledger v2 W2-d: Tools screen | In Review | abierto |  | #76 |
+| FAC-445 | #91 | agent-ledger v2 W2-d: Tools screen | Done | cerrado (completed) |  | #76 |
 | FAC-446 | #92 | agent-ledger v2 W2-e: Repos screen | In Review | abierto |  | #76 |
 | FAC-447 | #93 | agent-ledger v2 W2-f: Settings: review and edit prices | Done | cerrado (completed) |  | #76 |
 | FAC-448 | #94 | agent-ledger v2 W3-a: Measure speed inside Orca | Backlog | abierto |  | #76 |
@@ -109,3 +109,4 @@ El flujo de trabajo actual está en la sección "Tickets" de `AGENTS.md`.
 | FAC-533 | #138 | Sessions: reach the context chart by keyboard | Backlog | abierto |  | #76 |
 | FAC-534 | #139 | Tools: slowest calls and command shapes exact for every filter | Backlog | abierto |  | #76 |
 | FAC-535 | #140 | command-class: skip break/continue, and classify Codex's exec wrapper | Backlog | abierto |  | #76 |
+| FAC-536 | #143 | Snapshot: page the growing parts (tools, hourly) by month so they stay under Orca's answer limit | Backlog | abierto |  | #76 |
