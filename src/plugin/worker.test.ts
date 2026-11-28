@@ -806,6 +806,115 @@ test('unchanged agent.status.changed done sync still posts ledger.changed withou
 	assert.deepEqual(worker.refusals, [])
 })
 
+function appendThirdRequest(claudeDir: string): void {
+	const line = JSON.stringify({
+		parentUuid: 'u3',
+		sessionId: 'sess-worker-001',
+		cwd: '/tmp/synthetic-worker',
+		gitBranch: 'main',
+		timestamp: new Date(getLocalDayBounds(Date.now()).startMs + 25 * 60_000).toISOString(),
+		message: {
+			id: 'msg_worker_003',
+			type: 'message',
+			role: 'assistant',
+			model: 'claude-opus-5-5[1m]',
+			content: [{ type: 'text', text: SENTINEL }],
+			usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10 },
+		},
+		type: 'assistant',
+	})
+	appendFileSync(join(claudeDir, 'projects', 'proj-worker', 'sess-worker-001.jsonl'), `${line}\n`, 'utf8')
+}
+
+/** Another process holds the cache write lock, so a sync that changed files waits on it (up to 5 s). */
+function holdCacheLock(): () => void {
+	const lock = join(process.env.AGENT_LEDGER_HOME!, '.cache.lock')
+	writeFileSync(lock, `${process.pid}:0:held`)
+	return () => rmSync(lock, { force: true })
+}
+
+test('answers ping, views and plan at once while a sync waits, and builds a missed view after it lands', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const built = await worker.request('view', { name: 'waste', range: '7d' })
+	assert.equal(built.status, 'ready')
+
+	const release = holdCacheLock()
+	try {
+		appendThirdRequest(claudeDir)
+		const refresh = await worker.request('view', { name: 'summary', refresh: true })
+		assert.equal(refresh.status, 'syncing')
+		assert.equal(refresh.view?.view, 'summary', 'the last summary stays on screen during the sync')
+
+		const startedAt = Date.now()
+		const ping = await worker.request('ledger.ping')
+		assert.equal(ping.ok, true)
+		const cached = await worker.request('view', { name: 'waste', range: '7d' })
+		assert.equal(cached.status, 'ready', 'a view built before the sync answers from the cache')
+		assert.deepEqual(cached.view, built.view)
+		// The worker no longer precomputes Cache, so it is built on demand, behind the sync.
+		const missed = await worker.request('view', { name: 'cache' })
+		assert.equal(missed.status, 'syncing')
+		assert.equal(missed.view, null)
+		const plan = await worker.request('plan', {})
+		assert.notEqual(plan.status, 'error')
+		assert.ok(Date.now() - startedAt < 1_000, 'no handler waited for the sync holding the lock')
+		assert.equal(worker.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the sync is still waiting')
+	} finally {
+		release()
+	}
+
+	await waitFor(() => worker!.logs.filter((line) => line.includes('claude synced:')).length === 2, 8_000)
+	const summary = await worker.request('view', { name: 'summary' })
+	assert.equal(summary.status, 'ready')
+	if (summary.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(summary.view.totals.requests, 3)
+	const cache = await worker.request('view', { name: 'cache' })
+	assert.equal(cache.status, 'ready')
+	assert.equal(cache.view.view, 'cache')
+	assert.deepEqual(worker.refusals, [])
+})
+
+test('a sync whose cache.db did not change keeps every cached view', async () => {
+	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
+	createMinimalClaudeFixture(claudeDir)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const waste = await worker.request('view', { name: 'waste', range: '7d' })
+	const cache = await worker.request('view', { name: 'cache' })
+	assert.equal(waste.status, 'ready')
+	assert.equal(cache.status, 'ready')
+
+	const postsBefore = worker.posts.filter((p) => p.event === 'ledger.changed').length
+	mock.timers.enable({ apis: ['setTimeout'] })
+	try {
+		await worker.emit('agent.status.changed', { workspaceId: null, paneKey: 'tab-1:pane-4', state: 'done', receivedAt: Date.now() })
+		mock.timers.tick(5_000)
+	} finally {
+		mock.timers.reset()
+	}
+	await waitFor(() => worker!.posts.filter((p) => p.event === 'ledger.changed').length > postsBefore)
+	assert.equal(worker.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the sync found nothing new')
+
+	// Hold the next sync, so a dropped view would answer `syncing` instead of coming from the cache.
+	const release = holdCacheLock()
+	try {
+		appendThirdRequest(claudeDir)
+		await worker.request('view', { name: 'summary', refresh: true })
+		const wasteAfter = await worker.request('view', { name: 'waste', range: '7d' })
+		const cacheAfter = await worker.request('view', { name: 'cache' })
+		assert.equal(wasteAfter.status, 'ready')
+		assert.equal(cacheAfter.status, 'ready')
+		assert.deepEqual(wasteAfter.view, waste.view, 'the 7d window kept its anchor and its view')
+		assert.deepEqual(cacheAfter.view, cache.view)
+	} finally {
+		release()
+	}
+	await waitFor(() => worker!.logs.filter((line) => line.includes('claude synced:')).length === 2, 8_000)
+})
+
 test('resolves workspaces from workspace.list, filters threads by cwd prefix, and excludes remote hosts', async () => {
 	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
 	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000

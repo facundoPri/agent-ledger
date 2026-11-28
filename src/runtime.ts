@@ -61,10 +61,14 @@ function probeZstd(): ProbeCheck {
 	}
 }
 
+/** A thread that loads this TypeScript module, the way the plugin's sync thread loads its own, and echoes back. */
 function probeWorkerThreads(): Promise<ProbeCheck> {
 	const payload = 'agent-ledger-worker-roundtrip-probe'
-	const script =
-		"import { parentPort, workerData } from 'node:worker_threads'; parentPort?.postMessage(workerData);"
+	const script = [
+		"import { parentPort, workerData } from 'node:worker_threads';",
+		'const loaded = await import(workerData.url);',
+		"parentPort?.postMessage(typeof loaded.probe === 'function' ? workerData.payload : null);",
+	].join('\n')
 
 	return new Promise((resolve) => {
 		let settled = false
@@ -85,7 +89,7 @@ function probeWorkerThreads(): Promise<ProbeCheck> {
 		}, 5000)
 
 		try {
-			worker = new Worker(script, { eval: true, workerData: payload })
+			worker = new Worker(script, { eval: true, workerData: { payload, url: import.meta.url } })
 			worker.once('message', (received: unknown) => {
 				if (received === payload) {
 					finish({ status: 'ok' })
