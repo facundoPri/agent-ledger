@@ -8,7 +8,7 @@ import type { IsoDay } from '@/shell/filters'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
-import { firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
+import { busyStretches, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
 import { decodeSessions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -140,6 +140,18 @@ describe('session detail', () => {
 			['opus', 'subagent', 1, 0.5, 0, 0],
 		])
 		expect(modelRoles(d, 'tokens').map((m) => m.tokens)).toEqual([230, 135, 65])
+	})
+
+	test('a thread busy twice with a long idle between draws as two stretches', () => {
+		const d = detail()
+		;(d as { activity: SessionDetail['activity'] }).activity = { dims: { thread: ['main', 'sub'] }, rows: { thread: [1, 1, 1], state: ['model', 'model', 'model'], start: [1_000, 2_500, 10_000_000], end: [2_000, 3_000, 10_001_000], ms: [1_000, 500, 1_000] } }
+		const stretches = busyStretches(d, 180_000)
+		// Its tool call at 1.6 s falls inside the first stretch.
+		expect(stretches.get('sub')).toEqual([
+			{ start: 1_000, end: 3_000 },
+			{ start: 10_000_000, end: 10_001_000 },
+		])
+		expect(stretches.get('main')).toEqual([{ start: 1_100, end: 1_900 }])
 	})
 
 	test('the first rebuild opens the request it happened on, the earliest over every thread', () => {

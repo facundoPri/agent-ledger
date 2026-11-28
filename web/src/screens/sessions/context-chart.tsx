@@ -77,6 +77,8 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 	if (rows.length === 0) return null
 	const max = niceMax(Math.max(1, ...cols.map((c) => c.prompt)))
 	const step = cols.length === 0 ? 0 : w / cols.length
+	// A label near either end grows inward, so it never runs past the chart.
+	const edgeAnchor = (x: number): 'start' | 'middle' | 'end' => (x < AXIS_W + 24 ? 'start' : x > AXIS_W + w - 24 ? 'end' : 'middle')
 	// Few requests still draw thin columns, centred in their slot, so the chart never turns into blocks.
 	const bar = Math.min(10, Math.max(1, step - (step > 3 ? 1 : 0)))
 	const inset = (step - bar) / 2
@@ -115,11 +117,17 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 			gaps.push({ x, label: `⫽ ${formatDuration(c.gapMs).replace(/ \d+s$/, '')}` })
 			lastGap = x
 		}
-		if (at === null || at === undefined || x - lastTick < 82 || x > AXIS_W + w - 24) return
+		if (at === null || at === undefined || x > AXIS_W + w - 24) return
 		const day = new Date(at).toDateString()
-		ticks.push({ x, label: day !== lastDay ? `${shortDate(at)} ${clock(at)}` : clock(at) })
+		const label = day !== lastDay ? `${shortDate(at)} ${clock(at)}` : clock(at)
+		// Roughly 6 px a character at the axis size; a label starts where the last one ended, plus a gap.
+		const width = label.length * 6
+		const anchor = edgeAnchor(x)
+		const left = anchor === 'start' ? x : anchor === 'end' ? x - width : x - width / 2
+		if (left < lastTick + 12) return
+		ticks.push({ x, label })
 		lastDay = day
-		lastTick = x
+		lastTick = left + width
 	})
 	const shown = dragView ?? selection
 	const selX = (() => {
@@ -185,7 +193,7 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 						const freshH = TOP + PLOT_H - freshTop
 						return (
 							<g key={k}>
-								<rect x={x} y={top} width={bar} height={TOP + PLOT_H - top} fill="var(--chart-n4)" />
+								<rect x={x} y={top} width={bar} height={TOP + PLOT_H - top} fill="var(--chart-n3)" />
 								{c.fresh > 0 && <rect x={x} y={top} width={bar} height={Math.max(1, freshH)} fill="var(--chart-n1)" />}
 								{c.compaction && <line x1={x + bar / 2} x2={x + bar / 2} y1={TOP} y2={TOP + PLOT_H} stroke="var(--chart-ink-2)" strokeDasharray="2 3" />}
 								{c.rebuild && <path d={`M${x + bar / 2 - 4},1h8l-4,7z`} fill={STATUS.warn} />}
@@ -195,12 +203,12 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 					})}
 					<line x1={AXIS_W} x2={AXIS_W + w} y1={TOP + PLOT_H} y2={TOP + PLOT_H} stroke="var(--chart-axis)" />
 					{gaps.map((g, i) => (
-						<text key={`g${i}`} className="ck-text" x={g.x} y={TOP + PLOT_H + 11} textAnchor="middle">
+						<text key={`g${i}`} className="ck-text" x={g.x} y={TOP + PLOT_H + 11} textAnchor={edgeAnchor(g.x)}>
 							{g.label}
 						</text>
 					))}
 					{ticks.map((t, i) => (
-						<text key={`t${i}`} className="ck-text" x={t.x} y={height - 3} textAnchor="middle">
+						<text key={`t${i}`} className="ck-text" x={t.x} y={height - 3} textAnchor={edgeAnchor(t.x)}>
 							{t.label}
 						</text>
 					))}

@@ -134,10 +134,8 @@ test('time split counts parallel threads once and leaves long waits as idle; Mod
 	assert.deepEqual(d.totals.time, { activeMs: 6 * MIN, modelMs: 4 * MIN, toolMs: 2 * MIN, waitMs: 6 * MIN, idleMs: 61 * MIN }, 'the subagent ran inside the tool call')
 	const lane = (state: 'model' | 'wait', threadId: string) =>
 		d.activity.rows.state.flatMap((st, i) => (st === state && d.activity.dims.thread[d.activity.rows.thread[i]!] === threadId ? [[d.activity.rows.start[i]! - T0, d.activity.rows.end[i]! - T0]] : []))
-	assert.deepEqual(lane('wait', 's'), [
-		[4 * MIN, 10 * MIN],
-		[11 * MIN, 72 * MIN],
-	])
+	// The 61 minutes away are idle, not waiting on you: the lane leaves them out and the timeline folds them.
+	assert.deepEqual(lane('wait', 's'), [[4 * MIN, 10 * MIN]])
 	assert.equal(lane('model', 's').length, 4)
 	assert.deepEqual(lane('model', 'sub'), [[2 * MIN, 2.5 * MIN]])
 	assert.deepEqual(d.skills.dims.skill, ['tdd'])

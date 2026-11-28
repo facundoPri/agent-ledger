@@ -233,7 +233,7 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 	const addedTotal = added.reduce((s, a) => s + a.tokens, 0)
 	const totalRebuilds = d.totals.breaks.rebuilds
 	const legend: Series[] = [
-		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n4)' },
+		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n3)' },
 		{ key: 'fresh', label: 'not from cache', color: 'var(--chart-n1)' },
 	]
 	const requestsIn = (rows: readonly number[]) => rows.reduce((s, i) => s + d.requests.rows.n[i]!, 0)

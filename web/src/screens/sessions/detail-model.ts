@@ -239,7 +239,7 @@ export function skillChips(d: SessionDetail): SkillChip[] {
 export const ADDED_LABEL: Readonly<Record<AdditionKind, string>> = {
 	tool_result: 'Tool results',
 	user: 'Your messages',
-	injected: 'Injected (hooks, reminders)',
+	injected: 'Hooks and reminders',
 	base: 'System prompt and tools',
 	compaction_summary: 'Compaction summary',
 	skill_body: 'Skill bodies',
@@ -280,4 +280,30 @@ export const CAUSE_LABEL: Readonly<Record<string, string>> = {
 	model_switch: 'model switch',
 	prefix_mutation: 'prefix change',
 	unexplained: 'unexplained',
+}
+
+/**
+ * The stretches each thread worked, by thread id: its activity and tool calls, merged while the gap between them is
+ * at most `gapMs`. A subagent idle for days draws as several bars, so the timeline can fold the days between.
+ */
+export function busyStretches(d: SessionDetail, gapMs: number): Map<string, { start: number; end: number }[]> {
+	const byThread = new Map<string, { start: number; end: number }[]>()
+	const add = (thread: string, start: number, end: number) => {
+		const list = byThread.get(thread) ?? []
+		list.push({ start, end: Math.max(start, end) })
+		byThread.set(thread, list)
+	}
+	d.activity.rows.thread.forEach((t, i) => add(d.activity.dims.thread[t]!, d.activity.rows.start[i]!, d.activity.rows.end[i]!))
+	d.spans.rows.thread.forEach((t, i) => add(d.spans.dims.thread[t]!, d.spans.rows.start[i]!, d.spans.rows.end[i]!))
+	for (const [thread, list] of byThread) {
+		list.sort((a, b) => a.start - b.start)
+		const merged: { start: number; end: number }[] = []
+		for (const s of list) {
+			const last = merged.at(-1)
+			if (last !== undefined && s.start - last.end <= gapMs) last.end = Math.max(last.end, s.end)
+			else merged.push({ ...s })
+		}
+		byThread.set(thread, merged)
+	}
+	return byThread
 }

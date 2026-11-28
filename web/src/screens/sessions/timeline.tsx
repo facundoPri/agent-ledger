@@ -4,10 +4,13 @@ import { Legend, TipRow, type Series } from '@/charts/base'
 import { PackedLanes, type Lane, type LaneMarker, type LaneSpan } from '@/charts/packed-lanes'
 import { STATUS, TIME_KIND, type ModelPalette } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
-import { modelLookup, modelSwitches, type SubagentRow, type ThreadView } from './detail-model'
+import { busyStretches, modelLookup, modelSwitches, type SubagentRow, type ThreadView } from './detail-model'
 import { clock, formatDuration } from './list-model'
 import { Amount } from './ui'
 import type { Unit } from '@/shell/filters'
+
+/** Idle past this folds on the axis (as in Context and cache, a gap past the cache TTL is worth showing). */
+const FOLD_OVER_MS = 3 * 60_000
 
 export interface TimelineProps {
 	readonly detail: SessionDetail
@@ -64,30 +67,34 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 			const name = d.skills.dims.skill[k.skill[i]!]!
 			skills.push({ id: `k${i}`, start: k.start[i]!, durMs: Math.max(1, k.end[i]! - k.start[i]!), color: 'var(--chart-ink-2)', outline: true, tip: <TipRow label={`/${name}`} value={`${k.requests[i]} req · ${formatDuration(k.end[i]! - k.start[i]!)}`} /> })
 		}
+		// One bar per stretch a subagent worked, not one from its first to its last activity: a bar across days of idle
+		// would keep the axis from folding those days.
+		const stretches = busyStretches(d, FOLD_OVER_MS)
 		const subs: LaneSpan[] = subagents
 			.filter((r) => r.start !== null && r.end !== null)
-			.map((r) => {
+			.flatMap((r) => {
 				if (r.model !== null) seen.add(r.model)
-				return {
-					id: `s${r.id}`,
-					start: r.start!,
-					durMs: Math.max(1, r.end! - r.start!),
+				const tip = (
+					<>
+						<TipRow label={r.type} value={formatDuration(r.ms)} />
+						<TipRow label={[r.model, r.effort].filter(Boolean).join(' · ')} value={<Amount usd={r.usd} tokens={r.tokens} unit={unit} />} />
+					</>
+				)
+				return (stretches.get(r.id) ?? [{ start: r.start!, end: r.end! }]).map((s, k) => ({
+					id: `s${r.id}:${k}`,
+					start: s.start,
+					durMs: Math.max(1, s.end - s.start),
 					color: r.model === null ? 'var(--chart-ring)' : palette.color(r.model),
 					ring: r.model === null ? false : palette.ring(r.model),
-					tip: (
-						<>
-							<TipRow label={r.type} value={formatDuration(r.ms)} />
-							<TipRow label={[r.model, r.effort].filter(Boolean).join(' · ')} value={<Amount usd={r.usd} tokens={r.tokens} unit={unit} />} />
-						</>
-					),
-				}
+					tip,
+				}))
 			})
 		const lanes: Lane[] = [
 			{ key: 'model', label: 'Model', spans: model },
 			{ key: 'tools', label: 'Tools', spans: tools },
 			...(skills.length > 0 ? [{ key: 'skills', label: 'Skills', spans: skills }] : []),
 			...(you.length > 0 ? [{ key: 'you', label: 'You', spans: you }] : []),
-			...(subs.length > 0 ? [{ key: 'subagents', label: 'Subagents', spans: subs, rows: subs.length }] : []),
+			...(subs.length > 0 ? [{ key: 'subagents', label: 'Subagents', spans: subs, rows: subagents.length }] : []),
 		]
 		const main = views.find((v) => v.role !== 'subagent')
 		const markers: LaneMarker[] = (main === undefined ? [] : modelSwitches(d, main.rows))
@@ -104,7 +111,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 	const sampled = d.spans.marks < d.spans.toolCalls || d.requests.merged
 	return (
 		<div className="flex flex-col gap-1.5">
-			<PackedLanes lanes={lanes} markers={markers} label="Session timeline" />
+			<PackedLanes lanes={lanes} markers={markers} foldOverMs={FOLD_OVER_MS} label="Session timeline" />
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 				<Legend items={legend} />
 				{sampled && (
@@ -112,7 +119,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 						kind="sample"
 						explain={`Drawing ${d.spans.marks.toLocaleString('en-US')} of ${d.spans.toolCalls.toLocaleString('en-US')} tool calls${d.requests.merged ? ` and ${d.requests.rows.id.length.toLocaleString('en-US')} of ${d.requests.total.toLocaleString('en-US')} requests` : ''}; small neighbours merged. Every call is counted.`}
 					>
-						≈ sample
+						{d.spans.marks < d.spans.toolCalls ? `≈ ${d.spans.marks.toLocaleString('en-US')} of ${d.spans.toolCalls.toLocaleString('en-US')} calls drawn` : `≈ ${d.requests.rows.id.length.toLocaleString('en-US')} of ${d.requests.total.toLocaleString('en-US')} requests drawn`}
 					</Basis>
 				)}
 			</div>

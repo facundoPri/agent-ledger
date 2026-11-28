@@ -5,7 +5,7 @@ import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
 import type { PriceSnapshot } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
-import { buildSlices, timeSplit, type TimeSplit } from './slices.ts'
+import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
 	ANSWER_MAX_BYTES,
 	Dict,
@@ -589,7 +589,9 @@ function buildActivity(models: readonly ThreadModel[], threadDict: Dict<string>,
 		for (const state of ['model', 'wait'] as const) {
 			const want = state === 'model' ? 'model' : 'wait_input'
 			let last = -1
-			for (const slice of model.slices.filter((s) => s.state === want).sort((a, b) => a.start - b.start)) {
+			// A wait past `IDLE_AFTER_MS` is idle, not waiting on you: the timeline folds it instead of drawing it.
+			const slices = model.slices.filter((s) => s.state === want && (state === 'model' || s.end - s.start <= IDLE_AFTER_MS))
+			for (const slice of slices.sort((a, b) => a.start - b.start)) {
 				const ms = slice.end - slice.start
 				// Merge within one bucket of the mark's start, so a run of close turns never grows into one solid mark.
 				if (last !== -1 && slice.start - rows.start[last]! < bucketMs) {

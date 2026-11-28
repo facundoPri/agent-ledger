@@ -107,7 +107,7 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 				<thead className="text-muted-foreground">
 					<tr>
 						<th className="pb-1 text-left font-normal">Skill</th>
-						<th className="hidden pb-1 font-normal min-[420px]:table-cell" />
+						<th className="hidden w-[22%] pb-1 font-normal min-[420px]:table-cell" />
 						<th className="w-11 pb-1 text-right font-normal">Runs</th>
 						<th className="w-[3.75rem] pb-1 text-right font-normal">Sessions</th>
 						<th className="w-[7.5rem] pb-1 text-right font-normal">
