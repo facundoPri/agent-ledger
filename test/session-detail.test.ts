@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Addition, ModelId, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan } from '../src/domain.ts'
+import type { Addition, ModelId, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan, Wake } from '../src/domain.ts'
 import { parsePriceSnapshot } from '../src/engine/cost.ts'
 import { buildSessionAnswer, type RequestDetail, type SessionDetail, type SessionDetailInput, type SpanDetail } from '../src/engine/session-detail.ts'
 import { ANSWER_MAX_BYTES } from '../src/engine/snapshot.ts'
@@ -108,6 +108,41 @@ test('one row per request with its break, and rebuilds split by cause with compa
 	assert.equal(main.rebuilds, 1)
 	assert.equal(sub.label, 'general-purpose')
 	assert.equal(d.threads[0], main, 'main first')
+})
+
+test('time split counts parallel threads once and leaves long waits as idle; Model and You lanes; skill runs', () => {
+	const wake = (threadId: string, at: number): Wake => ({ thread: threadId as ThreadId, at, source: 'human', detail: 'user:human' })
+	const d = detail(
+		input({
+			threads: [thread('s'), thread('sub', { sessionId: 's', source: 'subagent', agentType: 'Explore', parent: { thread: 's' as ThreadId, toolUseId: 'x' } })],
+			requests: [
+				request('s', 0, T0 + MIN),
+				request('s', 1, T0 + 4 * MIN),
+				request('s', 2, T0 + 11 * MIN, { skill: 'tdd' }),
+				request('s', 3, T0 + 73 * MIN, { skill: 'tdd' }),
+				request('sub', 0, T0 + 2.5 * MIN),
+			],
+			timeline: {
+				toolSpans: [span('s', 't1', T0 + MIN, 2 * MIN)],
+				wakes: [wake('s', T0), wake('s', T0 + 10 * MIN), wake('s', T0 + 72 * MIN), wake('sub', T0 + 2 * MIN)],
+				compactions: [],
+				errors: [],
+				outOfOrder: 0,
+			},
+		}),
+	)
+	assert.deepEqual(d.totals.time, { activeMs: 6 * MIN, modelMs: 4 * MIN, toolMs: 2 * MIN, waitMs: 6 * MIN, idleMs: 61 * MIN }, 'the subagent ran inside the tool call')
+	const lane = (state: 'model' | 'wait', threadId: string) =>
+		d.activity.rows.state.flatMap((st, i) => (st === state && d.activity.dims.thread[d.activity.rows.thread[i]!] === threadId ? [[d.activity.rows.start[i]! - T0, d.activity.rows.end[i]! - T0]] : []))
+	assert.deepEqual(lane('wait', 's'), [
+		[4 * MIN, 10 * MIN],
+		[11 * MIN, 72 * MIN],
+	])
+	assert.equal(lane('model', 's').length, 4)
+	assert.deepEqual(lane('model', 'sub'), [[2 * MIN, 2.5 * MIN]])
+	assert.deepEqual(d.skills.dims.skill, ['tdd'])
+	assert.equal(d.skills.rows.requests[0], 2, 'two consecutive requests are one run')
+	assert.equal(d.skills.rows.end[0]! - d.skills.rows.start[0]!, 62 * MIN)
 })
 
 test('tokens added since the previous request are split by source and scaled to the prompt growth', () => {
