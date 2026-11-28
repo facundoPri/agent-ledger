@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { Addition, ModelId, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan, Wake } from '../src/domain.ts'
 import { parsePriceSnapshot } from '../src/engine/cost.ts'
 import { buildSessionAnswer, type RequestDetail, type SessionDetail, type SessionDetailInput, type SpanDetail } from '../src/engine/session-detail.ts'
-import { ANSWER_MAX_BYTES } from '../src/engine/snapshot.ts'
+import { ANSWER_MAX_BYTES, answerSize, PART_BUDGET_BYTES } from '../src/engine/snapshot.ts'
 
 const T0 = Date.UTC(2026, 10, 20, 12)
 const MIN = 60_000
@@ -194,7 +194,8 @@ test('a session too large for 1 MiB merges request rows and keeps the largest si
 		requests.push(request('s', k, T0 + k * 1_000, { tokens: tokens({ uncached: 10, cacheRead: k === 777 ? 900_000 : 1_000 + k, output: 5 }) }))
 	}
 	const d = detail(input({ requests }))
-	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES)
+	assert.ok(answerSize(d) <= PART_BUDGET_BYTES + 1_024, `${answerSize(d)} in Orca's units`)
+	assert.ok(answerSize(d) < ANSWER_MAX_BYTES)
 	assert.equal(d.requests.merged, true)
 	assert.equal(d.requests.total, 30_000)
 	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 30_000)
@@ -242,7 +243,7 @@ test('a session with many threads and tool classes still fits under 1 MiB', () =
 		for (let c = 0; c < 1_000; c += 1) spans.push(span(t.id, `${t.id}-t${c}`, T0 + (k * 1_000 + c) * 1_000, 500, { cls: `cls${c % 12}` }))
 	})
 	const d = detail(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } }))
-	assert.ok(Buffer.byteLength(JSON.stringify(d)) < ANSWER_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(d))} bytes`)
+	assert.ok(answerSize(d) <= PART_BUDGET_BYTES + 1_024, `${answerSize(d)} in Orca's units`)
 	assert.equal(d.spans.rows.n.reduce((a, b) => a + b, 0), 41_000, 'every call is still counted')
 	assert.equal(d.requests.rows.n.reduce((a, b) => a + b, 0), 4_100)
 })

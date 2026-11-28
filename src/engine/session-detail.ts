@@ -1,5 +1,5 @@
 // v2 session detail: what `session(id)` answers. Pure: the sync thread hands in one session's facts and the price table.
-// The list answer stays under 1 MiB by merging spans per time bucket and, when needed, request rows; the drill-downs
+// The list answer stays under its budget in Orca's units by merging spans per time bucket and, when needed, request rows; the drill-downs
 // (`req`, `span`) answer one request or one tool call in full.
 import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
@@ -7,8 +7,9 @@ import type { PriceSnapshot } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
-	ANSWER_MAX_BYTES,
+	answerSize,
 	Dict,
+	PART_BUDGET_BYTES,
 	cacheReadRates,
 	liveRequestsByThread,
 	priceOf,
@@ -30,8 +31,8 @@ import {
 
 /** Marks per thread the timeline can draw; spans in the same bucket merge into one mark. */
 export const MARKS_PER_THREAD = 1_500
-/** Room left under `ANSWER_MAX_BYTES` for the answer's envelope and Orca's framing. */
-const LIST_BUDGET_BYTES = Math.floor(ANSWER_MAX_BYTES * 0.95)
+/** The list answer's budget in Orca's units (`answerSize`), the same as a snapshot part's. */
+const LIST_BUDGET_BYTES = PART_BUDGET_BYTES
 
 export interface SessionDetailInput {
 	readonly sessionId: string
@@ -668,7 +669,8 @@ export function buildSessionAnswer(input: SessionDetailInput, query: SessionQuer
 	return answerSession(buildSessionModel(input), query)
 }
 
-const byteLength = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
+/** What Orca counts for a piece of the answer, not its JSON bytes: a number in a column costs 12 B, not ~4. */
+const byteLength = (value: unknown): number => answerSize(value)
 
 export function answerSession(session: SessionModel, query: SessionQuery): SessionAnswer | null {
 	const { input, models, facts, events, codex } = session
