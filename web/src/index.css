@@ -1,4 +1,5 @@
 @import 'tailwindcss' source('.');
+@source not "./charts";
 
 @custom-variant dark (&:is(.dark *));
 
