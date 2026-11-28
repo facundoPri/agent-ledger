@@ -90,7 +90,7 @@ test('on: one request with the bearer token to api.anthropic.com, the reading is
 		assert.equal(f.calls[0]!.url, USAGE_API_URL)
 		assert.equal(f.calls[0]!.headers.Authorization, `Bearer ${TOKEN}`)
 		assert.deepEqual(readUsageApiLines(home), [
-			{ at: NOW, five_hour: { used_percentage: 13, resets_at: Date.parse('2026-11-28T20:00:00.539Z') }, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00.539Z') } },
+			{ at: NOW, five_hour: { used_percentage: 13, resets_at: Date.parse('2026-11-28T20:00:00Z') }, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00Z') } },
 		])
 		assertNoTokenOnDisk(home)
 		for (const name of readdirSync(home).filter((n) => n.startsWith('claude-usage-api'))) assert.equal(statSync(join(home, name)).mode & 0o777, 0o600)
@@ -198,6 +198,9 @@ test('a flat reading is one line, confirmed by seen_at, and stays current; a cha
 			[[NOW, NOW + 10 * MIN]],
 		)
 		assert.equal(usageApiSamples(readUsageApiLines(home), 'acct', NOW + 12 * MIN)[0]!.at, NOW + 10 * MIN)
+		answer = { ...ANSWER, five_hour: { ...ANSWER.five_hour, resets_at: '2026-11-28T19:59:59.940Z' } }
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 12 * MIN, fetch: f.fetch, readToken: async () => ({ accessToken: TOKEN, expiresAt: null }) })
+		assert.equal(readUsageApiLines(home).length, 1, 'a reset that moves by a fraction of a second is the same reading')
 		answer = { ...ANSWER, five_hour: { ...ANSWER.five_hour, utilization: 20 } }
 		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 15 * MIN, fetch: f.fetch, readToken: async () => ({ accessToken: TOKEN, expiresAt: null }) })
 		assert.equal(readUsageApiLines(home).length, 2)
@@ -239,7 +242,7 @@ test('an expired or missing token sends nothing', async () => {
 test('an answer without a readable window is a bad response, not a reading', () => {
 	assert.equal(parseUsageResponse({ five_hour: null, seven_day: null }, NOW), null)
 	assert.equal(parseUsageResponse({ five_hour: { utilization: 140, resets_at: '2026-11-28T20:00:00Z' } }, NOW), null)
-	assert.deepEqual(parseUsageResponse({ seven_day: ANSWER.seven_day }, NOW), { at: NOW, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00.539Z') } })
+	assert.deepEqual(parseUsageResponse({ seven_day: ANSWER.seven_day }, NOW), { at: NOW, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00Z') } })
 })
 
 test('the freshest reading of each window wins, whatever its source, and a usage API reading holds for 15 minutes', () => {

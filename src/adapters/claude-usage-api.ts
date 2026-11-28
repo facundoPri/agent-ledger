@@ -143,7 +143,9 @@ export function parseUsageResponse(body: unknown, nowMs: number): UsageApiLine |
 		if (!isRecord(value) || typeof value.utilization !== 'number' || typeof value.resets_at !== 'string') return null
 		const resetsAt = Date.parse(value.resets_at)
 		if (!Number.isFinite(value.utilization) || value.utilization < 0 || value.utilization > 100 || !Number.isFinite(resetsAt) || resetsAt < nowMs - 2 * MINUTE) return null
-		return { used_percentage: value.utilization, resets_at: resetsAt }
+		// The answer carries a reset that moves by up to a second from one request to the next (seen: .065, .215, .539, .840
+		// past the hour); to the minute, it is one reset.
+		return { used_percentage: value.utilization, resets_at: Math.round(resetsAt / MINUTE) * MINUTE }
 	}
 	const five = window(body.five_hour)
 	const seven = window(body.seven_day)
