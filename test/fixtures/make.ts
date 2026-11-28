@@ -415,6 +415,96 @@ export function createClaudeFixture(
 	}
 }
 
+export const V2_FIXTURE_COMMANDS = {
+	chained: `cd /tmp/${SENTINEL_PRIVATE}-dir && git diff --stat ${SENTINEL_PRIVATE}/secret.ts | wc -l`,
+	plain: `echo ${SENTINEL_PRIVATE}`,
+} as const
+
+export const V2_FIXTURE_BRANCH = `${SENTINEL_PRIVATE}/raw-branch-slug`
+
+/** A transcript with the v2 Claude facts: effort, thinking time, Bash commands, slash commands. All text is synthetic. */
+export function createClaudeV2Fixture(claudeDir: string): { readonly claudeDir: string } {
+	const projectDir = join(claudeDir, 'projects', 'proj-v2')
+	mkdirSync(projectDir, { recursive: true })
+
+	const usage = { input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 }
+	const base = { sessionId: 'sess-v2-001', cwd: '/tmp/synthetic-v2-workspace', gitBranch: V2_FIXTURE_BRANCH }
+	const assistant = (
+		uuid: string,
+		time: string,
+		id: string,
+		model: string,
+		content: readonly unknown[],
+		extra: Record<string, unknown> = {},
+	) =>
+		JSON.stringify({
+			...base,
+			type: 'assistant',
+			uuid,
+			timestamp: `2026-11-24T11:${time}.000Z`,
+			message: { id, type: 'message', role: 'assistant', model, content, usage },
+			...extra,
+		})
+	const user = (time: string, content: unknown, extra: Record<string, unknown> = {}) =>
+		JSON.stringify({
+			...base,
+			type: 'user',
+			timestamp: `2026-11-24T11:${time}.000Z`,
+			message: { role: 'user', content },
+			...extra,
+		})
+	const thinking = [{ type: 'thinking', thinking: SENTINEL_PRIVATE }]
+	const dupe = assistant('u-a1', '00:01', 'msg_v2_a', 'claude-opus-5-5', thinking, {
+		effort: 'high',
+		perTurnEffort: 'medium',
+		thinkingDurationMs: 6066,
+	})
+
+	const lines = [
+		user('00:00', SENTINEL_PRIVATE),
+		// Per-turn effort wins over the session effort. Records of one message add up, and a repeated record counts once.
+		dupe,
+		dupe,
+		assistant('u-a2', '00:02', 'msg_v2_a', 'claude-opus-5-5', thinking, {
+			effort: 'high',
+			perTurnEffort: 'medium',
+			thinkingDurationMs: 1,
+		}),
+		assistant(
+			'u-a3',
+			'00:03',
+			'msg_v2_a',
+			'claude-opus-5-5',
+			[
+				{ type: 'tool_use', id: 'toolu_v2_chain', name: 'Bash', input: { command: V2_FIXTURE_COMMANDS.chained } },
+				{ type: 'tool_use', id: 'toolu_v2_plain', name: 'Bash', input: { command: V2_FIXTURE_COMMANDS.plain } },
+			],
+			{ effort: 'high', perTurnEffort: 'medium' },
+		),
+		user('00:04', [
+			{ type: 'tool_result', tool_use_id: 'toolu_v2_chain', content: SENTINEL_PRIVATE },
+			{ type: 'tool_result', tool_use_id: 'toolu_v2_plain', content: SENTINEL_PRIVATE },
+		]),
+		// Session effort only, then a record with neither field.
+		assistant('u-b1', '00:10', 'msg_v2_b', 'claude-sonnet-5-5', [{ type: 'text', text: SENTINEL_PRIVATE }], {
+			effort: 'low',
+		}),
+		assistant('u-c1', '00:20', 'msg_v2_c', 'gpt-5.3-codex-spark', [{ type: 'text', text: SENTINEL_PRIVATE }]),
+		// Built-in commands are not skills.
+		user('00:30', `<command-name>/compact</command-name>\n<command-args>${SENTINEL_PRIVATE}</command-args>`),
+		user('00:31', `<local-command-stdout>${SENTINEL_PRIVATE}</local-command-stdout>`, { isMeta: true }),
+		user('00:32', '<command-name>/clear</command-name>'),
+		// A slash skill is followed by its body, injected as a meta record.
+		user('00:40', `<command-message>v2-skill</command-message>\n<command-name>/v2-skill</command-name>\n<command-args>${SENTINEL_PRIVATE}</command-args>`),
+		user('00:41', [{ type: 'text', text: `Skill body ${SENTINEL_PRIVATE}` }], { isMeta: true }),
+		assistant('u-d1', '00:42', 'msg_v2_d', 'claude-opus-5-5', [
+			{ type: 'tool_use', id: 'toolu_v2_skill', name: 'Skill', input: { skill: 'v2-tool-skill', args: SENTINEL_PRIVATE } },
+		], { perTurnEffort: 'xhigh', thinkingDurationMs: 250 }),
+	]
+	writeFileSync(join(projectDir, 'sess-v2-001.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+	return { claudeDir }
+}
+
 export interface CacheBreakFixtureInfo {
 	readonly claudeDir: string
 	readonly ids: {

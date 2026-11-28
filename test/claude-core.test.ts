@@ -13,11 +13,20 @@ import {
 	priceTokens,
 	selectPriceSnapshot,
 } from '../src/engine/cost.ts'
+import { classifyCommand } from '../src/engine/command-class.ts'
 import { dedupeRequests } from '../src/engine/dedupe.ts'
 import { loadPriceSnapshots } from '../src/prices/load.ts'
-import { syncClaude } from '../src/sync.ts'
+import { CacheStore } from '../src/store.ts'
+import { syncCache, syncClaude } from '../src/sync.ts'
 import { buildDoctorView, buildSummaryView, type DoctorView, type SummaryView } from '../src/views.ts'
-import { createClaudeFixture, createOrcaFixture, SENTINEL_PRIVATE } from './fixtures/make.ts'
+import {
+	createClaudeFixture,
+	createClaudeV2Fixture,
+	createOrcaFixture,
+	SENTINEL_PRIVATE,
+	V2_FIXTURE_BRANCH,
+	V2_FIXTURE_COMMANDS,
+} from './fixtures/make.ts'
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 	const dir = mkdtempSync(join(tmpdir(), 'agent-ledger-claude-test-'))
@@ -607,5 +616,101 @@ test('edge cases: empty usage ignored, mixed priced/unpriced is estimated, parti
 				error.message.includes('2026-11-26.json') &&
 				error.cause instanceof Error,
 		)
+	})
+})
+
+test('requests carry the turn effort and thinking time, and unknown when the transcript has none', async () => {
+	await withTempDir(async (root) => {
+		const { claudeDir } = createClaudeV2Fixture(join(root, 'claude'))
+		const corpus = await readClaudeCorpus({ claudeDir })
+		const byId = new Map(corpus.requests.map((r) => [r.id as string, r]))
+
+		const turnEffort = byId.get('msg_v2_a')
+		assert.equal(turnEffort?.effort, 'medium')
+		assert.equal(turnEffort?.thinkingMs, 6067)
+		assert.equal(byId.get('msg_v2_b')?.effort, 'low')
+		assert.equal(byId.get('msg_v2_b')?.thinkingMs, undefined)
+		assert.equal(byId.get('msg_v2_c')?.effort, 'unknown')
+		assert.equal(byId.get('msg_v2_d')?.effort, 'xhigh')
+		assert.equal(byId.get('msg_v2_d')?.thinkingMs, 250)
+	})
+})
+
+test('Bash spans keep the class, chain flag and shape, and no command text', async () => {
+	await withTempDir(async (root) => {
+		const { claudeDir } = createClaudeV2Fixture(join(root, 'claude'))
+		const corpus = await readClaudeCorpus({ claudeDir })
+		const spans = new Map(corpus.timeline.toolSpans.map((s) => [s.toolUseId, s]))
+
+		for (const [id, command] of [
+			['toolu_v2_chain', V2_FIXTURE_COMMANDS.chained],
+			['toolu_v2_plain', V2_FIXTURE_COMMANDS.plain],
+		] as const) {
+			const expected = classifyCommand(command)
+			const span = spans.get(id)
+			assert.ok(span)
+			assert.equal(span.cls, expected.cls)
+			assert.equal(span.chain, expected.chain)
+			assert.equal(span.shape, expected.shape ?? undefined)
+		}
+		assert.equal(spans.get('toolu_v2_chain')?.chain, true)
+		assert.equal(spans.get('toolu_v2_plain')?.chain, false)
+		assert.equal(spans.get('toolu_v2_skill')?.cls, undefined)
+
+		for (const span of spans.values()) {
+			assert.equal(JSON.stringify(span).includes(SENTINEL_PRIVATE), false)
+		}
+		assert.equal(JSON.stringify(corpus).includes(SENTINEL_PRIVATE), false)
+	})
+})
+
+test('slash commands of skills write skill rows with via slash, and built-in commands write none', async () => {
+	await withTempDir(async (root) => {
+		const { claudeDir } = createClaudeV2Fixture(join(root, 'claude'))
+		const corpus = await readClaudeCorpus({ claudeDir })
+		const dRequest = corpus.requests.find((r) => r.id === ('msg_v2_d' as RequestId))
+		assert.ok(dRequest)
+
+		assert.deepEqual(
+			corpus.skillInvocations.map(({ seq, name, toolUseId, via }) => ({ seq, name, toolUseId, via })),
+			[
+				{ seq: dRequest.seq, name: 'v2-skill', toolUseId: null, via: 'slash' },
+				{ seq: dRequest.seq, name: 'v2-tool-skill', toolUseId: 'toolu_v2_skill', via: 'tool' },
+			],
+		)
+	})
+})
+
+test('requests keep a hash of the branch and never the raw branch', async () => {
+	await withTempDir(async (root) => {
+		const { claudeDir } = createClaudeV2Fixture(join(root, 'claude'))
+		const corpus = await readClaudeCorpus({ claudeDir })
+
+		assert.ok(corpus.requests.length > 0)
+		for (const request of corpus.requests) {
+			assert.match(request.branch ?? '', /^b:[0-9a-f]{16}$/)
+		}
+		assert.equal(JSON.stringify(corpus).includes(V2_FIXTURE_BRANCH), false)
+	})
+})
+
+test('the cache stores the v2 Claude facts and nothing from the command text', async () => {
+	await withTempDir(async (root) => {
+		const { claudeDir } = createClaudeV2Fixture(join(root, 'claude'))
+		const store = new CacheStore({ ledgerHome: join(root, 'ledger-home') })
+		try {
+			await syncCache({ store, claudeDir, includeJournal: false })
+			const data = store.loadClaudeData({ includeTimeline: true })
+			const turn = data.requests.find((r) => r.id === ('msg_v2_a' as RequestId))
+			assert.equal(turn?.effort, 'medium')
+			assert.equal(turn?.thinkingMs, 6067)
+			assert.deepEqual(data.skillInvocations.map((s) => s.via).sort(), ['slash', 'tool'])
+			const span = data.timeline.toolSpans.find((s) => s.toolUseId === 'toolu_v2_chain')
+			assert.equal(span?.cls, classifyCommand(V2_FIXTURE_COMMANDS.chained).cls)
+			assert.equal(span?.chain, true)
+			assert.equal(JSON.stringify(data).includes(SENTINEL_PRIVATE), false)
+		} finally {
+			store.close()
+		}
 	})
 })
