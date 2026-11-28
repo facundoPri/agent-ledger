@@ -227,8 +227,8 @@ test('tools: calls, time, failures, chains and context cost by class; background
 
 test('tools: context carried by requests without a price stays apart in a cell that also has priced carries', () => {
 	const threads = [thread('a'), thread('b')]
-	const later = (id: string, model: string) => [request(id, 0, T0, { model }), request(id, 1, T0 + 2 * MIN, { model }), request(id, 2, T0 + 3 * MIN, { model }), request(id, 3, T0 + 4 * MIN, { model })]
-	const requests = [...later('a', 'claude-opus-5-5'), ...later('b', 'unknown-model-x')]
+	const later = (id: string, model: Request['model']) => [request(id, 0, T0, { model }), request(id, 1, T0 + 2 * MIN, { model }), request(id, 2, T0 + 3 * MIN, { model }), request(id, 3, T0 + 4 * MIN, { model })]
+	const requests = [...later('a', 'claude-opus-5-5' as Request['model']), ...later('b', 'unknown-model-x' as Request['model'])]
 	const spans = [span('a', 't1', T0 + 10_000, 2_000, { cls: 'git' }), span('b', 't2', T0 + 10_000, 2_000, { cls: 'git' })]
 	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
 	const git = tools.toolDaily.cls.findIndex((c) => tools.dims.cls[c] === 'git')
