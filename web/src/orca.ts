@@ -1,6 +1,8 @@
 import type {
 	PlanRequestInput,
 	PlanResponse,
+	PricesRequestInput,
+	PricesResponse,
 	SessionRequestInput,
 	SessionResponse,
 	SnapshotRequestInput,
@@ -18,6 +20,7 @@ export interface Requests {
 	plan: { input: PlanRequestInput; output: PlanResponse }
 	snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }
 	session: { input: SessionRequestInput; output: SessionResponse }
+	prices: { input: PricesRequestInput; output: PricesResponse }
 }
 
 export type PanelEvent = 'ledger.changed' | 'plan.changed'
