@@ -18,6 +18,8 @@ import type { ThreadJob, ThreadReply } from './sync-thread.ts'
 /** The snapshot as the sync thread holds it: the parts, and the prices they were built with for session answers. */
 export interface ThreadSnapshot extends Snapshot {
 	readonly prices: readonly PriceSnapshot[]
+	/** The corpus the parts were built from: session answers read it, so a drill-down matches its part row. */
+	readonly full: ClaudeSyncResult
 }
 
 /**
@@ -81,7 +83,7 @@ export function buildPanelSnapshot(store: CacheStore, full: ClaudeSyncResult, op
 		builtAt: options.builtAt,
 		timeZone: options.timeZone,
 	})
-	return { ...snapshot, prices: options.prices.snapshots }
+	return { ...snapshot, prices: options.prices.snapshots, full }
 }
 
 interface SessionSlice {
@@ -228,10 +230,11 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 	/** The newest snapshot version any reply reported, with its seq. */
 	let current: { version: string | null; seq: number } = { version: null, seq: 0 }
 
-	/** A reply without a snapshot (a failed build) says nothing about which version is current. */
+	/** A reply with no version means the thread has no snapshot yet (a respawn): whatever is cached is stale. */
 	const noteVersion = (version: string | null, seq: number): void => {
-		if (version !== null && seq > current.seq) current = { version, seq }
+		if (seq > current.seq) current = { version, seq }
 	}
+	const stale = (version: string): boolean => deps.busy() || (current.seq > 0 && current.version !== version)
 	const ask = async <T extends SnapshotJob['type']>(job: Extract<SnapshotJob, { type: T }>): Promise<{ seq: number; reply: Extract<ThreadReply, { type: T }> }> => {
 		const { seq, reply } = await deps.call(job)
 		if (reply.type !== job.type) throw Object.assign(new Error('unexpected reply'), { name: 'SyncThreadReply' })
@@ -270,20 +273,29 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 		const key = sessionKey(query)
 		const running = sessionFetches.get(key)
 		if (running !== undefined) return running
-		const known = sessions.get(key)
-		const fetch = ask<'session'>({ type: 'session', query, known: known?.version ?? null })
-			.then(({ seq, reply }) => {
+		const run = (known: string | null): Promise<boolean> =>
+			ask<'session'>({ type: 'session', query, known }).then(({ seq, reply }) => {
 				if (deps.disposed()) return false
 				const entry = sessions.get(key)
 				if (entry !== undefined && seq <= entry.seq) return false
 				noteVersion(reply.version, seq)
 				if (reply.version === null) return false
 				if (reply.found && reply.answer === null) {
-					if (entry !== undefined && entry.version === reply.version) {
-						// Most recent last, so the session being read is the last one evicted.
-						sessions.delete(key)
-						sessions.set(key, { ...entry, seq })
+					// `known` is current, but the entry was evicted or replaced meanwhile: ask for the whole answer,
+					// behind the sync (and notify) when the thread went busy, so no handler waits on a sync.
+					if (entry === undefined || entry.version !== reply.version) {
+						if (!deps.busy()) return run(null)
+						void run(null).then(
+							(changed) => {
+								if (changed && !deps.disposed()) deps.notify()
+							},
+							() => undefined,
+						)
+						return false
 					}
+					// Most recent last, so the session being read is the last one evicted.
+					sessions.delete(key)
+					sessions.set(key, { ...entry, seq })
 					return false
 				}
 				sessions.delete(key)
@@ -294,13 +306,13 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 				sessions.set(key, { version: reply.version, answer: reply.answer, seq })
 				return entry?.version !== reply.version
 			})
-			.finally(() => sessionFetches.delete(key))
+		const fetch = run(sessions.get(key)?.version ?? null).finally(() => sessionFetches.delete(key))
 		sessionFetches.set(key, fetch)
 		return fetch
 	}
 
 	/** Idle: wait for the thread. Busy: ask behind the sync and notify if it brings something new. */
-	const refresh = async (fetch: () => Promise<boolean>): Promise<string | null> => {
+	const refresh = async (fetch: () => Promise<boolean>, cached: () => boolean): Promise<string | null> => {
 		if (deps.disposed()) return null
 		if (!deps.busy()) {
 			try {
@@ -314,31 +326,34 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 			(changed) => {
 				if (changed && !deps.disposed()) deps.notify()
 			},
-			() => undefined,
+			() => {
+				// Nothing cached to show: have the panel ask again once idle, where the error answers.
+				if (!cached() && !deps.disposed()) deps.notify()
+			},
 		)
 		return null
 	}
 
 	const handleSnapshot = async (input: SnapshotRequestInput): Promise<SnapshotResponse> => {
 		const { part, version } = parseSnapshotInput(input)
-		const errorName = await refresh(() => fetchPart(part))
+		const errorName = await refresh(() => fetchPart(part), () => parts.has(part))
 		const entry = parts.get(part) ?? null
 		if (errorName !== null) return { status: 'error', errorName, version: entry?.version ?? null, unchanged: false, part: entry?.part ?? null }
 		if (entry === null) return { status: 'syncing', version: null, unchanged: false, part: null }
-		const status = deps.busy() || (current.version !== null && current.version !== entry.version) ? 'syncing' : 'ready'
+		const status = stale(entry.version) ? 'syncing' : 'ready'
 		if (version === entry.version) return { status, version: entry.version, unchanged: true, part: null }
 		return { status, version: entry.version, unchanged: false, part: entry.part }
 	}
 
 	const handleSession = async (input: SessionRequestInput): Promise<SessionResponse> => {
 		const query = parseSessionInput(input)
-		const errorName = await refresh(() => fetchSession(query))
+		const errorName = await refresh(() => fetchSession(query), () => sessions.has(sessionKey(query)))
 		const entry = sessions.get(sessionKey(query)) ?? null
 		if (errorName !== null) return { status: 'error', errorName, answer: entry?.answer ?? null }
 		if (entry === null) return { status: 'syncing', answer: null }
-		const stale = deps.busy() || (current.version !== null && current.version !== entry.version)
-		if (entry.answer === null) return stale ? { status: 'syncing', answer: null } : { status: 'not_found', answer: null }
-		return { status: stale ? 'syncing' : 'ready', answer: entry.answer }
+		const old = stale(entry.version)
+		if (entry.answer === null) return old ? { status: 'syncing', answer: null } : { status: 'not_found', answer: null }
+		return { status: old ? 'syncing' : 'ready', answer: entry.answer }
 	}
 
 	return [orca.panels.handle('snapshot', handleSnapshot), orca.panels.handle('session', handleSession)]

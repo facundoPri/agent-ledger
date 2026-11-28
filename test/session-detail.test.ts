@@ -166,6 +166,16 @@ test('a session too large for 1 MiB merges request rows and keeps the largest si
 	assert.ok(d.requests.rows.maxPrompt.every((p) => p <= 900_010))
 })
 
+test('a merged row with an unpriced request has no dollar sum', () => {
+	const requests: Request[] = []
+	for (let k = 0; k < 30_000; k += 1) requests.push(request('s', k, T0 + k * 1_000, { model: (k === 1 ? 'unknown-model' : 'claude-opus-5-5') as ModelId }))
+	const d = detail(input({ requests }))
+	assert.equal(d.requests.merged, true)
+	assert.equal(d.requests.rows.usd[0], null, 'the first group holds the unpriced request')
+	assert.ok(d.requests.rows.usd.slice(1).every((usd) => usd !== null))
+	assert.equal(d.totals.unpriced, 1)
+})
+
 test('a session with many threads and tool classes still fits under 1 MiB', () => {
 	const threads = [thread('s'), ...Array.from({ length: 40 }, (_, k) => thread(`sub${k}`, { sessionId: 's', source: 'subagent', parent: { thread: 's' as ThreadId, toolUseId: `x${k}` } }))]
 	const requests: Request[] = []

@@ -389,6 +389,61 @@ test('session handler: not found, syncing, and a thread error', async () => {
 	await assert.rejects(Promise.resolve().then(() => h.ask('session', { id: 's', req: 'a', span: 'b' })), /not both/)
 })
 
+test('snapshot handler: a failure behind a sync with nothing cached notifies, so the panel asks again and sees the error', async () => {
+	const h = handlerHarness([() => ({ seq: 1, reply: { type: 'snapshot', version: null, part: null, errorName: 'SnapshotBuildError' } })])
+	h.state.busy = true
+	assert.deepEqual(await h.ask('snapshot', { part: 'core' }), { status: 'syncing', version: null, unchanged: false, part: null })
+	await h.release()
+	assert.equal(h.state.notified, 1)
+})
+
+test('snapshot handler: a thread with no snapshot yet (a respawn) makes the cached part syncing, not ready', async () => {
+	const h = handlerHarness([
+		() => ({ seq: 1, reply: { type: 'snapshot', version: 'a:v1', part: corePart('a:v1'), errorName: null } }),
+		() => ({ seq: 2, reply: { type: 'snapshot', version: null, part: null, errorName: null } }),
+	])
+	const first = h.ask('snapshot', { part: 'core' })
+	await h.release()
+	assert.equal(((await first) as { status: string }).status, 'ready')
+	const after = h.ask('snapshot', { part: 'core' })
+	await h.release()
+	assert.deepEqual(await after, { status: 'syncing', version: 'a:v1', unchanged: false, part: corePart('a:v1') })
+})
+
+test('session handler: an answer evicted while the thread said it was current is asked for again in full', async () => {
+	const answer = (id: string) => ({ kind: 'session', id }) as never
+	const replies: Parameters<typeof handlerHarness>[0] = [
+		() => ({ seq: 1, reply: { type: 'session', version: 'v1', found: true, answer: answer('s0') } }),
+		(job) => ({ seq: 2, reply: { type: 'session', version: 'v1', found: true, answer: job.known === 'v1' ? null : answer('s0') } }),
+	]
+	for (let k = 1; k <= 24; k += 1) replies.push(() => ({ seq: 2 + k, reply: { type: 'session', version: 'v1', found: true, answer: answer(`s${k}`) } }))
+	replies.push((job) => ({ seq: 40, reply: { type: 'session', version: 'v1', found: true, answer: job.known === null ? answer('s0') : null } }))
+	const h = handlerHarness(replies)
+	const first = h.ask('session', { id: 's0' })
+	await h.release()
+	await first
+	const again = h.ask('session', { id: 's0' })
+	const others = Array.from({ length: 24 }, (_, k) => h.ask('session', { id: `s${k + 1}` }))
+	// The other sessions land first and evict s0 before the thread's "still current" reply arrives.
+	await new Promise((resolve) => setImmediate(resolve))
+	const [held, ...rest] = h.state.gates.splice(0)
+	for (const gate of rest) gate()
+	await Promise.all(others)
+	held!()
+	await new Promise((resolve) => setImmediate(resolve))
+	await h.release()
+	assert.deepEqual(await again, { status: 'ready', answer: answer('s0') })
+	assert.equal(h.state.calls.at(-1)!.known, null)
+})
+
+test('tool calls from different harnesses that share an id both count', () => {
+	const threads = [thread('a'), thread('c', { provider: 'codex', sessionId: 'c', source: 'cli' })]
+	const requests = [request('a', 0, T0), request('c', 0, T0)]
+	const spans = [span('a', 'call_1', T0 + 1_000, 500), span('c', 'call_1', T0 + 1_000, 500)]
+	const { tools } = buildSnapshot(input({ threads, requests, timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })).parts
+	assert.equal(sum(tools.toolDaily.calls), 2)
+})
+
 // ---------- the sync thread, driven directly ----------
 
 test('sync thread: the snapshot reads Codex while the Ledger views stay on Claude, and a price change alone rebuilds it', async () => {

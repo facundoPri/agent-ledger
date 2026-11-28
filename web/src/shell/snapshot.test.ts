@@ -137,4 +137,14 @@ describe('shellSnapshotFromCore', () => {
 			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: null, tokens: 7 },
 		])
 	})
+
+	test('a row with some unpriced requests counts as unpriced, never as a partial dollar sum', () => {
+		const daily = { day: [0, 0], harness: [0, 0], subscription: [0, 0], model: [0, 0], effort: [0, 0], role: [0, 0], repo: [0, 0], requests: [1, 3], uncached: [10, 20], cacheRead: [0, 0], cacheWrite: [0, 0], output: [0, 0], usd: [1, 2], unpriced: [0, 1] }
+		const dims = { day: ['2026-11-04'], harness: ['claude'], subscription: [null], model: ['a'], effort: ['high'], role: ['main'], repo: ['big'] }
+		const core = { part: 'core', version: 'v', builtAt: 1, timeZone: 'UTC', dims, daily, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
+		expect(shellSnapshotFromCore(core).repoDays).toEqual([
+			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: 1, tokens: 10 },
+			{ day: '2026-11-04', harness: 'claude', repo: 'big', usd: null, tokens: 20 },
+		])
+	})
 })

@@ -115,7 +115,7 @@ const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', code
 
 /**
  * What the shell reads, from the snapshot's `core` part: days summed over model, effort, role and subscription.
- * Rows without a price stay apart as their own `usd: null` cell, so a dollar sum never hides unpriced tokens.
+ * Rows with any unpriced request stay apart as their own `usd: null` cell, so a dollar sum never hides unpriced tokens.
  */
 export function shellSnapshotFromCore(core: CorePart): ShellSnapshot {
 	const { daily, dims } = core
@@ -124,7 +124,8 @@ export function shellSnapshotFromCore(core: CorePart): ShellSnapshot {
 		const day = dims.day[daily.day[i]!]! as IsoDay
 		const harness = dims.harness[daily.harness[i]!]!
 		const repo = dims.repo[daily.repo[i]!]!
-		const usd = daily.usd[i]!
+		// A row with any unpriced request counts as unpriced: its partial sum would read as the whole.
+		const usd = daily.unpriced[i]! > 0 ? null : daily.usd[i]!
 		const key = `${day}|${harness}|${repo ?? ''}|${usd === null ? 'unpriced' : 'priced'}`
 		const cell = cells.get(key) ?? { day, harness, repo, usd: usd === null ? null : 0, tokens: 0 }
 		cell.tokens += daily.uncached[i]! + daily.cacheRead[i]! + daily.cacheWrite[i]! + daily.output[i]!

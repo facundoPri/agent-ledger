@@ -445,12 +445,12 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 			const first = group[0]!
 			const largest = group.reduce((best, f) => (promptOf(f.request) > promptOf(best.request) ? f : best), first)
 			const worst = group.reduce<RequestFacts | null>((best, f) => (f.breakEvent !== null && (best === null || f.breakEvent.lossTokens > best.breakEvent!.lossTokens) ? f : best), null)
+			// A merged row with any unpriced request has no dollar sum: a partial sum would read as the whole.
 			let usd = 0
-			let priced = false
+			let priced = true
 			for (const f of group) {
-				if (f.usd === null) continue
-				usd += f.usd
-				priced = true
+				if (f.usd === null) priced = false
+				else usd += f.usd
 			}
 			rows.id.push(first.request.id)
 			rows.n.push(group.length)

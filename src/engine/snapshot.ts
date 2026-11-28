@@ -261,6 +261,9 @@ export function dedupeFacts(
 	skillInvocations: readonly SkillInvocation[],
 ): { toolSpans: ToolSpan[]; skillInvocations: SkillInvocation[] } {
 	const startOf = new Map(threads.map((thread) => [thread.id, thread.startedAt]))
+	// Call ids are unique per harness, not across harnesses.
+	const providerOf = new Map(threads.map((thread) => [thread.id, thread.provider]))
+	const callKey = (thread: ThreadId, toolUseId: string) => `${providerOf.get(thread) ?? ''}|${toolUseId}`
 	const earlier = (a: ThreadId, b: ThreadId) => {
 		const sa = startOf.get(a) ?? Number.POSITIVE_INFINITY
 		const sb = startOf.get(b) ?? Number.POSITIVE_INFINITY
@@ -271,17 +274,17 @@ export function dedupeFacts(
 		const held = keep.get(id)
 		if (held === undefined || earlier(thread, held)) keep.set(id, thread)
 	}
-	for (const span of toolSpans) claim(span.toolUseId, span.thread)
-	for (const invocation of skillInvocations) if (invocation.toolUseId !== null) claim(`skill:${invocation.toolUseId}`, invocation.thread)
+	for (const span of toolSpans) claim(callKey(span.thread, span.toolUseId), span.thread)
+	for (const invocation of skillInvocations) if (invocation.toolUseId !== null) claim(`skill:${callKey(invocation.thread, invocation.toolUseId)}`, invocation.thread)
 	const replayed = new Set(requests.filter((request) => request.replayOf !== null).map((request) => `${request.thread}|${request.seq}`))
 	const seen = new Set<string>()
 	const once = (key: string) => (seen.has(key) ? false : (seen.add(key), true))
 	return {
-		toolSpans: toolSpans.filter((span) => keep.get(span.toolUseId) === span.thread && once(`${span.thread}|${span.toolUseId}`)),
+		toolSpans: toolSpans.filter((span) => keep.get(callKey(span.thread, span.toolUseId)) === span.thread && once(`${span.thread}|${span.toolUseId}`)),
 		skillInvocations: skillInvocations.filter((invocation) =>
 			invocation.toolUseId === null
 				? !replayed.has(`${invocation.thread}|${invocation.seq}`)
-				: keep.get(`skill:${invocation.toolUseId}`) === invocation.thread && once(`${invocation.thread}|skill:${invocation.toolUseId}`),
+				: keep.get(`skill:${callKey(invocation.thread, invocation.toolUseId)}`) === invocation.thread && once(`${invocation.thread}|skill:${invocation.toolUseId}`),
 		),
 	}
 }

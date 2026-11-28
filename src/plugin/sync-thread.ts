@@ -1,5 +1,5 @@
 // The sync thread: owns the cache, the loaded corpus, and every view build, so the request thread never runs them.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isMainThread, parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { detectSubscriptions } from '../adapters/subscriptions.ts'
 import { syncCodexCache } from '../codex-sync.ts'
@@ -7,7 +7,7 @@ import type { ThreadId, TimeRange } from '../domain.ts'
 import { analyzeLedger } from '../engine/ledger.ts'
 import { ALL_TIME_RANGE, resolveTimeRange } from '../engine/range.ts'
 import type { SessionAnswer, SessionQuery } from '../engine/session-detail.ts'
-import type { SnapshotPart, SnapshotPartName } from '../engine/snapshot.ts'
+import { localDayKeyer, type SnapshotPart, type SnapshotPartName } from '../engine/snapshot.ts'
 import { computeTodaySpend, getLocalDayBounds, type TodaySpendSummary, type WaitingSummary } from '../engine/status.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
@@ -133,13 +133,15 @@ interface ThreadState {
 	/** Every harness, with tool spans: what the snapshot and session details read. */
 	full: ClaudeSyncResult | null
 	snapshot: ThreadSnapshot | null
-	/** Built on the first `session` job after the corpus or snapshot changed. */
+	/** Built on the first `session` job after a snapshot built, from that snapshot's corpus. */
 	sessions: SessionIndex | null
 	sessionModels: SessionModels
 	/** Differs per thread, so a respawned thread never repeats a version an older one handed out. */
 	readonly epoch: string
 	/** Why the last snapshot build failed, until one succeeds. */
 	snapshotError: string | null
+	/** The version whose build failed: retried only once the version moves on. */
+	failedVersion: string | null
 	spend: PlanSpend | null
 	generation: number
 	dataAt: number | null
@@ -292,9 +294,7 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 			defaults = buildDefaults(corpus, generatedAt)
 			state.corpus = corpus
 			state.full = full
-			// The last snapshot keeps answering until the new one builds; session answers read the new corpus.
-			state.sessions = null
-			state.sessionModels.clear()
+			// The last snapshot, with its own corpus, keeps answering parts and sessions until the new one builds.
 			// Claude and Codex, as `agent-ledger windows` reads them.
 			state.spend = planSpend(loaded.threads, loaded.requests, loaded.snapshots)
 			state.generation += 1
@@ -364,33 +364,48 @@ function claudeOnly(full: ClaudeSyncResult): ClaudeSyncResult {
 }
 
 /**
- * Builds the snapshot when the corpus or the price table changed since the last build, from one price table read.
- * Returns whether it built one.
+ * Builds the snapshot when anything a part reads changed since the last build: the corpus, the price table (one read),
+ * the local day and time zone, or the subscriptions found on this machine. Returns whether it built one.
  */
 function refreshSnapshot(state: ThreadState, identity: string | null, logs: string[]): boolean {
-	if (state.full === null) return false
-	const prices = loadPriceTable()
-	const version = `${state.epoch}:${identity ?? `g${state.generation}`}|${prices.version}`
-	if (state.snapshot?.version === version) return false
+	const full = state.full
+	if (full === null) return false
 	const started = Date.now()
+	const prices = loadPriceTable()
+	const timeZone = localTimeZone()
+	let version: string
+	let subscriptions: ReturnType<typeof detectSubscriptions>
 	try {
 		const sources = readPlanSources(state.store, undefined)
-		const spend = state.spend ?? planSpend(state.full.threads, state.full.requests, prices.snapshots)
-		const subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
-		state.snapshot = buildPanelSnapshot(state.store, state.full, { version, prices, subscriptions, builtAt: started, timeZone: localTimeZone() })
+		const spend = state.spend ?? planSpend(full.threads, full.requests, prices.snapshots)
+		subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+		const context = createHash('sha256').update(JSON.stringify([localDayKeyer()(started), timeZone, subscriptions])).digest('hex').slice(0, 12)
+		version = `${state.epoch}:${identity ?? `g${state.generation}`}|${prices.version}|${context}`
 	} catch (error) {
-		// The Ledger views still publish; the snapshot answers the error until a later tick builds one.
-		state.snapshotError = toErrorName(error)
-		logs.push(`snapshot build failed (${state.snapshotError})`)
-		return false
+		return snapshotFailed(state, null, error, logs)
+	}
+	if (state.snapshot?.version === version || state.failedVersion === version) return false
+	try {
+		state.snapshot = buildPanelSnapshot(state.store, full, { version, prices, subscriptions, builtAt: started, timeZone })
+	} catch (error) {
+		return snapshotFailed(state, version, error, logs)
 	}
 	state.snapshotError = null
+	state.failedVersion = null
 	state.sessions = null
 	state.sessionModels.clear()
 	const oversize = oversizeParts(state.snapshot)
 	if (oversize.length > 0) logs.push(`snapshot parts over 1 MiB: ${oversize.join(', ')}`)
 	logs.push(`snapshot built: ${version} (${Date.now() - started}ms${prices.warnings.length > 0 ? `, price warnings: ${prices.warnings.map((w) => w.code).join(',')}` : ''})`)
 	return true
+}
+
+/** The Ledger views still publish; the last snapshot keeps answering, or the error when there is none. */
+function snapshotFailed(state: ThreadState, version: string | null, error: unknown, logs: string[]): false {
+	state.snapshotError = toErrorName(error)
+	state.failedVersion = version
+	logs.push(`snapshot build failed (${state.snapshotError})`)
+	return false
 }
 
 const NO_CODEX_CHANGES = { filesChanged: 0, filesRemoved: 0 } as const
@@ -459,9 +474,9 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 		}
 		case 'session': {
 			const snapshot = state.snapshot
-			if (snapshot === null || state.full === null) return { type: 'session', version: null, found: false, answer: null }
+			if (snapshot === null) return { type: 'session', version: null, found: false, answer: null }
 			if (job.known === snapshot.version) return { type: 'session', version: snapshot.version, found: true, answer: null }
-			const built = sessionAnswer(state.full, (state.sessions ??= indexSessions(state.full)), state.sessionModels, snapshot, job.query)
+			const built = sessionAnswer(snapshot.full, (state.sessions ??= indexSessions(snapshot.full)), state.sessionModels, snapshot, job.query)
 			return { type: 'session', version: snapshot.version, found: built !== null, answer: built }
 		}
 		case 'close':
@@ -480,6 +495,7 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 		sessionModels: new Map(),
 		epoch: randomUUID().slice(0, 8),
 		snapshotError: null,
+		failedVersion: null,
 		spend: null,
 		// A respawned thread continues the request thread's counters, so an old view or plan never looks current.
 		generation: start.generation,
