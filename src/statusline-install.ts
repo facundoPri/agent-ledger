@@ -20,7 +20,7 @@ export function shellQuote(value: string): string {
 
 /** The command that records in the background, then runs `original` on the same stdin. An empty `original` prints nothing. */
 export function wrapStatusLineCommand(original: string, recordCommand: string): string {
-	const body = original.replace(/\n+$/, '')
+	const body = original
 	return [
 		HEADER,
 		`input=$(cat); printf '%s\\n' "$input" | ${recordCommand} >/dev/null 2>&1 &`,
@@ -84,15 +84,25 @@ export function resolveSettingsPath(options: Pick<StatuslineInstallOptions, 'cla
 }
 
 interface LoadedSettings {
+	/** The file itself: a symlinked `settings.json` is followed, so the link stays a link. */
 	readonly path: string
 	readonly text: string | null
-	readonly mtimeMs: number | null
+	/** `mtime:size` taken before the read, compared again before the rename. */
+	readonly stamp: string | null
 	readonly mode: number
 	readonly data: Record<string, unknown>
 }
 
-function loadSettings(path: string): LoadedSettings {
-	if (!existsSync(path)) return { path, text: null, mtimeMs: null, mode: 0o600, data: {} }
+const stampOf = (path: string): string | null => {
+	if (!existsSync(path)) return null
+	const info = statSync(path)
+	return `${info.mtimeMs}:${info.size}`
+}
+
+function loadSettings(configuredPath: string): LoadedSettings {
+	if (!existsSync(configuredPath)) return { path: configuredPath, text: null, stamp: null, mode: 0o600, data: {} }
+	const path = realpathSync(configuredPath)
+	const stamp = stampOf(path)
 	const text = readFileSync(path, 'utf8')
 	const info = statSync(path)
 	let data: unknown
@@ -102,7 +112,7 @@ function loadSettings(path: string): LoadedSettings {
 		throw new StatuslineInstallError(`${path} is not valid JSON; fix it first, nothing was changed`)
 	}
 	if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new StatuslineInstallError(`${path} must hold a JSON object; nothing was changed`)
-	return { path, text, mtimeMs: info.mtimeMs, mode: info.mode & 0o777, data: data as Record<string, unknown> }
+	return { path, text, stamp, mode: info.mode & 0o777, data: data as Record<string, unknown> }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,26 +124,49 @@ function serialize(settings: LoadedSettings, next: Record<string, unknown>): str
 	return `${JSON.stringify(next, null, indent)}\n`
 }
 
-/** Publishes through a private temp file and `rename()`, and refuses if the file changed since it was read. */
+/**
+ * Publishes through a private temp file and `rename()`, and refuses if the file changed since it was read. The first
+ * install saves the file as it was to `settings.json.agent-ledger.bak`; later installs and uninstall leave that copy alone.
+ */
 function publish(settings: LoadedSettings, text: string): string | null {
 	const dir = dirname(settings.path)
 	mkdirSync(dir, { recursive: true })
-	let backupPath: string | null = null
-	if (settings.text !== null) {
-		backupPath = `${settings.path}.agent-ledger.bak`
-		copyFileSync(settings.path, backupPath)
-	}
 	const temp = join(dir, `.settings.json.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
 	try {
 		writeFileSync(temp, text, { mode: settings.mode })
-		const now = existsSync(settings.path) ? statSync(settings.path).mtimeMs : null
-		if (now !== settings.mtimeMs) throw new StatuslineInstallError(`${settings.path} changed while it was being updated; nothing was written, run the command again`)
+		if (stampOf(settings.path) !== settings.stamp) throw new StatuslineInstallError(`${settings.path} changed while it was being updated; nothing was written, run the command again`)
+		let backupPath: string | null = null
+		if (settings.text !== null) {
+			backupPath = `${settings.path}.agent-ledger.bak`
+			if (!existsSync(backupPath)) copyFileSync(settings.path, backupPath)
+		}
 		renameSync(temp, settings.path)
+		return backupPath
 	} catch (error) {
 		rmSync(temp, { force: true })
 		throw error
 	}
-	return backupPath
+}
+
+/**
+ * The text of the file with `statusLine.command` replaced and every other byte kept, when the old command appears once as a
+ * JSON string literal. Otherwise (no statusline yet, or the same string elsewhere) the file is serialized again.
+ */
+function replaceCommand(settings: LoadedSettings, oldCommand: string, nextData: Record<string, unknown>, nextCommand: string): string {
+	const text = settings.text
+	if (text !== null && oldCommand !== '') {
+		const literal = JSON.stringify(oldCommand)
+		const first = text.indexOf(literal)
+		if (first >= 0 && text.indexOf(literal, first + 1) < 0 && /"command"\s*:\s*$/.test(text.slice(0, first))) {
+			const replaced = `${text.slice(0, first)}${JSON.stringify(nextCommand)}${text.slice(first + literal.length)}`
+			try {
+				if (JSON.stringify(JSON.parse(replaced)) === JSON.stringify(nextData)) return replaced
+			} catch {
+				// Fall through to a full serialization.
+			}
+		}
+	}
+	return serialize(settings, nextData)
 }
 
 function statusLineOf(data: Record<string, unknown>, path: string): { readonly entry: Record<string, unknown> | null; readonly command: string } {
@@ -154,9 +187,9 @@ export function installStatusline(options: StatuslineInstallOptions = {}): Statu
 	const next = wrapStatusLineCommand(original, recordCommand)
 	const hadStatusLine = original !== ''
 	if (command === next) return { outcome: 'unchanged', settingsPath: settings.path, hadStatusLine, written: false, backupPath: null, command: next }
-	const data = { ...settings.data, statusLine: { type: 'command', ...(entry ?? {}), command: next } }
+	const data = { ...settings.data, statusLine: entry === null ? { type: 'command', command: next } : { ...entry, command: next } }
 	const written = options.dryRun !== true
-	const backupPath = written ? publish(settings, serialize(settings, data)) : null
+	const backupPath = written ? publish(settings, replaceCommand(settings, command, data, next)) : null
 	return { outcome: wrapped === null ? 'installed' : 'updated', settingsPath: settings.path, hadStatusLine, written, backupPath, command: next }
 }
 
@@ -166,11 +199,12 @@ export function uninstallStatusline(options: StatuslineInstallOptions = {}): Sta
 	const original = unwrapStatusLineCommand(command)
 	if (entry === null || original === null) return { outcome: 'not-installed', settingsPath: settings.path, hadStatusLine: command !== '', written: false, backupPath: null, command: null }
 	const data: Record<string, unknown> = { ...settings.data }
-	// An install that found no statusline wrapped an empty command: removing it puts the missing statusline back.
-	if (original === '') delete data.statusLine
+	// An install that found no statusline created the entry with only `type` and `command`: removing it puts the missing statusline back.
+	const created = original === '' && Object.keys(entry).every((key) => key === 'type' || key === 'command')
+	if (created) delete data.statusLine
 	else data.statusLine = { ...entry, command: original }
 	const written = options.dryRun !== true
-	const backupPath = written ? publish(settings, serialize(settings, data)) : null
+	const backupPath = written ? publish(settings, created ? serialize(settings, data) : replaceCommand(settings, command, data, original)) : null
 	return { outcome: 'removed', settingsPath: settings.path, hadStatusLine: original !== '', written, backupPath, command: original }
 }
 

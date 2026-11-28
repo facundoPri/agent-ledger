@@ -155,7 +155,7 @@ function formatWindow(w: WindowBurndown): string {
 }
 
 export function formatPlanView(view: PlanView | null, provider: 'claude' | 'codex', format: 'text' | 'json' | 'summary', source?: ClaudeWindowsSourceView): string {
-	if (format === 'json') return JSON.stringify(view, null, 2)
+	if (format === 'json') return JSON.stringify(view === null || source === undefined ? view : { ...view, windowsSource: source }, null, 2)
 	if (view === null) return `windows provider=${provider}: no samples (${provider === 'claude' ? 'no statusline readings and CodexBar history not found; run `agent-ledger statusline install`' : 'no Codex rate_limits in the cache'})`
 	const allowance = view.fiveHourAllowance
 	const lines = [

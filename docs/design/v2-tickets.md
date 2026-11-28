@@ -203,9 +203,9 @@ Files: new `src/adapters/claude-statusline.ts`, new `src/statusline-record.ts`, 
 
 Acceptance:
 - `agent-ledger statusline record` reads the statusline JSON from stdin and appends one line to `~/.agent-ledger/statusline.jsonl` (mode 0600): time, session id, model, and `rate_limits` only. No cwd, no transcript path, no prompt text. It exits 0 on any error and writes nothing to stdout, so it can never break the prompt line.
-- The user adds one line to their own statusline script; the ticket documents it and never edits the user's script. The line runs in the background and returns in under 20 ms.
+- The owner runs `agent-ledger statusline install` by hand (changed on 2026-11-28 from "adds one line to their own script"). It wraps the existing `statusLine` command so each update is also recorded in the background, `statusline uninstall` restores the original exactly, and the ledger never edits the statusline script. The added shell work is about the cost of the shell itself (median 17 ms against 18 ms for the original alone, measured).
 - The adapter turns new lines into `window_sample` rows with `source = 'statusline'`, deduplicated by (account, window, resets at). The file is trimmed to 30 days.
-- Source order for Claude windows: statusline when its reading is under 15 minutes old, then CodexBar, then estimated. `windowsSource` gains `statusline`.
+- Source order for Claude windows (changed on 2026-11-28): per window the freshest reading wins, whatever its source. On a tie: statusline, then cached usage (FAC-472), then CodexBar. With none, estimated. `PlanData.windowsSource.claude` names the source of each window. Plan shows only the active Claude account (FAC-469).
 - `doctor` reports the age of the last statusline reading.
 - Real check: after one hour of normal use, Claude's 5 h and weekly readings are under 15 minutes old and match CodexBar's within 1 point (`windows --summary`).
 

@@ -50,6 +50,20 @@ function sameReading(a: StatuslineLine, b: StatuslineLine): boolean {
 	return JSON.stringify(a.rate_limits) === JSON.stringify(b.rate_limits)
 }
 
+/**
+ * A reading that is lower than the newest stored one for the same reset. Claude Code draws the statusline again with the
+ * `rate_limits` its session received earlier (an idle session, a tool result, a timer), so another session's newer reading
+ * is already stored and this one is old news, whatever time it is drawn at.
+ */
+function isStale(last: StatuslineLine, line: StatuslineLine): boolean {
+	for (const key of ['five_hour', 'seven_day'] as const) {
+		const before = last.rate_limits[key]
+		const now = line.rate_limits[key]
+		if (before !== undefined && now !== undefined && before.resets_at === now.resets_at && now.used_percentage < before.used_percentage) return true
+	}
+	return false
+}
+
 function endsWithNewline(path: string): boolean {
 	const size = statSync(path).size
 	if (size === 0) return true
@@ -63,7 +77,7 @@ function endsWithNewline(path: string): boolean {
 	}
 }
 
-export type StatuslineRecordResult = 'recorded' | 'unchanged' | 'no-reading'
+export type StatuslineRecordResult = 'recorded' | 'unchanged' | 'stale' | 'no-reading'
 
 /**
  * Appends the reading unless it equals the newest stored one and that one is under two minutes old. The check and the
@@ -81,6 +95,7 @@ export async function recordStatusline(stdin: string, options: StatuslineRecordO
 		() => {
 			const exists = existsSync(path)
 			const last = exists ? lastStatuslineLine(path) : null
+			if (last !== null && isStale(last, line)) return 'stale'
 			if (last !== null && sameReading(last, line) && nowMs - last.at < HEARTBEAT_MS) return 'unchanged'
 			const prefix = exists && !endsWithNewline(path) ? '\n' : ''
 			appendFileSync(path, `${prefix}${JSON.stringify(line)}\n`, { mode: 0o600 })
@@ -98,7 +113,9 @@ function readStdin(): Promise<string> {
 		const finish = () => {
 			clearTimeout(timer)
 			process.stdin.removeAllListeners()
-			process.stdin.pause()
+			// A stdin that never closes would keep the process alive past the cap; a late error must not print a stack.
+			process.stdin.on('error', () => {})
+			process.stdin.destroy()
 			resolve(Buffer.concat(chunks).toString('utf8'))
 		}
 		const timer = setTimeout(finish, STDIN_TIMEOUT_MS)

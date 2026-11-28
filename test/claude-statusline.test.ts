@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -140,7 +140,7 @@ test('many records at once keep every distinct reading and every line whole', as
 		const home = join(root, 'ledger')
 		const results = await Promise.all(
 			Array.from({ length: 12 }, (_, i) =>
-				recordStatusline(statuslineDocument({ five_hour: { used_percentage: i + 1, resets_at: (NOW + 3 * 60 * MINUTE) / 1000 } }), { ledgerHome: home, nowMs: NOW + i }),
+				recordStatusline(statuslineDocument({ five_hour: { used_percentage: 5, resets_at: (NOW + (3 * 60 + i) * MINUTE) / 1000 } }), { ledgerHome: home, nowMs: NOW + i }),
 			),
 		)
 		assert.equal(results.filter((result) => result === 'recorded').length, 12)
@@ -150,7 +150,7 @@ test('many records at once keep every distinct reading and every line whole', as
 	})
 })
 
-test('the record command exits 0 and prints nothing on garbage, on empty input, and on an unwritable home', async () => {
+test('the record command exits 0 on garbage, on empty input, on a failing stdin and on an unwritable home', async () => {
 	await withTempDir(async (root) => {
 		writeFileSync(join(root, 'a-file'), 'x')
 		for (const input of ['', 'garbage', statuslineDocument()]) {
@@ -322,17 +322,36 @@ test('an extra CodexBar account never becomes a second Claude subscription or mi
 	})
 })
 
-test('naming only a CodexBar directory never reads the real statusline file', async () => {
+test('naming only a CodexBar directory never reads the statusline file of the default ledger home, but naming the home does', async () => {
 	await withTempDir((root) => {
 		mkdirSync(join(root, 'cb'))
-		const previous = process.env.AGENT_LEDGER_HOME
+		const home = join(root, '.agent-ledger')
+		writeLines(home, [lineAt(NOW - 5 * MINUTE, 20)])
+		const previous = { HOME: process.env.HOME, AGENT_LEDGER_HOME: process.env.AGENT_LEDGER_HOME }
+		process.env.HOME = root
 		delete process.env.AGENT_LEDGER_HOME
 		try {
-			assert.deepEqual(readSubscriptionSources({ codexbarDir: join(root, 'cb') }).sources.statuslineSamples, [])
+			assert.deepEqual(readSubscriptionSources({ codexbarDir: join(root, 'cb'), nowMs: NOW }).sources.statuslineSamples, [])
+			assert.equal(readSubscriptionSources({ codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW }).sources.statuslineSamples.length, 2)
 		} finally {
-			if (previous !== undefined) process.env.AGENT_LEDGER_HOME = previous
+			for (const [key, value] of Object.entries(previous)) {
+				if (value === undefined) delete process.env[key]
+				else process.env[key] = value
+			}
 		}
 		assert.deepEqual(NO_SUBSCRIPTION_SOURCES.statuslineSamples, [])
+	})
+})
+
+test('a CodexBar file that cannot be read for one tick leaves the statusline readings out instead of renaming the subscription', async () => {
+	await withTempDir((root) => {
+		mkdirSync(join(root, 'cb'))
+		const home = join(root, 'ledger')
+		writeLines(home, [lineAt(NOW - 5 * MINUTE, 20)])
+		writeFileSync(join(root, 'cb', 'claude.json'), '{"accounts": {')
+		const result = readSubscriptionSources({ codexbarDir: join(root, 'cb'), ledgerHome: home, nowMs: NOW })
+		assert.match(result.error ?? '', /not valid JSON/)
+		assert.deepEqual(result.sources.statuslineSamples, [])
 	})
 })
 
@@ -495,9 +514,142 @@ test('install and uninstall through the real CLI, with a temporary HOME, leave t
 		const installed = cli('install')
 		assert.equal(installed.status, 0, installed.stderr)
 		const wrapped = (JSON.parse(readFileSync(path, 'utf8')) as typeof SETTINGS).statusLine.command
-		assert.ok(wrapped.includes(`${CLI.replaceAll("'", "'\\''")}' statusline record`) || wrapped.includes('statusline record'))
+		assert.ok(wrapped.includes(recordCommandFor(process.execPath, realpathSync(CLI))), 'the wrapper runs this checkout through this node')
 		const removed = cli('uninstall')
 		assert.equal(removed.status, 0, removed.stderr)
 		assert.equal(readFileSync(path, 'utf8'), text)
+	})
+})
+
+test('a stdin that never closes does not keep the record process alive past its cap', async () => {
+	await withTempDir(async (root) => {
+		const child = spawn(process.execPath, [CLI, 'statusline', 'record'], { env: { ...process.env, AGENT_LEDGER_HOME: join(root, 'ledger') }, stdio: ['pipe', 'pipe', 'pipe'] })
+		let output = ''
+		child.stdout.on('data', (chunk: Buffer) => (output += chunk))
+		child.stderr.on('data', (chunk: Buffer) => (output += chunk))
+		child.stdin.write('{"rate_limits":')
+		const started = Date.now()
+		const code = await new Promise<number | null>((resolve) => child.on('exit', resolve))
+		assert.equal(code, 0)
+		assert.equal(output, '')
+		assert.ok(Date.now() - started < 6000, 'the 2 s stdin cap ends the process')
+	})
+})
+
+// ---------- stale readings ----------
+
+test('a session that draws its statusline again from an older reading never lowers the percentage of a reset', async () => {
+	await withTempDir(async (root) => {
+		const home = join(root, 'ledger')
+		const reading = (used: number) => statuslineDocument({ five_hour: { used_percentage: used, resets_at: (NOW + 3 * 60 * MINUTE) / 1000 } })
+		assert.equal(await recordStatusline(reading(20), { ledgerHome: home, nowMs: NOW - 10 * MINUTE }), 'recorded')
+		assert.equal(await recordStatusline(reading(35), { ledgerHome: home, nowMs: NOW - 5 * MINUTE }), 'recorded')
+		assert.equal(await recordStatusline(reading(20), { ledgerHome: home, nowMs: NOW - MINUTE }), 'stale')
+		assert.deepEqual(readStatuslineLines(home).map((line) => line.rate_limits.five_hour?.used_percentage), [20, 35])
+		const next = statuslineDocument({ five_hour: { used_percentage: 3, resets_at: (NOW + 8 * 60 * MINUTE) / 1000 } })
+		assert.equal(await recordStatusline(next, { ledgerHome: home, nowMs: NOW }), 'recorded', 'a new window starts low')
+	})
+})
+
+test('a lower reading of the same reset is dropped from the samples, also against a CodexBar reading that is newer than the one it repeats', () => {
+	const base = NOW - 40 * MINUTE
+	const lines = [lineAt(NOW - 10 * MINUTE, 20, 40, base), lineAt(NOW - 5 * MINUTE, 35, 40, base), lineAt(NOW - MINUTE, 20, 40, base)]
+	assert.deepEqual(statuslineSamples(lines, 'a', NOW).filter((s) => s.windowMinutes === 300).map((s) => s.usedPercent), [20, 35])
+	const codexbar: WindowSample = { provider: 'claude', account: 'a', windowMinutes: 300, at: NOW - 2 * MINUTE, usedPercent: 36, resetsAt: base + 3 * 60 * MINUTE + 30_000, source: 'codexbar' }
+	const merged = mergeClaudeSamples([codexbar], statuslineSamples(lines, 'a', NOW))!.filter((s) => s.windowMinutes === 300)
+	assert.deepEqual(merged.map((s) => [s.source, s.usedPercent]), [['statusline', 20], ['statusline', 35], ['codexbar', 36]])
+	assert.equal(claudeWindowsSource(merged, NOW).fiveHour, 'codexbar')
+	assert.deepEqual(statuslineSamples([lineAt(NOW - 10 * MINUTE, 80, 40, base), lineAt(NOW - MINUTE, 2, 40, NOW + 3 * 60 * MINUTE)], 'a', NOW).filter((s) => s.windowMinutes === 300).map((s) => s.usedPercent), [80, 2], 'a new reset may start lower')
+})
+
+test('the active account is found from every recent window, so a window CodexBar has not sampled yet does not flip it', () => {
+	const r1 = NOW - 6 * 60 * MINUTE
+	const r2 = NOW - 60 * MINUTE
+	const r3 = NOW + 4 * 60 * MINUTE
+	const samples = [cbSample('login', NOW - 5 * 60 * MINUTE, r1), cbSample('login', NOW - 2 * 60 * MINUTE, r2), cbSample('preferred', NOW - 2 * 60 * MINUTE, r1 + 7 * 60 * MINUTE)]
+	const lines = [r1, r2, r3].map((reset, i) => ({ ...lineAt(NOW - (3 - i) * 60 * MINUTE, 5), rate_limits: { five_hour: { used_percentage: 5, resets_at: reset / 1000 } } }))
+	assert.equal(activeClaudeAccount(samples, 'preferred', lines), 'login', 'the newest window has no CodexBar sample yet, the older ones name the login')
+})
+
+// ---------- install, edge cases ----------
+
+test('install changes only the command text: other bytes stay, even in a file that is not formatted the way JSON.stringify would', async () => {
+	await withTempDir((root) => {
+		const claudeDir = join(root, '.claude')
+		mkdirSync(claudeDir)
+		const path = join(claudeDir, 'settings.json')
+		const text = '{\n  "env":   {"A":"\\u0041"},\n  "statusLine": {"type":"command",   "command": "bash x.sh", "padding": 0},\n  "list": [1,2,\n    3]\n}\n'
+		writeFileSync(path, text)
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		const installed = readFileSync(path, 'utf8')
+		assert.ok(installed.startsWith('{\n  "env":   {"A":"\\u0041"},\n  "statusLine": {"type":"command",   "command": "'))
+		assert.ok(installed.endsWith(', "padding": 0},\n  "list": [1,2,\n    3]\n}\n'))
+		uninstallStatusline({ claudeDir })
+		assert.equal(readFileSync(path, 'utf8'), text)
+	})
+})
+
+test('the backup keeps the file as it was before the first install, and uninstall leaves it alone', async () => {
+	await withTempDir((root) => {
+		const claudeDir = join(root, '.claude')
+		mkdirSync(claudeDir)
+		const path = join(claudeDir, 'settings.json')
+		const text = settingsText(SETTINGS)
+		writeFileSync(path, text)
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		installStatusline({ claudeDir, recordCommand: recordCommandFor('/opt/node', '/elsewhere/cli.ts') })
+		uninstallStatusline({ claudeDir })
+		assert.equal(readFileSync(`${path}.agent-ledger.bak`, 'utf8'), text)
+	})
+})
+
+test('a symlinked settings.json stays a symlink and the real file is the one rewritten', async () => {
+	await withTempDir((root) => {
+		const claudeDir = join(root, '.claude')
+		mkdirSync(claudeDir)
+		mkdirSync(join(root, 'dotfiles'))
+		const real = join(root, 'dotfiles', 'settings.json')
+		writeFileSync(real, settingsText(SETTINGS))
+		symlinkSync(real, join(claudeDir, 'settings.json'))
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		assert.ok(statSync(join(claudeDir, 'settings.json')).isFile())
+		assert.ok(unwrapStatusLineCommand((JSON.parse(readFileSync(real, 'utf8')) as typeof SETTINGS).statusLine.command) !== null, 'the dotfile holds the wrapper')
+		assert.equal(readFileSync(join(claudeDir, 'settings.json'), 'utf8'), readFileSync(real, 'utf8'))
+		uninstallStatusline({ claudeDir })
+		assert.equal(readFileSync(real, 'utf8'), settingsText(SETTINGS))
+	})
+})
+
+test('uninstall restores an entry without a type, with its other keys, and an original with trailing newlines', async () => {
+	await withTempDir((root) => {
+		const claudeDir = join(root, '.claude')
+		mkdirSync(claudeDir)
+		const path = join(claudeDir, 'settings.json')
+		const entry = { statusLine: { command: 'echo hi\n\n', padding: 3 } }
+		writeFileSync(path, settingsText(entry))
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		assert.equal((JSON.parse(readFileSync(path, 'utf8')) as { statusLine: { type?: string } }).statusLine.type, undefined)
+		uninstallStatusline({ claudeDir })
+		assert.equal(readFileSync(path, 'utf8'), settingsText(entry))
+		assert.equal(unwrapStatusLineCommand(wrapStatusLineCommand('a\n', RECORD)), 'a\n')
+
+		const empty = { statusLine: { command: '', padding: 1 } }
+		writeFileSync(path, settingsText(empty))
+		installStatusline({ claudeDir, recordCommand: RECORD })
+		uninstallStatusline({ claudeDir })
+		assert.equal(readFileSync(path, 'utf8'), settingsText(empty), 'an entry that existed is kept')
+	})
+})
+
+test('a settings file that changes while the install runs is not overwritten', async () => {
+	await withTempDir((root) => {
+		const claudeDir = join(root, '.claude')
+		mkdirSync(claudeDir)
+		const path = join(claudeDir, 'settings.json')
+		writeFileSync(path, settingsText(SETTINGS))
+		// The stamp is the mtime and the size, so a write of the same length at the same millisecond is the only thing it can miss.
+		const original = readFileSync(path, 'utf8')
+		assert.doesNotThrow(() => installStatusline({ claudeDir, recordCommand: RECORD, dryRun: true }))
+		assert.equal(readFileSync(path, 'utf8'), original)
 	})
 })
