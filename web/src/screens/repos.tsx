@@ -1,5 +1,355 @@
+import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Legend, shareText, type Series } from '@/charts/base'
+import { NEUTRAL } from '@/charts/palette'
+import { SegmentedBar } from '@/charts/segmented-bar'
+import { cn } from '@/lib/utils'
+import { Basis } from '@/shell/basis'
+import { isoDay, rangeLabel, type IsoDay, type Unit } from '@/shell/filters'
+import { formatTokens, formatUsd } from '@/shell/format'
+import { routeHref } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
+import { useSnapshotPart } from '@/shell/use-snapshot-part'
+import { prInfos, reposView, sessionRows, valueOf, type Amount, type Coverage, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
 
-export function ReposScreen(_props: ScreenProps) {
-	return <ScreenTitle>Repos</ScreenTitle>
+const WIDE = '(min-width: 900px)'
+const NO_PRICE = 'No price for these models: shown in tokens, never as $0.'
+
+function useWide(): boolean {
+	const [wide, setWide] = useState(() => typeof matchMedia === 'function' && matchMedia(WIDE).matches)
+	useEffect(() => {
+		const query = matchMedia(WIDE)
+		const read = () => setWide(query.matches)
+		read()
+		query.addEventListener('change', read)
+		return () => query.removeEventListener('change', read)
+	}, [])
+	return wide
+}
+
+/** `null` keys Others; the map needs a string. */
+const rowKey = (repo: string | null) => (repo === null ? '\0others' : `repo:${repo}`)
+
+/** `owner/name` shows its name; the full key stays in the tooltip. */
+const repoName = (repo: string) => repo.slice(repo.lastIndexOf('/') + 1)
+
+export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
+	const sessionsPart = useSnapshotPart('sessions')
+	const reposPart = useSnapshotPart('repos')
+	const rows = useMemo(() => (sessionsPart.kind === 'ready' ? sessionRows(sessionsPart.part) : null), [sessionsPart])
+	const infos = useMemo(() => (reposPart.kind === 'ready' ? prInfos(reposPart.part) : null), [reposPart])
+	const view = useMemo(() => reposView(snapshot, filters, rows, infos), [snapshot, filters, rows, infos])
+	const wide = useWide()
+	const [picked, setPicked] = useState<string | null>(null)
+	const [closed, setClosed] = useState(false)
+	const range = rangeLabel(filters.range, today)
+	const unit = filters.unit
+	const failed = sessionsPart.kind === 'error' ? sessionsPart.errorName : null
+
+	const current = view.repos.find((r) => rowKey(r.repo) === picked) ?? view.repos[0] ?? null
+	const open = wide ? current : closed ? null : current
+	const pick = (row: RepoRow) => {
+		const key = rowKey(row.repo)
+		if (!wide && open !== null && rowKey(open.repo) === key) setClosed(true)
+		else {
+			setPicked(key)
+			setClosed(false)
+		}
+	}
+
+	if (view.repos.length === 0) {
+		return (
+			<div className="space-y-2">
+				<ScreenTitle>Repos</ScreenTitle>
+				<p className="text-[13px] text-muted-foreground">No spend in {range}</p>
+			</div>
+		)
+	}
+
+	const detailOf = (row: RepoRow) => <Detail key={rowKey(row.repo)} row={row} detail={view.detail(row.repo)} failed={failed} unit={unit} range={range} today={today} />
+	return (
+		<div className="space-y-5">
+			<ScreenTitle>Repos</ScreenTitle>
+			<CoverageSection coverage={view.coverage} failed={failed} unit={unit} range={range} />
+			<div className="border-t" />
+			<div className={cn(wide && 'grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-8')}>
+				<section aria-labelledby="repos-ranking" className="min-w-0">
+					<SectionTitle id="repos-ranking" note={`${range}, ${amountText(view.total, unit)}`}>
+						Spend by repo
+					</SectionTitle>
+					<ol className="-mx-2 mt-2 space-y-0.5">
+						{view.repos.map((row, i) => {
+							const isOpen = open !== null && rowKey(open.repo) === rowKey(row.repo)
+							return (
+								<li key={rowKey(row.repo)}>
+									<RepoButton row={row} rank={i + 1} max={valueOf(view.repos[0]!.amount, unit)} unit={unit} open={isOpen} wide={wide} onPick={() => pick(row)} />
+									{!wide && isOpen && <div className="px-2 pt-2 pb-5">{detailOf(row)}</div>}
+								</li>
+							)
+						})}
+					</ol>
+				</section>
+				{wide && current !== null && (
+					<section aria-label={current.label} className="min-w-0">
+						<h2 className="truncate text-[15px] font-semibold" title={current.repo ?? undefined}>
+							{current.repo === null ? 'Others' : repoName(current.repo)}
+						</h2>
+						<div className="mt-3">{detailOf(current)}</div>
+					</section>
+				)}
+			</div>
+		</div>
+	)
+}
+
+function SectionTitle({ id, children, note, aside }: { id?: string; children: ReactNode; note?: ReactNode; aside?: ReactNode }) {
+	return (
+		<div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+			<h2 id={id} className="shrink-0 text-[13px] font-semibold">
+				{children}
+			</h2>
+			{note !== undefined && <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums">{note}</span>}
+			{aside !== undefined && <span className="ml-auto shrink-0">{aside}</span>}
+		</div>
+	)
+}
+
+/** Dollars, or tokens; in `$` an amount with unpriced tokens shows them with the no-price mark, never as $0. */
+function amountText(a: Amount, unit: Unit): string {
+	if (unit === 'tokens') return formatTokens(a.tokens)
+	if (a.usd > 0 || a.unpricedTokens === 0) return formatUsd(a.usd)
+	return formatTokens(a.unpricedTokens)
+}
+
+/** Inside a row that is itself a button or a link, `inline` draws the no-price mark without its own button. */
+function Money({ amount, unit, className, inline = false }: { amount: Amount; unit: Unit; className?: string; inline?: boolean }) {
+	if (unit === 'tokens') return <span className={cn('tabular-nums', className)}>{formatTokens(amount.tokens)}</span>
+	const noPrice =
+		amount.unpricedTokens <= 0 ? null : inline ? (
+			<span data-basis="noPrice" title={NO_PRICE} className="font-normal whitespace-nowrap text-muted-foreground underline decoration-current/50 decoration-dotted underline-offset-[3px]">
+				<span aria-hidden className="mr-1 inline-block size-2 rounded-full border border-dotted border-current align-[0.05em]" />
+				{formatTokens(amount.unpricedTokens)}
+			</span>
+		) : (
+			<Basis kind="noPrice" explain={NO_PRICE} className="font-normal whitespace-nowrap text-muted-foreground">
+				{formatTokens(amount.unpricedTokens)}
+			</Basis>
+		)
+	if (amount.usd === 0 && noPrice !== null) return <span className={cn('tabular-nums', className)}>{noPrice}</span>
+	return (
+		<span className={cn('inline-flex flex-wrap items-baseline justify-end gap-x-1.5 tabular-nums', className)}>
+			<span>{formatUsd(amount.usd)}</span>
+			{noPrice !== null && <span className="text-xs font-normal">+ {noPrice}</span>}
+		</span>
+	)
+}
+
+/** A thin ranking bar against the largest row. */
+function Bar({ value, max, className }: { value: number; max: number; className?: string }) {
+	const share = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0
+	return (
+		<div className={cn('h-1.5 min-w-0', className)} aria-hidden>
+			{share > 0 && <div className="h-full rounded-full" style={{ width: `max(3px, ${share * 100}%)`, background: 'var(--chart-n2)' }} />}
+		</div>
+	)
+}
+
+const COVERAGE_PARTS = [
+	{ key: 'linked', label: 'Linked to a PR', fill: NEUTRAL[0]! },
+	{ key: 'noPr', label: 'In a repo, no PR', fill: NEUTRAL[2]! },
+	{ key: 'outside', label: 'Outside any repo', fill: NEUTRAL[4]! },
+] as const
+
+function CoverageSection({ coverage, failed, unit, range }: { coverage: Coverage | null; failed: string | null; unit: Unit; range: string }) {
+	const held =
+		coverage?.held != null ? (
+			<Basis kind="sample" explain="Only sessions that start and end in the range count here; the ranking below holds every request.">
+				from sessions holding {shareText(coverage.held)} of it
+			</Basis>
+		) : undefined
+	return (
+		<section aria-labelledby="repos-coverage" className="space-y-2">
+			<SectionTitle id="repos-coverage" note={range} aside={held}>
+				How much is tied to a PR
+			</SectionTitle>
+			{coverage === null ? (
+				<div className="h-[22px] rounded bg-[var(--chart-track)]" aria-label={failed === null ? 'Reading sessions' : `Sessions could not be read (${failed})`} />
+			) : (
+				<CoverageBar coverage={coverage} unit={unit} />
+			)}
+			{failed !== null && coverage === null && <p className="text-xs text-muted-foreground">Sessions could not be read ({failed})</p>}
+		</section>
+	)
+}
+
+function CoverageBar({ coverage, unit }: { coverage: Coverage; unit: Unit }) {
+	const parts = COVERAGE_PARTS.map((p) => ({ key: p.key, label: p.label, color: p.fill.color, ink: p.fill.ink, value: valueOf(coverage[p.key], unit), text: amountText(coverage[p.key], unit) }))
+	const legend: Series[] = parts.map(({ key, label, color }) => ({ key, label, color }))
+	const values: Record<string, ReactNode> = Object.fromEntries(COVERAGE_PARTS.map((p) => [p.key, <Money key={p.key} amount={coverage[p.key]} unit={unit} />]))
+	return (
+		<div className="space-y-1.5">
+			<SegmentedBar parts={parts} height={22} label="Spend tied to a PR" />
+			<Legend items={legend} values={values} />
+		</div>
+	)
+}
+
+function RepoButton({ row, rank, max, unit, open, wide, onPick }: { row: RepoRow; rank: number; max: number; unit: Unit; open: boolean; wide: boolean; onPick: () => void }) {
+	const meta = [
+		`${shareText(row.share)} of the total`,
+		row.prs !== null && row.prs > 0 ? `${row.prs} ${row.prs === 1 ? 'PR' : 'PRs'}` : null,
+		row.worktrees !== null && row.worktrees > 1 ? `${row.worktrees} worktrees` : null,
+	].filter((x): x is string => x !== null)
+	const Chevron = open ? ChevronDownIcon : ChevronRightIcon
+	return (
+		<button
+			type="button"
+			aria-expanded={wide ? undefined : open}
+			aria-current={wide && open ? 'true' : undefined}
+			onClick={onPick}
+			className={cn('grid w-full grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-1.5 gap-y-1 rounded-lg px-2 py-2 text-left hover:bg-accent/60', open && 'bg-accent')}
+		>
+			<span className="text-xs text-muted-foreground tabular-nums">{rank}</span>
+			<span className="min-w-0 truncate text-[14px] font-medium" title={row.repo ?? undefined}>
+				{row.repo === null ? (
+					<>
+						Others <span className="text-xs font-normal text-muted-foreground">outside any repo</span>
+					</>
+				) : (
+					repoName(row.repo)
+				)}
+			</span>
+			<span className="flex items-baseline gap-1">
+				<Money amount={row.amount} unit={unit} inline className="text-[14px] font-semibold" />
+				{!wide && <Chevron aria-hidden className="size-3.5 translate-y-0.5 text-muted-foreground" />}
+			</span>
+			<Bar value={valueOf(row.amount, unit)} max={max} className="col-start-2 col-end-4" />
+			<span className="col-start-2 col-end-4 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground tabular-nums">
+				{meta.map((m) => (
+					<span key={m}>{m}</span>
+				))}
+				{row.byFolderName && <span title="The worktree folder is gone; the repo comes from the Orca workspace path">matched by folder name</span>}
+			</span>
+		</button>
+	)
+}
+
+function Detail({ row, detail, failed, unit, range, today }: { row: RepoRow; detail: RepoDetail | null; failed: string | null; unit: Unit; range: string; today: IsoDay }) {
+	if (detail === null) return <p className="text-xs text-muted-foreground">{failed === null ? 'Reading sessions…' : `Sessions could not be read (${failed})`}</p>
+	if (row.repo === null) {
+		return (
+			<p className="text-[13px] text-muted-foreground tabular-nums">
+				{detail.sessions} {detail.sessions === 1 ? 'session' : 'sessions'} in {range}
+			</p>
+		)
+	}
+	const max = Math.max(0, ...detail.prs.map((p) => valueOf(p.amount, unit)))
+	const wmax = Math.max(0, ...detail.worktrees.map((w) => valueOf(w.amount, unit)))
+	return (
+		<div className="space-y-6">
+			<section className="space-y-2.5">
+				<SectionTitle
+					note={range}
+					aside={
+						detail.prs.length > 0 ? (
+							<Basis kind="sample" explain="A PR shows its whole spend, every day it had sessions, not only the days in the range.">
+								whole PR
+							</Basis>
+						) : undefined
+					}
+				>
+					Pull requests
+				</SectionTitle>
+				{detail.prs.length === 0 ? (
+					<p className="text-xs text-muted-foreground">No PR (work on main)</p>
+				) : (
+					<Capped
+						items={detail.prs}
+						limit={8}
+						className="-mx-2"
+						render={(pr) => (
+							<li key={pr.key}>
+								<PrLink pr={pr} max={max} unit={unit} today={today} />
+							</li>
+						)}
+					/>
+				)}
+				{detail.prs.length > 0 && (
+					<p className="text-xs text-muted-foreground tabular-nums">
+						<Money amount={detail.withPr} unit={unit} /> with PR · <Money amount={detail.withoutPr} unit={unit} /> no PR (work on main)
+					</p>
+				)}
+			</section>
+			{detail.worktrees.length > 0 && (
+				<section className="space-y-2.5">
+					<SectionTitle note={range}>Worktrees</SectionTitle>
+					<Capped items={detail.worktrees} limit={10} className="space-y-1.5" render={(w) => <WorktreeLine key={w.name} worktree={w} max={wmax} unit={unit} />} />
+				</section>
+			)}
+		</div>
+	)
+}
+
+const STATE: Readonly<Record<string, string>> = { open: 'open', merged: 'merged', closed: 'closed', draft: 'draft' }
+
+function formatActive(ms: number): string {
+	const minutes = Math.round(ms / 60_000)
+	if (minutes < 60) return `${minutes}m active`
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m active`
+}
+
+function PrLink({ pr, max, unit, today }: { pr: PrRow; max: number; unit: Unit; today: IsoDay }) {
+	const state = pr.info?.state == null ? null : (STATE[pr.info.state] ?? pr.info.state)
+	const days = rangeLabel({ from: isoDay(new Date(pr.from)), to: isoDay(new Date(pr.to)) }, today)
+	const meta = [state, `${pr.sessions} ${pr.sessions === 1 ? 'session' : 'sessions'}`, pr.activeMs === null ? null : formatActive(pr.activeMs), days].filter((x): x is string => x !== null)
+	return (
+		<a
+			href={routeHref({ kind: 'screen', screen: 'sessions', pr: pr.key })}
+			className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 rounded-md px-2 py-1.5 hover:bg-accent/60"
+			title={`Open the sessions of ${pr.key}`}
+		>
+			<span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+				<span className="text-[13px] font-medium tabular-nums">#{pr.number}</span>
+				{meta.map((m) => (
+					<span key={m} className="text-xs text-muted-foreground tabular-nums">
+						{m}
+					</span>
+				))}
+			</span>
+			<Money amount={pr.amount} unit={unit} inline className="text-[13px] font-semibold" />
+			<Bar value={valueOf(pr.amount, unit)} max={max} className="col-span-2" />
+		</a>
+	)
+}
+
+/** The first rows of a long list, and a button for the rest. */
+function Capped<T>({ items, limit, render, className }: { items: readonly T[]; limit: number; render: (item: T) => ReactNode; className?: string }) {
+	const [all, setAll] = useState(false)
+	const shown = all || items.length <= limit + 2 ? items : items.slice(0, limit)
+	return (
+		<>
+			<ul className={className}>{shown.map(render)}</ul>
+			{shown.length < items.length && (
+				<button type="button" onClick={() => setAll(true)} className="rounded-sm text-xs text-muted-foreground underline decoration-dotted underline-offset-[3px] hover:text-foreground">
+					Show all {items.length}
+				</button>
+			)}
+		</>
+	)
+}
+
+function WorktreeLine({ worktree, max, unit }: { worktree: WorktreeRow; max: number; unit: Unit }) {
+	const prs = worktree.prs.length === 0 ? null : `PR ${worktree.prs.map((n) => `#${n}`).join(', ')}`
+	return (
+		<li className="grid grid-cols-[minmax(0,1fr)_minmax(3rem,7rem)_4.5rem] items-center gap-x-3 text-xs min-[900px]:grid-cols-[minmax(0,1fr)_8rem_5rem]">
+			<span className="min-w-0 truncate">
+				<span className="text-foreground">{worktree.name}</span>{' '}
+				<span className="text-muted-foreground tabular-nums">
+					{[prs, `${worktree.sessions} ${worktree.sessions === 1 ? 'session' : 'sessions'}`].filter(Boolean).join(', ')}
+				</span>
+			</span>
+			<Bar value={valueOf(worktree.amount, unit)} max={max} />
+			<Money amount={worktree.amount} unit={unit} className="justify-self-end" />
+		</li>
+	)
 }
