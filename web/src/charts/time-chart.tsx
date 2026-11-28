@@ -40,7 +40,7 @@ export interface TimeChartProps {
 	/** The even-pace line: where an even burn would be. */
 	even?: readonly [Point, Point]
 	now?: number
-	/** A vertical bar at one instant between two values (the distance from the even pace), with its label. */
+	/** A vertical bar at one instant between two values (the distance from the even pace). The callout carries its text. */
 	gap?: { x: number; from: number; to: number; tone: 'ok' | 'warn' }
 	/** A callout on one point, placed where it crosses the fewest marks. */
 	callout?: Point & { text: string }
@@ -116,6 +116,7 @@ export function TimeChart({ x, y, lines, xTicks, yTicks, even, now, gap, callout
 					)}
 					{callout !== undefined && <Callout {...callout} sx={sx} sy={sy} box={{ l: pad.l, r: width - 2, t: 0, b: baseY }} segs={[...lines.flatMap((l) => segments(l.points, sx, sy)), ...(even ? segments(even, sx, sy) : []), ...(gap ? [[sx(gap.x), sy(gap.from), sx(gap.x), sy(gap.to)] as const] : [])]} />}
 					{strip?.map((b, i) => {
+						if (b.to <= x[0] || b.from >= x[1]) return null
 						const x0 = sx(Math.max(b.from, x[0]))
 						const bw = Math.max(2, sx(Math.min(b.to, x[1])) - x0 - 2)
 						const bh = Math.max(b.share > 0 ? 2 : 0, clamp01(b.share) * STRIP_H)

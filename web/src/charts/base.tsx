@@ -7,6 +7,12 @@ import './charts.css'
  */
 export const nextWidth = (last: number, measured: number): number => (measured > 0 ? Math.round(measured) : last)
 
+/** The state update a resize applies: reads the element, keeps the last width on 0. */
+export const readWidth =
+	(el: { clientWidth: number }) =>
+	(last: number): number =>
+		nextWidth(last, el.clientWidth)
+
 export interface ChartFrame<T extends HTMLElement> {
 	ref: RefObject<T | null>
 	/** 0 until the first non-zero measure: draw nothing until then. */
@@ -28,7 +34,7 @@ export function useChartFrame<T extends HTMLElement = HTMLDivElement>(fixed?: nu
 		if (fixed !== undefined) return
 		const el = ref.current
 		if (el === null) return
-		const read = () => setMeasured((last) => nextWidth(last, el.clientWidth))
+		const read = () => setMeasured(readWidth(el))
 		read()
 		const ro = new ResizeObserver(read)
 		ro.observe(el)
@@ -85,7 +91,7 @@ export function Legend({ items, values }: { items: readonly Series[]; values?: R
 				<span key={s.key}>
 					<Swatch color={s.color} ring={s.ring} hatch={s.hatch} />
 					{s.label}
-					{values?.[s.key] !== undefined && <b>{values[s.key]}</b>}
+					{values !== undefined && Object.hasOwn(values, s.key) && <b>{values[s.key]}</b>}
 				</span>
 			))}
 		</div>
@@ -104,5 +110,14 @@ export const shareText = (share: number): string => (share > 0 && share < 0.01 ?
 
 /** Width of 10-11 px UI text, estimated without a DOM. Generous, so a label that "fits" never clips. */
 export const textWidth = (text: string, size = 10.5): number => text.length * size * 0.6
+
+/** A value by series key. Keys are model names from logs, so never read an inherited property ("constructor"). */
+export const valueAt = (values: Readonly<Record<string, number>>, key: string): number => {
+	const v = Object.hasOwn(values, key) ? values[key]! : 0
+	return Number.isFinite(v) && v > 0 ? v : 0
+}
+
+/** Width of the widest tick label in px, 0 for no ticks. */
+export const tickWidth = (labels: readonly string[]): number => 6 * Math.max(0, ...labels.map((l) => l.length))
 
 export const clamp01 = (v: number): number => Math.max(0, Math.min(1, v))

@@ -25,7 +25,7 @@ export function Meter({ used, measured, pace, tone = 'ok', stale = false, label 
 	const solid = stale ? 0 : Math.min(used, measured ?? used)
 	const pale = `color-mix(in oklab, ${color} 40%, var(--background))`
 	return (
-		<div className="ck-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(used)}>
+		<div className="ck-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.max(0, Math.min(100, used)))}>
 			<div className="ck-meter-track">
 				{solid > 0 && <div data-part="measured" style={{ left: 0, width: pct(solid), backgroundColor: color }} />}
 				{used > solid && <div data-part="estimated" className="ck-hatch" style={{ left: pct(solid), width: `calc(${pct(used)} - ${pct(solid)})`, backgroundColor: pale }} />}

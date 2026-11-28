@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { TipRow, niceMax, textWidth, useChartFrame, type Series } from './base'
+import { TipRow, niceMax, textWidth, tickWidth, useChartFrame, valueAt, type Series } from './base'
 import type { Tick } from './time-chart'
 
 export interface AreaPoint {
@@ -23,15 +23,15 @@ export interface StackedAreaProps {
 
 const LABEL_MIN_H = 13
 
-/** Series stacked over time, a 1 px surface edge between bands, each band named at its right end when it is tall enough. */
+/** Series stacked over time, a 1 px surface seam between bands (each band's 2 px stroke under its fill), each band named at its right end when it is tall enough. */
 export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax, height = 160, label, width: fixed }: StackedAreaProps) {
 	const frame = useChartFrame(fixed)
 	const [cursor, setCursor] = useState<number | null>(null)
 	const width = frame.width
-	const totals = points.map((p) => series.reduce((s, k) => s + Math.max(0, p.values[k.key] ?? 0), 0))
-	const max = fixedMax ?? niceMax(Math.max(0, ...totals))
+	const totals = points.map((p) => series.reduce((s, k) => s + valueAt(p.values, k.key), 0))
+	const max = fixedMax !== undefined && fixedMax > 0 ? fixedMax : niceMax(Math.max(0, ...totals))
 	const yTicks = [0, 0.5, 1]
-	const pad = { l: 8 + 6 * Math.max(...yTicks.map((f) => fmt(max * f).length)), r: 8, t: 8, b: 18 }
+	const pad = { l: 8 + tickWidth(yTicks.map((f) => fmt(max * f))), r: 8, t: 8, b: 18 }
 	const w = Math.max(0, width - pad.l - pad.r)
 	const h = Math.max(0, height - pad.t - pad.b)
 	const x0 = points[0]?.x ?? 0
@@ -41,7 +41,7 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 	const bands: { s: Series; lower: number[]; upper: number[] }[] = []
 	let lower = points.map(() => 0)
 	for (const s of series) {
-		const upper = points.map((p, i) => lower[i]! + Math.max(0, p.values[s.key] ?? 0))
+		const upper = points.map((p, i) => lower[i]! + valueAt(p.values, s.key))
 		bands.push({ s, lower, upper })
 		lower = upper
 	}
@@ -72,7 +72,7 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 							<div>
 								<div style={{ fontWeight: 500 }}>{xLabel(points[i]!.x)}</div>
 								{[...series].reverse().map((s) => (
-									<TipRow key={s.key} color={s.color} ring={s.ring} label={s.label} value={fmt(points[i]!.values[s.key] ?? 0)} />
+									<TipRow key={s.key} color={s.color} ring={s.ring} label={s.label} value={fmt(valueAt(points[i]!.values, s.key))} />
 								))}
 								<TipRow label="Total" value={fmt(totals[i]!)} />
 							</div>,
@@ -100,7 +100,7 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 						s.ring ? (
 							<path key={s.key} data-band={s.key} d={`${line(up)}${back(lo)}Z`} fill="none" stroke={s.color} strokeWidth={1.2} />
 						) : (
-							<path key={s.key} data-band={s.key} d={`${line(up)}${back(lo)}Z`} fill={s.color} stroke="var(--chart-surface)" strokeWidth={1} strokeLinejoin="round" />
+							<path key={s.key} data-band={s.key} d={`${line(up)}${back(lo)}Z`} fill={s.color} stroke="var(--chart-surface)" strokeWidth={2} paintOrder="stroke" strokeLinejoin="round" />
 						),
 					)}
 					{bands.map(({ s, lower: lo, upper: up }) => {

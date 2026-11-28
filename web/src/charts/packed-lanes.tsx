@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useChartFrame } from './base'
 
 export interface LaneSpan {
@@ -128,14 +128,17 @@ const TOP = 12
 export function PackedLanes({ lanes, markers = [], foldOverMs = 180_000, label, width: fixed }: PackedLanesProps) {
 	const frame = useChartFrame(fixed)
 	const width = frame.width
-	const all = lanes.flatMap((l) => l.spans)
-	if (all.length === 0) return <div ref={frame.ref} className="ck" />
-	const axis = foldGaps(all, foldOverMs)
-	const rows = lanes.flatMap((l) => packRows(l.spans, l.rows ?? 1).map((spans, i) => ({ key: `${l.key}:${i}`, label: i === 0 ? l.label : '', spans })))
+	// Hover re-renders the chart for its tip: fold and pack once per data change, not per pointer move.
+	const { axis, rows } = useMemo(() => {
+		const folded = foldGaps(lanes.flatMap((l) => l.spans), foldOverMs)
+		const packed = lanes.flatMap((l) => packRows(l.spans, l.rows ?? 1).map((spans, i) => ({ key: `${l.key}:${i}`, label: i === 0 ? l.label : '', spans })))
+		return { axis: folded, rows: packed }
+	}, [lanes, foldOverMs])
 	const w = Math.max(0, width - LABEL_W)
+	const ticks = useMemo(() => foldedTicks(axis, w), [axis, w])
+	if (axis.segs.length === 0) return <div ref={frame.ref} className="ck" />
 	const lanesH = TOP + rows.length * (ROW_H + ROW_GAP)
 	const height = lanesH + 14
-	const ticks = foldedTicks(axis, w)
 	return (
 		<div ref={frame.ref} className="ck">
 			{width > 0 && (

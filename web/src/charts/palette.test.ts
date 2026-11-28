@@ -89,6 +89,12 @@ describe('harness palette', () => {
 		expect(validate(light, 'light', SURFACES.light)).toEqual([])
 		expect(validate(dark, 'dark', ['#0f0f0f'])).toEqual([])
 	})
+
+	test('on the lighter dark surface only opencode and pi fall under 3:1, and they carry labels (v2-screens.md, Colors)', () => {
+		const under = HARNESSES.filter((h) => contrast(HARNESS_HEX.dark[h], '#1a1a19') < CONTRAST_FLOOR)
+		expect(under).toEqual(['opencode', 'pi'])
+		for (const h of under) expect(contrast(HARNESS_HEX.dark[h], '#1a1a19')).toBeGreaterThan(2.7)
+	})
 })
 
 describe('modelPalette', () => {
@@ -104,6 +110,11 @@ describe('modelPalette', () => {
 		expect(p.color('claude-opus-5-5')).toBe('var(--chart-model-1)')
 	})
 
+	test('a model outside the families takes 4 and 5 before a free family slot', () => {
+		const p = modelPalette([use('claude-haiku-5-5', 100), use('m2', 90), use('m3', 80)])
+		expect([p.slot('claude-haiku-5-5'), p.slot('m2'), p.slot('m3')]).toEqual([4, 5, 1])
+	})
+
 	test('a model at or under 1 % of the filter is a ring', () => {
 		const p = modelPalette([use('a', 98), use('b', 1), use('c', 1)])
 		expect(p.slot('a')).toBeDefined()
@@ -112,10 +123,10 @@ describe('modelPalette', () => {
 		expect(p.ring('nowhere')).toBe(true)
 	})
 
-	test('priced models take the slots before unpriced ones, however many tokens those have', () => {
-		const p = modelPalette([use('gpt-6.2-sol', 5000, false), use('m1', 100), use('m2', 100), use('m3', 100), use('m4', 100), use('m5', 100)])
+	test('with a priced model in the filter, unpriced models are rings even with free slots', () => {
+		const p = modelPalette([use('gpt-6.2-sol', 5000, false), use('claude-haiku-5-5', 100)])
 		expect(p.ring('gpt-6.2-sol')).toBe(true)
-		expect(['m1', 'm2', 'm3', 'm4', 'm5'].every((m) => p.slot(m) !== undefined)).toBe(true)
+		expect(p.slot('claude-haiku-5-5')).toBe(4)
 	})
 
 	test('alone in the filter, an unpriced model gets a color', () => {

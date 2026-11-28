@@ -64,10 +64,13 @@ const PREFERRED: readonly (readonly [RegExp, ModelSlot])[] = [
 	[/fable/i, 3],
 ]
 const MIN_SHARE = 0.01
+/** Models outside the families take the slots no family claims first, so a family's hue stays its own. */
+const FILL_ORDER: readonly ModelSlot[] = [4, 5, 1, 2, 3]
 
 /**
- * Slots go first to priced models, then by tokens in the filter. A model gets one only above 1 % of the filter's
- * tokens. Claude and Codex together: Codex has no price, so Claude's models take the slots and Codex's are rings.
+ * Slots go to priced models by tokens in the filter; unpriced models get one only when no priced model ranks (Claude
+ * and Codex together: Codex has no price, so its models are rings; Codex alone gets color). A model gets a slot only
+ * above 1 % of the filter's tokens. Families keep their slot; others fill 4, 5, then the free family slots.
  */
 export function modelPalette(use: readonly ModelUse[]): ModelPalette {
 	const byModel = new Map<string, ModelUse>()
@@ -76,12 +79,14 @@ export function modelPalette(use: readonly ModelUse[]): ModelPalette {
 		byModel.set(u.model, { model: u.model, tokens: (prev?.tokens ?? 0) + u.tokens, priced: (prev?.priced ?? false) || u.priced })
 	}
 	const total = [...byModel.values()].reduce((sum, u) => sum + u.tokens, 0)
-	const ranked = [...byModel.values()]
-		.filter((u) => u.model !== 'unknown' && total > 0 && u.tokens / total > MIN_SHARE)
-		.sort((a, b) => Number(b.priced) - Number(a.priced) || b.tokens - a.tokens || a.model.localeCompare(b.model))
+	const eligible = [...byModel.values()].filter((u) => u.model !== 'unknown' && total > 0 && u.tokens / total > MIN_SHARE)
+	const anyPriced = eligible.some((u) => u.priced)
+	const ranked = eligible
+		.filter((u) => u.priced || !anyPriced)
+		.sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model))
 		.slice(0, SLOTS.length)
 	const slots = new Map<string, ModelSlot>()
-	const free = new Set(SLOTS)
+	const free = new Set(FILL_ORDER)
 	for (const u of ranked) {
 		const pref = PREFERRED.find(([re]) => re.test(u.model))?.[1]
 		if (pref !== undefined && free.has(pref)) {

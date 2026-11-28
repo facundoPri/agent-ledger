@@ -3,7 +3,7 @@
 import type { ReactElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test } from 'vitest'
-import { Legend, nextWidth, niceMax, shareText } from './base'
+import { Legend, nextWidth, niceMax, readWidth, shareText, valueAt } from './base'
 import { HeatGrid, heatStep } from './heat-grid'
 import { Meter } from './meter'
 import { PackedLanes, foldGaps, packRows } from './packed-lanes'
@@ -40,6 +40,11 @@ describe('frame width', () => {
 		expect(nextWidth(0, 412.4)).toBe(412)
 		expect(nextWidth(412, 0)).toBe(412)
 		expect(nextWidth(412, 300)).toBe(300)
+		const el = { clientWidth: 500 }
+		let width = readWidth(el)(0)
+		el.clientWidth = 0
+		width = readWidth(el)(width)
+		expect(width).toBe(500)
 	})
 
 	test('an unmeasured chart draws nothing', () => {
@@ -96,6 +101,7 @@ describe('TimeChart', () => {
 		for (const mark of ['even', 'now', 'gap', 'callout']) expect(out).toContain(`data-mark="${mark}"`)
 		expect(out).toContain('stroke-dasharray="1 4"')
 		expect(count(out, 'data-strip')).toBe(2)
+		expect(html(<TimeChart x={[0, 100]} y={[0, 100]} lines={[]} xTicks={[]} yTicks={[]} strip={[{ from: -50, to: -10, share: 1, label: 'before' }, { from: 120, to: 150, share: 1, label: 'after' }]} label="w" width={300} />)).not.toContain('data-strip')
 		expect(out).toContain('15 pts ahead')
 	})
 })
@@ -108,6 +114,21 @@ describe('StackedColumns', () => {
 		expect(out).toContain('stroke="var(--chart-ring)"')
 		expect(out).toContain('stroke="var(--chart-surface)"')
 		expect(count(out, 'data-end-label=')).toBeGreaterThan(0)
+	})
+
+	test('degenerate props draw finite geometry', () => {
+		for (const out of [
+			html(<StackedColumns buckets={buckets} series={series} fmt={fmt} yTicks={[]} max={0} label="Spend" width={340} />),
+			html(<StackedArea points={[{ x: 0, values: { a: 1 } }, { x: 1, values: { a: 2 } }]} series={[{ key: 'a', label: 'a', color: 'red' }]} xTicks={[]} fmt={fmt} xLabel={String} max={0} label="Area" width={300} />),
+		])
+			expect(out).not.toMatch(/NaN|Infinity/)
+	})
+
+	test('a model named like an Object property reads as 0, not NaN', () => {
+		expect(valueAt({}, 'constructor')).toBe(0)
+		const out = html(<StackedColumns buckets={[{ key: 'd', label: 'd', values: { a: 5 } }]} series={[{ key: 'constructor', label: 'c', color: 'red' }, { key: 'a', label: 'a', color: 'blue' }]} fmt={fmt} label="Spend" width={340} />)
+		expect(out).not.toMatch(/NaN/)
+		expect(count(out, 'data-seg=')).toBe(1)
 	})
 
 	test('narrow drops the end labels', () => {
@@ -127,7 +148,7 @@ describe('SmallMultiples', () => {
 		expect(count(out, 'data-panel=')).toBe(5)
 		expect(out).toContain('repeat(2, minmax(0, 1fr))')
 		expect(out).toContain('$120')
-		expect(count(out, '>Nov 10<')).toBe(1)
+		expect(count(out, '>Nov 10<')).toBe(2)
 	})
 
 	test('narrow is one column', () => {

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Swatch, niceMax, useChartFrame, type Series } from './base'
+import { Swatch, niceMax, useChartFrame, valueAt, type Series } from './base'
 import { StackedColumns, type Bucket } from './stacked-columns'
 
 export interface SmallMultiplesProps {
@@ -18,27 +18,27 @@ const TWO_COLUMNS = 640
 const PANEL_H = 64
 const TICKS_H = 14
 
-/** One column chart per series on the same scale; dates only on the bottom row. */
+/** One column chart per series on the same scale; dates only under the last panel of each column. */
 export function SmallMultiples({ buckets, series, totals, fmt, onPick, label, width: fixed }: SmallMultiplesProps) {
 	const frame = useChartFrame(fixed)
 	const width = frame.width
 	const cols = width >= TWO_COLUMNS && series.length > 2 ? 2 : 1
 	const gapX = 20
 	const panelW = Math.floor((width - gapX * (cols - 1)) / cols)
-	const max = niceMax(Math.max(0, ...buckets.flatMap((b) => series.map((s) => b.values[s.key] ?? 0))))
-	const firstBottom = series.length - (series.length % cols || cols)
+	const max = niceMax(Math.max(0, ...buckets.flatMap((b) => series.map((s) => valueAt(b.values, s.key)))))
 	return (
 		<div ref={frame.ref} className="ck" role="group" aria-label={label}>
 			{width > 0 && (
 				<div className="ck-multiples" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
 					{series.map((s, i) => {
-						const bottom = i >= firstBottom
+						// Bottom of its column: no panel below it.
+						const bottom = i + cols >= series.length
 						return (
 							<div key={s.key} data-panel={s.key} style={{ minWidth: 0 }}>
 								<div className="ck-multiples-head">
 									<Swatch color={s.color} ring={s.ring} />
 									<span>{s.label}</span>
-									{totals?.[s.key] !== undefined && <span>{totals[s.key]}</span>}
+									{totals !== undefined && Object.hasOwn(totals, s.key) && <span>{totals[s.key]}</span>}
 								</div>
 								<StackedColumns buckets={buckets} series={[s]} fmt={fmt} max={max} yTicks={[0, 1]} xTicks={bottom} endLabels={false} onPick={onPick} height={PANEL_H + (bottom ? TICKS_H : 0)} label={`${label}: ${s.label}`} width={panelW} />
 							</div>

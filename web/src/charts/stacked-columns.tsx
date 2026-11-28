@@ -1,5 +1,4 @@
-import type { ReactNode } from 'react'
-import { TipRow, niceMax, textWidth, useChartFrame, type Series } from './base'
+import { TipRow, niceMax, textWidth, tickWidth, useChartFrame, valueAt, type Series } from './base'
 
 export interface Bucket {
 	key: string
@@ -38,12 +37,12 @@ const LABEL_MIN_W = 420
 export function StackedColumns({ buckets, series, fmt, max: fixedMax, yTicks = [0, 0.5, 1], xTicks = true, endLabels = true, onPick, height = 150, label, width: fixed }: StackedColumnsProps) {
 	const frame = useChartFrame(fixed)
 	const width = frame.width
-	const totals = buckets.map((b) => series.reduce((s, p) => s + Math.max(0, b.values[p.key] ?? 0), 0))
-	const max = fixedMax ?? niceMax(Math.max(0, ...totals))
+	const totals = buckets.map((b) => series.reduce((s, p) => s + valueAt(b.values, p.key), 0))
+	const max = fixedMax !== undefined && fixedMax > 0 ? fixedMax : niceMax(Math.max(0, ...totals))
 	const lastIndex = totals.findLastIndex((t) => t > 0)
 	const labelled = endLabels && series.length > 1 && width >= LABEL_MIN_W && lastIndex >= 0
 	const labelW = labelled ? Math.min(110, 10 + Math.max(...series.map((s) => textWidth(s.label)))) : 0
-	const pad = { l: 8 + 6 * Math.max(...yTicks.map((f) => fmt(max * f).length)), r: 4 + labelW, t: 8, b: xTicks ? 18 : 4 }
+	const pad = { l: 8 + tickWidth(yTicks.map((f) => fmt(max * f))), r: 4 + labelW, t: 8, b: xTicks ? 18 : 4 }
 	const w = Math.max(0, width - pad.l - pad.r)
 	const h = Math.max(0, height - pad.t - pad.b)
 	const slot = buckets.length === 0 ? 0 : w / buckets.length
@@ -55,15 +54,16 @@ export function StackedColumns({ buckets, series, fmt, max: fixedMax, yTicks = [
 	const bars = buckets.map((b, i) => {
 		const x0 = pad.l + slot * i + (slot - bw) / 2
 		let top = pad.t + h
-		const present = series.filter((s) => (b.values[s.key] ?? 0) > 0)
-		const marks: ReactNode[] = present.map((s, j) => {
-			const segH = (b.values[s.key]! / max) * h
+		const present = series.filter((s) => valueAt(b.values, s.key) > 0)
+		const marks = present.map((s, j) => {
+			const segH = (valueAt(b.values, s.key) / max) * h
 			top -= segH
 			if (labelled && i === lastIndex && segH >= LABEL_MIN_H) ends.push({ key: s.key, y: top + segH / 2, text: s.label })
 			if (s.ring) return <rect key={s.key} data-seg={s.key} x={x0 + 0.6} y={top + 0.6} width={Math.max(0.5, bw - 1.2)} height={Math.max(0.5, segH - 1.2)} fill="none" stroke={s.color} strokeWidth={1.2} />
 			const r = j === present.length - 1 ? Math.min(RADIUS, bw / 2, segH) : 0
 			const d = `M${x0},${top + segH}V${top + r}q0,${-r} ${r},${-r}H${x0 + bw - r}q${r},0 ${r},${r}V${top + segH}Z`
-			return <path key={s.key} data-seg={s.key} d={d} fill={s.color} stroke="var(--chart-surface)" strokeWidth={present.length > 1 ? 1 : 0} paintOrder="stroke" />
+			// A 2 px surface stroke under the fill: the segment drawn above covers 1 px of the one below, a 1 px seam.
+			return <path key={s.key} data-seg={s.key} d={d} fill={s.color} stroke="var(--chart-surface)" strokeWidth={present.length > 1 ? 2 : 0} paintOrder="stroke" />
 		})
 		const showTick = xTicks && b.tick !== undefined && tickIndex++ % tickEvery === 0
 		const tip = (
@@ -71,7 +71,7 @@ export function StackedColumns({ buckets, series, fmt, max: fixedMax, yTicks = [
 				<div style={{ fontWeight: 500 }}>{b.label}</div>
 				{present.length === 0 && <div style={{ color: 'var(--chart-ink-3)' }}>{b.note ?? 'Nothing'}</div>}
 				{[...present].reverse().map((s) => (
-					<TipRow key={s.key} color={s.color} ring={s.ring} label={s.label} value={fmt(b.values[s.key]!)} />
+					<TipRow key={s.key} color={s.color} ring={s.ring} label={s.label} value={fmt(valueAt(b.values, s.key))} />
 				))}
 				{present.length > 1 && <TipRow label="Total" value={fmt(totals[i]!)} />}
 				{present.length > 0 && b.note !== undefined && <div style={{ color: 'var(--chart-ink-3)' }}>{b.note}</div>}

@@ -152,7 +152,7 @@ function Demo() {
 						gap={{ x: now, from: evenLeft, to: left, tone: 'ok' }}
 						callout={{ x: now, y: left, text: `~${left}% left, ${Math.round(left - evenLeft)} pts ahead` }}
 						strip={strip}
-						xTicks={Array.from({ length: 7 }, (_, i) => ({ at: weekStart + (i + 0.5) * 24 * HOUR, label: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i]! }))}
+						xTicks={Array.from({ length: 7 }, (_, i) => ({ at: weekStart + (i + 0.5) * 24 * HOUR, label: new Date(weekStart + (i + 0.5) * 24 * HOUR).toUTCString().slice(0, 3) }))}
 						yTicks={[0, 50, 100].map((t) => ({ at: t, label: `${t}%` }))}
 						hover={(x) => <b>{new Date(x).toUTCString().slice(0, 22)}</b>}
 						height={180}
