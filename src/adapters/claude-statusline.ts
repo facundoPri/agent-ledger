@@ -19,7 +19,7 @@ export const STATUSLINE_RETENTION_MS = 30 * DAY
 /** A statusline reading younger than this counts as fresh in `doctor`. */
 export const STATUSLINE_FRESH_MS = 15 * MINUTE
 
-export type ClaudeWindowsSource = 'statusline' | 'codexbar' | 'estimated'
+export type ClaudeWindowsSource = 'statusline' | 'claude_json' | 'codexbar' | 'estimated'
 
 export interface StatuslineWindowReading {
 	/** 0 to 100, as the statusline wrote it. */
@@ -208,20 +208,23 @@ export function statuslineAccount(codexbarClaudeSamples: readonly WindowSample[]
 	return newest?.account ?? claudeAccount?.account ?? 'claude'
 }
 
-/** On a tie in time the more direct source wins: the statusline, then (FAC-472) Claude Code's own cache, then CodexBar. */
-const SOURCE_RANK: Readonly<Record<string, number>> = { codexbar: 0, statusline: 2 }
+/** On a tie in time the more direct source wins: the statusline, then Claude Code's own cache (`claude_json`), then CodexBar. */
+const SOURCE_RANK: Readonly<Record<string, number>> = { codexbar: 0, claude_json: 1, statusline: 2 }
 
 const rank = (sample: WindowSample): number => SOURCE_RANK[sample.source] ?? 0
 
-/** CodexBar readings and statusline readings as one series, oldest first. At the same instant the better source sorts last. */
-export function mergeClaudeSamples(codexbar: readonly WindowSample[] | null, statusline: readonly WindowSample[]): readonly WindowSample[] | null {
-	if (statusline.length === 0) return codexbar
-	return [...(codexbar ?? []), ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
+/** CodexBar, statusline and Claude Code cache readings as one series, oldest first. At the same instant the better source sorts last. */
+export function mergeClaudeSamples(codexbar: readonly WindowSample[] | null, statusline: readonly WindowSample[], usageCache: readonly WindowSample[] = []): readonly WindowSample[] | null {
+	if (statusline.length === 0 && usageCache.length === 0) return codexbar
+	return [...(codexbar ?? []), ...usageCache, ...statusline].sort((a, b) => a.at - b.at || rank(a) - rank(b))
 }
 
 export interface ClaudeWindowsSourceView {
 	readonly fiveHour: ClaudeWindowsSource
 	readonly weekly: ClaudeWindowsSource
+	/** Epoch ms of that reading, `null` when the window is estimated. The age is `now` minus this. */
+	readonly fiveHourAt: number | null
+	readonly weeklyAt: number | null
 }
 
 /**
@@ -229,15 +232,18 @@ export interface ClaudeWindowsSourceView {
  * `mergeClaudeSamples`. `estimated` when no source has a reading, so the view is local spend carried forward.
  */
 export function claudeWindowsSource(samples: readonly WindowSample[] | null, nowMs: number): ClaudeWindowsSourceView {
-	const of = (windowMinutes: 300 | 10080): ClaudeWindowsSource => {
+	const of = (windowMinutes: 300 | 10080): { readonly source: ClaudeWindowsSource; readonly at: number | null } => {
 		let newest: WindowSample | null = null
 		for (const sample of samples ?? []) {
 			if (sample.windowMinutes !== windowMinutes || sample.at > nowMs) continue
 			if (newest === null || sample.at > newest.at || (sample.at === newest.at && rank(sample) >= rank(newest))) newest = sample
 		}
-		return newest === null ? 'estimated' : newest.source === 'statusline' ? 'statusline' : 'codexbar'
+		if (newest === null) return { source: 'estimated', at: null }
+		return { source: newest.source === 'statusline' || newest.source === 'claude_json' ? newest.source : 'codexbar', at: newest.at }
 	}
-	return { fiveHour: of(300), weekly: of(10080) }
+	const fiveHour = of(300)
+	const weekly = of(10080)
+	return { fiveHour: fiveHour.source, weekly: weekly.source, fiveHourAt: fiveHour.at, weeklyAt: weekly.at }
 }
 
 // ---------- doctor ----------
@@ -262,7 +268,7 @@ export function readStatuslineDoctor(ledgerHome: string, nowMs: number): Statusl
 	return { lines, lastReadingAt, ageMs, fresh: ageMs !== null && ageMs < STATUSLINE_FRESH_MS }
 }
 
-function formatAge(ms: number): string {
+export function formatAge(ms: number): string {
 	if (ms < MINUTE) return `${Math.round(ms / 1000)}s`
 	if (ms < 60 * MINUTE) return `${Math.round(ms / MINUTE)}m`
 	if (ms < DAY) return `${(ms / (60 * MINUTE)).toFixed(1)}h`

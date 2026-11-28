@@ -1,4 +1,5 @@
-import { claudeWindowsSource, mergeClaudeSamples, type ClaudeWindowsSourceView } from './adapters/claude-statusline.ts'
+import { claudeWindowsSource, formatAge, mergeClaudeSamples, type ClaudeWindowsSourceView } from './adapters/claude-statusline.ts'
+import { readClaudeUsageCache } from './adapters/claude-usage-cache.ts'
 import { readCodexbarHistory, type CodexbarOptions } from './adapters/codexbar.ts'
 import type { OpencodeAdapterOptions } from './adapters/opencode.ts'
 import { detectSubscriptions, readSubscriptionSources, type ClaudeAccountOptions, type Subscription, type SubscriptionSources } from './adapters/subscriptions.ts'
@@ -86,8 +87,10 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	const subscriptions = readSubscriptionSources(options)
 	// Only the login Claude Code uses: a second CodexBar account never mixes into the windows (FAC-469).
 	const codexbarClaude = subscriptions.sources.codexbarSamples.filter((sample) => sample.provider === 'claude')
+	// Claude Code's own cached usage answer, for the current login only. A file that cannot be read is already named by `errors.subscriptions`.
+	const usageCache = attempt(() => readClaudeUsageCache(options, options?.nowMs ?? Date.now())).value?.samples ?? []
 	return {
-		claudeSamples: mergeClaudeSamples(codexbarClaude.length === 0 ? null : codexbarClaude, subscriptions.sources.statuslineSamples),
+		claudeSamples: mergeClaudeSamples(codexbarClaude.length === 0 ? null : codexbarClaude, subscriptions.sources.statuslineSamples, usageCache),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		capUsd: cap.value,
@@ -154,12 +157,18 @@ function formatWindow(w: WindowBurndown): string {
 	].join('\n')
 }
 
+/** `source_5h=claude_json age_5h=3.0d`: a reading that is not estimated shows how old it is. */
+function sourceFields(source: ClaudeWindowsSourceView, nowMs: number): string {
+	const age = (name: string, at: number | null) => (at === null ? '' : ` age_${name}=${formatAge(Math.max(0, nowMs - at))}`)
+	return ` source_5h=${source.fiveHour}${age('5h', source.fiveHourAt)} source_weekly=${source.weekly}${age('weekly', source.weeklyAt)}`
+}
+
 export function formatPlanView(view: PlanView | null, provider: 'claude' | 'codex', format: 'text' | 'json' | 'summary', source?: ClaudeWindowsSourceView): string {
 	if (format === 'json') return JSON.stringify(view === null || source === undefined ? view : { ...view, windowsSource: source }, null, 2)
 	if (view === null) return `windows provider=${provider}: no samples (${provider === 'claude' ? 'no statusline readings and CodexBar history not found; run `agent-ledger statusline install`' : 'no Codex rate_limits in the cache'})`
 	const allowance = view.fiveHourAllowance
 	const lines = [
-		`windows provider=${view.provider} generated_at=${iso(view.generatedAt)}${source === undefined ? '' : ` source_5h=${source.fiveHour} source_weekly=${source.weekly}`}`,
+		`windows provider=${view.provider} generated_at=${iso(view.generatedAt)}${source === undefined ? '' : sourceFields(source, view.generatedAt)}`,
 		formatWindow(view.fiveHour),
 		formatWindow(view.weekly),
 		allowance === null

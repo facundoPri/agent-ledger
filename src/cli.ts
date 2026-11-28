@@ -7,6 +7,7 @@ import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveOrcaDir } from './adapters/orca.ts'
 import { readStatuslineDoctor, withStatuslineDoctor } from './adapters/claude-statusline.ts'
+import { readClaudeUsageCacheDoctor, withClaudeUsageCacheDoctor } from './adapters/claude-usage-cache.ts'
 import { resolveTimeRange } from './engine/range.ts'
 import {
 	parsePrsArgs,
@@ -1593,14 +1594,18 @@ export async function runCli(
 			const orcaMail = await loadOrcaMailCoverage(syncOptions)
 			const antigravity = command.noCache ? null : loadAntigravityDoctor(syncOptions ?? {}, command.range)
 			io.stdout(
-				withStatuslineDoctor(
-					withGithubDoctor(
-						formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity),
+				withClaudeUsageCacheDoctor(
+					withStatuslineDoctor(
+						withGithubDoctor(
+							formatDoctorWithOrcaMail(view, orcaMail, command.format, antigravity),
+							command.format,
+							readGithubDoctorStats(syncOptions),
+						),
 						command.format,
-						readGithubDoctorStats(syncOptions),
+						readStatuslineDoctor(resolveLedgerHome(syncOptions), nowMs),
 					),
 					command.format,
-					readStatuslineDoctor(resolveLedgerHome(syncOptions), nowMs),
+					readClaudeUsageCacheDoctor(syncOptions, nowMs),
 				),
 			)
 			return view.ok ? 0 : 1
