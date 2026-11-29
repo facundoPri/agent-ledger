@@ -540,17 +540,20 @@ function buildAllowance(
 	return { byTime, byWeeklyBudget, weeklyPercentPerFiveHour, weeklyRunsOut: weeklyRunsOutOf(fiveHour, weekly, fiveRate, weekRate, nowMs) }
 }
 
-/** Only from a reading of both windows that holds: with none, neither level is known. */
+/** Only from a reading of both windows that holds: with none, neither level is known. `at` falls before both resets. */
 export function weeklyRunsOutOf(fiveHour: WindowBurndown, weekly: WindowBurndown, fiveRate: number | null, weekRate: number | null, nowMs: number): WeeklyRunsOut | null {
 	if (fiveRate === null || weekRate === null || !(fiveRate > 0) || !(weekRate > 0)) return null
 	if (fiveHour.reading === null || weekly.reading === null || fiveHour.resetsAt === null || fiveHour.resetsAt <= nowMs) return null
 	const usd = Math.max(0, 100 - weekly.reading.usedPercent) / weekRate
 	const pointsLeft = usd * fiveRate
 	const fiveHourPercent = fiveHour.reading.usedPercent + pointsLeft
-	if (fiveHourPercent >= 100) return null
+	// Under half a point reads as 0%: the weekly gauge already says it is used up.
+	if (pointsLeft < 0.5 || fiveHourPercent >= 100) return null
 	const pace = fiveHour.pace.currentPctPerHour
 	const crossAt = pace !== null && pace > 0 ? nowMs + (pointsLeft / pace) * HOUR_MS : null
-	return { fiveHourPercent, pointsLeft, usd, at: crossAt !== null && crossAt < fiveHour.resetsAt ? crossAt : null }
+	// Past either reset the crossing never happens: the 5 h window or the week has refilled by then.
+	const until = weekly.resetsAt === null ? fiveHour.resetsAt : Math.min(fiveHour.resetsAt, weekly.resetsAt)
+	return { fiveHourPercent, pointsLeft, usd, at: crossAt !== null && crossAt < until ? crossAt : null }
 }
 
 // ---------- helpers ----------

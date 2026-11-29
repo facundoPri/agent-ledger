@@ -209,8 +209,12 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 	subscriptions.push(...subs.map(({ id, harness, label, limitBucket, kind, lastActivityAt, inactive }): SnapshotSubscription => ({ id, harness, label, limitBucket, kind, lastActivityAt, inactive })))
 	const claudeAt = live ? now - 3 * 60_000 : scenario === 'no-readings' ? null : stale
 	const claudeView = scenario === 'monthly' || claudeAt === null ? null : view('claude', live ? 'statusline' : 'claude_json', now, live ? now : stale, live ? now : stale, scenario === 'weekly-short' ? { used: 2, perHour: 5 } : { used: 12, perHour: 14 }, scenario === 'weekly-short' ? { used: 98, perHour: 1.2 } : { used: 66, perHour: 0.9 })
-	// The calibrated rates of the owner's account on 2026-11-29: 0.180 %/$ for 5 h, 0.0386 %/$ for the week.
-	const claude = claudeView === null || scenario !== 'weekly-short' ? claudeView : { ...claudeView, fiveHourAllowance: { byTime: 6, byWeeklyBudget: 0.1, weeklyPercentPerFiveHour: 21.5, weeklyRunsOut: weeklyRunsOutOf(claudeView.fiveHour, claudeView.weekly, 0.18, 0.0386, now) } }
+	// Made-up calibrated rates: 0.18 %/$ for 5 h, 0.04 %/$ for the week, so a full 5 h window costs 22% of the week.
+	const [fiveRate, weekRate] = [0.18, 0.04]
+	const claude =
+		claudeView === null || scenario !== 'weekly-short'
+			? claudeView
+			: { ...claudeView, fiveHourAllowance: { byTime: 6, byWeeklyBudget: 2 / ((100 * weekRate) / fiveRate), weeklyPercentPerFiveHour: (100 * weekRate) / fiveRate, weeklyRunsOut: weeklyRunsOutOf(claudeView.fiveHour, claudeView.weekly, fiveRate, weekRate, now) } }
 	const codex = scenario === 'monthly' ? null : view('codex', 'codex_rollout', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
 	const source = live ? 'statusline' : claudeAt === null ? 'estimated' : 'claude_json'
 	const plan: PlanData = {

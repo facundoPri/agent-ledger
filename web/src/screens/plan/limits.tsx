@@ -216,7 +216,7 @@ function GaugeLine({ g, now, timeZone, weeklyRunsOut }: { g: Gauge; now: number;
 				{o.kind === 'at-reset' && `→ ${Math.round(o.percent)}% at reset`}
 				{o.kind === 'resets' && `resets ${clock(o.at, now, timeZone)}`}
 			</span>
-			{weeklyRunsOut !== null && o.kind !== 'used-up' && (
+			{weeklyRunsOut !== null && (
 				<span className="relative z-[1] col-span-3 col-start-2 -mt-1.5 text-[11px] text-muted-foreground tabular-nums">
 					<Basis kind="estimated" explain={weeklyRunsOutExplain(weeklyRunsOut, now, timeZone)}>
 						{Math.round(weeklyRunsOut.pointsLeft)}%
@@ -349,7 +349,7 @@ function WindowChart({ g, weeklyRunsOut, subId, color, byModel, hours, palette, 
 	const paceText = b.ahead === 0 ? 'on the even line' : `${Math.abs(b.ahead)} pts ${b.ahead > 0 ? 'ahead' : 'behind'}`
 	const strip = byModel && hours !== null ? modelStrip(g, b.x0, b.x1, subId, hours, palette, fiveHourWindows, now, timeZone) : five ? undefined : totalStrip(fiveHourWindows, timeZone)
 	const pace = g.window.pace
-	const rule = weeklyRunsOut === null || g.outcome.kind === 'used-up' ? undefined : { y: 100 - weeklyRunsOut.fiveHourPercent, at: weeklyRunsOut.at, label: weeklyRunsOut.at === null ? 'weekly runs out' : `weekly runs out ~${clock(weeklyRunsOut.at, now, timeZone)}` }
+	const rule = weeklyRunsOut === null ? undefined : { y: 100 - weeklyRunsOut.fiveHourPercent, at: weeklyRunsOut.at, label: weeklyRunsOut.at === null ? 'weekly runs out' : `weekly runs out ~${clock(weeklyRunsOut.at, now, timeZone)}` }
 	const split = byModel && hours !== null ? allocate(tokensByModel(hours, subId, b.x0, Math.min(now, b.x1)), g.used) : null
 	const hover = (x: number): ReactNode => {
 		if (x > b.now) {
