@@ -1,12 +1,13 @@
 // Synthetic Plan inputs for the tests and the dev page (demo.html). Every number is made up; same output for the same `now`.
 import type { CorePart, HourlyPart, SessionsPart, SnapshotSubscription } from '../../../../src/engine/snapshot.ts'
-import { READING_FRESH_MS, type FiveHourWindow, type PlanView, type WindowBurndown } from '../../../../src/engine/plan.ts'
+import { READING_FRESH_MS, weeklyRunsOutOf, type FiveHourWindow, type PlanView, type WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { WindowSampleSource } from '../../../../src/domain.ts'
 import type { PlanData } from '../../../../src/plan-cli.ts'
 import type { Subscription } from './model'
 import { DAY_MS, HOUR_MS } from './time'
 
-export type Scenario = 'full' | 'statusline' | 'monthly' | 'no-readings'
+/** `weekly-short`: a live reading where the weekly window runs out inside the open 5 h window (2% and 98% used). */
+export type Scenario = 'full' | 'statusline' | 'monthly' | 'no-readings' | 'weekly-short'
 
 export interface PlanFixture {
 	core: CorePart
@@ -195,20 +196,27 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 	const hourly: HourlyPart = { part: 'hourly', version: `fixture-${scenario}`, builtAt: now, dims: h.dims, hourly: { ...h.cols, hour: hourlyRows.map((r) => Number(r.key)) } }
 
 	const stale = now - 40 * 60_000
+	const live = scenario === 'statusline' || scenario === 'weekly-short'
 	const subs: Subscription[] =
 		scenario === 'monthly'
 			? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { capUsd: 2000, lastActivityAt: now })]
 			: [
-					subscription(SUBS.max, 'claude', 'Max 20x', 'windows', { lastWindowAt: scenario === 'statusline' ? now - 3 * 60_000 : stale, lastActivityAt: now }),
+					subscription(SUBS.max, 'claude', 'Max 20x', 'windows', { lastWindowAt: live ? now - 3 * 60_000 : stale, lastActivityAt: now }),
 					subscription(SUBS.codex, 'codex', 'Plus', 'windows', { lastWindowAt: now - 5 * 60_000, lastActivityAt: now }),
 					...(scenario === 'full' ? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { capUsd: 300, lastActivityAt: now })] : []),
 					subscription(SUBS.opencode, 'opencode', 'opencode', 'payg', { lastActivityAt: now - 40 * DAY_MS, inactive: true, ownCostUsd: 18.3 }),
 				]
 	subscriptions.push(...subs.map(({ id, harness, label, limitBucket, kind, lastActivityAt, inactive }): SnapshotSubscription => ({ id, harness, label, limitBucket, kind, lastActivityAt, inactive })))
-	const claudeAt = scenario === 'statusline' ? now - 3 * 60_000 : scenario === 'no-readings' ? null : stale
-	const claude = scenario === 'monthly' || claudeAt === null ? null : view('claude', scenario === 'statusline' ? 'statusline' : 'claude_json', now, scenario === 'statusline' ? now : stale, scenario === 'statusline' ? now : stale, { used: 12, perHour: 14 }, { used: 66, perHour: 0.9 })
+	const claudeAt = live ? now - 3 * 60_000 : scenario === 'no-readings' ? null : stale
+	const claudeView = scenario === 'monthly' || claudeAt === null ? null : view('claude', live ? 'statusline' : 'claude_json', now, live ? now : stale, live ? now : stale, scenario === 'weekly-short' ? { used: 2, perHour: 5 } : { used: 12, perHour: 14 }, scenario === 'weekly-short' ? { used: 98, perHour: 1.2 } : { used: 66, perHour: 0.9 })
+	// Made-up calibrated rates: 0.18 %/$ for 5 h, 0.04 %/$ for the week, so a full 5 h window costs 22% of the week.
+	const [fiveRate, weekRate] = [0.18, 0.04]
+	const claude =
+		claudeView === null || scenario !== 'weekly-short'
+			? claudeView
+			: { ...claudeView, fiveHourAllowance: { byTime: 6, byWeeklyBudget: 2 / ((100 * weekRate) / fiveRate), weeklyPercentPerFiveHour: (100 * weekRate) / fiveRate, weeklyRunsOut: weeklyRunsOutOf(claudeView.fiveHour, claudeView.weekly, fiveRate, weekRate, now) } }
 	const codex = scenario === 'monthly' ? null : view('codex', 'codex_rollout', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
-	const source = scenario === 'statusline' ? 'statusline' : claudeAt === null ? 'estimated' : 'claude_json'
+	const source = live ? 'statusline' : claudeAt === null ? 'estimated' : 'claude_json'
 	const plan: PlanData = {
 		claude,
 		codex,

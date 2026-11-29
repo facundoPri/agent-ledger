@@ -8,7 +8,7 @@ import { Basis } from '@/shell/basis'
 import type { IsoDay, RepoFilter } from '@/shell/filters'
 import { formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
-import type { FiveHourWindow } from '../../../../src/engine/plan.ts'
+import type { FiveHourWindow, WeeklyRunsOut } from '../../../../src/engine/plan.ts'
 import { allocate, allocatedText, burndownOf, monthName, priced, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type MonthState, type Reading, type Subscription } from './model'
 import { DAY_MS, HOUR_MS, clock, dayClock, duration, localMidnight, timeTicks } from './time'
 import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
@@ -101,7 +101,7 @@ function Row({ row, now, timeZone, today, open, expandable, wide, onToggle }: { 
 				{expandable && !wide && <ChevronRightIcon aria-hidden className={cn('size-4 shrink-0 opacity-50 transition-transform duration-150', open && 'rotate-90')} />}
 			</div>
 			<div className="mt-2 grid items-center gap-x-2.5 gap-y-2.5" style={{ gridTemplateColumns: wide ? '40px minmax(0,1fr) 44px 136px' : '40px minmax(0,1fr) 44px 118px' }}>
-				{row.kind === 'windows' && row.gauges.map((g) => <GaugeLine key={g.minutes} g={g} now={now} timeZone={timeZone} />)}
+				{row.kind === 'windows' && row.gauges.map((g) => <GaugeLine key={g.minutes} g={g} now={now} timeZone={timeZone} weeklyRunsOut={g.minutes === 300 ? (row.view?.fiveHourAllowance?.weeklyRunsOut ?? null) : null} />)}
 				{row.kind === 'monthly' && <MonthLine m={row.month} today={today} />}
 				{row.kind === 'payg' && (
 					<>
@@ -167,7 +167,7 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 
 const WarnIcon = () => <TriangleAlertIcon aria-label="warning" className="size-3.5 shrink-0 text-[var(--chart-warn-ink)]" fill="var(--chart-warn)" strokeWidth={2.25} />
 
-function GaugeLine({ g, now, timeZone }: { g: Gauge; now: number; timeZone: string }) {
+function GaugeLine({ g, now, timeZone, weeklyRunsOut }: { g: Gauge; now: number; timeZone: string; weeklyRunsOut: WeeklyRunsOut | null }) {
 	const name = g.minutes === 300 ? '5 h' : 'Week'
 	const label = <span className="text-xs text-muted-foreground">{name}</span>
 	if (g.kind === 'idle')
@@ -216,9 +216,20 @@ function GaugeLine({ g, now, timeZone }: { g: Gauge; now: number; timeZone: stri
 				{o.kind === 'at-reset' && `→ ${Math.round(o.percent)}% at reset`}
 				{o.kind === 'resets' && `resets ${clock(o.at, now, timeZone)}`}
 			</span>
+			{weeklyRunsOut !== null && (
+				<span className="relative z-[1] col-span-3 col-start-2 -mt-1.5 text-[11px] text-muted-foreground tabular-nums">
+					<Basis kind="estimated" explain={weeklyRunsOutExplain(weeklyRunsOut, now, timeZone)}>
+						{Math.round(weeklyRunsOut.pointsLeft)}%
+					</Basis>{' '}
+					of this window left before the weekly limit (~${Math.round(weeklyRunsOut.usd)})
+				</span>
+			)}
 		</>
 	)
 }
+
+const weeklyRunsOutExplain = (w: WeeklyRunsOut, now: number, timeZone: string): string =>
+	`What is left of the weekly window, about ${formatUsd(w.usd)} of API-equivalent use, converted into points of this 5 h window through the calibrated %/$ of each window. The weekly limit stops this window near ${Math.round(w.fiveHourPercent)}% used${w.at === null ? '' : `, around ${clock(w.at, now, timeZone)} at the current pace`}.`
 
 function MonthLine({ m, today }: { m: MonthState; today: IsoDay }) {
 	const month = monthName(today)
@@ -304,7 +315,7 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 			</div>
 			<div className={cn('grid min-w-0 gap-x-6 gap-y-5', wide && open.length > 1 && 'grid-cols-2')}>
 				{open.map((g) => (
-					<WindowChart key={g.minutes} g={g} subId={row.sub.id} color={color} byModel={byModel} hours={hours} palette={palette} fiveHourWindows={g.minutes === 10080 ? fiveHourWindows : []} now={now} timeZone={timeZone} wide={wide} />
+					<WindowChart key={g.minutes} g={g} weeklyRunsOut={g.minutes === 300 ? (row.view?.fiveHourAllowance?.weeklyRunsOut ?? null) : null} subId={row.sub.id} color={color} byModel={byModel} hours={hours} palette={palette} fiveHourWindows={g.minutes === 10080 ? fiveHourWindows : []} now={now} timeZone={timeZone} wide={wide} />
 				))}
 			</div>
 			<div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
@@ -323,7 +334,7 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 	)
 }
 
-function WindowChart({ g, subId, color, byModel, hours, palette, fiveHourWindows, now, timeZone, wide }: { g: ReadingGauge; subId: string; color: string; byModel: boolean; hours: readonly HourRow[] | null; palette: ModelPalette; fiveHourWindows: readonly FiveHourWindow[]; now: number; timeZone: string; wide: boolean }) {
+function WindowChart({ g, weeklyRunsOut, subId, color, byModel, hours, palette, fiveHourWindows, now, timeZone, wide }: { g: ReadingGauge; weeklyRunsOut: WeeklyRunsOut | null; subId: string; color: string; byModel: boolean; hours: readonly HourRow[] | null; palette: ModelPalette; fiveHourWindows: readonly FiveHourWindow[]; now: number; timeZone: string; wide: boolean }) {
 	const frame = useChartFrame()
 	const b = burndownOf(g.window, now)
 	if (b === null) return null
@@ -338,6 +349,7 @@ function WindowChart({ g, subId, color, byModel, hours, palette, fiveHourWindows
 	const paceText = b.ahead === 0 ? 'on the even line' : `${Math.abs(b.ahead)} pts ${b.ahead > 0 ? 'ahead' : 'behind'}`
 	const strip = byModel && hours !== null ? modelStrip(g, b.x0, b.x1, subId, hours, palette, fiveHourWindows, now, timeZone) : five ? undefined : totalStrip(fiveHourWindows, timeZone)
 	const pace = g.window.pace
+	const rule = weeklyRunsOut === null ? undefined : { y: 100 - weeklyRunsOut.fiveHourPercent, at: weeklyRunsOut.at, label: weeklyRunsOut.at === null ? 'weekly runs out' : `weekly runs out ~${clock(weeklyRunsOut.at, now, timeZone)}` }
 	const split = byModel && hours !== null ? allocate(tokensByModel(hours, subId, b.x0, Math.min(now, b.x1)), g.used) : null
 	const hover = (x: number): ReactNode => {
 		if (x > b.now) {
@@ -370,10 +382,11 @@ function WindowChart({ g, subId, color, byModel, hours, palette, fiveHourWindows
 					yTicks={[0, 50, 100].map((t) => ({ at: t, label: `${t}%` }))}
 					gap={{ x: b.now, from: b.evenLeft, to: b.left, tone: 'ok' }}
 					callout={{ x: b.now, y: b.left, text: `${Math.round(b.left)}% left, ${paceText}` }}
+					rule={rule}
 					strip={strip}
 					hover={hover}
 					height={wide ? 190 : 160}
-					label={`${five ? '5 h' : 'Weekly'} window: ${Math.round(b.left)}% left, ${paceText}`}
+					label={`${five ? '5 h' : 'Weekly'} window: ${Math.round(b.left)}% left, ${paceText}${rule === undefined ? '' : `; ${rule.label}`}`}
 					width={frame.width}
 				/>
 			)}

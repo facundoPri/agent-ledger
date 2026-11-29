@@ -9,7 +9,7 @@ import { CacheStore } from '../src/store.ts'
 import { parseArgs, runCli } from '../src/cli.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { applyCap, buildBudgetView, zonedMidnight } from '../src/engine/budget.ts'
-import { buildPlanView, buildWindowBurndown as burndownOf, calibrate as calibrateOn, indexSpend, type SpendPoint, type WindowMinutes } from '../src/engine/plan.ts'
+import { buildPlanView, buildWindowBurndown as burndownOf, calibrate as calibrateOn, indexSpend, weeklyRunsOutOf, type SpendPoint, type WindowMinutes } from '../src/engine/plan.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -261,6 +261,26 @@ test('5 h windows left counts windows by time and by the weekly percentage a ful
 	const lateView = buildPlanView({ provider: 'claude', samples: [...fiveSeries, ...weekSeries], spend: indexSpend([...spend, { at: now + 5 * MIN, costUsd: 10 }]), nowMs: later })
 	assert.equal(lateView.weekly.reading, null)
 	assert.equal(lateView.fiveHourAllowance?.byWeeklyBudget, null, 'with no weekly reading, what is left of the week is unknown')
+})
+
+test('what is left of the weekly window reads as a level of the 5 h window, and when the current pace reaches it', () => {
+	const now = T0
+	const reset = now + 3 * HOUR
+	const five = (start: number) => buildWindowBurndown(300, [sample(300, now - HOUR, start, reset), sample(300, now, 8, reset)], [], now, 0.196)
+	const week = (used: number) => buildWindowBurndown(10080, [sample(10080, now, used, now + 2 * DAY)], [], now, 0.039)
+	// 2% of the week is $51.28 at 0.039 %/$, which is 10.05 points of the 5 h window at 0.196 %/$.
+	const out = weeklyRunsOutOf(five(0), week(98), 0.196, 0.039, now)!
+	assert.ok(Math.abs(out.usd - 2 / 0.039) < 1e-9)
+	assert.ok(Math.abs(out.pointsLeft - (2 / 0.039) * 0.196) < 1e-9)
+	assert.ok(Math.abs(out.fiveHourPercent - (8 + (2 / 0.039) * 0.196)) < 1e-9)
+	assert.ok(Math.abs(out.at! - (now + (out.pointsLeft / 8) * HOUR)) < 1, 'at 8 pts/h the 5 h window reaches the level in about 1.26 h')
+	assert.equal(weeklyRunsOutOf(five(7), week(98), 0.196, 0.039, now)!.at, null, 'at 1 pt/h the level comes after the 5 h reset')
+	assert.equal(weeklyRunsOutOf(five(0), week(50), 0.196, 0.039, now), null, 'the 5 h window runs out first')
+	assert.equal(weeklyRunsOutOf(five(0), week(100), 0.196, 0.039, now), null, 'a used-up week has nothing left to convert')
+	const soon = buildWindowBurndown(10080, [sample(10080, now, 98, now + HOUR)], [], now, 0.039)
+	assert.equal(weeklyRunsOutOf(five(0), soon, 0.196, 0.039, now)!.at, null, 'the week resets before the 5 h window reaches the level')
+	assert.equal(weeklyRunsOutOf(five(0), week(98), null, 0.039, now), null, 'no 5 h rate, no level')
+	assert.equal(weeklyRunsOutOf(five(0), week(98), 0.196, null, now), null, 'no weekly rate, no level')
 })
 
 test('the outside-use share counts only intervals that have a rate', () => {
