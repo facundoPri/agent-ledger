@@ -170,7 +170,7 @@ export function formatPlanView(view: PlanView | null, provider: 'claude' | 'code
 		formatWindow(view.weekly),
 		allowance === null
 			? 'five_hour_windows_left: null'
-			: `five_hour_windows_left by_time=${allowance.byTime} by_weekly_budget=${num(allowance.byWeeklyBudget)} weekly_pct_per_full_5h=${num(allowance.weeklyPercentPerFiveHour)}`,
+			: `five_hour_windows_left by_time=${allowance.byTime} by_weekly_budget=${num(allowance.byWeeklyBudget)} weekly_pct_per_full_5h=${num(allowance.weeklyPercentPerFiveHour)}${allowance.weeklyRunsOut === null ? '' : ` weekly_runs_out_at_5h=${num(allowance.weeklyRunsOut.fiveHourPercent)}% points_left=${num(allowance.weeklyRunsOut.pointsLeft)} usd_left=${num(allowance.weeklyRunsOut.usd)} at=${allowance.weeklyRunsOut.at === null ? 'null' : iso(allowance.weeklyRunsOut.at)}`}`,
 		`five_hour_windows count=${view.fiveHourWindows.length}`,
 		...view.fiveHourWindows.map(
 			(f) => `  ${iso(f.startsAt)} .. ${iso(f.endsAt)} basis=${f.basis}${f.open ? ' open' : ''} weekly_used=${num(f.weeklyUsedPercent)}% peak_5h=${f.peakFiveHourPercent === null ? 'null' : `${num(f.peakFiveHourPercent)}%`}`,

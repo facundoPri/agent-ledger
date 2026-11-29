@@ -1,5 +1,5 @@
 // Dev-only page for Plan on synthetic data: `npm run dev:fixtures`, then /src/screens/plan/demo.html.
-// Query: ?s=full|statusline|monthly|no-readings&h=claude,codex&unit=tokens&range=30d&repo=<id>|others&theme=dark.
+// Query: ?s=full|statusline|monthly|no-readings|weekly-short&h=claude,codex&unit=tokens&range=30d&repo=<id>|others&theme=dark.
 // Not part of the panel build (vite builds index.html only).
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'

@@ -44,6 +44,8 @@ export interface TimeChartProps {
 	gap?: { x: number; from: number; to: number; tone: 'ok' | 'warn' }
 	/** A callout on one point, placed where it crosses the fewest marks. */
 	callout?: Point & { text: string }
+	/** A horizontal limit across the plot, labelled at its right end, with a dot where it is crossed (`at`). */
+	rule?: { y: number; label: string; at?: number | null }
 	strip?: readonly StripBar[]
 	hover?: (x: number) => ReactNode
 	height?: number
@@ -56,7 +58,7 @@ const DASH: Record<LineBasis, string | undefined> = { measured: undefined, estim
 const STRIP_H = 12
 
 /** Time on x, one y scale. Lines by basis, the even-pace line, a now rule, the gap bar and a strip of sub-windows. */
-export function TimeChart({ x, y, lines, xTicks, yTicks, even, now, gap, callout, strip, hover, height = 160, label, width: fixed }: TimeChartProps) {
+export function TimeChart({ x, y, lines, xTicks, yTicks, even, now, gap, callout, rule, strip, hover, height = 160, label, width: fixed }: TimeChartProps) {
 	const frame = useChartFrame(fixed)
 	const [cursor, setCursor] = useState<number | null>(null)
 	const width = frame.width
@@ -68,6 +70,10 @@ export function TimeChart({ x, y, lines, xTicks, yTicks, even, now, gap, callout
 	const path = (pts: readonly Point[]) => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join('')
 	const baseY = pad.t + h
 	const stripY = baseY + 4
+	const ruleY = rule === undefined ? 0 : sy(rule.y)
+	const ruleTextY = ruleY + 12 < baseY ? ruleY + 12 : ruleY - 4
+	// The callout keeps clear of the rule's label: its box joins the marks the callout avoids, as its two diagonals.
+	const ruleBox: Seg[] = rule === undefined ? [] : [[pad.l + w - textWidth(rule.label, 10), ruleTextY - 10, pad.l + w, ruleTextY + 2], [pad.l + w - textWidth(rule.label, 10), ruleTextY + 2, pad.l + w, ruleTextY - 10]]
 	return (
 		<div ref={frame.ref} className="ck">
 			{width > 0 && (
@@ -110,11 +116,20 @@ export function TimeChart({ x, y, lines, xTicks, yTicks, even, now, gap, callout
 							<path d={path(l.points)} fill="none" stroke={l.color} strokeWidth={l.basis === 'projection' ? 1.5 : 2} strokeDasharray={DASH[l.basis]} strokeLinejoin="round" strokeLinecap="round" />
 						</g>
 					))}
+					{rule !== undefined && (
+						<g data-mark="rule">
+							<line x1={pad.l} x2={pad.l + w} y1={sy(rule.y)} y2={sy(rule.y)} stroke="var(--chart-warn)" strokeWidth={1.5} strokeDasharray="3 3" />
+							<text className="ck-text" x={pad.l + w} y={ruleTextY} textAnchor="end" style={{ fill: 'var(--chart-warn-ink)' }} fontWeight={600}>
+								{rule.label}
+							</text>
+							{rule.at != null && rule.at >= x[0] && rule.at <= x[1] && <circle cx={sx(rule.at)} cy={sy(rule.y)} r={3.5} fill="var(--chart-warn)" stroke="var(--chart-surface)" strokeWidth={1.5} />}
+						</g>
+					)}
 					{now !== undefined && now >= x[0] && now <= x[1] && <line data-mark="now" x1={sx(now)} x2={sx(now)} y1={pad.t - 4} y2={baseY} stroke="var(--chart-axis)" strokeWidth={1} />}
 					{gap !== undefined && Math.abs(sy(gap.from) - sy(gap.to)) >= 2 && (
 						<line data-mark="gap" x1={sx(gap.x)} x2={sx(gap.x)} y1={sy(gap.from)} y2={sy(gap.to)} stroke={gap.tone === 'warn' ? 'var(--chart-warn)' : 'var(--chart-n2)'} strokeWidth={4} strokeLinecap="round" />
 					)}
-					{callout !== undefined && <Callout {...callout} sx={sx} sy={sy} box={{ l: pad.l, r: width - 2, t: 0, b: baseY }} segs={[...lines.flatMap((l) => segments(l.points, sx, sy)), ...(even ? segments(even, sx, sy) : []), ...(gap ? [[sx(gap.x), sy(gap.from), sx(gap.x), sy(gap.to)] as const] : [])]} />}
+					{callout !== undefined && <Callout {...callout} sx={sx} sy={sy} box={{ l: pad.l, r: width - 2, t: 0, b: baseY }} segs={[...lines.flatMap((l) => segments(l.points, sx, sy)), ...(even ? segments(even, sx, sy) : []), ...(gap ? [[sx(gap.x), sy(gap.from), sx(gap.x), sy(gap.to)] as const] : []), ...(rule ? [[pad.l, ruleY, pad.l + w, ruleY] as const, ...ruleBox] : [])]} />}
 					{strip?.map((b, i) => {
 						if (b.to <= x[0] || b.from >= x[1]) return null
 						const x0 = sx(Math.max(b.from, x[0]))

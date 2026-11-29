@@ -151,6 +151,20 @@ export interface FiveHourAllowance {
 	readonly byWeeklyBudget: number | null
 	/** Weekly percentage one full 5 h window spends. */
 	readonly weeklyPercentPerFiveHour: number | null
+	/** Where the weekly window runs out inside the open 5 h window, when that comes before the 5 h window's own 100%. */
+	readonly weeklyRunsOut: WeeklyRunsOut | null
+}
+
+/** What is left of the weekly window, in points of the open 5 h window, through the two calibrated rates. */
+export interface WeeklyRunsOut {
+	/** 5 h used percentage at which the weekly window reaches 100%. */
+	readonly fiveHourPercent: number
+	/** 5 h points left before that level. */
+	readonly pointsLeft: number
+	/** API-equivalent dollars left in the weekly window. */
+	readonly usd: number
+	/** When the 5 h window reaches that level at its current pace, if before its reset. */
+	readonly at: number | null
 }
 
 export interface PlanView {
@@ -523,7 +537,20 @@ function buildAllowance(
 	const weeklyPercentPerFiveHour = fiveRate !== null && weekRate !== null && fiveRate > 0 ? (100 * weekRate) / fiveRate : null
 	// Only from a weekly reading that holds: with none, what is left of the week is unknown.
 	const byWeeklyBudget = weekly.reading === null || weeklyPercentPerFiveHour === null || weeklyPercentPerFiveHour <= 0 ? null : Math.max(0, 100 - weekly.reading.usedPercent) / weeklyPercentPerFiveHour
-	return { byTime, byWeeklyBudget, weeklyPercentPerFiveHour }
+	return { byTime, byWeeklyBudget, weeklyPercentPerFiveHour, weeklyRunsOut: weeklyRunsOutOf(fiveHour, weekly, fiveRate, weekRate, nowMs) }
+}
+
+/** Only from a reading of both windows that holds: with none, neither level is known. */
+export function weeklyRunsOutOf(fiveHour: WindowBurndown, weekly: WindowBurndown, fiveRate: number | null, weekRate: number | null, nowMs: number): WeeklyRunsOut | null {
+	if (fiveRate === null || weekRate === null || !(fiveRate > 0) || !(weekRate > 0)) return null
+	if (fiveHour.reading === null || weekly.reading === null || fiveHour.resetsAt === null || fiveHour.resetsAt <= nowMs) return null
+	const usd = Math.max(0, 100 - weekly.reading.usedPercent) / weekRate
+	const pointsLeft = usd * fiveRate
+	const fiveHourPercent = fiveHour.reading.usedPercent + pointsLeft
+	if (fiveHourPercent >= 100) return null
+	const pace = fiveHour.pace.currentPctPerHour
+	const crossAt = pace !== null && pace > 0 ? nowMs + (pointsLeft / pace) * HOUR_MS : null
+	return { fiveHourPercent, pointsLeft, usd, at: crossAt !== null && crossAt < fiveHour.resetsAt ? crossAt : null }
 }
 
 // ---------- helpers ----------

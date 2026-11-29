@@ -41,7 +41,7 @@ function planOf(fiveHour: WindowBurndown, weekly: WindowBurndown = windowOf({ wi
 		generatedAt: NOW,
 		fiveHour,
 		weekly,
-		fiveHourAllowance: { byTime: 15, byWeeklyBudget: 3.5, weeklyPercentPerFiveHour: 20 },
+		fiveHourAllowance: { byTime: 15, byWeeklyBudget: 3.5, weeklyPercentPerFiveHour: 20, weeklyRunsOut: null },
 		outsideUseShare: null,
 		calibrationIntervals: { fiveHour: 10, weekly: 10 },
 		fiveHourWindows: [],
