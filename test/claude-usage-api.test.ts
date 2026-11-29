@@ -240,7 +240,7 @@ test('an expired or missing token sends nothing', async () => {
 })
 
 test('an answer without a readable window is a bad response, not a reading', () => {
-	assert.equal(parseUsageResponse({ five_hour: null, seven_day: null }, NOW), null)
+	assert.equal(parseUsageResponse({ five_hour: { utilization: 3 }, seven_day: null }, NOW), null)
 	assert.equal(parseUsageResponse({ five_hour: { utilization: 140, resets_at: '2026-11-28T20:00:00Z' } }, NOW), null)
 	assert.deepEqual(parseUsageResponse({ seven_day: ANSWER.seven_day }, NOW), { at: NOW, seven_day: { used_percentage: 97, resets_at: Date.parse('2026-11-30T07:00:00Z') } })
 })
@@ -263,4 +263,29 @@ test('claude-usage-api parses enable, disable and status only', () => {
 	assert.deepEqual(parseArgs(['claude-usage-api', 'status']), { kind: 'claude-usage-api', action: 'status' })
 	assert.equal(parseArgs(['claude-usage-api']).kind, 'error')
 	assert.equal(parseArgs(['claude-usage-api', 'enable', '--now']).kind, 'error')
+})
+
+test('a 5 h window that has not started is kept as a reading: Plan shows it idle, and opens one with the next local use', () => {
+	for (const five of [null, { utilization: 0, resets_at: null }, { utilization: null, resets_at: null }]) {
+		assert.deepEqual(parseUsageResponse({ ...ANSWER, five_hour: five }, NOW)?.five_hour, { used_percentage: 0, resets_at: null })
+	}
+	const line = parseUsageResponse({ ...ANSWER, five_hour: { utilization: 0, resets_at: null } }, NOW)!
+	const five = usageApiSamples([line], 'acct', NOW).filter((s) => s.windowMinutes === 300)
+	assert.equal(five[0]!.resetsAt, NOW + 300 * MIN)
+	// The 16% window before it ended at NOW - 60 min; local use since then came before the "not started" answer.
+	const older: WindowSample = { provider: 'claude', account: 'acct', windowMinutes: 300, at: NOW - 3 * 60 * MIN, usedPercent: 16, resetsAt: NOW - 60 * MIN, source: 'usage_api' }
+	const before = indexSpend([{ at: NOW - 30 * MIN, costUsd: 1.44 }])
+	const idle = buildWindowBurndown(300, [older, ...five], before, NOW + 10 * MIN, null)
+	assert.deepEqual([idle.status, idle.spentUsd], ['idle', null])
+	const after = indexSpend([{ at: NOW - 30 * MIN, costUsd: 1.44 }, { at: NOW + 5 * MIN, costUsd: 2 }])
+	const opened = buildWindowBurndown(300, [older, ...five], after, NOW + 10 * MIN, null)
+	assert.deepEqual([opened.startsAt, opened.resetKnown, opened.spentUsd], [NOW + 5 * MIN, false, 2])
+})
+
+test('a "not started" answer survives the file round trip', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: fakeFetch(() => json({ ...ANSWER, five_hour: { utilization: 0, resets_at: null } })).fetch, readToken: token })
+		assert.deepEqual(readUsageApiLines(home)[0]!.five_hour, { used_percentage: 0, resets_at: null })
+	})
 })

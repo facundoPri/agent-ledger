@@ -29,7 +29,7 @@ export interface LimitsProps {
 	readonly held: boolean
 }
 
-const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', usage_api: 'usage API', claude_json: 'Claude app', codex: 'Codex', estimated: 'no reading' }
+const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', usage_api: 'usage API', claude_json: 'Claude app', imported: 'CodexBar import', codex: 'Codex', estimated: 'no reading' }
 
 /** How each harness gets a reading of its windows: the hint ends the explanation of a missing one. */
 const READING_HINT: Readonly<Record<string, string>> = {
@@ -50,10 +50,13 @@ export function LimitsSection({ limits, hours, palette, repo, today, now, timeZo
 	const withDetail = limits.rows.filter(hasDetail)
 	const first = withDetail[0]?.sub.id ?? null
 	const known = (id: string | null | undefined) => id !== null && id !== undefined && withDetail.some((r) => r.sub.id === id)
-	// Wide: a detail is always open, the most committed by default. Narrow: only the one tapped.
+	// Wide: a detail is always open, the most committed by default. Narrow: the windows burndowns always show under their
+	// row, and a monthly detail opens on a tap.
 	const open = wide ? (known(picked) ? picked! : first) : known(picked) ? picked! : null
 	const openRow = withDetail.find((r) => r.sub.id === open)
-	const detail = openRow === undefined ? null : <Detail row={openRow} hours={hours} palette={palette} today={today} now={now} timeZone={timeZone} wide={wide} />
+	const detailOf = (row: LimitRow) => <Detail row={row} hours={hours} palette={palette} today={today} now={now} timeZone={timeZone} wide={wide} />
+	const detail = openRow === undefined ? null : detailOf(openRow)
+	const alwaysOpen = (row: LimitRow) => !wide && row.kind === 'windows' && hasDetail(row)
 	if (limits.rows.length === 0 && limits.idle.length === 0) return null
 	return (
 		<section aria-label="Limits">
@@ -63,11 +66,12 @@ export function LimitsSection({ limits, hours, palette, repo, today, now, timeZo
 			<div className={cn('min-w-0', wide && openRow !== undefined && 'grid grid-cols-[minmax(320px,400px)_minmax(0,1fr)] gap-x-8')}>
 				<div className="-mx-2 min-w-0">
 					{limits.rows.map((row) => {
-						const expandable = hasDetail(row)
+						const shown = alwaysOpen(row)
+						const expandable = hasDetail(row) && !shown
 						return (
 							<div key={row.sub.id}>
 								<Row row={row} now={now} timeZone={timeZone} today={today} open={open === row.sub.id} expandable={expandable} wide={wide} onToggle={() => setPicked(wide ? row.sub.id : open === row.sub.id ? null : row.sub.id)} />
-								{!wide && open === row.sub.id && <div className="px-2 pt-1 pb-4">{detail}</div>}
+								{!wide && (shown || open === row.sub.id) && <div className="px-2 pt-1 pb-4">{shown ? detailOf(row) : detail}</div>}
 							</div>
 						)
 					})}
@@ -179,7 +183,18 @@ function GaugeLine({ g, now, timeZone }: { g: Gauge; now: number; timeZone: stri
 		return (
 			<>
 				{label}
-				<span className="truncate text-xs text-muted-foreground tabular-nums">{g.spentUsd === null ? 'no current reading' : `${formatUsd(g.spentUsd)} spent here`}</span>
+				<span className="truncate text-xs text-muted-foreground tabular-nums">
+					{g.spentUsd === null || g.window.startsAt === null ? (
+						'no current reading'
+					) : (
+						<Basis
+							kind="missing"
+							explain={`No reading of this window since it opened${g.window.resetKnown ? '' : ` with this machine's first request at ${clock(g.window.startsAt, now, timeZone)}`}, so no percent. ${formatUsd(g.spentUsd)} is the API-equivalent cost of this machine's Claude requests in it, not a share of the limit.`}
+						>
+							{formatUsd(g.spentUsd)} here since {clock(g.window.startsAt, now, timeZone)}
+						</Basis>
+					)}
+				</span>
 				<span className="text-right text-[13px] font-semibold tabular-nums">–</span>
 				<span className="text-right text-xs text-muted-foreground tabular-nums">resets {clock(g.resetsAt, now, timeZone)}</span>
 			</>

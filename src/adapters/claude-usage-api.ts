@@ -45,7 +45,8 @@ export interface UsageApiLine {
 	readonly at: number
 	/** The last time the same reading came back, on the newest line only. */
 	readonly seen_at?: number
-	readonly five_hour?: { readonly used_percentage: number; readonly resets_at: number }
+	/** `resets_at` null: the answer said the 5 h window has not started (no use since the last one ended). */
+	readonly five_hour?: { readonly used_percentage: number; readonly resets_at: number | null }
 	readonly seven_day?: { readonly used_percentage: number; readonly resets_at: number }
 }
 
@@ -147,10 +148,15 @@ export function parseUsageResponse(body: unknown, nowMs: number): UsageApiLine |
 		// past the hour); to the minute, it is one reset.
 		return { used_percentage: value.utilization, resets_at: Math.round(resetsAt / MINUTE) * MINUTE }
 	}
-	const five = window(body.five_hour)
+	// A 5 h window that has not started comes back as null or with no reset: a reading too, that no window is open.
+	const five = notStarted(body.five_hour) ? { used_percentage: 0, resets_at: null } : window(body.five_hour)
 	const seven = window(body.seven_day)
 	if (five === null && seven === null) return null
 	return { at: nowMs, ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) }
+}
+
+function notStarted(value: unknown): boolean {
+	return value === null || (isRecord(value) && value.resets_at === null && (value.utilization === null || value.utilization === 0))
 }
 
 // ---------- refresh ----------
@@ -335,7 +341,7 @@ export function readUsageApiLines(ledgerHome: string): UsageApiLine[] {
 			const raw: unknown = JSON.parse(row)
 			if (!isRecord(raw) || typeof raw.at !== 'number') continue
 			const window = (v: unknown) => (isRecord(v) && typeof v.used_percentage === 'number' && typeof v.resets_at === 'number' ? { used_percentage: v.used_percentage, resets_at: v.resets_at } : null)
-			const five = window(raw.five_hour)
+			const five = isRecord(raw.five_hour) && raw.five_hour.resets_at === null ? { used_percentage: 0, resets_at: null } : window(raw.five_hour)
 			const seven = window(raw.seven_day)
 			lines.push({ at: raw.at, ...(typeof raw.seen_at === 'number' ? { seen_at: raw.seen_at } : {}), ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) })
 		} catch {
@@ -357,7 +363,9 @@ export function usageApiSamples(lines: readonly UsageApiLine[], account: string,
 			[10080, line.seven_day],
 		] as const) {
 			if (reading === undefined) continue
-			samples.push({ provider: 'claude', account, windowMinutes, at, usedPercent: reading.used_percentage, resetsAt: reading.resets_at, source: 'usage_api' })
+			// Not started: stored as the provider's own idle shape, 0% resetting 5 h after the reading, which Plan reads as no window.
+			const resetsAt = reading.resets_at ?? at + 300 * MINUTE
+			samples.push({ provider: 'claude', account, windowMinutes, at, usedPercent: reading.used_percentage, resetsAt, source: 'usage_api' })
 		}
 	}
 	return samples.sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)

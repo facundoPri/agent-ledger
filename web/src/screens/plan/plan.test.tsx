@@ -34,7 +34,8 @@ describe('Plan', () => {
 		expect(html).toMatch(/data-basis="missing"[^>]*>no current reading/)
 		expect(html).toContain('The last reading, from Claude app, is 40m old')
 		expect(html).toContain('open claude in a terminal')
-		expect(t).toMatch(/5 h \$[\d,.]+ spent here – resets/)
+		expect(t).toMatch(/5 h \$[\d,.]+ here since \d\d:\d\d .*? – resets/)
+		expect(html).toContain('API-equivalent cost of this machine')
 		expect(t).not.toMatch(/\d+%/)
 		expect(t).not.toMatch(/~|estimated/)
 	})
@@ -59,9 +60,12 @@ describe('Plan', () => {
 		expect(html).toMatch(/aria-pressed="true"[^>]*>Total<\/button><button[^>]*>By model/)
 	})
 
-	test('narrow: no detail until a tap, and no Where it went', () => {
-		const html = render({ wide: false })
-		expect(html).not.toContain('Weekly window')
+	test('narrow: the 5 h and weekly burndowns show without a tap, stacked; a monthly detail waits for one; no Where it went', () => {
+		const html = render({ scenario: 'statusline', wide: false, harnesses: ['claude'] })
+		expect(html).toContain('5 h window')
+		expect(html).toContain('Weekly window')
+		expect(html.indexOf('5 h window')).toBeLessThan(html.indexOf('Weekly window'))
+		expect(html).not.toContain('This month')
 		expect(html).not.toContain('Where it went')
 		expect(render()).toContain('Where it went')
 	})

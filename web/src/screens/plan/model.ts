@@ -159,7 +159,7 @@ export const weekStart = (day: IsoDay): IsoDay => addDays(day, -((parseDay(day).
 // ---------- limits ----------
 
 /** Where a window's reading came from. `codex`: Codex's own session logs. `estimated`: no reading at all. */
-export type ReadingSource = 'statusline' | 'usage_api' | 'claude_json' | 'codex' | 'estimated'
+export type ReadingSource = 'statusline' | 'usage_api' | 'claude_json' | 'imported' | 'codex' | 'estimated'
 
 export interface Reading {
 	readonly source: ReadingSource
