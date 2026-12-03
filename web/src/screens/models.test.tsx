@@ -37,7 +37,7 @@ const table = (html: string) => html.slice(html.indexOf('<table'), html.indexOf(
 describe('Models screen', () => {
 	test('the total in dollars and the role split open the screen, with no subtitle under the title', () => {
 		const html = render('usd')
-		expect(text(html)).toMatch(/Models \$97\.00 30 tok .* main 27% · subagents 73%/)
+		expect(text(html)).toMatch(/Models \$97\.00 30 tok .* main \$26\.00 27% · subagents \$71\.00 73%/)
 		expect(html).toMatch(/data-basis="noPrice"[^>]*>.*?30 tok/)
 		expect(html).not.toMatch(/<h1[^>]*>Models<\/h1>\s*<p/)
 	})
@@ -87,10 +87,27 @@ describe('Models screen', () => {
 			{ model: 'gpt-6.2-sol', effort: 'high', role: 'auto-review', tokens: 10, usd: 1 },
 		])
 		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={withReview} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
-		expect(text(html)).toContain('main 90% · other 10%')
+		expect(text(html)).toContain('main $9.00 90% · other $1.00 10%')
 		expect(text(html)).not.toContain('subagents 0%')
 		expect(html).toContain('title="Auto-review and automation threads: neither the main agent nor a subagent."')
 		expect(text(render('usd'))).not.toContain('other ')
+	})
+
+	test('$: each priced row shows its share of the priced total, wide and narrow, and the fold shows none', () => {
+		const html = render('usd')
+		expect(text(table(html))).toMatch(/sonnet-5-5 \$56\.00 58% .*opus-5-5 \$41\.00 42%/)
+		expect(text(html.slice(html.indexOf('min-[900px]:hidden')))).toMatch(/sonnet-5-5 \$56\.00 58%/)
+		expect(text(html)).toMatch(/1 model has no price \(30 tok\) shade/)
+	})
+
+	test('Tokens: shares are of all tokens, with "<1%" for a model that exists but rounds to 0', () => {
+		const tiny = coreOf([
+			{ model: 'claude-opus-5-5', effort: 'high', tokens: 10_000, usd: 10 },
+			{ model: 'claude-sonnet-5-5', effort: 'high', tokens: 10, usd: 1 },
+		])
+		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('tokens')} snapshot={fixtureSnapshot(0)} core={tiny} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
+		expect(text(table(html))).toMatch(/opus-5-5 10\.0K tok 100% .*sonnet-5-5 10 tok &lt;1%/)
+		expect(text(html)).toContain('main 10.0K 100%')
 	})
 
 	test('with nothing priced in `$`, the header shows the unpriced tokens and no $0', () => {

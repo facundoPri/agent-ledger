@@ -28,7 +28,7 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 					<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 						{(unit === 'tokens' || view.total.tokens > view.total.unpricedTokens) && <span className="num text-[28px] leading-tight font-semibold tracking-[-0.02em]">{amountText(view.total, unit)}</span>}
 						{unit === 'usd' && view.total.unpricedTokens > 0 && <UnpricedMark tokens={view.total.unpricedTokens} className="text-[13px]" />}
-						<RoleShares main={view.main} sub={view.sub} other={view.other} unit={unit} className="text-[13px]" separator=" · " />
+						<RoleShares main={view.main} sub={view.sub} other={view.other} unit={unit} className="text-[13px]" separator=" · " amounts />
 					</div>
 				)}
 			</header>
@@ -36,7 +36,7 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 				<p className="text-sm text-muted-foreground">Nothing in this filter.</p>
 			) : (
 				<>
-					{shown.length > 0 && <ModelTable rows={shown} efforts={efforts} unit={unit} palette={palette} />}
+					{shown.length > 0 && <ModelTable rows={shown} efforts={efforts} unit={unit} palette={palette} total={view.total} />}
 					{folded.length > 0 && <NoPrice rows={folded} efforts={efforts} open={open} onOpen={setOpen} palette={palette} />}
 					<p className="num flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
 						<ShadeKey unit={unit} />
@@ -53,6 +53,11 @@ const amountText = (a: Amount, unit: Unit): string => (unit === 'usd' ? formatUs
 const cellText = (a: Amount, unit: Unit): string => (unit === 'usd' ? formatUsd(a.usd) : formatTokens(a.tokens).replace(/ tok$/, ''))
 /** Narrow cells hold about 40 px: "$1.5K" instead of "$1,536". */
 const compactUsd = (usd: number): string => (usd >= 999_500 ? `$${(usd / 1e6).toFixed(1)}M` : usd >= 1000 ? `$${(usd / 1000).toFixed(usd >= 9950 ? 0 : 1)}K` : formatUsd(usd))
+/** The row's share of the table's total, "<1%" when it exists but rounds to 0; empty with no total to share. */
+const rowShare = (amount: Amount, total: Amount | null, unit: Unit): string | null => {
+	const whole = total === null ? 0 : valueOf(total, unit)
+	return whole > 0 ? shareText(valueOf(amount, unit) / whole) : null
+}
 const effortLabel = (e: string, narrow: boolean): string => (e === UNKNOWN_EFFORT ? (narrow ? '?' : 'unknown') : e)
 const ROLE_LABEL = { main: 'Main agent', sub: 'Subagents' } as const
 const OTHER_ROLES = 'Auto-review and automation threads: neither the main agent nor a subagent.'
@@ -62,6 +67,8 @@ interface TableProps {
 	readonly efforts: readonly string[]
 	readonly unit: Unit
 	readonly palette: ModelPalette
+	/** The table's total in `unit`, the denominator of each row's share. Null where there is none to share: the unpriced fold. */
+	readonly total: Amount | null
 	/** Every filled cell on the lightest step: the fold has no dollars, and shade means dollars. */
 	readonly flat?: boolean
 }
@@ -78,11 +85,13 @@ const NAME_PX = 168
 const AMOUNT_PX = 84
 /** Room for "main 89% other <1% subagents 11%" under the bar. */
 const BAR_PX = 240
-const TABLE_FIXED_PX = NAME_PX + AMOUNT_PX + BAR_PX
+/** "<1%" and "100%" in the column of a model's share of the total. */
+const SHARE_PX = 52
+const TABLE_FIXED_PX = NAME_PX + AMOUNT_PX + SHARE_PX + BAR_PX
 const EFFORT_MAX_PX = 150
 
 /** Wide, a table with one effort column each. Narrow, a block per model with its effort strip. */
-function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) {
+function ModelTable({ rows, efforts, unit, palette, total, flat = false }: TableProps) {
 	const max = cellMax(rows, unit)
 	const scale = { efforts, max: flat ? Infinity : max, unit }
 	return (
@@ -91,6 +100,7 @@ function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) 
 				<colgroup>
 					<col style={{ width: NAME_PX }} />
 					<col style={{ width: AMOUNT_PX }} />
+					<col style={{ width: SHARE_PX }} />
 					<col style={{ width: BAR_PX }} />
 					{efforts.map((e) => (
 						<col key={e} />
@@ -100,6 +110,7 @@ function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) 
 					<tr className="text-xs text-muted-foreground [&>th]:border-b">
 						<th scope="col" className="pb-1.5 text-left font-normal">Model</th>
 						<th scope="col" className="pb-1.5 text-right font-normal">{unit === 'usd' ? 'Dollars' : 'Tokens'}</th>
+						<th scope="col" className="pb-1.5 pl-2 text-right font-normal">% of total</th>
 						<th scope="col" className="pr-2 pb-1.5 pl-3 text-left font-normal">Main vs subagents</th>
 						{efforts.map((e) => (
 							<th key={e} scope="col" className="px-0.5 pb-1.5 text-center font-normal">
@@ -117,6 +128,7 @@ function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) 
 							<td className="num text-right align-middle text-[15px] font-semibold">
 								<RowAmount amount={r.all.total} unit={unit} />
 							</td>
+							<td className="num pl-2 text-right align-middle text-[13px] text-muted-foreground">{rowShare(r.all.total, total, unit)}</td>
 							<td className="pr-2 pl-3 align-middle">
 								<RoleBar row={r} unit={unit} />
 							</td>
@@ -136,6 +148,7 @@ function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) 
 										<RowAmount amount={r[role].total} unit={unit} />
 									</td>
 									<td />
+									<td />
 									{efforts.map((e) => (
 										<td key={e} className="px-0.5 pt-1">
 											<EffortCell part={r[role]} effort={e} compact {...scale} />
@@ -153,6 +166,7 @@ function ModelTable({ rows, efforts, unit, palette, flat = false }: TableProps) 
 							<ModelName model={r.model} palette={palette} />
 							<span className="num text-[15px] font-semibold">
 								<RowAmount amount={r.all.total} unit={unit} />
+								<span className="ml-2 text-[13px] font-normal text-muted-foreground">{rowShare(r.all.total, total, unit)}</span>
 							</span>
 						</div>
 						<RoleBar row={r} unit={unit} />
@@ -233,8 +247,8 @@ function RoleBar({ row, unit }: { row: ModelRow; unit: Unit }) {
 	)
 }
 
-/** "main 41% · subagents 59%": the roles that spent, with "other" (auto-review, automation) named in a tooltip. */
-function RoleShares({ main, sub, other, unit, className, separator }: { main: Amount; sub: Amount; other: Amount; unit: Unit; className?: string; separator?: string }) {
+/** "main 41% · subagents 59%", with `amounts` "main $1,854 41% · …": the roles that spent, with "other" (auto-review, automation) named in a tooltip. */
+function RoleShares({ main, sub, other, unit, className, separator, amounts = false }: { main: Amount; sub: Amount; other: Amount; unit: Unit; className?: string; separator?: string; amounts?: boolean }) {
 	const total = valueOf(main, unit) + valueOf(sub, unit) + valueOf(other, unit)
 	if (total <= 0) return null
 	const parts = (
@@ -247,7 +261,8 @@ function RoleShares({ main, sub, other, unit, className, separator }: { main: Am
 		.filter(([, a]) => valueOf(a, unit) > 0)
 		.map(([label, a]) => (
 			<span key={label} className={cn('inline-flex items-center gap-0.5 whitespace-nowrap', label === 'other' && 'cursor-help')} title={label === 'other' ? OTHER_ROLES : undefined} tabIndex={label === 'other' ? 0 : undefined}>
-				{label} {shareText(valueOf(a, unit) / total)}
+				{label} {amounts && `${cellText(a, unit)} `}
+				{shareText(valueOf(a, unit) / total)}
 				{label === 'other' && (
 					<>
 						<InfoIcon aria-hidden className="size-3" />
@@ -317,7 +332,7 @@ function NoPrice({ rows, efforts, open, onOpen, palette }: { rows: readonly Mode
 				</span>
 				<ChevronRightIcon aria-hidden className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} />
 			</button>
-			{open && <ModelTable rows={rows} efforts={efforts} unit="tokens" palette={palette} flat />}
+			{open && <ModelTable rows={rows} efforts={efforts} unit="tokens" palette={palette} total={null} flat />}
 		</div>
 	)
 }
