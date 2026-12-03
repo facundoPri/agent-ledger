@@ -51,6 +51,8 @@ node src/cli.ts sessions --summary
 node src/cli.ts budget
 ```
 
+In the table below, `agent-ledger` stands for `node src/cli.ts`.
+
 | Command | What it does |
 |---|---|
 | `agent-ledger [--since 7d\|30d\|all\|<ISO>]` | Cost and cache summary for the range. `summary`, `cache`, `waste`, `tools`, `skills`, `work`, `codex` and `sessions` cut the same data differently. |
@@ -116,13 +118,13 @@ A source that is missing is skipped.
 | Variable | Effect |
 |---|---|
 | `AGENT_LEDGER_HOME` | Moves the ledger home. Set it in Claude Code's environment to move `statusline.jsonl` too. |
-| `AGENT_LEDGER_CLAUDE_DIR` | Reads Claude sessions from this folder instead of `~/.claude`. It also stops the real `~/.claude.json`, Codex home and `~/.gemini` from being read, unless you set their own variables. |
+| `AGENT_LEDGER_CLAUDE_DIR` | Reads Claude sessions from this folder instead of `~/.claude`. It also stops the real `~/.claude.json`, Codex home, `~/.gemini` and opencode folder from being read, unless you set their own variables. |
 | `AGENT_LEDGER_CLAUDE_JSON` | Path of the Claude account file instead of `~/.claude.json`. |
-| `AGENT_LEDGER_CODEX_HOME` | Codex home instead of `~/.codex`. |
+| `AGENT_LEDGER_CODEX_HOME` | A folder that stands in for your home directory when looking for Codex sessions: they are read from `<folder>/.codex/sessions`, `<folder>/.codex/archived_sessions` and so on. |
 | `AGENT_LEDGER_ORCA_DIR` | Orca data folder. |
 | `AGENT_LEDGER_GEMINI_DIR` | Gemini folder instead of `~/.gemini`. |
 | `AGENT_LEDGER_OPENCODE_DIR` | opencode data folder. |
-| `CLAUDE_CONFIG_DIR` | Claude Code's own variable. `statusline install` edits the `settings.json` there, and the usage API reads `.credentials.json` there. |
+| `CLAUDE_CONFIG_DIR` | Claude Code's own variable. `statusline install` edits the `settings.json` there, and the usage API reads `.credentials.json` there (off macOS). It does not move where sessions are read: use `AGENT_LEDGER_CLAUDE_DIR` for that. |
 | `GH_HOST` | Host `gh` talks to. Anything but `github.com` needs `github.repos`. |
 
 ## Privacy
