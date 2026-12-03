@@ -80,6 +80,8 @@ describe('shell', () => {
 		const tokens = footerOf(dated('#models', { ...DEFAULT_FILTERS, unit: 'tokens' }))
 		expect(tokens).toContain('Data as of')
 		expect(tokens).not.toContain('Dollars')
+		const undated = footerOf(renderToString(<Shell route={parseHash('#models')} filters={DEFAULT_FILTERS} today={'2026-11-27' as IsoDay} snapshot={snapshot} core={{ ...core, pricesAsOf: null }} onFilters={() => undefined} />).replaceAll('<!-- -->', ''))
+		expect(undated).toContain('list prices, not a bill')
 	})
 
 	test('a gear at the end of the nav row opens Settings, named for screen readers and current on Settings', () => {

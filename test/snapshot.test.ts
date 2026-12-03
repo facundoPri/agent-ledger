@@ -177,6 +177,12 @@ test('dollars come from the price table the snapshot is built with', () => {
 	assert.equal(dear.parts.core.daily.usd[0], cheap.parts.core.daily.usd[0]! * 2)
 })
 
+test('pricesAsOf is the oldest table date, null with no table', () => {
+	const later = parsePriceSnapshot({ asOf: '2026-02-01', source: 'test', models: { 'gpt-6-sol': { input: 1, output: 2, cacheRead: 0.1, cacheWrite5m: 1, cacheWrite1h: 1 } } })
+	assert.equal(buildSnapshot(input({ snapshots: [later, ...PRICES] })).parts.core.pricesAsOf, '2026-01-01')
+	assert.equal(buildSnapshot(input({ snapshots: [] })).parts.core.pricesAsOf, null)
+})
+
 test('Codex request times: own when distinct, interpolated inside the turn when shared, none without a turn', () => {
 	const list = [request('c', 0, T0 + MIN), request('c', 1, T0 + 10 * MIN), request('c', 2, T0 + 10 * MIN), request('c', 3, T0 + 10 * MIN)]
 	const { at, basis } = requestTimes(list, [T0 + 4 * MIN], true)

@@ -82,7 +82,11 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 					Prices
 				</h2>
 				<span className="text-xs text-muted-foreground">USD per 1M tokens{core.pricesAsOf ? `, list prices of ${formatDay(core.pricesAsOf)}` : ''}</span>
-				{stale && <span className="text-xs text-[var(--chart-warn-ink)] dark:text-[var(--chart-warn)]">Prices may be out of date: set a rate here (saved in prices.local.json) or add a newer table to src/prices.</span>}
+				{stale && (
+					<Basis kind="estimated" explain="A price table is more than 60 days old. Set a rate here (saved in prices.local.json) or add a newer table to src/prices." className="text-xs text-[var(--chart-warn-ink)] dark:text-[var(--chart-warn)]">
+						may be out of date
+					</Basis>
+				)}
 				{warning !== undefined && <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-[var(--chart-warn-ink)] dark:text-[var(--chart-warn)]">{FILE_WARNINGS[warning]}</span>}
 			</div>
 			<WideTable groups={groups} ctx={ctx} harnessLabel={harnessLabel} />

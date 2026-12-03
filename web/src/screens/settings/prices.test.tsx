@@ -165,7 +165,7 @@ describe('section', () => {
 		expect(render('usd', [], '2026-11-27')).not.toContain('out of date')
 		expect(render('usd', [], '2026-09-29')).not.toContain('out of date')
 		const old = render('usd', [], '2026-09-28')
-		expect(old).toContain('Prices may be out of date')
+		expect(old).toContain('may be out of date')
 		expect(old).toContain('prices.local.json')
 	})
 
