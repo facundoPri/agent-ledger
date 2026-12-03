@@ -45,9 +45,15 @@ test('the demo dataset is the same for the same day, covers both harnesses and t
 		// Sessions outside a repo run under the synthetic home, which the bridge makes the worker's HOME (`~/notes`).
 		const folders = new Set<string>()
 		for (const text of transcripts(first.root, first.dirs.claude).values()) {
-			for (const match of text.matchAll(/"cwd":"<root>([^"]*)"/g)) if (!/^\/(src|workspaces)\//.test(match[1]!)) folders.add(match[1]!)
+			for (const match of text.matchAll(/"cwd":"<root>([^"]*)"/g)) if (!/^\/home\/(code|orca)\//.test(match[1]!)) folders.add(match[1]!)
 		}
 		assert.deepEqual([...folders].sort(), ['/home/dotfiles', '/home/notes', '/home/scratch'])
+		// Every working directory, in a repo or not, sits under the synthetic home, for both harnesses.
+		for (const dir of ['claude', 'codex'] as const) {
+			const cwds = [...transcripts(first.root, first.dirs[dir]).values()].flatMap((text) => [...text.matchAll(/"cwd":"([^"]*)"/g)].map((match) => match[1]!))
+			assert.ok(cwds.length > 0, `${dir} sessions have working directories`)
+			for (const cwd of cwds) assert.ok(cwd.startsWith('<root>/home/'), `${dir} cwd ${cwd} is under the synthetic home`)
+		}
 		const store = new CacheStore({ ledgerHome: first.dirs.ledger })
 		try {
 			const keys = new Set(store.loadThreadAndRequestHints().threads.map((thread) => thread.repoKey))

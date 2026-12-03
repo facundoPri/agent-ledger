@@ -223,10 +223,11 @@ export interface DemoResult {
 export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: number = Date.now()): Promise<DemoResult> {
 	const repos = buildRepos()
 	const home = join(dirs.root, 'home')
+	// Every working directory sits under the synthetic home, so a screen that writes the home as `~` shows `~/code/acme/web`.
 	// A path under `/orca/workspaces/<repo>/` names the repo and the worktree, as Orca lays them out.
 	const paths = {
-		main: (repo: Repo) => join(dirs.root, 'src', repo.dir),
-		tree: (repo: Repo, tree: Tree) => join(dirs.root, 'workspaces', 'orca', 'workspaces', repo.dir, tree.name),
+		main: (repo: Repo) => join(home, 'code', 'acme', repo.dir),
+		tree: (repo: Repo, tree: Tree) => join(home, 'orca', 'workspaces', repo.dir, tree.name),
 	}
 	for (const repo of repos) {
 		const main = paths.main(repo)
