@@ -22,7 +22,7 @@ import {
 	type WorkspaceOption,
 } from '../engine/workspace.ts'
 import { probe, type RuntimeProbe } from '../runtime.ts'
-import { isValidCap, writeBudgetCap } from '../budget-config.ts'
+import { isValidCap, readBudgetCap, writeBudgetCap } from '../budget-config.ts'
 import { applyCap, type BudgetCap } from '../engine/budget.ts'
 import { localTimeZone, type PlanData } from '../plan-cli.ts'
 import { priceOverridesPath } from '../prices/load.ts'
@@ -118,7 +118,7 @@ interface WorkerRuntime {
 	 * The last cap saved, laid over every plan answer until the refresh sent after the write settles.
 	 * A tick reply that read the config before the write would otherwise publish the old cap.
 	 */
-	capOverlay: { readonly cap: number | null } | null
+	capOverlay: { readonly cap: number | null; readonly resetDay: number } | null
 	/** Plan requests still running, so `deactivate()` waits for them. */
 	planInFlight: Set<Promise<unknown>>
 	viewCache: Map<string, CachedView>
@@ -302,14 +302,22 @@ async function refreshPlan(runtime: WorkerRuntime, orca: OrcaWorkerApi): Promise
 	}
 }
 
-/** The panel sets a plain dollar cap for a calendar month; the full cap (unit, reset day) is set in config or `budget set`. */
-const usdCap = (amount: number | null): BudgetCap | null => (amount === null ? null : { unit: 'usd', amount, resetDay: 1 })
+/** The panel sets only a dollar amount: the reset day stays the one in the config (`budget set --reset-day`), the 1st when there is none. */
+const usdCap = (amount: number | null, resetDay: number): BudgetCap | null => (amount === null ? null : { unit: 'usd', amount, resetDay })
+
+function configuredResetDay(): number {
+	try {
+		return readBudgetCap(resolveLedgerHome())?.resetDay ?? 1
+	} catch {
+		return 1
+	}
+}
 
 function planAnswer(runtime: WorkerRuntime): PlanResponse {
 	const timeZone = localTimeZone()
 	const overlay = runtime.capOverlay
 	const last = runtime.lastPlan
-	const plan = last === null || overlay === null ? last : { ...last, budget: applyCap(last.budget, usdCap(overlay.cap)) }
+	const plan = last === null || overlay === null ? last : { ...last, budget: applyCap(last.budget, usdCap(overlay.cap, overlay.resetDay)) }
 	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan, timeZone }
 	if (plan === null) return { status: 'syncing', plan: null, timeZone }
 	return { status: 'ready', plan, timeZone }
@@ -319,24 +327,26 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 	// A request the host delivers after deactivate collected its pending work must not write the config either.
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
 	let cap: number | null | undefined
+	let resetDay = 1
 	if (isRecord(input) && Object.hasOwn(input, 'capUsd')) {
 		const requested = input.capUsd
 		if (requested !== null && !isValidCap(requested)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
 		cap = requested as number | null
-		await writeBudgetCap(resolveLedgerHome(), usdCap(cap))
+		resetDay = configuredResetDay()
+		await writeBudgetCap(resolveLedgerHome(), usdCap(cap, resetDay))
 	}
 	// A deactivate that ran during the cap write closed the sync thread: do not send it more work.
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
 	if (!runtime.planReady) return { status: 'syncing', plan: null, timeZone: localTimeZone() }
 	// The cap just written is laid over every answer until the refresh sent after the write lands, so the field
 	// does not snap back and a tick that read the config before the write cannot publish the old cap.
-	const overlay = cap === undefined ? null : { cap }
+	const overlay = cap === undefined ? null : { cap, resetDay }
 	if (overlay !== null) runtime.capOverlay = overlay
 	const refreshed = refreshPlan(runtime, orca).then(() => {
 		if (overlay === null || runtime.capOverlay !== overlay) return
 		// A refresh that failed left the plan from before the write: keep the saved cap on it.
 		const last = runtime.lastPlan
-		if (last !== null && last.budget.cap !== overlay.cap) runtime.lastPlan = { ...last, budget: applyCap(last.budget, usdCap(overlay.cap)) }
+		if (last !== null && last.budget.cap !== overlay.cap) runtime.lastPlan = { ...last, budget: applyCap(last.budget, usdCap(overlay.cap, overlay.resetDay)) }
 		runtime.capOverlay = null
 	})
 	if (runtime.threadBusy > 0) {

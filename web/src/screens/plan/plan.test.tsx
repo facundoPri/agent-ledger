@@ -81,7 +81,7 @@ describe('Plan', () => {
 	test('a capped plan in dollars: consumed, cap, percent, remaining, pace, projection, days left and the reset date', () => {
 		const t = text(render({ scenario: 'enterprise-usd', harnesses: ['claude'] }))
 		expect(t).toMatch(/Acme Enterprise \(Claude Team\) resets Dec \d+ Period \d+% (→ \d+% by Dec \d+|out by [A-Z][a-z]{2} \d+|cap reached) \$[\d,]+ of \$[\d,]+ · \$[\d,]+ left · ~ \$[\d.,]+\/day now/)
-		expect(t).toMatch(/\d+ days? left|last day/)
+		expect(t).toMatch(/\d+ days? left/)
 		expect(t).toContain('This period')
 		expect(t).not.toMatch(/tokens/)
 	})

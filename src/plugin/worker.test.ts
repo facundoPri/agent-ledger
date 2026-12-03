@@ -1666,6 +1666,13 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 	const cleared = await worker.request('plan', { capUsd: null })
 	assert.equal(cleared.plan?.budget.cap, null)
 
+	// A reset day set with `budget set --reset-day` survives a new dollar amount from the panel.
+	const configPath = join(process.env.AGENT_LEDGER_HOME!, 'config.json')
+	writeFileSync(configPath, JSON.stringify({ budget: { cap: { unit: 'usd', amount: 500, resetDay: 15 } } }))
+	const moved = await worker.request('plan', { capUsd: 250 })
+	assert.deepEqual([moved.plan?.budget.cap, moved.plan?.budget.resetDay], [250, 15])
+	assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')), { budget: { cap: { unit: 'usd', amount: 250, resetDay: 15 } } })
+
 	await assert.rejects(worker.request('plan', { capUsd: -5 }), (error: unknown) => (error as { code?: string }).code === 'invalid_params')
 })
 

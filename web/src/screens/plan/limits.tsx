@@ -264,7 +264,8 @@ function PeriodLine({ m }: { m: PeriodState }) {
 		)
 	const used = (m.used / m.cap) * 100
 	const reached = m.used >= m.cap
-	const left = m.daysInPeriod - m.day
+	// Days to the reset date, today counted: the same distance "resets Dec 15" and "by Dec 15" name.
+	const left = m.daysInPeriod - m.day + 1
 	return (
 		<>
 			<span className="text-xs text-muted-foreground">Period</span>
@@ -287,12 +288,13 @@ function PeriodLine({ m }: { m: PeriodState }) {
 			<p className="col-span-4 text-xs text-muted-foreground tabular-nums">
 				{amountText(m.used, m.unit)} of {amountText(m.cap, m.unit)}
 				<UnitWord unit={m.unit} />
+				{m.unit === 'usd' && <AlsoUnpriced tokens={m.spent.unpricedTokens} />}
 				{!reached && ` · ${amountText(m.cap - m.used, m.unit)} left`}
 				{' · '}
 				<Basis kind="estimated" explain={`The last 7 days' pace, ${amountText(m.perDay, m.unit)} a day, carried to the reset.`}>
 					{amountText(m.perDay, m.unit)}/day now
 				</Basis>
-				{` · ${left === 0 ? 'last day' : `${left} ${left === 1 ? 'day' : 'days'} left`}`}
+				{` · ${left} ${left === 1 ? 'day' : 'days'} left`}
 			</p>
 		</>
 	)
@@ -532,9 +534,10 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 	]
 	const ticks = [0, 7, 14, 21, 28]
 		.filter((n) => n < m.daysInPeriod)
-		.map((n) => {
+		.map((n, i, all) => {
 			const day = addDays(m.start, n)
-			return { at: midnight(day) + DAY_MS / 2, label: n === 0 || day.endsWith('-01') ? shortDay(day) : String(parseDay(day).getDate()) }
+			const monthChanged = i === 0 || parseDay(day).getMonth() !== parseDay(addDays(m.start, all[i - 1]!)).getMonth()
+			return { at: midnight(day) + DAY_MS / 2, label: monthChanged ? shortDay(day) : String(parseDay(day).getDate()) }
 		})
 	const fmt = (v: number) => (m.unit === 'usd' ? (v >= 1000 ? `$${Math.round(v / 100) / 10}K` : `$${Math.round(v)}`) : amountText(v, 'tokens'))
 	const unitName = m.unit === 'usd' ? 'dollars' : 'tokens'
