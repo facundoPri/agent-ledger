@@ -1,4 +1,4 @@
-import { GithubConfigError, readGithubRepos, resolveSyncRepos } from './adapters/github.ts'
+import { GithubConfigError, readGithubRepos, readReviewBots, resolveSyncRepos } from './adapters/github.ts'
 import type { CliOutputFormat } from './cli.ts'
 import type { PrItemLinkInput } from './engine/prs.ts'
 import { resolveTimeRange } from './engine/range.ts'
@@ -168,6 +168,16 @@ export async function runPrs(
 	io: GithubCommandIo,
 ): Promise<number> {
 	const nowMs = options?.nowMs ?? Date.now()
+	let reviewBots: readonly string[]
+	try {
+		reviewBots = readReviewBots(resolveLedgerHome(options))
+	} catch (error) {
+		if (error instanceof GithubConfigError) {
+			io.stderr(error.message)
+			return 2
+		}
+		throw error
+	}
 	const store = new CacheStore(options)
 	try {
 		let prs: Awaited<ReturnType<CacheStore['loadPullRequests']>> = []
@@ -185,6 +195,7 @@ export async function runPrs(
 			range: command.range,
 			stats,
 			nowMs,
+			reviewBots,
 		})
 		io.stdout(formatPrsView(view, command.format))
 		return 0

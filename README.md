@@ -111,6 +111,7 @@ A source that is missing is skipped.
 |---|---|
 | `budget.monthlyUsd` | Monthly cap in USD, a positive number. Set it with `agent-ledger budget set <usd>` or the panel's form. |
 | `github.repos` | List of `"owner/name"` strings. When non-empty it replaces the repos found from your sessions, and `sync --github` refuses any repo outside it. Required when `GH_HOST` is not `github.com`. |
+| `github.reviewBots` | List of review-bot logins (case-insensitive, `[bot]` optional). Without it the only review bot is `coderabbitai`. Every listed bot counts by authorship: its check runs, reviews and comments. The rate-limit and skip notices are read from CodeRabbit's comment text only. |
 | `claudeUsageApi.enabled` | `true` after `claude-usage-api enable`. Off unless it is exactly `true`. |
 
 ### Environment overrides
