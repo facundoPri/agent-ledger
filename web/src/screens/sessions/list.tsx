@@ -83,6 +83,7 @@ export function Ranking({ rows, unit, sort, onSort, palette, selected, total }: 
 											<NoPrice unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
 										</span>
 									)}
+									{row.topClass !== null && <span className="truncate">mostly {row.topClass}</span>}
 								</span>
 							</div>
 						</li>

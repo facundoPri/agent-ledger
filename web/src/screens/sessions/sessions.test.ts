@@ -8,7 +8,7 @@ import type { IsoDay } from '@/shell/filters'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
-import { busyStretches, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
+import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
 import { decodeSessions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -56,6 +56,17 @@ describe('session list', () => {
 		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', pr: null })).toBe('fix-1')
 		expect(sessionLabel({ repo: 'owner/app', worktree: null, pr: null })).toBe('app')
 		expect(sessionLabel({ repo: null, worktree: null, pr: null })).toBe('No repo')
+	})
+
+	test('cache share is the detail Hit rate, null with no prompt', () => {
+		const part = (u: number, r: number, w: number) => ({ dims: { harness: ['claude'], repo: [null], worktree: [null], model: ['m'], cls: [null], pr: [null], skill: [], repoResolution: ['git'] }, sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], start: [1], end: [2], threads: [1], subagents: [0], rebuilds: [0], compactions: [0], toolCalls: [0], topModel: [0], topClass: [0], pr: [0], repoResolution: [0], activeMs: [0], classes: [[]], skills: [[]], requests: [1], uncached: [u], cacheRead: [r], cacheWrite: [w], output: [9], usd: [1], unpriced: [0], unpricedTokens: [0] } }) as unknown as SessionsPart
+		const totals = (u: number, r: number, w: number) => ({ uncached: u, cacheRead: r, cacheWrite: w }) as Parameters<typeof hitRate>[0]
+		for (const [u, r, w] of [[1, 2, 3], [0, 0, 0], [5, 0, 0], [0, 7, 0]] as const) expect(decodeSessions(part(u, r, w))[0]!.cacheShare).toBe(hitRate(totals(u, r, w)))
+	})
+
+	test('active sort is stable on ties', () => {
+		const ranked = [row({ id: 'a', activeMs: 0 }), row({ id: 'b', activeMs: 0 }), row({ id: 'c', activeMs: 5 })]
+		expect(sortSessions(ranked, 'active').map((r) => r.id)).toEqual(['c', 'a', 'b'])
 	})
 
 	test('sorts reorder a spend ranking: newest first, longest active first', () => {
