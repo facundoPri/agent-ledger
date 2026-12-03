@@ -363,6 +363,10 @@ test('sessions: the folder is the first request\'s working directory, with the h
 	assert.equal(folderOf('c'), '~')
 	assert.equal(folderOf('d'), null)
 	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/home/someonelse/x' })], home), '/home/someonelse/x', 'a sibling of home is not inside it')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/Users/abc/x' })], '/Users/ab'), '/Users/abc/x', 'a path that starts with the home string is not inside it')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/home/someone/app/' })], '/home/someone/'), '~/app', 'trailing slashes on both')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: 'C:\\Users\\x\\app' })], 'C:\\Users\\x'), '~\\app', 'a Windows path')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/srv/app' })], '/'), '/srv/app', 'a root home leaves paths as written')
 })
 
 test('sessions: active time, repo resolution, classes with at least 10 % of tool time, and skills run', () => {

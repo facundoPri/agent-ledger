@@ -257,14 +257,17 @@ function Detail({ row, detail, failed, unit, today }: { row: RepoRow; detail: Re
 	if (row.repo === null) return <div className="space-y-4">{sessions}<FolderList folders={detail.folders} unit={unit} /></div>
 	return (
 		<div className="space-y-4">
-			<div role="group" aria-label="Group by" className="inline-flex rounded-lg bg-muted p-0.5">
+			<div role="group" aria-label="Group by" className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
 				{VIEWS.map((v) => (
 					<button
 						key={v.id}
 						type="button"
 						aria-pressed={view === v.id}
 						onClick={() => setView(v.id)}
-						className={cn('rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground', view === v.id && 'bg-background text-foreground shadow-sm')}
+						className={cn(
+							'h-7 rounded-md px-2.5 max-[900px]:h-[30px] text-[13px] transition-[background-color,color,box-shadow] duration-100',
+							view === v.id ? 'bg-background font-medium text-foreground shadow-[0_0_0_1px_var(--border),0_1px_2px_oklch(0_0_0/0.08)]' : 'text-muted-foreground hover:text-foreground',
+						)}
 					>
 						{v.label}
 					</button>
