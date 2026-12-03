@@ -244,7 +244,7 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 					threads.length > 1 && (
 						<select
 							aria-label="Thread"
-							className="max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
+							className="min-w-0 max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
 							value={thread.id}
 							onChange={(e) => {
 								setPicked(e.target.value)
