@@ -1,13 +1,14 @@
 // Runs the plugin worker in Node for `npm run dev`, so the browser app talks to the same handlers Orca calls.
 // Mode `real` reads this machine's agent data and writes what Orca's worker writes: the ledger cache and, from the cap
 // form, the monthly cap in ~/.agent-ledger. Mode `fixtures` points every source at a temporary directory seeded with
-// the synthetic test fixtures.
+// the synthetic test fixtures. Mode `demo` seeds the same directories with a 30-day synthetic dataset instead, and
+// `LEDGER_PLAN` (max, pro, enterprise-usd or payg) picks the plan the demo account is on.
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-export type BridgeMode = 'real' | 'fixtures'
+export type BridgeMode = 'real' | 'fixtures' | 'demo'
 
 type Handler = (input: unknown) => unknown
 type Listener = (event: string, payload: unknown) => void
@@ -17,7 +18,7 @@ interface Bridge {
 	subscribe(listener: Listener): () => void
 }
 
-async function seedFixtures(): Promise<void> {
+async function seedFixtures(mode: 'fixtures' | 'demo'): Promise<void> {
 	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-web-'))
 	const dirs = {
 		AGENT_LEDGER_HOME: join(root, 'ledger'),
@@ -30,6 +31,14 @@ async function seedFixtures(): Promise<void> {
 		mkdirSync(dir, { recursive: true })
 		process.env[key] = dir
 	}
+	if (mode === 'demo') {
+		const demo = await import(new URL('../../test/fixtures/demo.ts', import.meta.url).href)
+		const plan = process.env.LEDGER_PLAN ?? 'max'
+		if (!demo.DEMO_PLANS.includes(plan)) throw new Error(`LEDGER_PLAN must be one of ${demo.DEMO_PLANS.join(', ')}, not ${plan}`)
+		const { claudeJsonPath } = await demo.createDemoFixture({ root, ledger: dirs.AGENT_LEDGER_HOME, orca: dirs.AGENT_LEDGER_ORCA_DIR, claude: dirs.AGENT_LEDGER_CLAUDE_DIR, codex: dirs.AGENT_LEDGER_CODEX_HOME }, plan)
+		if (claudeJsonPath !== null) process.env.AGENT_LEDGER_CLAUDE_JSON = claudeJsonPath
+		return
+	}
 	const fixtures = await import(new URL('../../test/fixtures/make.ts', import.meta.url).href)
 	fixtures.createClaudeFixture(dirs.AGENT_LEDGER_CLAUDE_DIR)
 	fixtures.createCacheBreakFixture(dirs.AGENT_LEDGER_CLAUDE_DIR)
@@ -37,7 +46,7 @@ async function seedFixtures(): Promise<void> {
 }
 
 export async function startBridge(mode: BridgeMode): Promise<Bridge> {
-	if (mode === 'fixtures') await seedFixtures()
+	if (mode !== 'real') await seedFixtures(mode)
 	const handlers = new Map<string, Handler>()
 	const listeners = new Set<Listener>()
 	const disposable = { dispose() {} }
