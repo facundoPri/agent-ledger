@@ -76,7 +76,7 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 					<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
 				</PanelErrorBoundary>
 			</main>
-			<Footer asOf={snapshot.asOf} />
+			<Footer asOf={snapshot.asOf} pricesAsOf={core.pricesAsOf ?? null} dollars={resolved.unit === 'usd'} />
 		</div>
 	)
 }

@@ -73,6 +73,15 @@ describe('shell', () => {
 		expect(html).not.toContain('data-basis="sample"')
 	})
 
+	test('footer says dollars are USD list prices with the table date, and drops it in Tokens', () => {
+		const dated = (hash: string, filters?: Filters) => renderToString(<Shell route={parseHash(hash)} filters={filters ?? DEFAULT_FILTERS} today={'2026-11-27' as IsoDay} snapshot={snapshot} core={{ ...core, pricesAsOf: '2026-11-27' }} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+		const footerOf = (html: string) => /<footer[^>]*>(.*?)<\/footer>/.exec(html)?.[1] ?? ''
+		expect(footerOf(dated('#models'))).toContain('Dollars are API-equivalent in USD at list prices of Nov 27, not a bill.')
+		const tokens = footerOf(dated('#models', { ...DEFAULT_FILTERS, unit: 'tokens' }))
+		expect(tokens).toContain('Data as of')
+		expect(tokens).not.toContain('Dollars')
+	})
+
 	test('a gear at the end of the nav row opens Settings, named for screen readers and current on Settings', () => {
 		const gear = (html: string) => /<a href="#settings"[^>]*>/.exec(html)?.[0] ?? ''
 		expect(gear(render('#models'))).toContain('aria-label="Settings"')
