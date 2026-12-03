@@ -77,6 +77,17 @@ test('every Orca profile is read, the default first, and a repo listed twice cou
 			{ name: 'beta-only', path: '/r/beta' },
 		])
 		assert.deepEqual(readRepoRoots(join(dir, 'missing')), [])
+		write('local-default', [
+			{ displayName: 'twin', path: '/r/one' },
+			{ displayName: 'twin', path: '/r/two' },
+			{ displayName: 'same-path', path: '/r/one' },
+		])
+		rmSync(join(dir, 'profiles', 'alpha'), { recursive: true })
+		assert.deepEqual(readRepoRoots(dir), [
+			{ name: 'twin', path: '/r/one' },
+			{ name: 'twin', path: '/r/two' },
+			{ name: 'same-path', path: '/r/one' },
+		])
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}

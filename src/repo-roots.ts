@@ -22,7 +22,8 @@ function readProfileRoots(file: string): RepoRoot[] {
 
 /**
  * Repo roots from every `<orcaDir>/profiles/<profile>/orca-data.json`, `local-default` first and the others by name.
- * A repo already listed (same name or same path) is skipped, so the default profile wins and nothing counts twice.
+ * A repo already listed by an earlier profile (same name or same path) is skipped, so the default profile wins and nothing
+ * counts twice. Within one profile every entry is kept as before, so a single profile resolves exactly as it always did.
  * Returns none when no file is readable.
  */
 export function readRepoRoots(orcaDir: string): RepoRoot[] {
@@ -37,8 +38,10 @@ export function readRepoRoots(orcaDir: string): RepoRoot[] {
 	const paths = new Set<string>()
 	const roots: RepoRoot[] = []
 	for (const profile of profiles) {
-		for (const root of readProfileRoots(join(orcaDir, 'profiles', profile, 'orca-data.json'))) {
-			if (names.has(root.name) || paths.has(root.path)) continue
+		const fresh = readProfileRoots(join(orcaDir, 'profiles', profile, 'orca-data.json')).filter(
+			(root) => !names.has(root.name) && !paths.has(root.path),
+		)
+		for (const root of fresh) {
 			names.add(root.name)
 			paths.add(root.path)
 			roots.push(root)
