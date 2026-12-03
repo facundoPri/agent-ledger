@@ -92,6 +92,17 @@ describe('Plan', () => {
 		expect(t).toContain('By weekday and hour')
 	})
 
+	test('Usage: dollars per 1M tokens with its change, and the formula in its popover', () => {
+		const html = render()
+		expect(text(html)).toMatch(/Usage \$[\d,]+ .*?~ \$\d+\.\d\d \/ 1M tokens .*?[↑↓] \d+%/)
+		expect(html).toContain('Priced dollars ÷ (tokens of the priced rows ÷ 1M)')
+	})
+
+	test('the rate stays in dollars in Tokens mode, and is absent when nothing is priced', () => {
+		expect(text(render({ unit: 'tokens' }))).toMatch(/\$\d+\.\d\d \/ 1M tokens/)
+		expect(text(render({ harnesses: ['codex'] }))).not.toContain('/ 1M tokens')
+	})
+
 	test('Tokens mode adds the token mix', () => {
 		const t = text(render({ unit: 'tokens' }))
 		for (const k of ['Input', 'Output', 'Cache read', 'Cache write']) expect(t).toContain(k)
