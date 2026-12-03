@@ -1,6 +1,7 @@
-import type { PrItemLink, PullRequest, PullRequestCheck, PullRequestComment, PullRequestReview } from '../domain.ts'
+import { DEFAULT_REVIEW_BOTS, type PrItemLink, type PullRequest, type PullRequestCheck, type PullRequestComment, type PullRequestReview } from '../domain.ts'
 
-const REVIEW_BOT_LOGIN = 'coderabbitai'
+/** The one bot whose comment text the notice rules read. Other review bots count by authorship alone. */
+const CODERABBIT_LOGIN = 'coderabbitai'
 const MIN_MS = 60_000
 const HOUR_MS = 3_600_000
 const FAILED_CONCLUSIONS: ReadonlySet<string> = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ERROR'])
@@ -47,8 +48,26 @@ export function pushesOf(pr: PullRequest): Push[] {
 	return [...byTime.values()].sort((a, b) => a.pushedAt - b.pushedAt)
 }
 
-export function isCodeRabbitReview(review: PullRequestReview): boolean {
-	return review.author === REVIEW_BOT_LOGIN
+/** A login as GitHub shows it in GraphQL or REST: case and a trailing `[bot]` do not matter. */
+function loginKey(login: string): string {
+	return login.toLowerCase().replace(/\[bot\]$/, '')
+}
+
+/** True when `author` is one of the configured review bots. */
+export function isReviewBotAuthor(author: string | null, reviewBots: readonly string[]): boolean {
+	if (author === null) return false
+	const key = loginKey(author)
+	return reviewBots.some((bot) => loginKey(bot) === key)
+}
+
+/** A review by any configured review bot. The name predates the list. */
+export function isCodeRabbitReview(review: PullRequestReview, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): boolean {
+	return isReviewBotAuthor(review.author, reviewBots)
+}
+
+/** A bot comment whose text the notice rules (rate limit, skipped, paused) can read: CodeRabbit's, when CodeRabbit is configured. */
+function isNoticeComment(comment: PullRequestComment, reviewBots: readonly string[]): boolean {
+	return comment.isBot && isReviewBotAuthor(comment.author, [CODERABBIT_LOGIN]) && isReviewBotAuthor(CODERABBIT_LOGIN, reviewBots)
 }
 
 function earliest(values: readonly number[]): number | null {
@@ -64,11 +83,11 @@ function countsAsFinished(check: PullRequestCheck): boolean {
  * When CodeRabbit finished reviewing a push: its first review on any commit of the push, or its
  * check run completing successfully (a review with nothing to say posts no review object).
  */
-export function codeRabbitResultAt(pr: PullRequest, push: Push): number | null {
+export function codeRabbitResultAt(pr: PullRequest, push: Push, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): number | null {
 	const shas = new Set(push.shas)
 	// A result older than the push belongs to an earlier push of the same sha (a force push can restore one).
 	const reviewed = pr.reviews.filter(
-		(review) => isCodeRabbitReview(review) && review.commitSha !== null && shas.has(review.commitSha) && review.submittedAt >= push.pushedAt,
+		(review) => isCodeRabbitReview(review, reviewBots) && review.commitSha !== null && shas.has(review.commitSha) && review.submittedAt >= push.pushedAt,
 	)
 	const passed = pr.checks.filter(
 		(check) =>
@@ -94,6 +113,7 @@ export interface PushReport {
 }
 
 interface NoResultContext {
+	readonly reviewBots: readonly string[]
 	readonly pr: PullRequest
 	readonly push: Push
 	/** Window end: the next push, or open-ended for the final head. */
@@ -114,7 +134,7 @@ function botChecksOf(ctx: NoResultContext): PullRequestCheck[] {
 function noticesOf(ctx: NoResultContext, kind: PullRequestComment['kind']): PullRequestComment[] {
 	return ctx.pr.comments.filter((comment) => {
 		const touched = Math.max(comment.at, comment.editedAt ?? comment.at)
-		return comment.isBot && comment.kind === kind && touched >= ctx.push.pushedAt && touched < ctx.until
+		return isNoticeComment(comment, ctx.reviewBots) && comment.kind === kind && touched >= ctx.push.pushedAt && touched < ctx.until
 	})
 }
 
@@ -148,36 +168,36 @@ const NO_RESULT_CAUSES: readonly { readonly outcome: PushOutcome; readonly test:
 ]
 
 /** True when CodeRabbit left any trace on the PR, so a missing result is the bot's doing and not a repo without it. */
-export function hasCodeRabbit(pr: PullRequest): boolean {
+export function hasCodeRabbit(pr: PullRequest, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): boolean {
 	return (
 		pr.checks.some((check) => check.isReviewBot) ||
-		pr.reviews.some(isCodeRabbitReview) ||
-		pr.comments.some((comment) => comment.author === REVIEW_BOT_LOGIN)
+		pr.reviews.some((review) => isCodeRabbitReview(review, reviewBots)) ||
+		pr.comments.some((comment) => isReviewBotAuthor(comment.author, reviewBots))
 	)
 }
 
-export function pushReports(pr: PullRequest): PushReport[] {
+export function pushReports(pr: PullRequest, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): PushReport[] {
 	const pushes = pushesOf(pr)
-	if (!hasCodeRabbit(pr)) return pushes.map((push) => ({ push, resultAt: null, outcome: 'no_bot', latencyMin: null }))
+	if (!hasCodeRabbit(pr, reviewBots)) return pushes.map((push) => ({ push, resultAt: null, outcome: 'no_bot', latencyMin: null }))
 	return pushes.map((push, index) => {
-		const resultAt = codeRabbitResultAt(pr, push)
+		const resultAt = codeRabbitResultAt(pr, push, reviewBots)
 		if (resultAt !== null) {
 			return { push, resultAt, outcome: 'reviewed', latencyMin: Math.max(0, resultAt - push.pushedAt) / MIN_MS }
 		}
 		const next = pushes[index + 1]
-		const ctx: NoResultContext = { pr, push, until: next?.pushedAt ?? Infinity, hasNext: next !== undefined }
+		const ctx: NoResultContext = { reviewBots, pr, push, until: next?.pushedAt ?? Infinity, hasNext: next !== undefined }
 		const outcome = NO_RESULT_CAUSES.find((cause) => cause.test(ctx))?.outcome ?? 'none'
 		return { push, resultAt: null, outcome, latencyMin: null }
 	})
 }
 
 /** Minutes the PR spent between a push and CodeRabbit's result, summed over pushes it did review. */
-export function codeRabbitWaitMin(pr: PullRequest): number {
-	return pushReports(pr).reduce((total, report) => total + (report.latencyMin ?? 0), 0)
+export function codeRabbitWaitMin(pr: PullRequest, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): number {
+	return pushReports(pr, reviewBots).reduce((total, report) => total + (report.latencyMin ?? 0), 0)
 }
 
-export function rateLimitNotices(pr: PullRequest): { count: number; waitMin: number } {
-	const notices = pr.comments.filter((comment) => comment.isBot && comment.kind === 'rate_limited')
+export function rateLimitNotices(pr: PullRequest, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): { count: number; waitMin: number } {
+	const notices = pr.comments.filter((comment) => isNoticeComment(comment, reviewBots) && comment.kind === 'rate_limited')
 	const waitSec = notices.reduce((total, notice) => total + (notice.rateLimitWaitSec ?? 0), 0)
 	return { count: notices.length, waitMin: waitSec / 60 }
 }
@@ -187,8 +207,8 @@ export function finalPush(pr: PullRequest): Push | null {
 }
 
 /** Pushes made after CodeRabbit's first result on the PR. */
-export function reviewRounds(pr: PullRequest): number | null {
-	const reports = pushReports(pr)
+export function reviewRounds(pr: PullRequest, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): number | null {
+	const reports = pushReports(pr, reviewBots)
 	const first = earliest(reports.flatMap((report) => (report.resultAt === null ? [] : [report.resultAt])))
 	if (first === null) return null
 	return reports.filter((report) => report.push.pushedAt > first).length
@@ -239,12 +259,12 @@ export interface RepoSummary {
 	readonly readyToMergeMin: Dist
 }
 
-export function summarizeRepo(repo: string, prs: readonly PullRequest[]): RepoSummary {
+export function summarizeRepo(repo: string, prs: readonly PullRequest[], reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): RepoSummary {
 	const ciRuns = prs.flatMap((pr) => pr.checks).filter((check) => !check.isReviewBot && check.app !== null && !NOT_A_RUN.has(check.conclusion ?? ''))
-	const withBot = prs.filter(hasCodeRabbit)
-	const reports = withBot.map((pr) => pushReports(pr))
-	const botNotices = prs.flatMap((pr) => pr.comments).filter((comment) => comment.isBot)
-	const rateLimits = prs.map((pr) => rateLimitNotices(pr))
+	const withBot = prs.filter((pr) => hasCodeRabbit(pr, reviewBots))
+	const reports = withBot.map((pr) => pushReports(pr, reviewBots))
+	const botNotices = prs.flatMap((pr) => pr.comments).filter((comment) => isNoticeComment(comment, reviewBots))
+	const rateLimits = prs.map((pr) => rateLimitNotices(pr, reviewBots))
 	return {
 		repo,
 		prs: {
@@ -262,15 +282,15 @@ export function summarizeRepo(repo: string, prs: readonly PullRequest[]): RepoSu
 		},
 		codeRabbit: {
 			prsWithout: prs.length - withBot.length,
-			reviews: prs.flatMap((pr) => pr.reviews).filter(isCodeRabbitReview).length,
+			reviews: prs.flatMap((pr) => pr.reviews).filter((review) => isCodeRabbitReview(review, reviewBots)).length,
 			pushes: reports.flat().length,
 			latencyMin: dist(reports.flat().flatMap((report) => (report.latencyMin === null ? [] : [report.latencyMin]))),
 			rateLimitNotices: rateLimits.reduce((total, entry) => total + entry.count, 0),
 			rateLimitWaitMin: rateLimits.reduce((total, entry) => total + entry.waitMin, 0),
 			skipNotices: botNotices.filter((comment) => comment.kind === 'review_skipped').length,
 			noResultOnFinalHead: reports.filter((list) => list.at(-1)?.resultAt === null).length,
-			rounds: dist(prs.flatMap((pr) => reviewRounds(pr) ?? [])),
-			waitMinPerPr: dist(withBot.map((pr) => codeRabbitWaitMin(pr))),
+			rounds: dist(prs.flatMap((pr) => reviewRounds(pr, reviewBots) ?? [])),
+			waitMinPerPr: dist(withBot.map((pr) => codeRabbitWaitMin(pr, reviewBots))),
 		},
 		readyToMergeMin: dist(prs.flatMap((pr) => readyToMergeMin(pr) ?? [])),
 	}

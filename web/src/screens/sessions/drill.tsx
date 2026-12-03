@@ -251,7 +251,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 							['Started', shortDateTime(c.start)],
 							['Took', c.ms === null ? 'no end recorded' : formatDuration(c.ms)],
 							c.permissionWaitMs !== null && ['Waited for permission', `${formatDuration(c.permissionWaitMs)}${c.permissionSource === null ? '' : ` · ${c.permissionSource}`}`],
-							['Result', <Basis kind="estimated" explain="From the result's characters.">{tok(c.resultTokens)}</Basis>],
+							['Result', <Basis kind="estimated" explain="Estimated from the number of characters in the result.">{tok(c.resultTokens)}</Basis>],
 							c.failed && ['Failed', 'yes'],
 							c.background && ['Background', 'yes'],
 							c.chained && ['Chained', 'yes, in one command line'],
@@ -266,7 +266,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 								['Carried by', `${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`],
 								c.carriedBy > 0 && [
 									'Carry cost',
-									<Basis kind="estimated" explain="The result's tokens read again by every later request of the thread, until a compaction drops them.">
+									<Basis kind="estimated" explain="What it cost to read this result again in every later request of the thread, until a compaction drops it.">
 										<Amount usd={c.carryUsd} tokens={c.carryTokens} unit={unit} />
 									</Basis>,
 								],
