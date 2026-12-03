@@ -204,11 +204,17 @@ test('a call sizes its arguments, and a subagent call is tied to its thread only
 	assert.ok((call.spawned?.usd ?? 0) > 0)
 
 	const list = buildSessionAnswer(linked, { id: 's' }) as SessionDetail
-	assert.deepEqual(list.threads.find((t) => t.id === 'sub')?.spawn, { call: 'agent1', inputTokens: 200, resultTokens: 1_000 })
+	assert.deepEqual(list.threads.find((t) => t.id === 'sub')?.spawn, { inputTokens: 200, resultTokens: 1_000 })
 	assert.equal(list.threads.find((t) => t.id === 's')?.spawn, null)
 
 	const unlinked = buildSessionAnswer({ ...linked, threads: base.threads }, { id: 's' }) as SessionDetail
 	assert.equal(unlinked.threads.find((t) => t.id === 'sub')?.spawn, null, 'the thread names a call that is not in the session')
+
+	const twin = thread('sub2', { sessionId: 's', source: 'subagent', agentType: 'general-purpose', parent: { thread: 's' as ThreadId, toolUseId: 'agent1' } })
+	const shared = input({ ...linked, threads: [...linked.threads, twin], requests: [...linked.requests, request('sub2', 0, T0 + MIN + 2_000)] })
+	const both = buildSessionAnswer(shared, { id: 's' }) as SessionDetail
+	assert.deepEqual(['sub', 'sub2'].map((id) => both.threads.find((t) => t.id === id)?.spawn), [null, null], 'one report for two threads is split between neither')
+	assert.equal((buildSessionAnswer(shared, { id: 's', span: 'agent1' }) as SpanDetail).spawned?.threads, 2)
 })
 
 test('spans merge per time bucket and every call is counted', () => {

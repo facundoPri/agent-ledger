@@ -63,13 +63,12 @@ export interface ThreadSummary {
 	readonly compactions: number
 	readonly usd: number | null
 	readonly unpriced: number
-	/** The tool call that started this thread, with its size in tokens; `null` when no id ties the thread to a call. */
+	/** The one tool call that started this thread, with its size in tokens; `null` when no id ties the thread to a call, or the call started several. */
 	readonly spawn: SpawnCall | null
 }
 
 /** A subagent's spawn call. `inputTokens` is estimated from the arguments' length, `resultTokens` from the report's. */
 export interface SpawnCall {
-	readonly call: string
 	readonly inputTokens: number | null
 	readonly resultTokens: number
 }
@@ -698,8 +697,9 @@ function spawnLinks(models: readonly ThreadModel[]): { byThread: Map<string, Spa
 		model.spans.forEach((span, s) => {
 			const kids = children.get(span.toolUseId)
 			if (kids === undefined) return
-			const call: SpawnCall = { call: span.toolUseId, inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens }
-			for (const k of kids) byThread.set(models[k]!.thread.id, call)
+			// A call that started several threads returned one report: no thread gets a share of it.
+			if (kids.length !== 1) return
+			byThread.set(models[kids[0]!]!.thread.id, { inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens })
 		})
 	}
 	return { byThread, children }

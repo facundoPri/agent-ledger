@@ -1182,3 +1182,38 @@ test('the store writes the v2 fields an adapter sets and reads them back; unset 
 		}
 	})
 })
+
+test('a schema bump drops a vanished transcript exactly as an ordinary sync does, so the bump loses no history of its own', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const plain = join(root, 'plain-home')
+		const bumped = join(root, 'bumped-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome: plain, rebuild: true })
+		await syncCache({ claudeDir, ledgerHome: bumped, rebuild: true })
+		const threadIds = (ledgerHome: string): string[] => {
+			const store = new CacheStore({ ledgerHome })
+			try {
+				return store.loadClaudeData({ includeAdditions: false }).threads.map((t) => t.id).sort()
+			} finally {
+				store.close()
+			}
+		}
+		const before = threadIds(bumped)
+		const old = new DatabaseSync(resolveCacheDbPath({ ledgerHome: bumped }))
+		try {
+			old.exec(`UPDATE schema_version SET version = ${CACHE_SCHEMA_VERSION - 1} WHERE id = 1`)
+		} finally {
+			old.close()
+		}
+		const gone = readdirSync(claudeDir, { recursive: true }).map(String).find((p) => p.endsWith('.jsonl'))!
+		unlinkSync(join(claudeDir, gone))
+
+		const ordinary = await syncCache({ claudeDir, ledgerHome: plain })
+		const rebuilt = await syncCache({ claudeDir, ledgerHome: bumped })
+		assert.equal(ordinary.mode, 'incremental')
+		assert.equal(rebuilt.mode, 'schema_rebuild')
+		assert.ok(threadIds(plain).length < before.length, 'an ordinary sync already drops the rows of a transcript gone from disk')
+		assert.deepEqual(threadIds(bumped), threadIds(plain), 'the bump keeps nothing an ordinary sync would drop and drops nothing more')
+	})
+})
