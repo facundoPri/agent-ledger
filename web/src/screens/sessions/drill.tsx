@@ -253,9 +253,21 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 							c.permissionWaitMs !== null && ['Waited for permission', `${formatDuration(c.permissionWaitMs)}${c.permissionSource === null ? '' : ` · ${c.permissionSource}`}`],
 							[
 								'Tokens',
-								<Basis kind="estimated" explain="From the characters of the call's arguments and of its result. Neither text is kept.">
-									{c.inputTokens === null ? 'in unknown' : `in ~${tok(c.inputTokens)}`} (arguments) · out ~{tok(c.resultTokens)} (result)
-								</Basis>,
+								<>
+									in{' '}
+									{c.inputTokens === null ? (
+										'unknown'
+									) : (
+										<Basis kind="estimated" explain="From the characters of the call's arguments. The text is not kept.">
+											{tok(c.inputTokens)}
+										</Basis>
+									)}{' '}
+									(arguments) · out{' '}
+									<Basis kind="estimated" explain="From the characters of the call's result. The text is not kept.">
+										{tok(c.resultTokens)}
+									</Basis>{' '}
+									(result)
+								</>,
 							],
 							c.failed && ['Failed', 'yes'],
 							c.background && ['Background', 'yes'],
@@ -273,7 +285,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 									['Cache write', tok(c.spawned.cacheWrite)],
 									['Output', tok(c.spawned.output)],
 									[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={c.spawned.usd} tokens={c.spawned.uncached + c.spawned.cacheRead + c.spawned.cacheWrite + c.spawned.output} unit={unit} unpriced={c.spawned.unpriced} />],
-									['Report returned', <Basis kind="estimated" explain="From the characters of the result the call handed back to its caller.">~{tok(c.resultTokens)}</Basis>],
+									['Report returned', <Basis kind="estimated" explain="From the characters of the result the call handed back to its caller.">{tok(c.resultTokens)}</Basis>],
 									c.spawned.firstRequest !== null && ['Open', <Linked href={hrefRequest(c.spawned.firstRequest)}>its first request</Linked>],
 								]}
 							/>

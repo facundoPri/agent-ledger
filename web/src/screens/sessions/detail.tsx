@@ -415,8 +415,8 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 						<th className="pb-1 text-left font-normal">Type, model, effort</th>
 						<th className="w-[4.5rem] pb-1 text-right font-normal">Time</th>
 						<th className="w-12 pb-1 text-right font-normal">Tools</th>
-						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="Estimated from the characters of the arguments of the call that started the thread.">Tokens in</Term></th>
-						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="Estimated from the characters of the report the call returned. The thread's own tokens are in the last column.">Tokens out</Term></th>
+						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="The size of the prompt the call sent to the thread, estimated from the characters of its arguments.">Prompt in</Term></th>
+						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="The size of the report the thread returned, estimated from the characters of the result. The thread's own tokens are in the last column.">Report out</Term></th>
 						<th className="w-[4.5rem] pb-1 text-right font-normal">{unit === 'usd' ? 'Cost' : 'Tokens'}</th>
 					</tr>
 				</thead>
