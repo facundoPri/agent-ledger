@@ -2,25 +2,27 @@ import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import type {
-	BotResultClass,
-	CachedPrCursor,
-	FetchedPr,
-	PrCommentKind,
-	PrSkipReason,
-	PullRequest,
-	PullRequestCheck,
-	PullRequestComment,
-	PullRequestCommit,
-	PullRequestReview,
-	PullRequestState,
+import {
+	DEFAULT_REVIEW_BOTS,
+	type BotResultClass,
+	type CachedPrCursor,
+	type FetchedPr,
+	type PrCommentKind,
+	type PrSkipReason,
+	type PullRequest,
+	type PullRequestCheck,
+	type PullRequestComment,
+	type PullRequestCommit,
+	type PullRequestReview,
+	type PullRequestState,
 } from '../domain.ts'
 
 const execFileAsync = promisify(execFile)
 
 export const CONFIG_FILENAME = 'config.json'
-export const DEFAULT_REVIEW_BOTS: readonly string[] = ['coderabbitai']
+export { DEFAULT_REVIEW_BOTS }
 
+const CODERABBIT_STATUS_NAME = /coderabbit/i
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const BOT_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/
 const DETAIL_CONCURRENCY = 4
@@ -446,13 +448,13 @@ function msOrNull(iso: string | null): number | null {
 }
 
 /**
- * The app slug decides when GitHub supplies one; the name is the fallback for a commit status, which has no app.
- * A status names its bot loosely ("CodeRabbit"), so the name match uses the login without a trailing "ai".
+ * The app slug decides when GitHub supplies one. A commit status has no app, so its name is matched to the login
+ * exactly (case-insensitive, `[bot]` optional); CodeRabbit's own status name, "CodeRabbit", is kept for it.
  */
 function isReviewBotCheck(app: string | undefined, name: string, reviewBots: readonly string[]): boolean {
 	if (app !== undefined) return reviewBots.includes(app.toLowerCase())
 	const lower = name.toLowerCase()
-	return reviewBots.some((bot) => lower.includes(bot.replace(/-?ai$/, '') || bot))
+	return reviewBots.some((bot) => lower === bot || lower === `${bot}[bot]` || (bot === 'coderabbitai' && CODERABBIT_STATUS_NAME.test(name)))
 }
 
 function suitesOf(commit: RawCommit['commit']): RawCheckSuite[] {

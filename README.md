@@ -28,6 +28,14 @@ npm run dev:fixtures   # http://127.0.0.1:5198, synthetic test fixtures
 
 The dev server runs the plugin worker (`src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. In real mode it writes what Orca's worker writes: the ledger cache in `~/.agent-ledger`, and the monthly cap when you save one in the form. It answers only same-origin JSON requests. Outside Orca, `web/src/orca.ts` stands in for the frame API, and the theme follows the system or the menu's light and dark choice. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
 
+## GitHub config
+
+`~/.agent-ledger/config.json` can hold `github.repos` (a list of `owner/name`) and `github.reviewBots` (a list of review-bot logins, case-insensitive, `[bot]` optional). Without `reviewBots` the only review bot is `coderabbitai`. Every listed bot counts by authorship: its check runs, reviews and comments. The rate-limit and skip notices are read from CodeRabbit's comment text only.
+
+```json
+{ "github": { "repos": ["owner/name"], "reviewBots": ["coderabbitai", "other-review-bot"] } }
+```
+
 ## Workflow
 
 - **Architecture & design**: Opus + Fable Arena (`docs/architecture/`).

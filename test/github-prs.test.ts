@@ -16,7 +16,7 @@ import {
 	type RawPr,
 } from '../src/adapters/github.ts'
 import { runCli } from '../src/cli.ts'
-import { codeRabbitWaitMin, joinPrsToItems, pushReports, pushesOf, rateLimitNotices, readyToMergeMin, reviewRounds } from '../src/engine/prs.ts'
+import { codeRabbitWaitMin, joinPrsToItems, pushReports, pushesOf, rateLimitNotices, readyToMergeMin, reviewRounds, summarizeRepo } from '../src/engine/prs.ts'
 import { syncGithub } from '../src/github-sync.ts'
 import { CACHE_SCHEMA_VERSION, CacheStore } from '../src/store.ts'
 import { syncAll } from '../src/sync.ts'
@@ -209,6 +209,60 @@ test('review bots come from config, default to CodeRabbit, and each listed bot m
 	assert.deepEqual(botApps(), ['coderabbitai'])
 	assert.deepEqual(botApps(['coderabbitai', 'review-helper']), ['coderabbitai', 'review-helper'])
 	assert.deepEqual(botApps(['review-helper']), ['review-helper'])
+})
+
+test('with no review bots configured the output for a fixture PR is what main produced', () => {
+	const prs = [1, 2, 3].map((n) => buildPullRequest('owner/repo', rawPr(n, n === 3 ? { comments: [] } : undefined)))
+	const golden = JSON.parse(readFileSync(new URL('./fixtures/github-prs-main-output.json', import.meta.url), 'utf8'))
+	const actual = JSON.parse(JSON.stringify({ prs, reports: prs.map((pr) => pushReports(pr)), summary: summarizeRepo('owner/repo', prs) }))
+	assert.deepEqual(actual, golden)
+	const explicit = JSON.parse(JSON.stringify({ prs: prs.map((pr, i) => buildPullRequest('owner/repo', rawPr(i + 1, i === 2 ? { comments: [] } : undefined), ['coderabbitai'])) }))
+	assert.deepEqual(explicit.prs, golden.prs)
+})
+
+test('a commit status is matched to a review bot by its exact name, not by a piece of the login', () => {
+	const statusBot = (context: string, bots?: readonly string[]) => {
+		const raw = rawPr(8)
+		raw.commits[0]!.commit.checkSuites = null
+		raw.commits[0]!.commit.status = { contexts: [{ context, state: 'SUCCESS', description: null, createdAt: iso(1) }] }
+		return buildPullRequest('owner/repo', raw, bots).checks.find((check) => check.name === context)!.isReviewBot
+	}
+	assert.equal(statusBot('CodeRabbit'), true)
+	assert.equal(statusBot('CodeRabbit', ['xai']), false)
+	assert.equal(statusBot('xai', ['xai']), true)
+	assert.equal(statusBot('XAI[bot]', ['xai']), true)
+	assert.equal(statusBot('Lint (x64)', ['xai']), false)
+	assert.equal(statusBot('Maxim tests', ['xai']), false)
+	assert.equal(statusBot('ci/helper-ai', ['helper-ai']), false)
+	assert.equal(statusBot('Helper-AI', ['helper-ai', 'coderabbitai']), true)
+	assert.equal(statusBot('ci/helper', ['helper-ai']), false)
+})
+
+test('reviews and comments by any listed bot count, and CodeRabbit notices stay CodeRabbit-only', () => {
+	const bot = (login: string) => ({ login, __typename: 'Bot' as const })
+	const raw = rawPr(9)
+	const second: RawPr = {
+		...raw,
+		reviews: [{ author: bot('review-helper'), state: 'COMMENTED', submittedAt: iso(5), body: '', commit: { oid: 'aaa' }, comments: { totalCount: 1 } }],
+		comments: [{ author: bot('review-helper'), createdAt: iso(20), lastEditedAt: null, body: RATE_LIMIT_BODY }],
+		commits: [raw.commits[0]!],
+		forcePushes: [],
+	}
+	second.commits[0]!.commit.checkSuites = null
+	second.commits[0]!.commit.status = null
+	const pr = buildPullRequest('owner/repo', second, ['review-helper'])
+	const both = ['coderabbitai', 'review-helper']
+	assert.equal(summarizeRepo('r', [pr]).codeRabbit.prsWithout, 1, 'default list does not know the bot')
+	assert.equal(summarizeRepo('r', [pr], ['review-helper']).codeRabbit.reviews, 1)
+	assert.deepEqual(pushReports(pr, both).map((report) => [report.outcome, report.latencyMin]), [['reviewed', 5]])
+	assert.equal(summarizeRepo('r', [pr], both).codeRabbit.rateLimitNotices, 0, 'another bot text is not read as a CodeRabbit notice')
+	assert.deepEqual(rateLimitNotices(pr, both), { count: 0, waitMin: 0 })
+
+	const textOnly: RawPr = { ...second, reviews: [], comments: [{ author: bot('CodeRabbitAI[bot]'), createdAt: iso(20), lastEditedAt: null, body: RATE_LIMIT_BODY }] }
+	const limited = buildPullRequest('owner/repo', textOnly, both)
+	assert.deepEqual(rateLimitNotices(limited, both), { count: 1, waitMin: 12.5 })
+	assert.equal(pushReports(limited, both)[0]!.outcome, 'rate_limited')
+	assert.deepEqual(rateLimitNotices(limited, ['review-helper']), { count: 0, waitMin: 0 }, 'CodeRabbit is not configured')
 })
 
 test('PRs join to items by pr item links and PRs with no item are reported', () => {
