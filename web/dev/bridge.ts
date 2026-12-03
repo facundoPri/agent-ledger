@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export type BridgeMode = 'real' | 'fixtures' | 'demo'
@@ -65,17 +66,22 @@ export async function assertRealCacheSchema(env: NodeJS.ProcessEnv = process.env
 	const dbPath: string = store.resolveCacheDbPath(undefined, env)
 	if (!existsSync(dbPath)) return
 	let found: unknown = null
-	const db = new DatabaseSync(dbPath, { readOnly: true })
+	let unreadable = 'unreadable'
+	// A closed WAL cache has no -wal or -shm file, and a read-only connection would create both: read it immutable then.
+	const idle = !existsSync(`${dbPath}-wal`) && !existsSync(`${dbPath}-shm`)
+	let db: DatabaseSync | undefined
 	try {
+		db = new DatabaseSync(idle ? `${pathToFileURL(dbPath).href}?immutable=1` : dbPath, { readOnly: true })
 		found = (db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version?: unknown } | undefined)?.version ?? null
-	} catch {
-		// A cache without a readable version is one the worker would rebuild too.
+	} catch (error) {
+		// A locked cache or one mid-rebuild has no readable version, and the worker would rebuild it too.
+		unreadable = `unreadable (${error instanceof Error ? error.message : String(error)})`
 	} finally {
-		db.close()
+		db?.close()
 	}
 	if (found !== store.CACHE_SCHEMA_VERSION) {
 		throw new Error(
-			`Refusing to start in real mode: the ledger cache at ${dbPath} is schema ${found ?? 'unreadable'} and this checkout's worker expects ${store.CACHE_SCHEMA_VERSION}, so it would rebuild the cache. Set LEDGER_ALLOW_REBUILD=1 to allow it.`,
+			`Refusing to start in real mode: the ledger cache at ${dbPath} is schema ${found ?? unreadable} and this checkout's worker expects ${store.CACHE_SCHEMA_VERSION}, so it would rebuild the cache. Set LEDGER_ALLOW_REBUILD=1 to allow it.`,
 		)
 	}
 }
