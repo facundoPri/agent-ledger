@@ -14,7 +14,8 @@ export function placement(t: Box, size: { width: number; height: number }, viewp
 	const left = Math.max(EDGE, Math.min(wanted, viewport.width - size.width - EDGE))
 	const below = t.bottom + GAP
 	const above = t.top - GAP - size.height
-	return { left, top: below + size.height <= viewport.height - EDGE || above < EDGE ? below : above }
+	const top = below + size.height <= viewport.height - EDGE || above < EDGE ? below : above
+	return { left, top: Math.max(EDGE, Math.min(top, viewport.height - size.height - EDGE)) }
 }
 
 /** Puts a top-layer popover under its trigger (above when there is no room), kept inside the viewport. Call it once the popover is shown, so it measures its wrapped size. */

@@ -73,7 +73,7 @@ export function Basis({ kind, explain, children, className }: BasisProps) {
 				<Glyph kind={kind} />
 				{children}
 			</button>
-			<div ref={tip} id={id} role="tooltip" popover="manual" className="invisible fixed m-0 w-max max-w-[min(280px,calc(100vw-16px))] rounded-md bg-foreground px-2.5 py-1.5 text-left text-xs leading-snug font-normal tracking-normal whitespace-normal text-background shadow-md [inset:auto]">
+			<div ref={tip} id={id} role="tooltip" popover="manual" className="invisible fixed m-0 w-max max-h-[calc(100vh-16px)] max-w-[min(280px,calc(100vw-16px))] overflow-x-hidden overflow-y-auto rounded-md bg-foreground px-2.5 py-1.5 text-left text-xs leading-snug font-normal tracking-normal whitespace-normal text-background shadow-md [inset:auto]">
 				{explain}
 			</div>
 		</>

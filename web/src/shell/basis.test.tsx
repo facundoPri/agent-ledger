@@ -20,6 +20,8 @@ describe('the explanation popover', () => {
 		expect(classes).toContain('whitespace-normal')
 		expect(classes).toContain('max-w-[min(280px,calc(100vw-16px))]')
 		expect(classes).toContain('font-normal')
+		expect(classes).toContain('overflow-x-hidden')
+		expect(classes).toContain('max-h-[calc(100vh-16px)]')
 	})
 
 	test('Term and Chip explain through the popover, not the native title', () => {
@@ -52,8 +54,12 @@ describe('placement', () => {
 		expect(placement(trigger(600), size, viewport).top).toBe(600 - 6 - 60)
 	})
 
-	test('stays under when it fits in neither direction', () => {
-		expect(placement(trigger(20), { width: 280, height: 700 }, viewport).top).toBe(46)
+	test('stays under when it fits in neither direction, pulled up so its bottom edge is visible', () => {
+		expect(placement(trigger(20), { width: 280, height: 300 }, { width: 360, height: 320 }).top).toBe(12)
+	})
+
+	test('never starts above the viewport, even when taller than it', () => {
+		expect(placement(trigger(20), { width: 280, height: 700 }, viewport).top).toBe(8)
 	})
 
 	test('stays inside the viewport on both sides', () => {
