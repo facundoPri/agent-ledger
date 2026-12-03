@@ -77,3 +77,50 @@ test('each plan scenario writes only what that plan reads', async () => {
 		}
 	}
 })
+
+test('subagents vary, shell calls are chained, and tool results span small to very large', async () => {
+	const { root, dirs } = await seed('max')
+	try {
+		const types = new Set<string>()
+		const efforts = new Set<string>()
+		const models = new Set<string>()
+		let subagentToolCalls = 0
+		let shell = 0
+		let chained = 0
+		let big = 0
+		let small = 0
+		let typecheck = false
+		for (const [name, text] of transcripts(root, dirs.claude)) {
+			if (name.endsWith('.meta.json')) types.add((JSON.parse(text) as { agentType: string }).agentType)
+			if (!name.endsWith('.jsonl')) continue
+			const inSubagent = name.includes('subagents')
+			for (const line of text.split('\n').filter(Boolean)) {
+				const rec = JSON.parse(line) as { effort?: string; message?: { model?: string; content?: unknown } }
+				const content = Array.isArray(rec.message?.content) ? (rec.message.content as { type: string; name?: string; input?: { command?: string }; content?: string }[]) : []
+				if (inSubagent && rec.effort !== undefined) efforts.add(rec.effort)
+				if (inSubagent && rec.message?.model !== undefined) models.add(rec.message.model)
+				for (const block of content) {
+					if (block.type === 'tool_use' && inSubagent) subagentToolCalls += 1
+					if (block.type === 'tool_use' && block.name === 'Bash') {
+						const command = block.input?.command ?? ''
+						shell += 1
+						if (/&&|\|/.test(command)) chained += 1
+						if (command.includes('npm run typecheck')) typecheck = true
+					}
+					if (block.type === 'tool_result') {
+						if ((block.content?.length ?? 0) > 60_000) big += 1
+						if ((block.content?.length ?? 0) < 20) small += 1
+					}
+				}
+			}
+		}
+		assert.ok(types.size > 1, 'more than one subagent type')
+		assert.ok(efforts.size > 1 && models.size > 1, 'subagents differ in effort and model')
+		assert.ok(subagentToolCalls > 0, 'a subagent thread has tool calls')
+		assert.ok(chained / shell > 0.4, 'a realistic share of shell calls is chained')
+		assert.ok(big > 0 && small > 0, 'tool results span tiny to very large')
+		assert.equal(typecheck, false, 'no typecheck command, which the classifier files under npm test')
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})

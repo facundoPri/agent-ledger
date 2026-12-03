@@ -112,13 +112,17 @@ const BASH: readonly { readonly cmd: string; readonly weight: number; readonly m
 	{ cmd: 'git diff --stat', weight: 4, ms: [200, 900], chars: [200, 2500] },
 	{ cmd: 'git log --oneline -20', weight: 2, ms: [150, 500], chars: [600, 1800] },
 	{ cmd: 'npm test', weight: 5, ms: [8_000, 80_000], chars: [1500, 52_000] },
-	{ cmd: 'npm run typecheck', weight: 3, ms: [6_000, 30_000], chars: [200, 9000] },
+	{ cmd: 'npm run test:unit', weight: 2, ms: [6_000, 30_000], chars: [200, 9000] },
 	{ cmd: 'npm run build', weight: 2, ms: [10_000, 60_000], chars: [800, 6000] },
 	{ cmd: 'gh pr view --json state', weight: 1.5, ms: [900, 2500], chars: [80, 400] },
 	{ cmd: 'rg TODO src', weight: 3, ms: [100, 600], chars: [200, 6000] },
 	{ cmd: 'ls -la', weight: 2, ms: [30, 150], chars: [300, 1800] },
 	{ cmd: 'curl -s localhost:3000/health', weight: 1, ms: [100, 800], chars: [20, 200] },
+	{ cmd: 'orca linear list-issues --json', weight: 2.5, ms: [900, 3500], chars: [60_000, 160_000] },
+	{ cmd: 'echo done', weight: 2, ms: [20, 80], chars: [4, 12] },
 ]
+/** Most real shell calls are chained: a `cd` in front, or a pipe. */
+const chained = (rng: Rng, cmd: string, dir = '/demo/src') => (rng() < 0.7 ? (rng() < 0.8 ? `cd ${dir} && ${cmd}` : `${cmd} | head -50`) : cmd)
 const CALLS: readonly Call[] = [
 	{ name: 'Read', weight: 30, ms: [40, 400], chars: [300, 14_000], input: () => ({ file_path: '/demo/src/module.ts' }) },
 	{ name: 'Edit', weight: 14, ms: [30, 200], chars: [80, 300], input: () => ({ file_path: '/demo/src/module.ts', old_string: 'a', new_string: 'b' }) },
@@ -128,6 +132,13 @@ const CALLS: readonly Call[] = [
 	{ name: 'Bash', weight: 28, ms: [0, 0], chars: [0, 0], input: () => ({}) },
 	{ name: 'WebFetch', weight: 2, ms: [1500, 7000], chars: [3000, 60_000], input: () => ({ url: 'https://example.com/docs' }) },
 	{ name: 'mcp__browser__click', weight: 2, ms: [300, 1800], chars: [100, 1500], input: () => ({ ref: 'e1' }) },
+	{ name: 'mcp__linear__list_issues', weight: 2.5, ms: [700, 2500], chars: [80_000, 200_000], input: () => ({ team: 'DEMO' }) },
+]
+const SUBAGENTS = [
+	{ type: 'Explore', weight: 4, models: ['claude-haiku-5-5-20260901', 'claude-sonnet-5-5'] },
+	{ type: 'general-purpose', weight: 3, models: ['claude-sonnet-5-5', 'claude-opus-5-5'] },
+	{ type: 'Plan', weight: 1.5, models: ['claude-opus-5-5'] },
+	{ type: 'code-reviewer', weight: 1.5, models: ['claude-opus-5-5', 'claude-fable-5-2'] },
 ]
 const SKILLS = ['review', 'simplify', 'tdd', 'deploy-check']
 
@@ -259,6 +270,14 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 	const prs: FetchedPr[] = []
 	const busyTrees = new Set<string>()
 
+	interface Use { id: string; call: Call; ms: number; chars: number; input: Record<string, unknown>; subagent?: { start: number; end: number } }
+	const drawUse = (rng: Rng, only?: readonly string[]): Use => {
+		const call = weighted(rng, only === undefined ? CALLS : CALLS.filter((c) => only.includes(c.name)))
+		const bash = call.name === 'Bash' ? weighted(rng, BASH) : null
+		const [ms, chars] = bash === null ? [call.ms, call.chars] : [bash.ms, bash.chars]
+		return { id: `toolu_demo_${counter++}`, call, ms: int(rng, ms[0], ms[1]), chars: int(rng, chars[0], chars[1]), input: bash === null ? call.input(rng) : { command: chained(rng, bash.cmd) } }
+	}
+
 	const claudeSession = (s: Session) => {
 		const { rng } = s
 		const id = `demo-${uuid(rng)}`
@@ -295,20 +314,15 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 					break
 				}
 				const last = step === calls
-				const uses: { id: string; call: Call; ms: number; chars: number; input: Record<string, unknown>; subagent?: { start: number; end: number } }[] = []
-				for (let n = last ? 0 : int(rng, 1, 3); n > 0; n -= 1) {
-					const call = weighted(rng, CALLS)
-					const bash = call.name === 'Bash' ? weighted(rng, BASH) : null
-					const [ms, chars] = bash === null ? [call.ms, call.chars] : [bash.ms, bash.chars]
-					uses.push({ id: `toolu_demo_${counter++}`, call, ms: int(rng, ms[0], ms[1]), chars: int(rng, chars[0], chars[1]), input: bash === null ? call.input(rng) : { command: bash.cmd } })
-				}
+				const uses: Use[] = []
+				for (let n = last ? 0 : int(rng, 1, 3); n > 0; n -= 1) uses.push(drawUse(rng))
 				if (!last && rng() < 0.12) {
 					const skill = pick(rng, SKILLS)
 					uses.push({ id: `toolu_demo_${counter++}`, call: { name: 'Skill', weight: 0, ms: [200, 600], chars: [20, 40], input: () => ({ skill }) }, ms: int(rng, 200, 600), chars: 30, input: { skill } })
 				}
 				if (!last && rng() < 0.15) {
 					const start = at
-					const end = start + int(rng, 40, 300) * 1000
+					const end = start + int(rng, 30, 700) * 1000
 					uses.push({ id: `toolu_demo_${counter++}`, call: { name: 'Agent', weight: 0, ms: [0, 0], chars: [0, 0], input: () => ({}) }, ms: end - start, chars: int(rng, 600, 3500), input: { subagent_type: 'Explore', prompt: 'demo' }, subagent: { start, end } })
 				}
 				const out = last ? int(rng, 200, 1800) : int(rng, 60, 600)
@@ -350,17 +364,30 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 				for (const u of uses) {
 					if (u.subagent === undefined) continue
 					const subDir = join(dir, id, 'subagents')
+					const kind = weighted(rng, SUBAGENTS)
+					const subModelId = pick(rng, kind.models)
+					const subModel = MODELS.find((m) => m.id === subModelId)!
+					const subEffort = pick(rng, EFFORTS)
 					const sub = { prompt: 0, at: u.subagent.start, model: '', tier: '5m' as const, cold: false }
-					const subModel = pick(rng, MODELS.filter((m) => m.rate <= 0.6))
+					const span = u.subagent.end - u.subagent.start
+					const steps = Math.max(2, Math.min(14, Math.round(span / 40_000) + int(rng, 0, 3)))
+					const gap = span / (steps + 1)
 					const subLines: string[] = []
-					for (let n = 0, t = u.subagent.start; n < int(rng, 2, 5); n += 1) {
-						t += int(rng, 8, 50) * 1000
+					for (let n = 1; n <= steps; n += 1) {
+						const t = Math.round(u.subagent.start + n * gap)
+						const subUses: Use[] = []
+						for (let k = n === steps ? 0 : int(rng, 1, 3); k > 0; k -= 1) subUses.push(drawUse(rng, ['Read', 'Grep', 'Bash', 'Glob']))
+						const content = n === steps ? [{ type: 'text', text: 'demo' }] : subUses.map((c) => ({ type: 'tool_use', id: c.id, name: c.call.name, input: c.input }))
 						subLines.push(
-							JSON.stringify({ ...base, type: 'assistant', isSidechain: true, timestamp: stamp(Math.min(t, u.subagent.end)), message: { id: `msg_demo_${counter++}`, type: 'message', role: 'assistant', model: subModel.id, content: [{ type: 'text', text: 'demo' }], usage: usageOf(rng, sub, t, subModel.id, int(rng, 100, 900)) } }),
+							JSON.stringify({ ...base, type: 'assistant', isSidechain: true, timestamp: stamp(t), effort: subEffort, message: { id: `msg_demo_${counter++}`, type: 'message', role: 'assistant', model: subModel.id, stop_reason: n === steps ? 'end_turn' : 'tool_use', content, usage: usageOf(rng, sub, t, subModel.id, int(rng, 100, 900)) } }),
 						)
+						for (const c of [...subUses].sort((x, y) => x.ms - y.ms)) {
+							const block = { type: 'tool_result', tool_use_id: c.id, content: 'x'.repeat(c.chars) }
+							subLines.push(JSON.stringify({ ...base, type: 'user', isSidechain: true, timestamp: stamp(t + Math.min(c.ms, gap * 0.8)), message: { role: 'user', content: [block] } }))
+						}
 					}
 					writeFileSync(join(subDir, `agent-${counter}.jsonl`), `${subLines.join('\n')}\n`)
-					writeFileSync(join(subDir, `agent-${counter}.meta.json`), JSON.stringify({ agentType: 'Explore', toolUseId: u.id, description: 'demo' }))
+					writeFileSync(join(subDir, `agent-${counter}.meta.json`), JSON.stringify({ agentType: kind.type, toolUseId: u.id, description: 'demo' }))
 				}
 				at += wait
 				// Each result is its own line, stamped when that call ends, so a quick Read beside a slow test run keeps its own duration.
@@ -399,7 +426,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 				const call = weighted(rng, BASH)
 				const callId = `call_demo_${counter++}`
 				sec += 2
-				b.call(sec, callId, 'exec_command', { cmd: call.cmd })
+				b.call(sec, callId, 'exec_command', { cmd: chained(rng, call.cmd) })
 				sec += Math.max(1, Math.round(int(rng, call.ms[0], call.ms[1]) / 1000))
 				b.callOutput(sec, callId, 'x'.repeat(int(rng, call.chars[0], call.chars[1])))
 				sec += 2
