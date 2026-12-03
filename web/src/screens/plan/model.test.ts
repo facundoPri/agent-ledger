@@ -3,7 +3,7 @@ import type { WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { IsoDay } from '@/shell/filters'
 import { planFixture } from './fixtures'
 import { topSessions } from './where'
-import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, monthOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
+import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, periodOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
 import { HOUR_MS } from './time'
 
 const MIN = 60_000
@@ -112,15 +112,29 @@ describe('limits', () => {
 		expect(kinds('statusline', 'claude')).toEqual({ source: 'statusline', gauges: ['reading', 'reading'] })
 	})
 
-	test('a month: spend of its own subscription, the 7-day pace to month end, and the day the cap runs out', () => {
+	test('a month: spend of its own subscription, the 7-day pace to the reset, and the day the cap runs out', () => {
 		const rows = [row('2026-11-01', 'team', 100), ...Array.from({ length: 7 }, (_, i) => row(`2026-11-${20 + i}`, 'team', 70)), row('2026-11-25', 'other', 999)]
-		const m = monthOf(rows, 'team', 800, '2026-11-26' as IsoDay)
+		const m = periodOf(rows, 'team', { unit: 'usd', amount: 800, resetDay: 1 }, '2026-11-26' as IsoDay)
 		expect(m.spent.usd).toBe(590)
-		expect(m.cadenceUsd).toBe(70)
-		expect(m.projectedUsd).toBe(590 + 70 * 4)
-		expect(m.outDay).toBe(29)
+		expect(m.perDay).toBe(70)
+		expect(m.projected).toBe(590 + 70 * 4)
+		expect(m.outOn).toBe('2026-11-29')
+		expect(m.resetsOn).toBe('2026-12-01')
 		expect(m.cumulative).toHaveLength(26)
-		expect(monthOf(rows, 'team', 2000, '2026-11-26' as IsoDay).outDay).toBeNull()
+		expect(periodOf(rows, 'team', { unit: 'usd', amount: 2000, resetDay: 1 }, '2026-11-26' as IsoDay).outOn).toBeNull()
+	})
+
+	test('a token cap counts every token kind from its reset day, and the last day of a short month stands for a later reset day', () => {
+		const rows = [row('2026-11-14', 'team', 5, 900), row('2026-11-15', 'team', 5, 100), ...Array.from({ length: 7 }, (_, i) => row(`2026-11-${20 + i}`, 'team', null, 70))]
+		const m = periodOf(rows, 'team', { unit: 'tokens', amount: 1000, resetDay: 15 }, '2026-11-26' as IsoDay)
+		expect([m.unit, m.start, m.resetsOn, m.day, m.daysInPeriod]).toEqual(['tokens', '2026-11-15', '2026-12-15', 12, 30])
+		expect(m.used).toBe(100 + 7 * 70)
+		expect(m.perDay).toBe(70)
+		expect(m.projected).toBe(590 + 70 * 18)
+		expect(m.outOn).toBe('2026-12-02')
+		expect(m.cumulative.at(-1)).toBe(m.used)
+		const short = periodOf(rows, 'team', { unit: 'tokens', amount: 1000, resetDay: 31 }, '2026-11-26' as IsoDay)
+		expect([short.start, short.resetsOn]).toEqual(['2026-10-31', '2026-11-30'])
 	})
 })
 

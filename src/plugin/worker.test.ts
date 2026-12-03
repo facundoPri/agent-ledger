@@ -936,15 +936,15 @@ test('a cap saved during a sync answers with the new cap at once', async () => {
 		await worker.request('view', { name: 'summary', refresh: true })
 		const capped = await worker.request('plan', { capUsd: 300 })
 		assert.equal(capped.status, 'ready')
-		assert.equal(capped.plan?.budget.capUsd, 300)
+		assert.equal(capped.plan?.budget.cap, 300)
 		assert.notEqual(capped.plan?.budget.status, 'no_cap', 'the whole budget follows the new cap')
-		assert.ok(capped.plan?.budget.sustainableUsdPerDay !== null)
+		assert.ok(capped.plan?.budget.sustainablePerDay !== null)
 		assert.equal(worker.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the sync is still waiting')
 	} finally {
 		release()
 	}
 	await waitFor(() => worker!.logs.filter((line) => line.includes('claude synced:')).length === 2, 8_000)
-	assert.equal((await worker.request('plan', {})).plan?.budget.capUsd, 300)
+	assert.equal((await worker.request('plan', {})).plan?.budget.cap, 300)
 })
 
 test('deactivate aborts a sync waiting on the cache lock and the work queued behind it', async () => {
@@ -1649,7 +1649,7 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 	assert.equal(ready.status, 'ready')
 	assert.equal(ready.plan?.claude?.fiveHour.current?.usedPercent, 92)
 	assert.equal(ready.plan?.claude?.weekly.current?.usedPercent, 40)
-	assert.equal(ready.plan?.budget.capUsd, null)
+	assert.equal(ready.plan?.budget.cap, null)
 	assert.equal(ready.plan?.windowsSource.claude.fiveHour, 'statusline')
 
 	const calls = worker.host.callsOf('statusBar.update') as { text?: string; tone?: string; tooltip?: string }[]
@@ -1660,11 +1660,11 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 
 	const capped = await worker.request('plan', { capUsd: 300 })
 	assert.equal(capped.status, 'ready')
-	assert.equal(capped.plan?.budget.capUsd, 300)
+	assert.equal(capped.plan?.budget.cap, 300)
 	const config = JSON.parse(readFileSync(join(process.env.AGENT_LEDGER_HOME!, 'config.json'), 'utf8'))
 	assert.deepEqual(config, { budget: { monthlyUsd: 300 } })
 	const cleared = await worker.request('plan', { capUsd: null })
-	assert.equal(cleared.plan?.budget.capUsd, null)
+	assert.equal(cleared.plan?.budget.cap, null)
 
 	await assert.rejects(worker.request('plan', { capUsd: -5 }), (error: unknown) => (error as { code?: string }).code === 'invalid_params')
 })

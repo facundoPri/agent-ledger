@@ -22,8 +22,8 @@ import {
 	type WorkspaceOption,
 } from '../engine/workspace.ts'
 import { probe, type RuntimeProbe } from '../runtime.ts'
-import { isValidCap, writeMonthlyCap } from '../budget-config.ts'
-import { applyCap } from '../engine/budget.ts'
+import { isValidCap, writeBudgetCap } from '../budget-config.ts'
+import { applyCap, type BudgetCap } from '../engine/budget.ts'
 import { localTimeZone, type PlanData } from '../plan-cli.ts'
 import { priceOverridesPath } from '../prices/load.ts'
 import { resolveLedgerHome } from '../store.ts'
@@ -302,11 +302,14 @@ async function refreshPlan(runtime: WorkerRuntime, orca: OrcaWorkerApi): Promise
 	}
 }
 
+/** The panel sets a plain dollar cap for a calendar month; the full cap (unit, reset day) is set in config or `budget set`. */
+const usdCap = (amount: number | null): BudgetCap | null => (amount === null ? null : { unit: 'usd', amount, resetDay: 1 })
+
 function planAnswer(runtime: WorkerRuntime): PlanResponse {
 	const timeZone = localTimeZone()
 	const overlay = runtime.capOverlay
 	const last = runtime.lastPlan
-	const plan = last === null || overlay === null ? last : { ...last, budget: applyCap(last.budget, overlay.cap) }
+	const plan = last === null || overlay === null ? last : { ...last, budget: applyCap(last.budget, usdCap(overlay.cap)) }
 	if (runtime.planErrorName !== null) return { status: 'error', errorName: runtime.planErrorName, plan, timeZone }
 	if (plan === null) return { status: 'syncing', plan: null, timeZone }
 	return { status: 'ready', plan, timeZone }
@@ -320,7 +323,7 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 		const requested = input.capUsd
 		if (requested !== null && !isValidCap(requested)) throw makeHostError('invalid_params', 'capUsd must be a positive number or null')
 		cap = requested as number | null
-		await writeMonthlyCap(resolveLedgerHome(), cap)
+		await writeBudgetCap(resolveLedgerHome(), usdCap(cap))
 	}
 	// A deactivate that ran during the cap write closed the sync thread: do not send it more work.
 	if (runtime.disposed) throw makeHostError('unavailable', 'the plugin is shutting down')
@@ -333,7 +336,7 @@ async function handlePlanRequest(runtime: WorkerRuntime, orca: OrcaWorkerApi, in
 		if (overlay === null || runtime.capOverlay !== overlay) return
 		// A refresh that failed left the plan from before the write: keep the saved cap on it.
 		const last = runtime.lastPlan
-		if (last !== null && last.budget.capUsd !== overlay.cap) runtime.lastPlan = { ...last, budget: applyCap(last.budget, overlay.cap) }
+		if (last !== null && last.budget.cap !== overlay.cap) runtime.lastPlan = { ...last, budget: applyCap(last.budget, usdCap(overlay.cap)) }
 		runtime.capOverlay = null
 	})
 	if (runtime.threadBusy > 0) {
