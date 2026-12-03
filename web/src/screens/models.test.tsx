@@ -96,7 +96,8 @@ describe('Models screen', () => {
 	test('$: each priced row shows its share of the priced total, wide and narrow, and the fold shows none', () => {
 		const html = render('usd')
 		expect(text(table(html))).toMatch(/sonnet-5-5 \$56\.00 58% .*opus-5-5 \$41\.00 42%/)
-		expect(text(html.slice(html.indexOf('min-[900px]:hidden')))).toMatch(/sonnet-5-5 \$56\.00 58%/)
+		expect(text(html.slice(html.indexOf('min-[900px]:hidden')))).toMatch(/sonnet-5-5 \$56\.00 58% of total/)
+		expect(text(table(html))).toContain('% of total')
 		expect(text(html)).toMatch(/1 model has no price \(30 tok\) shade/)
 	})
 

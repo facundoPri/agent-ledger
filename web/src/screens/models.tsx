@@ -86,7 +86,7 @@ const AMOUNT_PX = 84
 /** Room for "main 89% other <1% subagents 11%" under the bar. */
 const BAR_PX = 240
 /** "<1%" and "100%" in the column of a model's share of the total. */
-const SHARE_PX = 52
+const SHARE_PX = 76
 const TABLE_FIXED_PX = NAME_PX + AMOUNT_PX + SHARE_PX + BAR_PX
 const EFFORT_MAX_PX = 150
 
@@ -110,7 +110,7 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 					<tr className="text-xs text-muted-foreground [&>th]:border-b">
 						<th scope="col" className="pb-1.5 text-left font-normal">Model</th>
 						<th scope="col" className="pb-1.5 text-right font-normal">{unit === 'usd' ? 'Dollars' : 'Tokens'}</th>
-						<th scope="col" className="pb-1.5 pl-2 text-right font-normal">% of total</th>
+						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '% of total'}</th>
 						<th scope="col" className="pr-2 pb-1.5 pl-3 text-left font-normal">Main vs subagents</th>
 						{efforts.map((e) => (
 							<th key={e} scope="col" className="px-0.5 pb-1.5 text-center font-normal">
@@ -166,7 +166,7 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 							<ModelName model={r.model} palette={palette} />
 							<span className="num text-[15px] font-semibold">
 								<RowAmount amount={r.all.total} unit={unit} />
-								<span className="ml-2 text-[13px] font-normal text-muted-foreground">{rowShare(r.all.total, total, unit)}</span>
+								<NarrowShare share={rowShare(r.all.total, total, unit)} />
 							</span>
 						</div>
 						<RoleBar row={r} unit={unit} />
@@ -202,6 +202,11 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 			</div>
 		</>
 	)
+}
+
+/** "58% of total": named, because the effort cells under it show shares of the row. */
+function NarrowShare({ share }: { share: string | null }) {
+	return share === null ? null : <span className="ml-2 text-[13px] font-normal whitespace-nowrap text-muted-foreground">{share} of total</span>
 }
 
 function Strip({ efforts, children }: { efforts: readonly string[]; children: ReactNode }) {
