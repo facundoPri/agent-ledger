@@ -42,6 +42,12 @@ test('the demo dataset is the same for the same day, covers both harnesses and t
 			assert.ok(a.size > 20, `${dir} holds transcripts`)
 			assert.deepEqual(a, transcripts(second.root, second.dirs[dir]))
 		}
+		// Sessions outside a repo run under the synthetic home, which the bridge makes the worker's HOME (`~/notes`).
+		const folders = new Set<string>()
+		for (const text of transcripts(first.root, first.dirs.claude).values()) {
+			for (const match of text.matchAll(/"cwd":"<root>([^"]*)"/g)) if (!/^\/(src|workspaces)\//.test(match[1]!)) folders.add(match[1]!)
+		}
+		assert.deepEqual([...folders].sort(), ['/home/dotfiles', '/home/notes', '/home/scratch'])
 		const store = new CacheStore({ ledgerHome: first.dirs.ledger })
 		try {
 			const keys = new Set(store.loadThreadAndRequestHints().threads.map((thread) => thread.repoKey))

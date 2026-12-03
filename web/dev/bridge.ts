@@ -38,6 +38,12 @@ async function seedFixtures(mode: 'fixtures' | 'demo'): Promise<void> {
 		const { claudeJsonPath } = await demo.createDemoFixture({ root, ledger: dirs.AGENT_LEDGER_HOME, orca: dirs.AGENT_LEDGER_ORCA_DIR, claude: dirs.AGENT_LEDGER_CLAUDE_DIR, codex: dirs.AGENT_LEDGER_CODEX_HOME }, plan)
 		// An account file or opencode directory named in the shell would point the demo at real data.
 		delete process.env.AGENT_LEDGER_OPENCODE_DIR
+		// The sessions outside a repo run under `<root>/home`, so the worker's home (os.homedir() reads HOME) is that
+		// folder and they read `~/notes`. Every other home fallback (Claude, Orca, opencode, Gemini, CodexBar, the Claude
+		// account file) is either overridden above or finds nothing there; the two env paths that would leave it are cleared.
+		process.env.HOME = join(root, 'home')
+		delete process.env.CLAUDE_CONFIG_DIR
+		delete process.env.XDG_DATA_HOME
 		if (claudeJsonPath !== null) process.env.AGENT_LEDGER_CLAUDE_JSON = claudeJsonPath
 		else delete process.env.AGENT_LEDGER_CLAUDE_JSON
 		return
