@@ -1,16 +1,26 @@
 const GAP = 6
 const EDGE = 8
 
-/** Puts a top-layer popover under its trigger (above when there is no room), kept inside the viewport. */
-export function placeUnder(trigger: HTMLElement, floating: HTMLElement, align: 'start' | 'end' = 'start'): void {
-	const t = trigger.getBoundingClientRect()
-	const f = floating.getBoundingClientRect()
-	const vw = document.documentElement.clientWidth
-	const vh = document.documentElement.clientHeight
-	const wanted = align === 'start' ? t.left : t.right - f.width
-	const left = Math.max(EDGE, Math.min(wanted, vw - f.width - EDGE))
+interface Box {
+	readonly left: number
+	readonly right: number
+	readonly top: number
+	readonly bottom: number
+}
+
+/** Where a popover of `size` goes: under the trigger, above when it does not fit below and does above, inside the viewport. */
+export function placement(t: Box, size: { width: number; height: number }, viewport: { width: number; height: number }, align: 'start' | 'end' = 'start'): { left: number; top: number } {
+	const wanted = align === 'start' ? t.left : t.right - size.width
+	const left = Math.max(EDGE, Math.min(wanted, viewport.width - size.width - EDGE))
 	const below = t.bottom + GAP
-	const top = below + f.height <= vh - EDGE || t.top - GAP - f.height < EDGE ? below : t.top - GAP - f.height
+	const above = t.top - GAP - size.height
+	return { left, top: below + size.height <= viewport.height - EDGE || above < EDGE ? below : above }
+}
+
+/** Puts a top-layer popover under its trigger (above when there is no room), kept inside the viewport. Call it once the popover is shown, so it measures its wrapped size. */
+export function placeUnder(trigger: HTMLElement, floating: HTMLElement, align: 'start' | 'end' = 'start'): void {
+	const f = floating.getBoundingClientRect()
+	const { left, top } = placement(trigger.getBoundingClientRect(), f, { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight }, align)
 	floating.style.left = `${Math.round(left)}px`
 	floating.style.top = `${Math.round(top)}px`
 }
