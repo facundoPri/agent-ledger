@@ -285,7 +285,7 @@ function PeriodLine({ m }: { m: PeriodState }) {
 					</>
 				)}
 			</span>
-			<p className="col-span-4 text-xs text-muted-foreground tabular-nums">
+			<p className="pointer-events-none relative z-[1] col-span-4 text-xs text-muted-foreground tabular-nums [&_button]:pointer-events-auto">
 				{amountText(m.used, m.unit)} of {amountText(m.cap, m.unit)}
 				<UnitWord unit={m.unit} />
 				{m.unit === 'usd' && <AlsoUnpriced tokens={m.spent.unpricedTokens} />}
