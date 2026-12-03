@@ -177,7 +177,7 @@ function CacheSection({ detail: d, openRequest }: { detail: SessionDetail; openR
 								<>
 									{' · '}
 									<b className="font-medium text-foreground">
-										<Basis kind="estimated" explain="Dollars of the cache written again: estimated from the prefix that was dropped.">
+										<Basis kind="estimated" explain="What it cost to write the dropped prefix to the cache again. Estimated from the prefix's size.">
 											{formatUsd(c.usd)}
 										</Basis>
 									</b>
