@@ -129,6 +129,25 @@ test('monthly: a cap and no windows, for a company seat found only through its l
 	assert.deepEqual([noCap?.kind, noCap?.capUsd], ['payg', null])
 })
 
+test('each first-run account kind is detected: nothing, Codex only, Claude on an API key, Pro, Team', () => {
+	assert.deepEqual(detect({}), [], 'no login and no request finds no subscription')
+
+	const codexOnly = detect({ codex: [sample('codex', 'c', 300, NOW - HOUR, { planType: 'pro' })], requests: [['codex', NOW - HOUR]] })
+	assert.deepEqual(codexOnly.map((s) => [s.harness, s.label, s.kind]), [['codex', 'Pro', 'windows']], 'no Claude row without a Claude login or request')
+
+	const apiKey = detect({ requests: [['claude', NOW - HOUR]] })
+	assert.deepEqual(apiKey.map((s) => [s.harness, s.label, s.kind, s.planType]), [['claude', 'Claude', 'payg', null]], 'requests with no login are pay per token')
+
+	const pro = parseClaudeAccount(oauth({ organizationType: 'claude_pro', organizationRateLimitTier: 'default_claude_pro' }))
+	const [proSub] = detect({ sources: sources({ claudeAccount: pro, statuslineSamples: [sample('claude', 'k', 300, NOW - HOUR), sample('claude', 'k', 10080, NOW - HOUR)] }) })
+	assert.deepEqual([proSub?.label, proSub?.kind, proSub?.windows], ['Pro', 'windows', [300, 10080]])
+
+	const team = parseClaudeAccount(oauth({ organizationType: 'claude_team', organizationRateLimitTier: 'default_claude_team', seatTier: 'premium' }))
+	const seat = { sources: sources({ claudeAccount: team }), requests: [['claude', NOW - HOUR]] as [Provider, number][] }
+	assert.deepEqual([detect({ ...seat, capUsd: 150 })[0]?.label, detect({ ...seat, capUsd: 150 })[0]?.kind, detect({ ...seat, capUsd: 150 })[0]?.capUsd], ['Team Premium', 'monthly', 150])
+	assert.deepEqual([detect(seat)[0]?.kind, detect(seat)[0]?.capUsd], ['payg', null], 'a Team seat with no cap set is pay per token')
+})
+
 test('a cap does not turn a plan with windows into monthly, and it does not turn opencode into a plan', () => {
 	const subs = detect({
 		sources: sources({

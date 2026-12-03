@@ -8,9 +8,11 @@ import { RolloutBuilder } from './codex.ts'
 // A 30-day synthetic dataset for `npm run dev:demo`: three repos with worktrees and PRs, folders outside any repo, Claude
 // and Codex sessions, subagents, tool calls, cache rebuilds and compactions. It writes transcripts and supporting files
 // into the directories the bridge seeds, so the real worker computes every screen from them. The dataset is seeded by
-// the local day: the same day gives the same data. Every name, path and text is made up.
+// the local day: the same day gives the same data. Every name, path and text is made up. A plan is the same data with
+// one thing changed: `payg` has no Claude login, `team` a company seat with a monthly cap, `codex-only` no Claude
+// session at all, and `empty` no session, repo or login.
 
-export const DEMO_PLANS = ['max', 'pro', 'enterprise-usd', 'payg'] as const
+export const DEMO_PLANS = ['max', 'pro', 'enterprise-usd', 'payg', 'team', 'codex-only', 'empty'] as const
 export type DemoPlan = (typeof DEMO_PLANS)[number]
 
 export interface DemoDirs {
@@ -221,7 +223,8 @@ export interface DemoResult {
  * `nowMs` is the end of the 30 days.
  */
 export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: number = Date.now()): Promise<DemoResult> {
-	const repos = buildRepos()
+	const empty = plan === 'empty'
+	const repos = empty ? [] : buildRepos()
 	const home = join(dirs.root, 'home')
 	// Every working directory sits under the synthetic home, so a screen that writes the home as `~` shows `~/code/acme/web`.
 	// A path under `/orca/workspaces/<repo>/` names the repo and the worktree, as Orca lays them out.
@@ -243,7 +246,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 			writeFileSync(join(paths.tree(repo, tree), '.git'), `gitdir: ${gitDir}\n`)
 		}
 	}
-	for (const folder of FOLDERS) mkdirSync(join(home, folder.dir), { recursive: true })
+	for (const folder of empty ? [] : FOLDERS) mkdirSync(join(home, folder.dir), { recursive: true })
 	mkdirSync(join(dirs.orca, 'profiles', 'local-default'), { recursive: true })
 	writeFileSync(
 		join(dirs.orca, 'profiles', 'local-default', 'orca-data.json'),
@@ -458,7 +461,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 		const midnight = localMidnight(nowMs, ago)
 		const rng = seeded(`day:${dayKey(midnight)}`)
 		const weekday = new Date(midnight).getDay() % 6 !== 0
-		const sessions = weekday ? int(rng, 4, 7) : int(rng, 1, 2)
+		const sessions = empty ? 0 : weekday ? int(rng, 4, 7) : int(rng, 1, 2)
 		// Sessions run one after another, so the plan windows fill in time order.
 		let cursor = midnight + int(rng, 8, 10) * HOUR + int(rng, 0, 59) * MIN
 		for (let n = 0; n < sessions; n += 1) {
@@ -478,7 +481,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 				cwd = join(home, where.folder.dir)
 			}
 			const session: Session = { rng: seeded(`session:${dayKey(midnight)}:${n}`), cwd, branch, start: cursor, until: Math.min(nowMs - 2 * MIN, midnight + DAY) }
-			const end = session.rng() < 0.28 ? codexSession(session) : claudeSession(session)
+			const end = session.rng() < 0.28 || plan === 'codex-only' ? codexSession(session) : claudeSession(session)
 			cursor = end + int(rng, 10, 90) * MIN
 		}
 	}
@@ -525,7 +528,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 	}
 
 	// A first sync builds the cache; the pull requests are stored in it, and a rebuild keeps them.
-	writeFileSync(join(dirs.ledger, 'config.json'), JSON.stringify(plan === 'enterprise-usd' ? { budget: { monthlyUsd: 450 } } : {}))
+	writeFileSync(join(dirs.ledger, 'config.json'), JSON.stringify(plan === 'enterprise-usd' ? { budget: { monthlyUsd: 450 } } : plan === 'team' ? { budget: { monthlyUsd: 150 } } : {}))
 	if (statusline.length > 0) writeFileSync(join(dirs.ledger, 'statusline.jsonl'), `${statusline.join('\n')}\n`)
 	await syncAll({ ledgerHome: dirs.ledger, claudeDir: dirs.claude, orcaDir: dirs.orca })
 	const store = new CacheStore({ ledgerHome: dirs.ledger })
@@ -535,9 +538,9 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 		store.close()
 	}
 
-	if (plan === 'payg') return { claudeJsonPath: null }
+	if (plan === 'payg' || plan === 'codex-only' || empty) return { claudeJsonPath: null }
 	const claudeJsonPath = join(dirs.root, 'claude.json')
-	const account = plan === 'max' ? ['claude_max', 'default_claude_max_20x'] : plan === 'pro' ? ['claude_pro', 'default_claude_pro'] : ['claude_enterprise', 'default_claude_enterprise']
-	writeFileSync(claudeJsonPath, JSON.stringify({ oauthAccount: { accountUuid: 'demo-account', organizationType: account[0], organizationRateLimitTier: account[1] } }))
+	const account = plan === 'max' ? ['claude_max', 'default_claude_max_20x'] : plan === 'pro' ? ['claude_pro', 'default_claude_pro'] : plan === 'team' ? ['claude_team', 'default_claude_team'] : ['claude_enterprise', 'default_claude_enterprise']
+	writeFileSync(claudeJsonPath, JSON.stringify({ oauthAccount: { accountUuid: 'demo-account', organizationType: account[0], organizationRateLimitTier: account[1], ...(plan === 'team' ? { seatTier: 'premium' } : {}) } }))
 	return { claudeJsonPath }
 }

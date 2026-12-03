@@ -73,7 +73,11 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 			</header>
 			<main className="mt-3 min-w-0 flex-1">
 				<PanelErrorBoundary resetKey={routeHref(route)}>
-					<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
+					{snapshot.repoDays.length === 0 && route.kind !== 'settings' ? (
+						<p className="text-[13px] text-muted-foreground">No sessions yet. Run an agent, then come back.</p>
+					) : (
+						<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
+					)}
 				</PanelErrorBoundary>
 			</main>
 			<Footer asOf={snapshot.asOf} />
