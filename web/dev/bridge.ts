@@ -3,7 +3,8 @@
 // form, the monthly cap in ~/.agent-ledger. Mode `fixtures` points every source at a temporary directory seeded with
 // the synthetic test fixtures. Mode `demo` seeds the same directories with a 30-day synthetic dataset instead, and
 // `LEDGER_PLAN` (max, pro, enterprise-usd or payg) picks the plan the demo account is on.
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -54,8 +55,34 @@ async function seedFixtures(mode: 'fixtures' | 'demo'): Promise<void> {
 	fixtures.createOrcaFixture(dirs.AGENT_LEDGER_ORCA_DIR)
 }
 
+/**
+ * Real mode runs this checkout's worker on the owner's ledger. A worker whose CACHE_SCHEMA_VERSION differs from the
+ * cache on disk would rebuild that cache under the running Orca plugin, so it is refused unless LEDGER_ALLOW_REBUILD=1.
+ */
+export async function assertRealCacheSchema(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+	if (env.LEDGER_ALLOW_REBUILD === '1') return
+	const store = await import(new URL('../../src/store.ts', import.meta.url).href)
+	const dbPath: string = store.resolveCacheDbPath(undefined, env)
+	if (!existsSync(dbPath)) return
+	let found: unknown = null
+	const db = new DatabaseSync(dbPath, { readOnly: true })
+	try {
+		found = (db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version?: unknown } | undefined)?.version ?? null
+	} catch {
+		// A cache without a readable version is one the worker would rebuild too.
+	} finally {
+		db.close()
+	}
+	if (found !== store.CACHE_SCHEMA_VERSION) {
+		throw new Error(
+			`Refusing to start in real mode: the ledger cache at ${dbPath} is schema ${found ?? 'unreadable'} and this checkout's worker expects ${store.CACHE_SCHEMA_VERSION}, so it would rebuild the cache. Set LEDGER_ALLOW_REBUILD=1 to allow it.`,
+		)
+	}
+}
+
 export async function startBridge(mode: BridgeMode): Promise<Bridge> {
-	if (mode !== 'real') await seedFixtures(mode)
+	if (mode === 'real') await assertRealCacheSchema()
+	else await seedFixtures(mode)
 	const handlers = new Map<string, Handler>()
 	const listeners = new Set<Listener>()
 	const disposable = { dispose() {} }
