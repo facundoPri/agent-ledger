@@ -2,8 +2,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { anchorUnder } from './place'
 
-/** How a number was obtained (design rule 6). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. */
-export type BasisKind = 'exact' | 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample' | 'missing'
+/** How a number was obtained (design rule 6). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. `term`: not a number's basis, a word or chip that carries its definition. */
+export type BasisKind = 'exact' | 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample' | 'term' | 'missing'
 
 interface BasisProps {
 	readonly kind: BasisKind
@@ -73,7 +73,7 @@ export function Basis({ kind, explain, children, className }: BasisProps) {
 				<Glyph kind={kind} />
 				{children}
 			</button>
-			<div ref={tip} id={id} role="tooltip" popover="manual" className="invisible fixed m-0 max-w-64 rounded-md bg-foreground px-2.5 py-1.5 text-left text-xs leading-snug text-background shadow-md [inset:auto]">
+			<div ref={tip} id={id} role="tooltip" popover="manual" className="invisible fixed m-0 w-max max-h-[calc(100vh-16px)] max-w-[min(280px,calc(100vw-16px))] overflow-x-hidden overflow-y-auto rounded-md bg-foreground px-2.5 py-1.5 text-left text-xs leading-snug font-normal tracking-normal whitespace-normal text-background shadow-md [inset:auto]">
 				{explain}
 			</div>
 		</>
