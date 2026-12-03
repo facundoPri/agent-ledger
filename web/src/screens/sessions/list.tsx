@@ -58,12 +58,10 @@ export function Ranking({ rows, unit, sort, onSort, palette, selected, total }: 
 								<RowBar className="col-span-2 my-1" share={barValue(row, unit, sort) / max} />
 								<span />
 								<span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground [&>*]:whitespace-nowrap">
-									{row.repo !== null && (
-										<span className="inline-flex max-w-full items-center gap-1.5">
-											<Swatch color={harnessColor(row.harness)} />
-											<span className="truncate">{row.repo.split('/').at(-1)}</span>
-										</span>
-									)}
+									<span className="inline-flex max-w-full items-center gap-1.5">
+										<Swatch color={harnessColor(row.harness)} />
+										{row.repo !== null && <span className="truncate">{row.repo.split('/').at(-1)}</span>}
+									</span>
 									<span>{shortDateTime(row.start)}</span>
 									<span className="tabular-nums">{formatDuration(row.activeMs)} active</span>
 									<span className="inline-flex items-center gap-1.5">
