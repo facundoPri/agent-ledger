@@ -20,6 +20,8 @@ export interface SessionRow {
 	/** `null` is Others: outside any repo. */
 	readonly repo: string | null
 	readonly worktree: string | null
+	/** Where the session's first request ran, the home directory as `~`. `null`: not recorded. */
+	readonly folder: string | null
 	/** `repo#number`, the session's first linked PR. */
 	readonly pr: string | null
 	readonly start: number
@@ -40,6 +42,7 @@ export function sessionRows(part: SessionsPart): SessionRow[] {
 			harness: dims.harness[sessions.harness[i]!]!,
 			repo: dims.repo[sessions.repo[i]!] ?? null,
 			worktree: dims.worktree[sessions.worktree[i]!] ?? null,
+			folder: dims.folder[sessions.folder[i]!] ?? null,
 			pr: dims.pr[sessions.pr[i]!] ?? null,
 			start: sessions.start[i]!,
 			end: sessions.end[i]!,
@@ -124,11 +127,50 @@ export interface WorktreeRow {
 	readonly prs: readonly string[]
 }
 
+export interface FolderSession {
+	readonly id: string
+	readonly start: number
+	readonly amount: Amount
+}
+
+export interface FolderRow {
+	/** The folder, or `unknown folder` when no session of it recorded one. */
+	readonly name: string
+	readonly amount: Amount
+	readonly sessions: number
+	readonly activeMs: number
+	/** The costliest sessions of the folder. */
+	readonly top: readonly FolderSession[]
+}
+
+export const UNKNOWN_FOLDER = 'unknown folder'
+export const REPO_ROOT = 'repo root'
+const TOP_SESSIONS = 3
+
+/**
+ * A folder inside a repo reads from the repo's root: the part of the path after the segment named like the session's
+ * worktree, or else like the repo. A folder with neither segment is outside the repo and keeps its whole path.
+ */
+export function folderName(s: Pick<SessionRow, 'folder' | 'worktree'>, repo: string | null): string {
+	if (s.folder === null) return UNKNOWN_FOLDER
+	if (repo === null) return s.folder
+	const segments = s.folder.split('/')
+	for (const marker of [s.worktree, repoName(repo)]) {
+		const at = marker === null ? -1 : segments.indexOf(marker)
+		if (at >= 0) {
+			const rest = segments.slice(at + 1).join('/')
+			return rest === '' ? REPO_ROOT : rest
+		}
+	}
+	return s.folder
+}
+
 export interface RepoDetail {
 	readonly prs: readonly PrRow[]
 	readonly withPr: Amount
 	readonly withoutPr: Amount
 	readonly worktrees: readonly WorktreeRow[]
+	readonly folders: readonly FolderRow[]
 	readonly sessions: number
 }
 
@@ -166,7 +208,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 		const rows = byRepo.get(key) ?? []
 		return {
 			repo: key,
-			label: key === null ? 'Others' : repoName(key),
+			label: key === null ? 'No repo' : repoName(key),
 			amount: r,
 			share: unit === 'usd' && r.usd === 0 && r.unpricedTokens > 0 ? null : totalValue > 0 ? valueOf(r, unit) / totalValue : 0,
 			prs: inRangeRows === null || key === null ? null : new Set(rows.map((s) => s.pr).filter((p) => p !== null)).size,
@@ -216,11 +258,17 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			}
 		})
 		const worktrees = new Map<string, { amount: Amount; sessions: number; prs: Set<string> }>()
+		const folders = new Map<string, { amount: Amount; activeMs: number; rows: SessionRow[] }>()
 		let withPr = ZERO
 		let withoutPr = ZERO
 		for (const s of rows) {
 			if (s.pr === null) withoutPr = add(withoutPr, s.amount)
 			else withPr = add(withPr, s.amount)
+			const folder = folders.get(folderName(s, repo)) ?? { amount: ZERO, activeMs: 0, rows: [] }
+			folder.amount = add(folder.amount, s.amount)
+			folder.activeMs += s.activeMs
+			folder.rows.push(s)
+			folders.set(folderName(s, repo), folder)
 			if (repo === null) continue
 			const name = worktreeOf(s, repo)
 			const w = worktrees.get(name) ?? { amount: ZERO, sessions: 0, prs: new Set<string>() }
@@ -234,6 +282,18 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			withPr,
 			withoutPr,
 			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.sessions, prs: [...w.prs].map(prLabel).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) })).sort(byValue(unit)),
+			folders: [...folders]
+				.map(([name, f]): FolderRow => ({
+					name,
+					amount: f.amount,
+					sessions: f.rows.length,
+					activeMs: f.activeMs,
+					top: f.rows
+						.sort((a, b) => valueOf(b.amount, unit) - valueOf(a.amount, unit) || b.amount.tokens - a.amount.tokens || a.id.localeCompare(b.id))
+						.slice(0, TOP_SESSIONS)
+						.map((x) => ({ id: x.id, start: x.start, amount: x.amount })),
+				}))
+				.sort(byValue(unit)),
 			sessions: rows.length,
 		}
 	}

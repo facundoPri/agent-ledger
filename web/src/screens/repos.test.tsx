@@ -8,12 +8,13 @@ const sessionsPart = {
 	part: 'sessions',
 	version: 'v',
 	builtAt: 0,
-	dims: { harness: ['claude', 'codex'], repo: [null, 'owner/agent-ledger'], worktree: [null, 'w2e-repos'], model: ['m'], cls: [null], pr: [null, 'owner/agent-ledger#46'], skill: [], repoResolution: ['git'] },
+	dims: { harness: ['claude', 'codex'], repo: [null, 'owner/agent-ledger'], worktree: [null, 'w2e-repos'], folder: [null, '~/notes', '~/code/agent-ledger/w2e-repos/src'], model: ['m'], cls: [null], pr: [null, 'owner/agent-ledger#46'], skill: [], repoResolution: ['git'] },
 	sessions: {
 		id: ['s1', 's2', 's3'],
 		harness: [0, 0, 1],
 		repo: [1, 0, 1],
 		worktree: [1, 0, 0],
+		folder: [2, 1, 0],
 		start: [new Date(2026, 10, 10, 12).getTime(), new Date(2026, 10, 11, 12).getTime(), new Date(2026, 10, 12, 12).getTime()],
 		end: [new Date(2026, 10, 10, 13).getTime(), new Date(2026, 10, 11, 13).getTime(), new Date(2026, 10, 12, 13).getTime()],
 		threads: [1, 1, 1],
@@ -59,15 +60,15 @@ const snapshot: ShellSnapshot = {
 	],
 }
 const filters: ResolvedFilters = { range: { from: '2026-11-01' as IsoDay, to: '2026-11-27' as IsoDay }, harnesses: new Set(['claude', 'codex']), repo: { kind: 'all' }, unit: 'usd', priced: true }
-const render = () =>
-	renderToString(<ReposScreen route={{ kind: 'screen', screen: 'repos' }} filters={filters} snapshot={snapshot} core={{} as never} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+const render = (f: ResolvedFilters = filters) =>
+	renderToString(<ReposScreen route={{ kind: 'screen', screen: 'repos' }} filters={f} snapshot={snapshot} core={{} as never} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 
 describe('Repos screen', () => {
 	test('the coverage bar, then repos by spend with Others last', () => {
 		const html = text(render())
 		expect(html).toContain('How much is tied to a PR')
-		expect(html.indexOf('agent-ledger')).toBeLessThan(html.indexOf('Others outside any repo'))
+		expect(html.indexOf('agent-ledger')).toBeLessThan(html.indexOf('No repo outside any repo'))
 	})
 
 	test('a PR links to Sessions filtered to it, with its state', () => {
@@ -80,6 +81,21 @@ describe('Repos screen', () => {
 		const html = render()
 		expect(html).toContain('data-basis="noPrice"')
 		expect(text(html)).toContain('4.00K tok')
+	})
+
+	test('No repo opens to its folders with their spend and a link to the session', () => {
+		const html = render({ ...filters, repo: { kind: 'others' } })
+		const t = text(html)
+		expect(t).not.toContain('Others')
+		expect(t).toContain('1 session in 1 folder')
+		expect(t).toContain('~/notes')
+		expect(html).toContain('href="#sessions/s2"')
+	})
+
+	test('a repo has the PRs, Worktrees and Folders toggle, PRs first', () => {
+		const html = render()
+		expect(text(html)).toMatch(/PRs Worktrees Folders/)
+		expect(html).toMatch(/aria-pressed="true"[^>]*>PRs</)
 	})
 
 	test('no button sits inside another', () => {

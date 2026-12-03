@@ -8,6 +8,8 @@ export interface SessionRow {
 	readonly harness: string
 	readonly repo: string | null
 	readonly worktree: string | null
+	/** Working directory of the session's first request, the home directory as `~`. */
+	readonly folder: string | null
 	readonly start: number
 	readonly end: number
 	readonly activeMs: number
@@ -34,6 +36,7 @@ export function decodeSessions(part: SessionsPart): SessionRow[] {
 		harness: d.harness[s.harness[i]!]!,
 		repo: d.repo[s.repo[i]!] ?? null,
 		worktree: d.worktree[s.worktree[i]!] ?? null,
+		folder: d.folder[s.folder[i]!] ?? null,
 		start: s.start[i]!,
 		end: s.end[i]!,
 		activeMs: s.activeMs[i]!,

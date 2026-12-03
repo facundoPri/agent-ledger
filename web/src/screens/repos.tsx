@@ -10,7 +10,8 @@ import { formatTokens, formatUsd } from '@/shell/format'
 import { routeHref } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
-import { prInfos, repoName, reposView, sessionRows, valueOf, type Amount, type Coverage, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
+import { prInfos, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
+import { shortDate } from './sessions/list-model'
 
 const WIDE = '(min-width: 900px)'
 const NO_PRICE = 'No price for these models: shown in tokens, never as $0.'
@@ -217,7 +218,7 @@ function RepoButton({ row, rank, max, unit, open, wide, onPick }: { row: RepoRow
 			<span className="min-w-0 truncate text-[14px] font-medium">
 				{row.repo === null ? (
 					<>
-						Others <span className="text-xs font-normal text-muted-foreground">outside any repo</span>
+						No repo <span className="text-xs font-normal text-muted-foreground">outside any repo</span>
 					</>
 				) : (
 					row.label
@@ -238,58 +239,127 @@ function RepoButton({ row, rank, max, unit, open, wide, onPick }: { row: RepoRow
 	)
 }
 
+const VIEWS = [
+	{ id: 'prs', label: 'PRs' },
+	{ id: 'worktrees', label: 'Worktrees' },
+	{ id: 'folders', label: 'Folders' },
+] as const
+type DetailView = (typeof VIEWS)[number]['id']
+
 function Detail({ row, detail, failed, unit, today }: { row: RepoRow; detail: RepoDetail | null; failed: string | null; unit: Unit; today: IsoDay }) {
+	const [view, setView] = useState<DetailView>('prs')
 	if (detail === null) return <p className="text-xs text-muted-foreground">{failed === null ? 'Reading sessions…' : `Sessions could not be read (${failed})`}</p>
-	if (row.repo === null) {
-		return (
-			<p className="text-[13px] text-muted-foreground tabular-nums">
-				{detail.sessions} {detail.sessions === 1 ? 'session' : 'sessions'}
-			</p>
-		)
-	}
-	const max = Math.max(0, ...detail.prs.map((p) => valueOf(p.amount, unit)))
-	const wmax = Math.max(0, ...detail.worktrees.map((w) => valueOf(w.amount, unit)))
+	const sessions = (
+		<p className="text-[13px] text-muted-foreground tabular-nums">
+			{detail.sessions} {detail.sessions === 1 ? 'session' : 'sessions'} in {detail.folders.length} {detail.folders.length === 1 ? 'folder' : 'folders'}
+		</p>
+	)
+	if (row.repo === null) return <div className="space-y-4">{sessions}<FolderList folders={detail.folders} unit={unit} /></div>
 	return (
-		<div className="space-y-6">
-			<section className="space-y-2.5">
-				<SectionTitle
-					aside={
-						detail.prs.length > 0 ? (
-							<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
-								whole PR
-							</span>
-						) : undefined
-					}
-				>
-					Pull requests
-				</SectionTitle>
-				{detail.prs.length === 0 ? (
-					<p className="text-xs text-muted-foreground">No PR (work on main)</p>
-				) : (
-					<Capped
-						items={detail.prs}
-						limit={8}
-						className="-mx-2"
-						render={(pr) => (
-							<li key={pr.key}>
-								<PrLink pr={pr} max={max} unit={unit} today={today} />
-							</li>
-						)}
-					/>
-				)}
-				{detail.prs.length > 0 && (
-					<p className="text-xs text-muted-foreground tabular-nums">
-						<Money amount={detail.withPr} unit={unit} /> with PR · <Money amount={detail.withoutPr} unit={unit} /> no PR (work on main)
-					</p>
-				)}
-			</section>
-			{detail.worktrees.length > 0 && (
-				<section className="space-y-2.5">
-					<SectionTitle>Worktrees</SectionTitle>
-					<Capped items={detail.worktrees} limit={10} className="space-y-1.5" render={(w) => <WorktreeLine key={w.name} worktree={w} max={wmax} unit={unit} />} />
-				</section>
-			)}
+		<div className="space-y-4">
+			<div role="group" aria-label="Group by" className="inline-flex rounded-lg bg-muted p-0.5">
+				{VIEWS.map((v) => (
+					<button
+						key={v.id}
+						type="button"
+						aria-pressed={view === v.id}
+						onClick={() => setView(v.id)}
+						className={cn('rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground', view === v.id && 'bg-background text-foreground shadow-sm')}
+					>
+						{v.label}
+					</button>
+				))}
+			</div>
+			{view === 'prs' && <PrList detail={detail} unit={unit} today={today} />}
+			{view === 'worktrees' && <WorktreeList worktrees={detail.worktrees} unit={unit} />}
+			{view === 'folders' && <FolderList folders={detail.folders} unit={unit} />}
 		</div>
+	)
+}
+
+function PrList({ detail, unit, today }: { detail: RepoDetail; unit: Unit; today: IsoDay }) {
+	const max = Math.max(0, ...detail.prs.map((p) => valueOf(p.amount, unit)))
+	return (
+		<section className="space-y-2.5">
+			<SectionTitle
+				aside={
+					detail.prs.length > 0 ? (
+						<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
+							whole PR
+						</span>
+					) : undefined
+				}
+			>
+				Pull requests
+			</SectionTitle>
+			{detail.prs.length === 0 ? (
+				<p className="text-xs text-muted-foreground">No PR (work on main)</p>
+			) : (
+				<Capped
+					items={detail.prs}
+					limit={8}
+					className="-mx-2"
+					render={(pr) => (
+						<li key={pr.key}>
+							<PrLink pr={pr} max={max} unit={unit} today={today} />
+						</li>
+					)}
+				/>
+			)}
+			{detail.prs.length > 0 && (
+				<p className="text-xs text-muted-foreground tabular-nums">
+					<Money amount={detail.withPr} unit={unit} /> with PR · <Money amount={detail.withoutPr} unit={unit} /> no PR (work on main)
+				</p>
+			)}
+		</section>
+	)
+}
+
+function WorktreeList({ worktrees, unit }: { worktrees: readonly WorktreeRow[]; unit: Unit }) {
+	const max = Math.max(0, ...worktrees.map((w) => valueOf(w.amount, unit)))
+	return (
+		<section className="space-y-2.5">
+			<SectionTitle>Worktrees</SectionTitle>
+			<Capped items={worktrees} limit={10} className="space-y-1.5" render={(w) => <WorktreeLine key={w.name} worktree={w} max={max} unit={unit} />} />
+		</section>
+	)
+}
+
+function FolderList({ folders, unit }: { folders: readonly FolderRow[]; unit: Unit }) {
+	const max = Math.max(0, ...folders.map((f) => valueOf(f.amount, unit)))
+	return (
+		<section className="space-y-2.5">
+			<SectionTitle>Folders</SectionTitle>
+			<Capped items={folders} limit={10} className="space-y-3" render={(f) => <FolderLine key={f.name} folder={f} max={max} unit={unit} />} />
+		</section>
+	)
+}
+
+function FolderLine({ folder, max, unit }: { folder: FolderRow; max: number; unit: Unit }) {
+	const meta = [`${folder.sessions} ${folder.sessions === 1 ? 'session' : 'sessions'}`, folder.activeMs > 0 ? formatActive(folder.activeMs) : null].filter((x): x is string => x !== null)
+	return (
+		<li className="space-y-1">
+			<div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3">
+				<span className="min-w-0">
+					<span className="block truncate text-[13px] text-foreground" title={folder.name}>
+						{folder.name}
+					</span>
+					<span className="block truncate text-xs text-muted-foreground tabular-nums">{meta.join(', ')}</span>
+				</span>
+				<Money amount={folder.amount} unit={unit} className="text-[13px] font-semibold" />
+			</div>
+			<Bar value={valueOf(folder.amount, unit)} max={max} />
+			<ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+				{folder.top.map((s) => (
+					<li key={s.id}>
+						<a href={routeHref({ kind: 'session', id: s.id })} className="tabular-nums underline decoration-dotted underline-offset-[3px] hover:text-foreground" aria-label={`Open the session of ${shortDate(s.start)}`}>
+							{shortDate(s.start)}
+						</a>{' '}
+						<Money amount={s.amount} unit={unit} inline className="text-xs font-normal" />
+					</li>
+				))}
+			</ul>
+		</li>
 	)
 }
 
