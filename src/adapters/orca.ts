@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { orcaUserDataDir } from './platform-paths.ts'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
@@ -87,6 +88,8 @@ type SqlRow = Record<string, unknown>
 function resolveOrcaDirInfo(
 	options?: OrcaAdapterOptions,
 	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+	home: string = homedir(),
 ): { readonly dir: string; readonly explicit: boolean } {
 	if (options?.orcaDir !== undefined) {
 		const trimmed = options.orcaDir.trim()
@@ -106,14 +109,16 @@ function resolveOrcaDirInfo(
 		}
 		return { dir: resolve(trimmed), explicit: true }
 	}
-	return { dir: join(homedir(), 'Library', 'Application Support', 'orca'), explicit: false }
+	return { dir: orcaUserDataDir({ platform, home, env }), explicit: false }
 }
 
 export function resolveOrcaDir(
 	options?: OrcaAdapterOptions,
 	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+	home: string = homedir(),
 ): string {
-	return resolveOrcaDirInfo(options, env).dir
+	return resolveOrcaDirInfo(options, env, platform, home).dir
 }
 
 export function openOrcaDatabaseReadOnly(dbPath: string): DatabaseSync {
