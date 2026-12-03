@@ -19,11 +19,10 @@ import type {
 const execFileAsync = promisify(execFile)
 
 export const CONFIG_FILENAME = 'config.json'
-export const REVIEW_BOT_LOGIN = 'coderabbitai'
+export const DEFAULT_REVIEW_BOTS: readonly string[] = ['coderabbitai']
 
-const REVIEW_BOT_APPS: ReadonlySet<string> = new Set(['coderabbitai'])
-const REVIEW_BOT_CHECK_NAME = /coderabbit/i
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const BOT_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/
 const DETAIL_CONCURRENCY = 4
 const MAX_ATTEMPTS = 4
 const BACKOFF_STEP_MS = 1500
@@ -38,10 +37,9 @@ export class GithubConfigError extends Error {
 	}
 }
 
-/** `github.repos` of `<ledgerHome>/config.json`. A missing file means no repo is listed. */
-export function readGithubRepos(ledgerHome: string): readonly string[] {
+function readGithubKey(ledgerHome: string, key: string): { path: string; value: unknown } {
 	const path = join(ledgerHome, CONFIG_FILENAME)
-	if (!existsSync(path)) return []
+	if (!existsSync(path)) return { path, value: undefined }
 	let parsed: unknown
 	try {
 		parsed = JSON.parse(readFileSync(path, 'utf8'))
@@ -49,12 +47,27 @@ export function readGithubRepos(ledgerHome: string): readonly string[] {
 		throw new GithubConfigError(`${path} is not valid JSON`)
 	}
 	const github = (parsed as { github?: unknown } | null)?.github
-	const repos = (github as { repos?: unknown } | null | undefined)?.repos
+	return { path, value: (github as Record<string, unknown> | null | undefined)?.[key] }
+}
+
+/** `github.repos` of `<ledgerHome>/config.json`. A missing file means no repo is listed. */
+export function readGithubRepos(ledgerHome: string): readonly string[] {
+	const { path, value: repos } = readGithubKey(ledgerHome, 'repos')
 	if (repos === undefined) return []
 	if (!Array.isArray(repos) || !repos.every((repo) => typeof repo === 'string' && REPO_PATTERN.test(repo))) {
 		throw new GithubConfigError(`${path}: github.repos must be a list of "owner/name" strings`)
 	}
 	return [...new Set(repos as string[])]
+}
+
+/** `github.reviewBots` of `<ledgerHome>/config.json`: GitHub logins, case-insensitive, `[bot]` optional. Unset means CodeRabbit. */
+export function readReviewBots(ledgerHome: string): readonly string[] {
+	const { path, value: bots } = readGithubKey(ledgerHome, 'reviewBots')
+	if (bots === undefined) return DEFAULT_REVIEW_BOTS
+	if (!Array.isArray(bots) || !bots.every((bot) => typeof bot === 'string' && BOT_LOGIN_PATTERN.test(bot))) {
+		throw new GithubConfigError(`${path}: github.reviewBots must be a list of GitHub logins such as "coderabbitai"`)
+	}
+	return [...new Set((bots as string[]).map((bot) => bot.replace(/\[bot\]$/, '').toLowerCase()))]
 }
 
 /** The repos a sync may fetch. A repo that the config does not list is refused, so no call reaches the network. */
@@ -317,6 +330,8 @@ export interface GithubClientOptions {
 	readonly gh?: GhRunner
 	readonly sleep?: (ms: number) => Promise<void>
 	readonly nowMs?: number
+	/** Logins from `readReviewBots`. Unset means the default. */
+	readonly reviewBots?: readonly string[]
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -430,9 +445,14 @@ function msOrNull(iso: string | null): number | null {
 	return iso === null ? null : ms(iso)
 }
 
-/** The app slug decides when GitHub supplies one; the name is the fallback for a commit status, which has no app. */
-function isReviewBotCheck(app: string | undefined, name: string): boolean {
-	return app === undefined ? REVIEW_BOT_CHECK_NAME.test(name) : REVIEW_BOT_APPS.has(app)
+/**
+ * The app slug decides when GitHub supplies one; the name is the fallback for a commit status, which has no app.
+ * A status names its bot loosely ("CodeRabbit"), so the name match uses the login without a trailing "ai".
+ */
+function isReviewBotCheck(app: string | undefined, name: string, reviewBots: readonly string[]): boolean {
+	if (app !== undefined) return reviewBots.includes(app.toLowerCase())
+	const lower = name.toLowerCase()
+	return reviewBots.some((bot) => lower.includes(bot.replace(/-?ai$/, '') || bot))
 }
 
 function suitesOf(commit: RawCommit['commit']): RawCheckSuite[] {
@@ -478,14 +498,14 @@ function resolveCommits(raw: RawPr): PullRequestCommit[] {
 	return commits
 }
 
-function resolveChecks(raw: RawPr): PullRequestCheck[] {
+function resolveChecks(raw: RawPr, reviewBots: readonly string[]): PullRequestCheck[] {
 	const checks: PullRequestCheck[] = []
 	for (const { commit } of raw.commits) {
 		for (const suite of suitesOf(commit)) {
 			const app = suite.app?.slug
 			for (const run of suite.checkRuns?.nodes ?? []) {
 				if (run === null) continue
-				const isReviewBot = isReviewBotCheck(app, run.name)
+				const isReviewBot = isReviewBotCheck(app, run.name, reviewBots)
 				checks.push({
 					name: run.name,
 					headSha: commit.oid,
@@ -501,7 +521,7 @@ function resolveChecks(raw: RawPr): PullRequestCheck[] {
 		}
 		for (const status of commit.status?.contexts ?? []) {
 			const at = ms(status.createdAt)
-			const isReviewBot = isReviewBotCheck(undefined, status.context)
+			const isReviewBot = isReviewBotCheck(undefined, status.context, reviewBots)
 			checks.push({
 				name: status.context,
 				headSha: commit.oid,
@@ -575,7 +595,7 @@ const STATE_BY_GITHUB: Readonly<Record<RawPrScalars['state'], PullRequestState>>
 	CLOSED: 'closed',
 }
 
-export function buildPullRequest(repo: string, raw: RawPr): PullRequest {
+export function buildPullRequest(repo: string, raw: RawPr, reviewBots: readonly string[] = DEFAULT_REVIEW_BOTS): PullRequest {
 	return {
 		repo,
 		number: raw.number,
@@ -589,7 +609,7 @@ export function buildPullRequest(repo: string, raw: RawPr): PullRequest {
 		deletions: raw.deletions,
 		changedFiles: raw.changedFiles,
 		commits: resolveCommits(raw),
-		checks: resolveChecks(raw),
+		checks: resolveChecks(raw, reviewBots),
 		reviews: resolveReviews(raw),
 		comments: resolveComments(raw),
 		reviewThreads: { total: raw.reviewThreads.length, resolved: raw.reviewThreads.filter((thread) => thread.isResolved).length },
@@ -641,7 +661,7 @@ export async function fetchRepoPrs(
 	})
 	const fetched = await mapPool(stale, DETAIL_CONCURRENCY, async (entry) => {
 		const observedAt = options.nowMs ?? Date.now()
-		return { pr: buildPullRequest(repo, await fetchRawPr(options, entry)), updatedAt: Date.parse(entry.updatedAt), observedAt }
+		return { pr: buildPullRequest(repo, await fetchRawPr(options, entry), options.reviewBots), updatedAt: Date.parse(entry.updatedAt), observedAt }
 	})
 	return { fetched, unchanged: entries.length - stale.length }
 }

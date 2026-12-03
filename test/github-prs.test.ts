@@ -11,6 +11,7 @@ import {
 	GithubConfigError,
 	parseRateLimitWaitSec,
 	readGithubRepos,
+	readReviewBots,
 	resolveSyncRepos,
 	type RawPr,
 } from '../src/adapters/github.ts'
@@ -182,6 +183,32 @@ test('config lists the repos, and a repo that is not listed is refused', () => {
 	assert.throws(() => readGithubRepos(home), GithubConfigError)
 	writeFileSync(join(home, 'config.json'), '{')
 	assert.throws(() => readGithubRepos(home), GithubConfigError)
+})
+
+test('review bots come from config, default to CodeRabbit, and each listed bot marks its checks', () => {
+	const home = mkdtempSync(join(tmpdir(), 'ledger-gh-bots-'))
+	assert.deepEqual(readReviewBots(home), ['coderabbitai'])
+	writeFileSync(join(home, 'config.json'), JSON.stringify({ github: { repos: ['owner/a'] } }))
+	assert.deepEqual(readReviewBots(home), ['coderabbitai'])
+	writeFileSync(join(home, 'config.json'), JSON.stringify({ github: { reviewBots: ['CodeRabbitAI', 'review-helper[bot]', 'coderabbitai'] } }))
+	assert.deepEqual(readReviewBots(home), ['coderabbitai', 'review-helper'])
+	for (const bad of ['coderabbitai', ['not a login'], [1], ['-x']]) {
+		writeFileSync(join(home, 'config.json'), JSON.stringify({ github: { reviewBots: bad } }))
+		assert.throws(() => readReviewBots(home), GithubConfigError)
+	}
+
+	const raw = rawPr(7)
+	const extra = {
+		createdAt: iso(1),
+		app: { slug: 'review-helper' },
+		checkRuns: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ name: 'Helper review', title: null, summary: null, startedAt: iso(1), completedAt: iso(2), conclusion: 'SUCCESS' }] },
+	}
+	raw.commits[0]!.commit.checkSuites!.nodes.push(extra as never)
+	const botApps = (bots?: readonly string[]) =>
+		buildPullRequest('owner/repo', raw, bots).checks.filter((check) => check.isReviewBot && check.app !== null).map((check) => check.app)
+	assert.deepEqual(botApps(), ['coderabbitai'])
+	assert.deepEqual(botApps(['coderabbitai', 'review-helper']), ['coderabbitai', 'review-helper'])
+	assert.deepEqual(botApps(['review-helper']), ['review-helper'])
 })
 
 test('PRs join to items by pr item links and PRs with no item are reported', () => {
