@@ -99,8 +99,8 @@ function detail(): SessionDetail {
 		id: 's',
 		harness: 'claude',
 		threads: [
-			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 3, rebuilds: 1, compactions: 0, usd: 2.3, unpriced: 0 },
-			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0 },
+			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 3, rebuilds: 1, compactions: 0, usd: 2.3, unpriced: 0, spawn: null },
+			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0, spawn: { call: 't4', inputTokens: 180, resultTokens: 12_400 } },
 		],
 		totals: { requests: 4, uncached: 40, cacheRead: 100, cacheWrite: 270, output: 20, usd: 2.8, unpriced: 0, compactions: 0, breaks: { rebuilds: 1, afterIdle: { count: 1, usd: 0.4 }, afterCompaction: { count: 0, usd: null }, modelSwitch: { count: 0, usd: null }, prefixChange: { count: 0, usd: null }, unexplained: { count: 0, usd: null } }, breakAnalysis: true, time: { activeMs: 1, modelMs: 1, toolMs: 0, waitMs: 0, idleMs: 0 } },
 		requests: { total: 4, groupSize: 1, merged: false, dims: { thread: ['main', 'sub'], model: ['opus', 'sonnet'], effort: ['high'], cause: ['ttl_expiry'] }, timeBases: ['own', 'interpolated', 'none'], rows },
@@ -125,7 +125,7 @@ describe('session detail', () => {
 		])
 		expect(toolsByTime(d)[0]!.slowest[0]).toEqual({ span: 't3', ms: 500, n: 2, start: 1_200 })
 		const views = threadViews(d)
-		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65 }])
+		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65, tokensIn: 180, tokensOut: 12_400 }])
 		expect(modelSwitches(d, views[0]!.rows)).toEqual([{ row: 2, from: 'opus', to: 'sonnet' }])
 	})
 

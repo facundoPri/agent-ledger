@@ -509,6 +509,7 @@ function buildToolSpans(state: Folded): ToolSpan[] {
 			end: draft.end,
 			background: draft.header === 'running',
 			resultChars: draft.chars,
+			inputChars: draft.call.inputChars,
 			// Call-level status only: a failing inner command inside a completed script is not a failed call.
 			isError: draft.header === 'failed' || innerMcp.some((item) => item.isError),
 			subagentType: null,

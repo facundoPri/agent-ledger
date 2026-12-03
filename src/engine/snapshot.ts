@@ -211,6 +211,11 @@ export function resultTokensOf(span: ToolSpan, model: string): number {
 	return Math.round(span.resultChars / defaultRatioFor('tool_result', modelFamily(model)))
 }
 
+/** Estimated tokens of a call's arguments, from their serialized characters at the ratio of a result. `null` when the harness gave no length. */
+export function inputTokensOf(span: ToolSpan, model: string): number | null {
+	return span.inputChars === undefined ? null : Math.round(span.inputChars / defaultRatioFor('tool_result', modelFamily(model)))
+}
+
 /** Where a tool call sits among its thread's requests: the request that asked for it, the first that read it, how many carried it. */
 export interface SpanCarry {
 	readonly calledBy: number | null

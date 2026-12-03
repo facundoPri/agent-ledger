@@ -123,6 +123,20 @@ test('tool spans pair by id, keep structure only, and leave a torn pair with end
 	assert.ok(!JSON.stringify(facts).includes(SENTINEL_PRIVATE))
 })
 
+test('a span keeps the length of its serialized arguments and never their text', async () => {
+	const args = { command: `echo ${SENTINEL_PRIVATE}`, description: SENTINEL_PRIVATE }
+	const facts = await mainFacts([
+		prompt(0, 'start', { promptSource: 'typed' }),
+		assistant(1, 'msg_1', [toolUse('toolu_a', 'Bash', args), toolUse('toolu_b', 'Read', {})], {}, 'tool_use'),
+		results(2, [toolResult('toolu_a', SENTINEL_PRIVATE), toolResult('toolu_b', 'ok')]),
+	])
+	const byId = new Map(facts.toolSpans.map((span) => [span.toolUseId, span]))
+	assert.equal(byId.get('toolu_a')!.inputChars, JSON.stringify(args).length)
+	assert.equal(byId.get('toolu_b')!.inputChars, 2)
+	const text = JSON.stringify(facts)
+	assert.ok(!text.includes(SENTINEL_PRIVATE), 'no argument or result text leaves the parser')
+})
+
 test('an MCP span keeps the tool name beside the server label, and nothing else of the call', async () => {
 	const facts = await mainFacts([
 		prompt(0, 'start', { promptSource: 'typed' }),

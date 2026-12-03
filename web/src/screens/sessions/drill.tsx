@@ -251,13 +251,34 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 							['Started', shortDateTime(c.start)],
 							['Took', c.ms === null ? 'no end recorded' : formatDuration(c.ms)],
 							c.permissionWaitMs !== null && ['Waited for permission', `${formatDuration(c.permissionWaitMs)}${c.permissionSource === null ? '' : ` · ${c.permissionSource}`}`],
-							['Result', <Basis kind="estimated" explain="From the result's characters.">{tok(c.resultTokens)}</Basis>],
+							[
+								'Tokens',
+								<Basis kind="estimated" explain="From the characters of the call's arguments and of its result. Neither text is kept.">
+									{c.inputTokens === null ? 'in unknown' : `in ~${tok(c.inputTokens)}`} (arguments) · out ~{tok(c.resultTokens)} (result)
+								</Basis>,
+							],
 							c.failed && ['Failed', 'yes'],
 							c.background && ['Background', 'yes'],
 							c.chained && ['Chained', 'yes, in one command line'],
 							c.subagentType !== null && ['Subagent', [c.subagentType, c.subagentModel].filter(Boolean).join(' · ')],
 						]}
 					/>
+					{c.spawned !== null && (
+						<Block title={c.spawned.threads === 1 ? 'Thread it started' : `${c.spawned.threads} threads it started`}>
+							<Facts
+								rows={[
+									['Requests', c.spawned.requests.toLocaleString('en-US')],
+									['Uncached input', tok(c.spawned.uncached)],
+									['Cache read', tok(c.spawned.cacheRead)],
+									['Cache write', tok(c.spawned.cacheWrite)],
+									['Output', tok(c.spawned.output)],
+									[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={c.spawned.usd} tokens={c.spawned.uncached + c.spawned.cacheRead + c.spawned.cacheWrite + c.spawned.output} unit={unit} unpriced={c.spawned.unpriced} />],
+									['Report returned', <Basis kind="estimated" explain="From the characters of the result the call handed back to its caller.">~{tok(c.resultTokens)}</Basis>],
+									c.spawned.firstRequest !== null && ['Open', <Linked href={hrefRequest(c.spawned.firstRequest)}>its first request</Linked>],
+								]}
+							/>
+						</Block>
+					)}
 					<Block title="In the context">
 						<Facts
 							rows={[

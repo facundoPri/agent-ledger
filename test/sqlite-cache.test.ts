@@ -907,7 +907,7 @@ test('handles empty Claude directory and concurrent incremental sync + atomic re
 const V2_COLUMNS = {
 	thread: ['repo_key', 'repo_resolution', 'worktree'],
 	request: ['effort', 'thinking_ms'],
-	tool_span: ['cls', 'mcp_tool', 'chain', 'shape', 'permission_source', 'permission_wait_ms'],
+	tool_span: ['cls', 'mcp_tool', 'chain', 'shape', 'permission_source', 'permission_wait_ms', 'input_chars'],
 	skill_invocation: ['via'],
 	window_sample: ['limit_id', 'plan_type', 'credits_json'],
 } as const
@@ -988,7 +988,7 @@ function syntheticFile(path: string, thread: ThreadId, v2: boolean): CacheClaude
 		timeline: {
 			toolSpans: [
 				v2
-					? { ...span, cls: 'vcs', mcpTool: 'save_issue', chain: false, shape: 'git status --short', permissionSource: 'human', permissionWaitMs: 4_200 }
+					? { ...span, cls: 'vcs', mcpTool: 'save_issue', chain: false, shape: 'git status --short', permissionSource: 'human', permissionWaitMs: 4_200, inputChars: 237 }
 					: span,
 				...(v2 ? [{ ...span, toolUseId: `tu2-${path}`, chain: true }] : []),
 			],
@@ -1023,6 +1023,8 @@ test('a rebuilt cache holds every v2 column and leaves it NULL when no adapter s
 					// #82: the Claude adapter writes `unknown` when a transcript has no effort. Its other facts need a Bash call
 					// or a slash skill, which this fixture lacks, so they stay NULL here; test/claude-core.test.ts covers them.
 					if (table === 'request' && column === 'effort') continue
+					// #174: every Claude tool call carries the length of its arguments.
+					if (table === 'tool_span' && column === 'input_chars') continue
 					const filled = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IS NOT NULL`).get() as { n: number }
 					assert.equal(filled.n, 0, `${table}.${column} is NULL after a rebuild`)
 				}
@@ -1161,6 +1163,7 @@ test('the store writes the v2 fields an adapter sets and reads them back; unset 
 			assert.equal(span.shape, 'git status --short')
 			assert.equal(span.permissionSource, 'human')
 			assert.equal(span.permissionWaitMs, 4_200)
+			assert.equal(span.inputChars, 237)
 			const sample = store.loadWindowSamples().find((s) => s.source === 'statusline')!
 			assert.equal(sample.limitId, 'limit-1')
 			assert.equal(sample.planType, 'plus')
@@ -1171,7 +1174,7 @@ test('the store writes the v2 fields an adapter sets and reads them back; unset 
 			for (const key of ['effort', 'thinkingMs']) assert.ok(!(key in byThread(data.requests, 'thread-plain')[0]!), `request.${key} absent`)
 			assert.ok(!('via' in byThread(data.skillInvocations, 'thread-plain')[0]!), 'skill.via absent')
 			const plainSpan = byThread(data.timeline.toolSpans, 'thread-plain')[0]!
-			for (const key of ['cls', 'mcpTool', 'chain', 'shape', 'permissionSource', 'permissionWaitMs']) assert.ok(!(key in plainSpan), `span.${key} absent`)
+			for (const key of ['cls', 'mcpTool', 'chain', 'shape', 'permissionSource', 'permissionWaitMs', 'inputChars']) assert.ok(!(key in plainSpan), `span.${key} absent`)
 			const plainSample = store.loadWindowSamples().find((s) => s.source === 'codex_rollout')!
 			for (const key of ['limitId', 'planType', 'creditsJson']) assert.ok(!(key in plainSample), `sample.${key} absent`)
 		} finally {
