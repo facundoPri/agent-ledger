@@ -102,6 +102,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 
 /** Next to a section title while a stretch is selected: the figures below count only that stretch. */
 const InStretch = () => <Chip>in the selected stretch</Chip>
+const NothingInStretch = () => <p className="text-xs text-muted-foreground">Nothing in the selected stretch.</p>
 
 function TimeSplit({ detail: d }: { detail: SessionDetail }) {
 	const time = d.totals.time
@@ -308,9 +309,19 @@ function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail;
 	const rows = useMemo(() => toolsByTime(d, stretch), [d, stretch])
 	const [all, setAll] = useState(false)
 	const [open, setOpen] = useState<string | null>(null)
-	if (rows.length === 0) return null
+	// A stretch with no tool call in it keeps the section in place (the page does not jump); only a whole session without one drops it.
+	if (rows.length === 0 && stretch === null) return null
 	const shown = all ? rows : rows.slice(0, 7)
 	const max = Math.max(...rows.map((r) => r.ms), 1)
+	if (rows.length === 0)
+		return (
+			<section aria-label="Tools by time">
+				<SectionTitle>
+					Tools by time <InStretch />
+				</SectionTitle>
+				<NothingInStretch />
+			</section>
+		)
 	return (
 		<section aria-label="Tools by time">
 			<SectionTitle>
@@ -364,7 +375,16 @@ function ModelsSection({ detail: d, views, unit, palette, stretch }: { detail: S
 	const mainRows = main === undefined ? [] : stretchRows(d, main.rows, stretch)
 	const switches = main === undefined ? 0 : mainRows.reduce((n, i, k) => (k > 0 && d.requests.rows.model[i] !== d.requests.rows.model[mainRows[k - 1]!] ? n + 1 : n), 0)
 	const effortSwitches = mainRows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[mainRows[k - 1]!] ? n + 1 : n), 0)
-	if (rows.length === 0) return null
+	if (rows.length === 0 && stretch === null) return null
+	if (rows.length === 0)
+		return (
+			<section aria-label="Models">
+				<SectionTitle>
+					Models <InStretch />
+				</SectionTitle>
+				<NothingInStretch />
+			</section>
+		)
 	return (
 		<section aria-label="Models">
 			<SectionTitle
