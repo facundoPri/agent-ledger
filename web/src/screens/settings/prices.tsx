@@ -72,7 +72,7 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 	const warning = prices.warnings.find((w) => Object.hasOwn(FILE_WARNINGS, w))
 
 	return (
-		<section aria-labelledby="prices-title" className="mt-4">
+		<section aria-labelledby="prices-title">
 			<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 				<h2 id="prices-title" className="text-[13px] font-semibold">
 					Prices
