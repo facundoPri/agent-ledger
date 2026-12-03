@@ -346,7 +346,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 				)
 				if (uses.length === 0) continue
 				const wait = Math.max(...uses.map((u) => u.ms))
-				const blocks = uses.map((u) => ({ type: 'tool_result', tool_use_id: u.id, content: 'x'.repeat(u.chars), ...(u.call.name === 'Bash' && rng() < 0.08 ? { is_error: true } : {}) }))
+				const sent = at
 				for (const u of uses) {
 					if (u.subagent === undefined) continue
 					const subDir = join(dir, id, 'subagents')
@@ -363,7 +363,11 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 					writeFileSync(join(subDir, `agent-${counter}.meta.json`), JSON.stringify({ agentType: 'Explore', toolUseId: u.id, description: 'demo' }))
 				}
 				at += wait
-				lines.push(JSON.stringify({ ...base, type: 'user', timestamp: stamp(at), message: { role: 'user', content: blocks } }))
+				// Each result is its own line, stamped when that call ends, so a quick Read beside a slow test run keeps its own duration.
+				for (const u of [...uses].sort((a, b) => a.ms - b.ms)) {
+					const block = { type: 'tool_result', tool_use_id: u.id, content: 'x'.repeat(u.chars), ...(u.call.name === 'Bash' && rng() < 0.08 ? { is_error: true } : {}) }
+					lines.push(JSON.stringify({ ...base, type: 'user', timestamp: stamp(sent + u.ms), message: { role: 'user', content: [block] } }))
+				}
 				for (const u of uses) {
 					if (u.call.name !== 'Skill') continue
 					lines.push(JSON.stringify({ ...base, type: 'user', isMeta: true, sourceToolUseID: u.id, timestamp: stamp(at), message: { role: 'user', content: [{ type: 'text', text: `Base directory for this skill: /demo/skills/${String(u.input.skill)}\n${'x'.repeat(int(rng, 1500, 9000))}` }] } }))
