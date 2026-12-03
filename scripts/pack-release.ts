@@ -4,9 +4,10 @@
  *   node scripts/pack-release.ts [outDir]   writes <outDir>/agent-ledger-<version>.tgz (default: dist)
  *
  * The file list comes from `git ls-files`, so ignored folders such as `src/.orca/` never enter the archive.
+ * The command refuses a dirty tree or a panel build that does not match `web/`.
  */
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,6 +44,7 @@ export function packRelease(outDir: string): { archive: string; entries: string[
 	const staging = mkdtempSync(join(tmpdir(), 'agent-ledger-pack-'))
 	try {
 		for (const file of files) {
+			if (lstatSync(join(ROOT, file)).isSymbolicLink()) throw new Error(`Refusing to pack a symlink: ${file}`)
 			mkdirSync(dirname(join(staging, top, file)), { recursive: true })
 			cpSync(join(ROOT, file), join(staging, top, file))
 		}
@@ -58,7 +60,15 @@ export function packRelease(outDir: string): { archive: string; entries: string[
 	}
 }
 
+/** A release must be what is committed: no edited tracked file, and a panel build that matches `web/`. */
+function requireCommittedBuild(): void {
+	const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: ROOT, encoding: 'utf8' }).trim()
+	if (dirty !== '') throw new Error(`Refusing to pack with uncommitted changes:\n${dirty}`)
+	execFileSync('npm', ['run', 'check:panel'], { cwd: ROOT, stdio: 'inherit' })
+}
+
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	requireCommittedBuild()
 	const { archive, entries } = packRelease(resolve(process.argv[2] ?? join(ROOT, 'dist')))
 	console.log(entries.join('\n'))
 	console.log(`\n${archive}: ${entries.length} files`)
