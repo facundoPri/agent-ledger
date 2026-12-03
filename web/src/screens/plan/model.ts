@@ -117,6 +117,10 @@ export function addRow(a: Agg, r: UsageRow): Agg {
 	return a
 }
 
+/** Some row has both priced and unpriced requests: only then is a rate's denominator an estimate. */
+export const partlyPriced = (rows: readonly UsageRow[]): boolean => rows.some(isPartlyPriced)
+export const isPartlyPriced = (r: UsageRow): boolean => r.usd !== null && r.unpriced > 0 && r.unpriced < 1
+
 export const aggOf = (rows: readonly UsageRow[]): Agg => rows.reduce(addRow, emptyAgg())
 
 export function aggBy<K>(rows: readonly UsageRow[], key: (r: UsageRow) => K): Map<K, Agg> {
@@ -406,6 +410,9 @@ export function stripShares(windows: readonly FiveHourWindow[]): number[] {
 export interface UsageTotals {
 	readonly total: Agg
 	readonly previous: Agg
+	/** The range has a partly priced row, so its rate is an estimate; `previousPartial` says the same of the previous period. */
+	readonly partial: boolean
+	readonly previousPartial: boolean
 	/** Change against the previous period of the same length, or null with nothing to compare. */
 	readonly delta: number | null
 	readonly days: number
@@ -418,7 +425,8 @@ export function usageTotals(rows: readonly UsageRow[], f: UsageFilter, unit: Uni
 	const total = aggOf(inFilter)
 	const from = f.range.from ?? inFilter.reduce<IsoDay>((m, r) => (r.day < m ? r.day : m), f.range.to)
 	const days = daysBetween(from, f.range.to)
-	const previous = f.range.from === null ? emptyAgg() : aggOf(rows.filter((r) => matches(r, { ...f, range: { from: addDays(from, -days), to: addDays(from, -1) } })))
+	const previousRows = f.range.from === null ? [] : rows.filter((r) => matches(r, { ...f, range: { from: addDays(from, -days), to: addDays(from, -1) } }))
+	const previous = aggOf(previousRows)
 	const delta = measure(previous, unit) > 0 ? measure(total, unit) / measure(previous, unit) - 1 : null
 	const t = parseDay(today)
 	const monthStart = localDay(new Date(t.getFullYear(), t.getMonth(), 1).getTime())
@@ -428,7 +436,7 @@ export function usageTotals(rows: readonly UsageRow[], f: UsageFilter, unit: Uni
 		const perDay = measure(aggOf(rows.filter((r) => matches(r, { ...f, range: { from: addDays(today, -6), to: today } }))), unit) / 7
 		projection = { value: measure(total, unit) + perDay * (daysInMonth - t.getDate()), perDay, monthEnd: localDay(new Date(t.getFullYear(), t.getMonth(), daysInMonth).getTime()) }
 	}
-	return { total, previous, delta, days, projection }
+	return { total, previous, partial: partlyPriced(inFilter), previousPartial: partlyPriced(previousRows), delta, days, projection }
 }
 
 /** Weekday (Mon first) × local hour, in the unit; unpriced rows count only in tokens. */
