@@ -5,50 +5,89 @@ import { routeHref } from '@/shell/route'
 import { Basis } from '@/shell/basis'
 import { Swatch } from '@/charts/base'
 import { cn } from '@/lib/utils'
-import { dateSpan, formatDuration, rankValue, sessionLabel, type SessionRow, type SkillRow, type TopRan } from './list-model'
-import { Amount, Chip, Count, RowBar, SectionTitle, ShowMore } from './ui'
+import { modelLabel } from '@/shell/format'
+import type { ModelPalette } from '@/charts/palette'
+import { barValue, formatDuration, SORTS, sessionLabel, shortDateTime, type SessionRow, type SessionSort, type SkillRow, type TopRan } from './list-model'
+import { Amount, Chip, Count, NoPrice, RowBar, SectionTitle, ShowMore } from './ui'
 
 const PAGE = 12
 
-export function Ranking({ rows, unit, selected, total }: { rows: readonly SessionRow[]; unit: Unit; selected: string | null; total: { usd: number | null; tokens: number; unpriced: number; unpricedTokens: number } }) {
+const SORT_TITLE: Record<SessionSort, (unit: Unit) => string> = {
+	spend: (unit) => `Sessions by ${unit === 'usd' ? 'spend' : 'tokens'}`,
+	newest: () => 'Newest sessions',
+	active: () => 'Sessions by active time',
+}
+
+export function Ranking({ rows, unit, sort, onSort, palette, selected, total }: { rows: readonly SessionRow[]; unit: Unit; sort: SessionSort; onSort: (sort: SessionSort) => void; palette: ModelPalette; selected: string | null; total: { usd: number | null; tokens: number; unpriced: number; unpricedTokens: number } }) {
 	const [open, setOpen] = useState(false)
 	const shown = open ? rows : rows.slice(0, PAGE)
-	const max = Math.max(...rows.map((r) => rankValue(r, unit)), 1)
+	const max = Math.max(...rows.map((r) => barValue(r, unit, sort)), 1)
+	const title = SORT_TITLE[sort](unit)
 	return (
-		<section aria-label="Sessions by spend">
+		<section aria-label={title}>
 			<SectionTitle aside={<Chip title="A session counts whole, every day it ran, when any of it falls in the range. Plan and Models count only the days in the range.">whole</Chip>}>
-				Sessions by {unit === 'usd' ? 'spend' : 'tokens'}{' '}
+				{title}{' '}
 				<Count>
 					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} unpriced={total.unpriced} unpricedTokens={total.unpricedTokens} />
 				</Count>
 			</SectionTitle>
-			<ol className="-mx-2 flex flex-col">
-				{shown.map((row, i) => (
-					<li key={row.id}>
-						{/* The link stretches over the row; the amount sits above it, so its no-price mark stays a button of its own. */}
-						<div className={cn('relative grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-1.5 rounded-md px-2 py-1.5 hover:bg-muted/60', row.id === selected && 'bg-muted')}>
-							<span className="text-right text-[11px] text-muted-foreground tabular-nums">{i + 1}</span>
-							<a
-								href={routeHref({ kind: 'session', id: row.id })}
-								aria-current={row.id === selected ? 'page' : undefined}
-								className="truncate text-[13px] font-medium outline-none before:absolute before:inset-0 before:rounded-md focus-visible:before:ring-2 focus-visible:before:ring-ring"
-							>
-								{sessionLabel(row)}
-							</a>
-							<Amount className="pointer-events-none text-[13px] font-semibold [&_button]:pointer-events-auto [&_button]:relative" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
-							<span />
-							<RowBar className="col-span-2 my-1" share={rankValue(row, unit) / max} />
-							<span />
-							<span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 text-[11.5px] text-muted-foreground">
-								<Swatch color={harnessColor(row.harness)} />
-								<span>{dateSpan(row.start, row.end)}</span>
-								<span className="tabular-nums">{formatDuration(row.activeMs)} active</span>
-								{row.subagents > 0 && <span className="tabular-nums">{row.subagents} subagent{row.subagents === 1 ? '' : 's'}</span>}
-								{row.topClass !== null && <span className="truncate">mostly {row.topClass}</span>}
-							</span>
-						</div>
-					</li>
+			<div role="group" aria-label="Sort sessions" className="mb-1.5 flex gap-3 text-xs">
+				{SORTS.map((s) => (
+					<button key={s.id} type="button" aria-pressed={s.id === sort} onClick={() => onSort(s.id)} className={cn('rounded-sm', s.id === sort ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+						{s.label}
+					</button>
 				))}
+			</div>
+			<ol className="-mx-2 flex flex-col">
+				{shown.map((row, i) => {
+					const noPrice = unit === 'usd' && row.usd !== null && row.unpriced > 0
+					return (
+						<li key={row.id}>
+							{/* The link stretches over the row; the amount sits above it, so its no-price mark stays a button of its own. */}
+							<div className={cn('relative grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-baseline gap-x-1.5 rounded-md px-2 py-1.5 hover:bg-muted/60', row.id === selected && 'bg-muted')}>
+								<span className="text-right text-[11px] text-muted-foreground tabular-nums">{i + 1}</span>
+								<a
+									href={routeHref({ kind: 'session', id: row.id })}
+									aria-current={row.id === selected ? 'page' : undefined}
+									className="truncate text-[13px] font-medium outline-none before:absolute before:inset-0 before:rounded-md focus-visible:before:ring-2 focus-visible:before:ring-ring"
+								>
+									{sessionLabel(row)}
+								</a>
+								<Amount className="pointer-events-none text-[13px] font-semibold [&_button]:pointer-events-auto [&_button]:relative" usd={row.usd} tokens={row.tokens} unit={unit} unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} separate />
+								<span />
+								<RowBar className="col-span-2 my-1" share={barValue(row, unit, sort) / max} />
+								<span />
+								<span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground [&>*]:whitespace-nowrap">
+									{row.repo !== null && (
+										<span className="inline-flex max-w-full items-center gap-1.5">
+											<Swatch color={harnessColor(row.harness)} />
+											<span className="truncate">{row.repo.split('/').at(-1)}</span>
+										</span>
+									)}
+									<span>{shortDateTime(row.start)}</span>
+									<span className="tabular-nums">{formatDuration(row.activeMs)} active</span>
+									<span className="inline-flex items-center gap-1.5">
+										<Swatch color={palette.color(row.topModel)} ring={palette.ring(row.topModel)} />
+										{modelLabel(row.topModel)}
+									</span>
+									{row.requests > 0 && <span className="tabular-nums">{row.requests.toLocaleString('en-US')} req</span>}
+									{row.subagents > 0 && <span className="tabular-nums">{row.subagents} subagent{row.subagents === 1 ? '' : 's'}</span>}
+									{row.cacheShare !== null && <span className="tabular-nums">{Math.round(row.cacheShare * 100)}% cached</span>}
+									{row.rebuilds > 0 && (
+										<span className="tabular-nums" title={`${row.rebuilds} cache rebuild${row.rebuilds === 1 ? '' : 's'}`}>
+											▼ {row.rebuilds}
+										</span>
+									)}
+									{noPrice && (
+										<span className="inline-flex items-center">
+											<NoPrice unpriced={row.unpriced} unpricedTokens={row.unpricedTokens} />
+										</span>
+									)}
+								</span>
+							</div>
+						</li>
+					)
+				})}
 			</ol>
 			<ShowMore shown={PAGE} total={rows.length} open={open} onToggle={() => setOpen((o) => !o)} />
 		</section>
