@@ -40,6 +40,17 @@ To follow your checkout while you change it, load the folder as a development pl
 
 `npm ci`, `orca plugin validate src` and `orca plugin check src` were run for this README. `install`, `open`, `dev load`, `dev unload` and `uninstall` change the state of a running Orca, so they were taken from `orca plugin <command> --help` and not run. `orca plugin install --help` lists the other sources.
 
+### Install from a release
+
+Instead of cloning, download `agent-ledger-<version>.tgz` from the [releases page](https://github.com/facundoPri/agent-ledger/releases), unpack it, and install the unpacked folder:
+
+```sh
+tar -xzf agent-ledger-<version>.tgz
+orca plugin install "$PWD/agent-ledger-<version>/src"
+```
+
+The archive holds `src/` with the built panel, `package.json`, `LICENSE` and this README. Approve the fingerprint as above. The `orca plugin` steps from a release archive have not been run end to end yet: `npm run pack:release` builds the same archive locally, and only its contents were checked.
+
 ## Use the CLI
 
 There is no build step. Run the TypeScript entry point with Node 24:
@@ -132,6 +143,10 @@ A source that is missing is skipped.
 Nothing leaves your machine, with two exceptions you start yourself: `sync --github` runs `gh`, which calls GitHub, and `claude-usage-api enable` calls Anthropic as described above.
 
 The cache stores lengths, counts, names, ids, timestamps and token figures. It does not store message text, prompts, tool arguments or tool output. The email, name and account ids in `~/.claude.json` are never read into the ledger.
+
+## License
+
+MIT. See `LICENSE`.
 
 ## Platforms
 
