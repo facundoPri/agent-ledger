@@ -1534,7 +1534,7 @@ const USAGE = [
 	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
 	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger windows [--provider claude|codex] [--json|--summary]',
-	'  agent-ledger windows import-codexbar [--from <CodexBar history dir>]',
+	...(process.platform === 'darwin' ? ['  agent-ledger windows import-codexbar [--from <CodexBar history dir>]'] : []),
 	'  agent-ledger budget [--json|--summary]',
 	'  agent-ledger budget set <usd> | budget set <amount> [--tokens] [--reset-day <1-31>] | budget clear',
 	'    amount takes K, M or B: `budget set 600M --tokens --reset-day 15`',

@@ -10,8 +10,15 @@ vi.mock('@/orca', () => ({ host: { request: async () => ({}), on: () => ({ dispo
 const NOW = new Date(2026, 10, 26, 15).getTime()
 const today = '2026-11-26' as IsoDay
 
-function render(opts: { scenario?: Scenario; harnesses?: string[]; unit?: Unit; wide?: boolean; repo?: RepoFilter } = {}) {
+function render(opts: { scenario?: Scenario; harnesses?: string[]; unit?: Unit; wide?: boolean; repo?: RepoFilter; partlyPriced?: boolean } = {}) {
 	const f = planFixture(NOW, opts.scenario ?? 'full')
+	if (opts.partlyPriced) {
+		f.core.daily.usd.forEach((u, i) => {
+			if (u === null || u <= 0) return
+			f.core.daily.requests[i] = 4
+			f.core.daily.unpriced[i] = 1
+		})
+	}
 	const filters = { range: resolveRange({ kind: 'preset', preset: 'this-month' }, today), harnesses: new Set(opts.harnesses ?? ['claude', 'codex']), repo: opts.repo ?? { kind: 'all' as const }, unit: opts.unit ?? 'usd', priced: true }
 	return renderToString(<PlanBody core={f.core} hourly={f.hourly} plan={{ kind: 'ready', plan: f.plan, timeZone: 'UTC', errorName: null }} sessions={f.sessions} filters={filters} today={today} now={NOW} wide={opts.wide ?? true} onPickDay={() => undefined} />).replaceAll('<!-- -->', '')
 }
@@ -83,7 +90,7 @@ describe('Plan', () => {
 		expect(t).toMatch(/Acme Enterprise \(Claude Team\) resets Dec \d+ Period \d+% (→ \d+% by Dec \d+|out by [A-Z][a-z]{2} \d+|cap reached) \$[\d,]+ of \$[\d,]+ · \$[\d,]+ left · ~ \$[\d.,]+\/day now/)
 		expect(t).toMatch(/\d+ days? left/)
 		expect(t).toContain('This period')
-		expect(t).not.toMatch(/tokens/)
+		expect(t).not.toMatch(/[\d.]+[KMB] of [\d.]+[KMB] tokens/)
 	})
 
 	test('a capped plan in tokens reads in tokens whatever the unit switch says, and says what a token cap counts', () => {
@@ -110,6 +117,25 @@ describe('Plan', () => {
 		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?by Nov 30/)
 		for (const v of ['Total', 'By model', 'Stacked']) expect(t).toContain(v)
 		expect(t).toContain('By weekday and hour')
+	})
+
+	test('Usage: dollars per 1M tokens with its change, and the formula in its popover', () => {
+		const html = render()
+		expect(text(html)).toMatch(/Usage \$[\d,]+ .*?\$\d+\.\d\d \/ 1M tokens .*?[↑↓] \d+%/)
+		expect(text(html)).not.toMatch(/~ \$\d+\.\d\d \/ 1M/)
+		expect(html).toContain('Priced dollars ÷ (tokens of the priced rows ÷ 1M)')
+		expect(html).toContain('this is exact')
+	})
+
+	test('a partly priced row makes the rate an estimate: the ~ mark and the popover say so', () => {
+		const html = render({ partlyPriced: true })
+		expect(text(html)).toMatch(/~ \$\d+\.\d\d \/ 1M tokens/)
+		expect(html).toContain('this is an estimate')
+	})
+
+	test('the rate stays in dollars in Tokens mode, and is absent when nothing is priced', () => {
+		expect(text(render({ unit: 'tokens' }))).toMatch(/\$\d+\.\d\d \/ 1M tokens/)
+		expect(text(render({ harnesses: ['codex'] }))).not.toContain('/ 1M tokens')
 	})
 
 	test('Tokens mode adds the token mix', () => {

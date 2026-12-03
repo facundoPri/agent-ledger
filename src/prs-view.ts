@@ -29,6 +29,8 @@ export interface BuildPrsViewInput {
 	readonly range: TimeRange
 	readonly stats: { readonly count: number; readonly oldestFetchedAt: number | null; readonly newestFetchedAt: number | null }
 	readonly nowMs: number
+	/** Logins from `readReviewBots`. Unset means the default. */
+	readonly reviewBots?: readonly string[]
 }
 
 function inRange(pr: PullRequest, range: TimeRange): boolean {
@@ -55,9 +57,10 @@ export function buildPrsView(input: BuildPrsViewInput): PrsView {
 			summarizeRepo(
 				repo,
 				selected.filter((pr) => pr.repo === repo),
+				input.reviewBots,
 			),
 		),
-		all: repoNames.length > 1 ? summarizeRepo('all', selected) : null,
+		all: repoNames.length > 1 ? summarizeRepo('all', selected, input.reviewBots) : null,
 		itemLinks: {
 			basis: 'exact',
 			links: join.links,
