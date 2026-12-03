@@ -125,6 +125,9 @@ export interface WorktreeRow {
 	readonly sessions: number
 	/** PR labels, "#46". */
 	readonly prs: readonly string[]
+	readonly activeMs: number
+	/** The costliest sessions of the worktree. */
+	readonly top: readonly FolderSession[]
 }
 
 export interface FolderSession {
@@ -181,6 +184,12 @@ export interface ReposView {
 	readonly coverage: Coverage | null
 	readonly detail: (repo: string | null) => RepoDetail | null
 }
+
+const topSessions = (rows: readonly SessionRow[], unit: Unit): FolderSession[] =>
+	[...rows]
+		.sort((a, b) => valueOf(b.amount, unit) - valueOf(a.amount, unit) || b.amount.tokens - a.amount.tokens || a.id.localeCompare(b.id))
+		.slice(0, TOP_SESSIONS)
+		.map((x) => ({ id: x.id, start: x.start, amount: x.amount }))
 
 const byValue = (unit: Unit) => (a: { amount: Amount }, b: { amount: Amount }) => valueOf(b.amount, unit) - valueOf(a.amount, unit) || b.amount.tokens - a.amount.tokens
 
@@ -257,7 +266,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 				to: Math.max(...all.map((s) => s.end)),
 			}
 		})
-		const worktrees = new Map<string, { amount: Amount; sessions: number; prs: Set<string> }>()
+		const worktrees = new Map<string, { amount: Amount; activeMs: number; rows: SessionRow[]; prs: Set<string> }>()
 		const folders = new Map<string, { amount: Amount; activeMs: number; rows: SessionRow[] }>()
 		let withPr = ZERO
 		let withoutPr = ZERO
@@ -271,9 +280,10 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			folders.set(folderName(s, repo), folder)
 			if (repo === null) continue
 			const name = worktreeOf(s, repo)
-			const w = worktrees.get(name) ?? { amount: ZERO, sessions: 0, prs: new Set<string>() }
+			const w = worktrees.get(name) ?? { amount: ZERO, activeMs: 0, rows: [], prs: new Set<string>() }
 			w.amount = add(w.amount, s.amount)
-			w.sessions += 1
+			w.activeMs += s.activeMs
+			w.rows.push(s)
 			if (s.pr !== null) w.prs.add(s.pr)
 			worktrees.set(name, w)
 		}
@@ -281,17 +291,14 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			prs: prRows.sort(byValue(unit)),
 			withPr,
 			withoutPr,
-			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.sessions, prs: [...w.prs].map(prLabel).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) })).sort(byValue(unit)),
+			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.rows.length, activeMs: w.activeMs, top: topSessions(w.rows, unit), prs: [...w.prs].map(prLabel).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) })).sort(byValue(unit)),
 			folders: [...folders]
 				.map(([name, f]): FolderRow => ({
 					name,
 					amount: f.amount,
 					sessions: f.rows.length,
 					activeMs: f.activeMs,
-					top: f.rows
-						.sort((a, b) => valueOf(b.amount, unit) - valueOf(a.amount, unit) || b.amount.tokens - a.amount.tokens || a.id.localeCompare(b.id))
-						.slice(0, TOP_SESSIONS)
-						.map((x) => ({ id: x.id, start: x.start, amount: x.amount })),
+					top: topSessions(f.rows, unit),
 				}))
 				.sort(byValue(unit)),
 			sessions: rows.length,

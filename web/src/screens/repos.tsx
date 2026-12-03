@@ -10,8 +10,8 @@ import { formatTokens, formatUsd } from '@/shell/format'
 import { routeHref } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
-import { prInfos, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
-import { shortDate } from './sessions/list-model'
+import { prInfos, REPO_ROOT, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type FolderSession, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
+import { shortDateTime } from './sessions/list-model'
 
 const WIDE = '(min-width: 900px)'
 const NO_PRICE = 'No price for these models: shown in tokens, never as $0.'
@@ -318,45 +318,48 @@ function PrList({ detail, unit, today }: { detail: RepoDetail; unit: Unit; today
 	)
 }
 
-function WorktreeList({ worktrees, unit }: { worktrees: readonly WorktreeRow[]; unit: Unit }) {
+export function WorktreeList({ worktrees, unit }: { worktrees: readonly WorktreeRow[]; unit: Unit }) {
 	const max = Math.max(0, ...worktrees.map((w) => valueOf(w.amount, unit)))
 	return (
 		<section className="space-y-2.5">
 			<SectionTitle>Worktrees</SectionTitle>
-			<Capped items={worktrees} limit={10} className="space-y-1.5" render={(w) => <WorktreeLine key={w.name} worktree={w} max={max} unit={unit} />} />
+			<Capped items={worktrees} limit={10} className="space-y-3" render={(w) => <GroupLine key={w.name} name={w.name} prs={w.prs.length === 0 ? null : `PR ${w.prs.join(', ')}`} sessions={w.sessions} activeMs={w.activeMs} amount={w.amount} top={w.top} max={max} unit={unit} />} />
 		</section>
 	)
 }
 
-function FolderList({ folders, unit }: { folders: readonly FolderRow[]; unit: Unit }) {
+export function FolderList({ folders, unit }: { folders: readonly FolderRow[]; unit: Unit }) {
 	const max = Math.max(0, ...folders.map((f) => valueOf(f.amount, unit)))
+	const only = folders.length === 1 && folders[0]!.name === REPO_ROOT ? folders[0]! : null
+	if (only !== null) return <p className="text-[13px] text-muted-foreground">All {only.sessions} {only.sessions === 1 ? 'session ran' : 'sessions ran'} at the repo root.</p>
 	return (
 		<section className="space-y-2.5">
 			<SectionTitle>Folders</SectionTitle>
-			<Capped items={folders} limit={10} className="space-y-3" render={(f) => <FolderLine key={f.name} folder={f} max={max} unit={unit} />} />
+			<Capped items={folders} limit={10} className="space-y-3" render={(f) => <GroupLine key={f.name} name={f.name} sessions={f.sessions} activeMs={f.activeMs} amount={f.amount} top={f.top} max={max} unit={unit} />} />
 		</section>
 	)
 }
 
-function FolderLine({ folder, max, unit }: { folder: FolderRow; max: number; unit: Unit }) {
-	const meta = [`${folder.sessions} ${folder.sessions === 1 ? 'session' : 'sessions'}`, folder.activeMs > 0 ? formatActive(folder.activeMs) : null].filter((x): x is string => x !== null)
+/** One row for a worktree or a folder: name, spend with its bar, sessions, active time, and the costliest sessions. */
+function GroupLine({ name, prs, sessions, activeMs, amount, top, max, unit }: { name: string; prs?: string | null; sessions: number; activeMs: number; amount: Amount; top: readonly FolderSession[]; max: number; unit: Unit }) {
+	const meta = [prs ?? null, `${sessions} ${sessions === 1 ? 'session' : 'sessions'}`, activeMs > 0 ? formatActive(activeMs) : null].filter((x): x is string => x !== null)
 	return (
 		<li className="space-y-1">
 			<div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3">
 				<span className="min-w-0">
-					<span className="block truncate text-[13px] text-foreground" title={folder.name}>
-						{folder.name}
+					<span className="block truncate text-[13px] text-foreground" title={name}>
+						{name}
 					</span>
 					<span className="block truncate text-xs text-muted-foreground tabular-nums">{meta.join(', ')}</span>
 				</span>
-				<Money amount={folder.amount} unit={unit} className="text-[13px] font-semibold" />
+				<Money amount={amount} unit={unit} className="text-[13px] font-semibold" />
 			</div>
-			<Bar value={valueOf(folder.amount, unit)} max={max} />
+			<Bar value={valueOf(amount, unit)} max={max} />
 			<ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-				{folder.top.map((s) => (
+				{top.map((s) => (
 					<li key={s.id}>
-						<a href={routeHref({ kind: 'session', id: s.id })} className="tabular-nums underline decoration-dotted underline-offset-[3px] hover:text-foreground" aria-label={`Open the session of ${shortDate(s.start)}`}>
-							{shortDate(s.start)}
+						<a href={routeHref({ kind: 'session', id: s.id })} className="tabular-nums underline decoration-dotted underline-offset-[3px] hover:text-foreground" aria-label={`Open the session of ${shortDateTime(s.start)}`}>
+							{shortDateTime(s.start)}
 						</a>{' '}
 						<Money amount={s.amount} unit={unit} inline className="text-xs font-normal" />
 					</li>
@@ -411,23 +414,5 @@ function Capped<T>({ items, limit, render, className }: { items: readonly T[]; l
 				</button>
 			)}
 		</>
-	)
-}
-
-function WorktreeLine({ worktree, max, unit }: { worktree: WorktreeRow; max: number; unit: Unit }) {
-	const prs = worktree.prs.length === 0 ? null : `PR ${worktree.prs.join(', ')}`
-	return (
-		<li className="grid grid-cols-[minmax(0,1fr)_minmax(2.5rem,6rem)_auto] items-center gap-x-3 text-xs min-[900px]:grid-cols-[minmax(0,1fr)_8rem_5rem]">
-			<span className="min-w-0">
-				<span className="block truncate text-[13px] text-foreground" title={worktree.name}>
-					{worktree.name}
-				</span>
-				<span className="block truncate text-muted-foreground tabular-nums">
-					{[prs, `${worktree.sessions} ${worktree.sessions === 1 ? 'session' : 'sessions'}`].filter(Boolean).join(', ')}
-				</span>
-			</span>
-			<Bar value={valueOf(worktree.amount, unit)} max={max} />
-			<Money amount={worktree.amount} unit={unit} className="justify-self-end" />
-		</li>
 	)
 }

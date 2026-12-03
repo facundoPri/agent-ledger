@@ -45,7 +45,7 @@ vi.mock('@/shell/use-snapshot-part', () => ({
 	useSnapshotPart: (name: string) => ({ kind: 'ready', part: name === 'sessions' ? sessionsPart : reposPart }),
 }))
 
-const { ReposScreen } = await import('./repos')
+const { ReposScreen, WorktreeList, FolderList } = await import('./repos')
 
 const snapshot: ShellSnapshot = {
 	asOf: 0,
@@ -96,6 +96,32 @@ describe('Repos screen', () => {
 		const html = render()
 		expect(text(html)).toMatch(/PRs Worktrees Folders/)
 		expect(html).toMatch(/aria-pressed="true"[^>]*>PRs</)
+	})
+
+	const amount = (usd: number) => ({ usd, tokens: 100, unpricedTokens: 0 })
+	const top = [{ id: 's9', start: new Date(2026, 10, 13, 8, 12).getTime(), amount: amount(5) }]
+	const row = { sessions: 2, activeMs: 3_600_000, amount: amount(5), top }
+	const list = (node: React.ReactElement) => renderToString(node).replaceAll('<!-- -->', '')
+
+	test('a worktree row has the shape of a folder row: sessions, active time, top sessions', () => {
+		const wt = list(<WorktreeList worktrees={[{ name: 'w1', prs: ['#46'], ...row }]} unit="usd" />)
+		const fo = list(<FolderList folders={[{ name: '~/a', ...row }, { name: '~/b', ...row }]} unit="usd" />)
+		expect(text(wt)).toContain('PR #46, 2 sessions, 1h 0m active')
+		expect(text(fo)).toContain('2 sessions, 1h 0m active')
+		expect(wt).toContain('href="#sessions/s9"')
+	})
+
+	test('a top session shows its start time, not only the date', () => {
+		expect(text(list(<FolderList folders={[{ name: '~/a', ...row }, { name: '~/b', ...row }]} unit="usd" />))).toContain('Nov 13, 08:12')
+	})
+
+	test('a lone repo root folder reads as one line, several folders keep the row', () => {
+		const lone = text(list(<FolderList folders={[{ name: 'repo root', ...row }]} unit="usd" />))
+		expect(lone).toContain('All 2 sessions ran at the repo root.')
+		expect(lone).not.toContain('active')
+		const many = text(list(<FolderList folders={[{ name: 'repo root', ...row }, { name: 'src', ...row }]} unit="usd" />))
+		expect(many).toContain('repo root')
+		expect(many).not.toContain('ran at the repo root')
 	})
 
 	test('no button sits inside another', () => {
