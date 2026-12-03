@@ -142,6 +142,40 @@ describe('what a stretch counts', () => {
 	})
 })
 
+describe('no stretch, and a stretch that cannot be read', () => {
+	test('without a stretch every figure is the whole session', () => {
+		const d = detail()
+		expect(stretchTotals(d, null)).toBe(d.totals)
+		const rows = main(d)
+		expect(stretchRows(d, rows, null)).toBe(rows)
+		expect(toolsByTime(d, null)).toEqual(toolsByTime(d))
+		expect(modelRoles(d, 'usd', null)).toEqual(modelRoles(d))
+		expect(effortMix(d, null)).toEqual(effortMix(d))
+		expect(firstRebuild(d, null)).toBe(firstRebuild(d))
+		// A stretch over the whole session counts what the whole session does.
+		const all: Stretch = { start: s(-10), end: s(900) }
+		expect(stretchTotals(d, all)).toMatchObject({ requests: 6, uncached: 60, cacheRead: 300, cacheWrite: 270, output: 30, breaks: d.totals.breaks })
+		expect(modelRoles(d, 'usd', all)).toEqual(modelRoles(d))
+	})
+
+	test('requests with no time are not filtered by a stretch, and select nothing', () => {
+		const d = detail()
+		d.requests.rows.at.fill(null as never)
+		const picked: Stretch = { start: s(0), end: s(50) }
+		expect(stretchTotals(d, picked)).toBe(d.totals)
+		expect(stretchToRowRange(d, main(d), picked)).toBeNull()
+		expect(rowRangeToStretch(d, main(d), 0, 2)).toBeNull()
+	})
+
+	test('the last request of a thread covers 3 minutes at most, not its whole tail', () => {
+		const d = detail()
+		d.activity.rows.end[0] = s(5000)
+		expect(stretchRows(d, main(d), { start: s(780 + 170), end: s(780 + 175) })).toEqual([4])
+		expect(stretchRows(d, main(d), { start: s(780 + 200), end: s(780 + 300) })).toEqual([])
+		expect(rowRangeToStretch(d, main(d), 3, 4)).toEqual({ start: s(720), end: s(960) })
+	})
+})
+
 describe('stretch on the timeline', () => {
 	test('a position inside a folded gap lands on its nearer edge, and positions map back to time', () => {
 		const axis = foldGaps([{ start: 0, durMs: 1_000 }, { start: 600_000, durMs: 1_000 }], 180_000)

@@ -214,6 +214,7 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 	const onKeyDown = (e: KeyboardEvent) => {
 		if (onSelect === undefined) return
 		if (e.key === 'Escape') {
+			if (view !== null || cursor.anchor !== cursor.head) e.stopPropagation()
 			setCursor({ anchor: 0, head: 0 })
 			onSelect(null)
 			return
@@ -241,7 +242,7 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 				<svg
 					width={width}
 					height={height}
-					role="img"
+					role={onSelect === undefined ? 'img' : 'application'}
 					aria-label={label}
 					onPointerLeave={frame.hide}
 					{...(onSelect === undefined
@@ -249,7 +250,7 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 						: {
 								tabIndex: 0,
 								'aria-keyshortcuts': 'ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Enter Escape',
-								style: { touchAction: 'pan-y', outlineOffset: 2 },
+								style: { touchAction: 'pan-y', outlineOffset: 2, userSelect: 'none' },
 								onFocus: () => setFocused(true),
 								onBlur: () => {
 									setFocused(false)

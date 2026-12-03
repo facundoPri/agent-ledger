@@ -32,6 +32,7 @@ export function stretchMask(d: SessionDetail, s: Stretch | null): readonly boole
 	const cached = masks.get(d)
 	if (cached !== undefined && cached.start === s.start && cached.end === s.end) return cached.mask
 	const r = d.requests.rows
+	if (!r.at.some((v) => v !== null)) return null
 	const mask: boolean[] = new Array<boolean>(r.id.length).fill(false)
 	const byThread = new Map<number, number[]>()
 	r.thread.forEach((t, i) => {
@@ -46,7 +47,7 @@ export function stretchMask(d: SessionDetail, s: Stretch | null): readonly boole
 		list.sort((a, b) => r.at[a]! - r.at[b]!)
 		list.forEach((i, k) => {
 			const next = list[k + 1]
-			const to = next === undefined ? finish : Math.max(r.at[i]!, Math.min(r.at[next]! - 1, r.at[i]! + REACH_MS))
+			const to = reach(r.at[i]!, next === undefined ? undefined : r.at[next]!, finish)
 			mask[i] = r.at[i]! <= s.end && to >= s.start
 		})
 	}
@@ -54,6 +55,9 @@ export function stretchMask(d: SessionDetail, s: Stretch | null): readonly boole
 	return mask
 }
 const masks = new WeakMap<object, { start: number; end: number; mask: boolean[] }>()
+
+/** Where a request at `at` stops covering: just before the next of its thread, or the thread's end, but no later than `REACH_MS` on. */
+const reach = (at: number, next: number | undefined, finish: number): number => Math.max(at, Math.min(next === undefined ? finish : next - 1, at + REACH_MS))
 
 /** The request rows of `rows` the stretch covers, in order. */
 export function stretchRows(d: SessionDetail, rows: readonly number[], s: Stretch | null): readonly number[] {
@@ -66,7 +70,7 @@ export function stretchRows(d: SessionDetail, rows: readonly number[], s: Stretc
  * clock). Null when the thread has no request in it: the chart then selects nothing.
  */
 export function stretchToRowRange(d: SessionDetail, rows: readonly number[], s: Stretch | null): readonly [number, number] | null {
-	if (s === null) return null
+	if (s === null || stretchMask(d, s) === null) return null
 	const inside = stretchRows(d, rows, s)
 	return inside.length === 0 ? null : [inside[0]!, inside.at(-1)!]
 }
@@ -86,7 +90,7 @@ function threadEnds(d: SessionDetail): Map<string, number> {
 /**
  * The stretch a drag over request rows `a` to `b` of `rows` selects: from the first request's time to just before the
  * next request of the thread, or `REACH_MS` after the last picked one when that is sooner (the last request of a thread
- * runs to its last activity), so the tool calls it made are in it and
+ * runs to its last activity, within the same reach), so the tool calls it made are in it and
  * `stretchToRowRange` gives the same rows back.
  */
 export function rowRangeToStretch(d: SessionDetail, rows: readonly number[], a: number, b: number): Stretch | null {
@@ -98,7 +102,7 @@ export function rowRangeToStretch(d: SessionDetail, rows: readonly number[], a: 
 	if (start === null || start === undefined) return null
 	const next = rows.slice(hi + 1).map((i) => at[i]).find((v) => v !== null && v !== undefined)
 	const last = rows.slice(lo, hi + 1).map((i) => at[i]).filter((v): v is number => v !== null && v !== undefined).at(-1)!
-	const end = next === undefined ? Math.max(last, threadEnds(d).get(d.requests.dims.thread[d.requests.rows.thread[rows[hi]!]!]!) ?? last) : Math.max(last, Math.min(next - 1, last + REACH_MS))
+	const end = reach(last, next, threadEnds(d).get(d.requests.dims.thread[d.requests.rows.thread[rows[hi]!]!]!) ?? last)
 	return { start, end }
 }
 
@@ -110,8 +114,8 @@ export function stretchLabel(s: Stretch): string {
 
 /** The session totals over the request rows in the stretch; the whole totals when there is none. */
 export function stretchTotals(d: SessionDetail, s: Stretch | null): SessionDetail['totals'] {
-	if (s === null) return d.totals
-	const keep = stretchMask(d, s)!
+	const keep = stretchMask(d, s)
+	if (keep === null) return d.totals
 	const r = d.requests.rows
 	const cause = { ttl_expiry: 'afterIdle', compaction: 'afterCompaction', model_switch: 'modelSwitch', prefix_mutation: 'prefixChange', unexplained: 'unexplained' } as const
 	const count = { afterIdle: 0, afterCompaction: 0, modelSwitch: 0, prefixChange: 0, unexplained: 0 }

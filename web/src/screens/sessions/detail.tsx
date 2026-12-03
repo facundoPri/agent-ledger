@@ -229,7 +229,8 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 	const selected = stretchRows(d, thread.rows, stretch)
 	const added = addedBySource(d, selected)
 	const addedTotal = added.reduce((s, a) => s + a.tokens, 0)
-	const totalRebuilds = d.totals.breaks.rebuilds
+	const totalRebuilds = stretchTotals(d, stretch).breaks.rebuilds
+	const threadRebuilds = stretch === null ? thread.rebuilds : selected.filter((i) => d.requests.rows.breakCause[i]! >= 0 && d.requests.dims.cause[d.requests.rows.breakCause[i]!] !== 'compaction').length
 	const legend: Series[] = [
 		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n3)' },
 		{ key: 'fresh', label: 'not from cache', color: 'var(--chart-n1)' },
@@ -264,7 +265,7 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 				<Legend items={legend} />
 				{d.totals.breakAnalysis && (
 					<span>
-						<span style={{ color: STATUS.warn }}>▼</span> {thread.rebuilds} of {totalRebuilds} on this thread
+						<span style={{ color: STATUS.warn }}>▼</span> {threadRebuilds} of {totalRebuilds} on this thread
 					</span>
 				)}
 				<span>⫽ idle past 5 min</span>
@@ -362,7 +363,7 @@ function ModelsSection({ detail: d, views, unit, palette, stretch }: { detail: S
 	const main = views.find((v) => v.role !== 'subagent')
 	const mainRows = main === undefined ? [] : stretchRows(d, main.rows, stretch)
 	const switches = main === undefined ? 0 : mainRows.reduce((n, i, k) => (k > 0 && d.requests.rows.model[i] !== d.requests.rows.model[mainRows[k - 1]!] ? n + 1 : n), 0)
-	const effortSwitches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[mainRows[k - 1]!] ? n + 1 : n), 0)
+	const effortSwitches = mainRows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[mainRows[k - 1]!] ? n + 1 : n), 0)
 	if (rows.length === 0) return null
 	return (
 		<section aria-label="Models">
