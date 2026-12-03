@@ -10,7 +10,7 @@ import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens } from '@/shell/format'
 import { formatRate, rateChange, ratePer1M } from '@/shell/rate'
 import { cn } from '@/lib/utils'
-import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced } from './model'
+import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced, isPartlyPriced } from './model'
 import { SectionTitle, Seg, amount, axisValue, harnessColor, harnessLabel, modelLabel } from './ui'
 
 export interface UsageProps {
@@ -69,8 +69,10 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 
 	const buckets = useMemo(() => {
 		const slots = new Map<string, Map<string, Agg>>()
+		const partialSlots = new Set<string>()
 		for (const r of inFilter) {
 			const key = weekly ? weekStart(r.day) : r.day
+			if (isPartlyPriced(r)) partialSlots.add(key)
 			const k = view === 'total' ? r.harness : modelKey(r.model)
 			let slot = slots.get(key)
 			if (slot === undefined) slots.set(key, (slot = new Map()))
@@ -89,7 +91,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 				if (v > 0) values[k] = v
 			}
 			const dayRate = ratePer1M(whole)
-			if (dayRate !== null) notes.unshift(`${formatRate(dayRate)} / 1M tokens`)
+			if (dayRate !== null) notes.unshift(`${partialSlots.has(d) ? '~ ' : ''}${formatRate(dayRate)} / 1M tokens`)
 			const date = parseDay(d)
 			const tick = weekly ? (date.getDate() <= 7 ? monthName(d) : undefined) : days > 45 ? (date.getDate() === 1 ? monthName(d) : undefined) : date.getDate() === 1 || d === from ? shortDay(d) : date.getDate() % 5 === 0 || days <= 14 ? String(date.getDate()) : undefined
 			out.push({ key: d, label: weekly ? `Week of ${shortDay(d)}` : `${weekdayOf(d)}, ${shortDay(d)}${d === today ? ' (so far)' : ''}`, tick, values, note: notes.join(' · ') || undefined })
@@ -120,12 +122,13 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 				)}
 				{rate !== null && (
 					<span className="text-xs text-muted-foreground tabular-nums">
-						<Basis kind="estimated" explain="Priced dollars ÷ (tokens of the priced rows ÷ 1M). Tokens are uncached input, cache read, cache write and output. Rows with no price are in neither. A low rate means most tokens are cache reads.">
+						<Basis kind={totals.partial ? 'estimated' : 'exact'} explain={`Priced dollars ÷ (tokens of the priced rows ÷ 1M). Tokens are uncached input, cache read, cache write and output. Rows with no price are in neither. ${totals.partial ? 'Some rows are partly priced and count their unpriced requests at the row\'s average size, so this is an estimate.' : 'Every row is wholly priced or wholly unpriced, so this is exact.'} A low rate means most tokens are cache reads.`}>
 							<b className="font-semibold text-foreground">{formatRate(rate)}</b> / 1M tokens
 						</Basis>
 						{change !== null && (
 							<>
 								{' '}
+								{totals.partial || totals.previousPartial ? '~ ' : ''}
 								{change >= 0 ? '↑' : '↓'} {Math.round(Math.abs(change) * 100)}%
 							</>
 						)}

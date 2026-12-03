@@ -2,8 +2,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { anchorUnder } from './place'
 
-/** How a number was obtained (design rule 6). `exact` draws no mark, so it has no component. `missing`: there is no number, and the mark says why. */
-export type BasisKind = 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample' | 'missing'
+/** How a number was obtained (design rule 6). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. */
+export type BasisKind = 'exact' | 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample' | 'missing'
 
 interface BasisProps {
 	readonly kind: BasisKind
