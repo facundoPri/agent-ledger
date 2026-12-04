@@ -51,6 +51,7 @@ describe('CapSection', () => {
 		expect(html).toContain('value="600000000"')
 		expect(html).toContain('value="15"')
 		expect(html).toMatch(/aria-checked="true"[^>]*>Tokens</)
+		expect(html.replaceAll('<!-- -->', '')).toContain('Saved: 600M tokens, resets on day 15')
 		expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Remove/)
 		// Nothing changed yet, so there is nothing to save.
 		expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Save/)

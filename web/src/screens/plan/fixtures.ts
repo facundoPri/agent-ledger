@@ -265,6 +265,7 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 		harness: ss.map(([, c]) => sessionDims.harness.id(c.harness)),
 		repo: ss.map(([, c]) => sessionDims.repo.id(c.repo)),
 		worktree: ss.map(([id, c]) => sessionDims.worktree.id(c.repo === null ? null : `${c.repo}-${id.slice(8, 10)}`)),
+		pr: ss.map(() => sessionDims.pr.id(null)),
 		start: ss.map(([, c]) => c.at),
 		end: ss.map(([, c]) => c.at + HOUR_MS),
 		requests: ss.map(([, c]) => Math.round(c.tokens / 90_000)),

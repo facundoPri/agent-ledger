@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { BudgetCap } from '../../../../src/engine/budget.ts'
 import { cn } from '@/lib/utils'
+import { amountText } from '../plan/limits'
 import { draftOf, parseDraft, sameCap, type CapDraft, type CapErrors } from './cap-model'
 import type { CapSave, CapState } from './use-cap'
 
@@ -18,7 +19,6 @@ export function CapSection({ cap, save }: { cap: CapState; save: (cap: BudgetCap
 				<h2 id="cap-title" className="text-[13px] font-semibold">
 					Plan cap
 				</h2>
-				<span className="text-xs text-muted-foreground">What a period may use before Plan warns you</span>
 			</div>
 			<div className="mt-3">{body}</div>
 		</section>
@@ -122,7 +122,9 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 						{failure}
 					</span>
 				)}
-				{failure === null && saved === null && <span className="text-xs text-muted-foreground">No cap set</span>}
+				{failure === null && (
+					<span className="num text-xs text-muted-foreground">{saved === null ? 'No cap set' : `Saved: ${amountText(saved.amount, saved.unit)}${saved.unit === 'tokens' ? ' tokens' : ''}, resets on day ${saved.resetDay}`}</span>
+				)}
 			</div>
 		</form>
 	)

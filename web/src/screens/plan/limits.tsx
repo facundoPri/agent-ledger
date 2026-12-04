@@ -229,7 +229,7 @@ const weeklyRunsOutExplain = (w: WeeklyRunsOut, now: number, timeZone: string): 
 	`What is left of the weekly window, about ${formatUsd(w.usd)} of API-equivalent use, converted into points of this 5 h window through the calibrated %/$ of each window. The weekly limit stops this window near ${Math.round(w.fiveHourPercent)}% used${w.at === null ? '' : `, around ${clock(w.at, now, timeZone)} at the current pace`}.`
 
 /** 412M, 600M, 1.70B; dollars as `formatUsd`. */
-const amountText = (v: number, unit: Unit): string => (unit === 'usd' ? formatUsd(v) : formatTokens(v).replace(/ tok$/, ''))
+export const amountText = (v: number, unit: Unit): string => (unit === 'usd' ? formatUsd(v) : formatTokens(v).replace(/ tok$/, ''))
 
 const TOKENS_EXPLAIN = "A token cap counts every token kind: input, output, cache read and cache write. Only this machine's requests are counted here, so the real figure can be higher."
 

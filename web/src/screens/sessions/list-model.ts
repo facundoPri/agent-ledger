@@ -14,6 +14,8 @@ export interface SessionRow {
 	readonly subagents: number
 	readonly requests: number
 	readonly tokens: number
+	/** Cache reads as a share of the input side (uncached, read, written); null when there was no input. */
+	readonly cacheShare: number | null
 	readonly usd: number | null
 	readonly unpriced: number
 	/** Tokens of the requests with no price, shown next to the dollars. */
@@ -25,6 +27,8 @@ export interface SessionRow {
 	readonly skills: readonly string[]
 	readonly pr: string | null
 }
+
+const cacheShare = (uncached: number, read: number, written: number): number | null => (uncached + read + written > 0 ? read / (uncached + read + written) : null)
 
 export function decodeSessions(part: SessionsPart): SessionRow[] {
 	const s = part.sessions
@@ -40,6 +44,7 @@ export function decodeSessions(part: SessionsPart): SessionRow[] {
 		subagents: s.subagents[i]!,
 		requests: s.requests[i]!,
 		tokens: s.uncached[i]! + s.cacheRead[i]! + s.cacheWrite[i]! + s.output[i]!,
+		cacheShare: cacheShare(s.uncached[i]!, s.cacheRead[i]!, s.cacheWrite[i]!),
 		usd: s.usd[i]!,
 		unpriced: s.unpriced[i]!,
 		unpricedTokens: s.unpricedTokens[i]!,
@@ -74,6 +79,23 @@ export function rankSessions(rows: readonly SessionRow[], unit: Unit): SessionRo
 		return rankValue(b, unit) - rankValue(a, unit) || b.tokens - a.tokens || a.id.localeCompare(b.id)
 	})
 }
+
+export type SessionSort = 'spend' | 'newest' | 'active'
+export const SORTS: readonly { readonly id: SessionSort; readonly label: string }[] = [
+	{ id: 'spend', label: 'Spend' },
+	{ id: 'newest', label: 'Newest' },
+	{ id: 'active', label: 'Active time' },
+]
+
+/** Reorders a list already ranked by spend. The sort is stable, so ties keep their spend order. */
+export function sortSessions(ranked: readonly SessionRow[], sort: SessionSort): SessionRow[] {
+	if (sort === 'newest') return [...ranked].sort((a, b) => b.start - a.start)
+	if (sort === 'active') return [...ranked].sort((a, b) => b.activeMs - a.activeMs)
+	return [...ranked]
+}
+
+/** What a row's bar measures in a sort. Newest has no length of its own, so it keeps the spend bar. */
+export const barValue = (row: SessionRow, unit: Unit, sort: SessionSort): number => (sort === 'active' ? row.activeMs : rankValue(row, unit))
 
 /** A process a session can run: a tool class, a skill, or subagents. */
 export interface Process {
@@ -119,11 +141,12 @@ export function topRan(ranked: readonly SessionRow[]): TopRan[] {
 		.sort((a, b) => b.top.filter(Boolean).length - a.top.filter(Boolean).length || (b.restShare ?? 0) - (a.restShare ?? 0) || a.process.label.localeCompare(b.process.label))
 }
 
-/** The session's place in its repo: "repo · worktree", or for Others the start time, so two can be told apart. */
-export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'start'>): string {
-	if (row.repo === null) return `Others · ${shortDateTime(row.start)}`
-	const repo = row.repo.split('/').at(-1)!
-	return row.worktree !== null && row.worktree !== '' && row.worktree !== repo ? `${repo} · ${row.worktree}` : repo
+/** What the session was: its worktree, then its PR number. With neither, the repo, else "No repo". */
+export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'pr'>): string {
+	const repo = row.repo === null ? null : row.repo.split('/').at(-1)!
+	const place = row.worktree !== null && row.worktree !== '' ? row.worktree : (repo ?? 'No repo')
+	const pr = row.pr === null ? null : row.pr.slice(row.pr.lastIndexOf('#'))
+	return pr !== null && pr.length > 1 ? `${place} · ${pr}` : place
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']

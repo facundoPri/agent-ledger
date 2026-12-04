@@ -1665,6 +1665,7 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 	assert.deepEqual(config, { budget: { monthlyUsd: 300 } })
 	const cleared = await worker.request('plan', { cap: null })
 	assert.equal(cleared.plan?.budget.cap, null)
+	assert.deepEqual(JSON.parse(readFileSync(join(process.env.AGENT_LEDGER_HOME!, 'config.json'), 'utf8')), {}, 'Remove clears monthlyUsd too')
 
 	// The form writes the unit and the reset day too, as `budget set` does.
 	const configPath = join(process.env.AGENT_LEDGER_HOME!, 'config.json')
