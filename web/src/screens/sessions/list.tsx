@@ -147,7 +147,7 @@ export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
 						<th className="w-11 pb-1 text-right font-normal">Runs</th>
 						<th className="w-[3.75rem] pb-1 text-right font-normal">Sessions</th>
 						<th className="w-[7.5rem] pb-1 text-right font-normal">
-							<Basis kind="ceiling" explain="Time from the first to the last request of a run, as the upper edge of its duration bucket, for both p50 and p90.">active p50 / p90</Basis>
+							<Basis kind="ceiling" explain="Time from a run's first request to its last. Shown as the top of its duration bucket, so the real time is at most this.">active p50 / p90</Basis>
 						</th>
 					</tr>
 				</thead>

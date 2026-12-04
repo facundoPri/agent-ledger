@@ -4,6 +4,8 @@ import type { WindowSample, WindowSampleSource } from '../domain.ts'
 export interface SpendPoint {
 	readonly at: number
 	readonly costUsd: number
+	/** Tokens of every kind, for a cap counted in tokens. Absent reads as 0. */
+	readonly tokens?: number
 }
 
 /** Spend sorted by time with running totals, so any interval's spend is two binary searches. */

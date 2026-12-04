@@ -94,18 +94,18 @@ export function Note({ children }: { children: ReactNode }) {
 
 /** A short mark next to a number or a title. Its meaning is in the tooltip, never in a sentence on screen. */
 export function Chip({ children, title }: { children: ReactNode; title?: string }) {
+	const className = 'inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-px text-[11px] whitespace-nowrap text-muted-foreground'
+	if (title === undefined) return <span className={className}>{children}</span>
 	return (
-		<span title={title} className="inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-px text-[11px] whitespace-nowrap text-muted-foreground">
+		<Basis kind="term" explain={title} className={cn(className, 'no-underline')}>
 			{children}
-		</span>
+		</Basis>
 	)
 }
 
 /** A term with its definition in a tooltip (the text rule: definitions never sit on screen). */
-export function Term({ children, explain }: { children: ReactNode; explain: string }) {
-	return (
-		<span title={explain} className="cursor-help underline decoration-current/40 decoration-dotted underline-offset-[3px]">
-			{children}
-		</span>
-	)
-}
+export const Term = ({ children, explain }: { children: ReactNode; explain: string }) => (
+	<Basis kind="term" explain={explain}>
+		{children}
+	</Basis>
+)

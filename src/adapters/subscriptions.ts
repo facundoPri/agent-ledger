@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Provider, WindowSample } from '../domain.ts'
+import type { BudgetCap } from '../engine/budget.ts'
 import { resolveLedgerHome } from '../store.ts'
 import { readStatuslineLines, statuslineSamples, type StatuslineLine } from './claude-statusline.ts'
 import { readUsageApiLines, usageApiSamples } from './claude-usage-api.ts'
@@ -16,9 +17,9 @@ import { opencodeEnabled, openOpencode, type OpencodeAdapterOptions, type Openco
 //
 // Kind rule:
 //   windows  any window reading in the last 14 days (the provider reports 5 h and weekly windows for this account).
-//   monthly  no recent window reading, the owner set a monthly cap (`budget set`), and this subscription is the one that
-//            cap belongs to (below). A company seat (Claude Team or Enterprise) lands here: those plans report no
-//            5 h or weekly window, so the only limit the owner can state is a monthly one. No enterprise reading exists on
+//   monthly  no recent window reading, the owner set a cap (`budget set`: dollars or tokens, with the day the period resets),
+//            and this subscription is the one that cap belongs to (below). A company seat (Claude Team or Enterprise)
+//            lands here: those plans report no 5 h or weekly window, so the only limit the owner can state is a capped period. No enterprise reading exists on
 //            the author's Mac, so this branch is covered by fixtures only.
 //   payg     everything else. opencode is always payg: it bills per token, so a cap never turns it into a plan.
 // The cap is one number for the whole ledger, so exactly one subscription takes it: the active one, with no windows, of a
@@ -53,8 +54,8 @@ export interface Subscription {
 	readonly lastActivityAt: number | null
 	/** No activity in 30 days. A flag only: the subscription stays in the list. */
 	readonly inactive: boolean
-	/** The monthly cap, only on the one `monthly` subscription. */
-	readonly capUsd: number | null
+	/** The cap (unit, amount, reset day), only on the one `monthly` subscription: the one that shows a Period row. */
+	readonly cap: BudgetCap | null
 	/** What the harness itself charged, for pay-per-token harnesses that record it (opencode). Else null. */
 	readonly ownCostUsd: number | null
 }
@@ -230,7 +231,7 @@ export interface SubscriptionInputs {
 	readonly codexSamples: readonly WindowSample[]
 	/** Newest request per harness, from the transcripts. */
 	readonly lastRequestAt: ReadonlyMap<Provider, number>
-	readonly capUsd: number | null
+	readonly cap: BudgetCap | null
 }
 
 const PLAN_HARNESSES: readonly Provider[] = ['claude', 'codex', 'gemini']
@@ -268,7 +269,7 @@ export function detectSubscriptions(input: SubscriptionInputs): readonly Subscri
 	}
 	if (sources.opencode !== null) drafts.push(opencodeDraft(sources.opencode))
 
-	const owner = capOwner(drafts, nowMs, input.capUsd)
+	const owner = capOwner(drafts, nowMs, input.cap)
 	const subscriptions = drafts.map((d): Subscription => {
 		const inactive = d.lastActivityAt === null || nowMs - d.lastActivityAt > INACTIVE_AFTER_MS
 		const windows = d.windows
@@ -285,7 +286,7 @@ export function detectSubscriptions(input: SubscriptionInputs): readonly Subscri
 			lastWindowAt: d.lastWindowAt,
 			lastActivityAt: d.lastActivityAt,
 			inactive,
-			capUsd: kind === 'monthly' ? input.capUsd : null,
+			cap: kind === 'monthly' ? input.cap : null,
 			ownCostUsd: d.ownCostUsd,
 		}
 	})
@@ -366,8 +367,8 @@ function opencodeDraft(summary: OpencodeSummary): Draft {
 }
 
 /** The one subscription that takes the cap, or null when there is no cap or no plan without windows is active. A bucket that ever had a reading is a windowed plan gone stale, never a cap candidate. */
-function capOwner(drafts: readonly Draft[], nowMs: number, capUsd: number | null): Draft | null {
-	if (capUsd === null) return null
+function capOwner(drafts: readonly Draft[], nowMs: number, cap: BudgetCap | null): Draft | null {
+	if (cap === null) return null
 	const candidates = drafts.filter(
 		(d) => d.windows.length === 0 && d.lastWindowAt === null && PLAN_HARNESSES.includes(d.harness) && d.lastActivityAt !== null && nowMs - d.lastActivityAt <= INACTIVE_AFTER_MS,
 	)

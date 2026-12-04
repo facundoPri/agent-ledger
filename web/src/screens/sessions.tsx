@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { XIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { modelPalette } from '@/charts/palette'
-import { BackLink, ScreenTitle, type ScreenProps } from '@/shell/screen'
+import { BackLink, DetailTitle, ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { routeHref, type Route } from '@/shell/route'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
@@ -140,7 +140,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 		) : (
 			<div className="min-w-0">
 				<BackLink href={routeHref(pr === undefined ? { kind: 'screen', screen: 'sessions' } : { kind: 'screen', screen: 'sessions', pr })}>Sessions</BackLink>
-				{detail === null && <ScreenTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</ScreenTitle>}
+				{detail === null && <DetailTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</DetailTitle>}
 				{detailPane}
 				{drills}
 			</div>
