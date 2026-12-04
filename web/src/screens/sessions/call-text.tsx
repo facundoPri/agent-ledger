@@ -17,16 +17,24 @@ export function noteFor(reply: SpanTextResponse): string | null {
 		case 'ready':
 			return null
 		case 'syncing':
-			return 'The ledger is syncing. Try again in a moment.'
+			return 'Syncing. Try again.'
 		case 'not_found':
 			return 'This call is not in the data any more.'
 		case 'gone':
 			return 'The transcript is no longer on disk.'
 		case 'unsupported':
-			return `The text of ${reply.provider} calls is not available yet.`
+			return `Not available for ${reply.provider.charAt(0).toUpperCase()}${reply.provider.slice(1)} yet.`
 		case 'error':
 			return `Could not read the text (${reply.errorName}).`
 	}
+}
+
+/** Control characters (an ANSI escape, a bell, a null) and bidi overrides become visible pictures, so they cannot move the layout or reorder what is read. `\n` and `\t` stay. */
+export function visible(text: string): string {
+	return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, (c) => {
+		const code = c.charCodeAt(0)
+		return code <= 0x1f ? String.fromCharCode(0x2400 + code) : code === 0x7f ? '\u2421' : '\ufffd'
+	})
 }
 
 export function Part({ title, part, missing }: { title: string; part: CallTextPart; missing: string }) {
@@ -39,7 +47,7 @@ export function Part({ title, part, missing }: { title: string; part: CallTextPa
 				) : (
 					<>
 						<pre tabIndex={0} aria-label={title} className="max-h-[400px] overflow-auto rounded-md bg-muted px-2.5 py-1.5 font-mono text-[11.5px] break-words whitespace-pre-wrap">
-							{part.text}
+							{visible(part.text)}
 						</pre>
 						{part.cut > 0 && (
 							<p className="mt-1 text-muted-foreground">
@@ -79,8 +87,7 @@ export function CallText({ sessionId, spanId }: { sessionId: string; spanId: str
 			<h3 className="mb-1.5 text-xs font-semibold">Text</h3>
 			{state.kind === 'idle' && (
 				<>
-					<p className="mb-2 text-muted-foreground">Hidden. Showing it reads the arguments and the result from the transcript on this computer. Nothing is stored.</p>
-					<button type="button" className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
+					<button type="button" title="Reads the arguments and the result from the transcript on this computer. Nothing is stored." className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
 						Show text
 					</button>
 				</>

@@ -2,7 +2,7 @@
 import type { ReactElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
-import { CallText, noteFor, Part } from './call-text'
+import { CallText, noteFor, Part, visible } from './call-text'
 
 vi.mock('@/orca', () => ({ host: {} }))
 
@@ -13,6 +13,7 @@ describe('call text', () => {
 		const out = html(<CallText sessionId="s" spanId="t" />)
 		expect(out).toContain('Show text')
 		expect(out).toContain('Nothing is stored')
+		expect(out).not.toContain('<p')
 		expect(out).not.toContain('<pre')
 	})
 
@@ -21,6 +22,10 @@ describe('call text', () => {
 		expect(out).toContain('&lt;img src=x onerror=alert(1)&gt; **bold**')
 		expect(out).not.toContain('<img')
 		expect(out).not.toContain('Cut after')
+	})
+
+	test('control characters and bidi overrides are shown as pictures, line breaks and tabs stay', () => {
+		expect(visible('\u001b[31mred\u001b[0m\u0007\u0000 a\tb\nc \u202eevil\u007f')).toBe('\u241b[31mred\u241b[0m\u2407\u2400 a\tb\nc \ufffdevil\u2421')
 	})
 
 	test('says the text was cut and by how much', () => {
@@ -35,7 +40,7 @@ describe('call text', () => {
 
 	test('every answer without text has its line', () => {
 		expect(noteFor({ status: 'gone' })).toBe('The transcript is no longer on disk.')
-		expect(noteFor({ status: 'unsupported', provider: 'codex' })).toBe('The text of codex calls is not available yet.')
+		expect(noteFor({ status: 'unsupported', provider: 'codex' })).toBe('Not available for Codex yet.')
 		expect(noteFor({ status: 'error', errorName: 'EACCES' })).toContain('EACCES')
 		expect(noteFor({ status: 'ready', input: { kind: 'none' }, output: { kind: 'none' } })).toBeNull()
 	})

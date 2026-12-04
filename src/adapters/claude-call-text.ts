@@ -1,6 +1,5 @@
-import { open } from 'node:fs/promises'
-import { createInterface } from 'node:readline'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { open, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { resolveClaudeDir } from './claude.ts'
 
 // The one place the ledger reads message content, and only to answer one request: the input and output text of one tool
@@ -9,6 +8,9 @@ import { resolveClaudeDir } from './claude.ts'
 
 /** Characters kept of each side. 2 x 20,000 characters weigh at most about 120 KB in `answerSize`, far under Orca's 1 MiB. */
 export const CALL_TEXT_CAP = 20_000
+
+/** Longest transcript line read, in characters. A longer line (a pasted file, a base64 image) is skipped, not loaded. */
+export const MAX_LINE_CHARS = 16_000_000
 
 /** `cut` is the characters left out. `binary` is a result with no text in it (an image). `none` is a side the transcript does not have. */
 export type CallTextPart =
@@ -57,9 +59,57 @@ function outputPart(content: unknown, cap: number): CallTextPart {
 export function claudeTranscriptPath(relPath: string, env: NodeJS.ProcessEnv = process.env): string | null {
 	const projects = join(resolveClaudeDir(undefined, env), 'projects')
 	const full = resolve(projects, relPath)
-	const inside = relative(projects, full)
-	if (inside === '' || inside.startsWith('..') || isAbsolute(inside) || !full.endsWith('.jsonl')) return null
-	return full
+	return isInside(projects, full) && full.endsWith('.jsonl') ? full : null
+}
+
+function isInside(root: string, path: string): boolean {
+	const inside = relative(root, path)
+	return inside !== '' && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)
+}
+
+/**
+ * `claudeTranscriptPath` plus the filesystem: the path after resolving symlinks must still be a regular `.jsonl` file under
+ * the real `projects` directory. A link inside `projects` that points outside it is refused, not followed. `null` when the
+ * file is missing or refused.
+ */
+export async function resolveClaudeTranscript(relPath: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+	const lexical = claudeTranscriptPath(relPath, env)
+	if (lexical === null) return null
+	try {
+		const real = await realpath(lexical)
+		if (!isInside(await realpath(join(resolveClaudeDir(undefined, env), 'projects')), real) || !real.endsWith('.jsonl')) return null
+		return (await stat(real)).isFile() ? real : null
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code
+		if (code === 'ENOENT' || code === 'ENOTDIR') return null
+		throw error
+	}
+}
+
+/** The lines of a text stream, each at most `max` characters: a longer one is skipped to its end, never held whole. */
+async function* boundedLines(stream: AsyncIterable<string>, max: number): AsyncGenerator<string> {
+	let line = ''
+	let skipping = false
+	for await (const chunk of stream) {
+		let start = 0
+		for (;;) {
+			const newline = chunk.indexOf('\n', start)
+			const end = newline === -1 ? chunk.length : newline
+			if (!skipping) {
+				line += chunk.slice(start, end)
+				if (line.length > max) {
+					line = ''
+					skipping = true
+				}
+			}
+			if (newline === -1) break
+			if (!skipping) yield line
+			line = ''
+			skipping = false
+			start = newline + 1
+		}
+	}
+	if (!skipping && line !== '') yield line
 }
 
 /**
@@ -78,9 +128,8 @@ export async function readClaudeCallText(fullPath: string, toolUseId: string, ca
 	let input: CallTextPart | null = null
 	let output: CallTextPart | null = null
 	const stream = handle.createReadStream({ encoding: 'utf8' })
-	const lines = createInterface({ input: stream, crlfDelay: Infinity })
 	try {
-		for await (const line of lines) {
+		for await (const line of boundedLines(stream, MAX_LINE_CHARS)) {
 			if (!line.includes(toolUseId)) continue
 			let record: JsonObject | null
 			try {
@@ -99,7 +148,6 @@ export async function readClaudeCallText(fullPath: string, toolUseId: string, ca
 			if (output !== null) break
 		}
 	} finally {
-		lines.close()
 		stream.destroy()
 		await handle.close().catch(() => undefined)
 	}

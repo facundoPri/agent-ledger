@@ -2,7 +2,7 @@
 // only says where the call's transcript is (a path from its own index); this thread reads that one file and answers. The
 // text is not cached, not logged and not sent to the sync thread: it lives in the answer to this one request.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
-import { claudeTranscriptPath, readClaudeCallText, type CallText } from '../adapters/claude-call-text.ts'
+import { readClaudeCallText, resolveClaudeTranscript, type CallText } from '../adapters/claude-call-text.ts'
 import type { SpanTextRequestInput, SpanTextResponse } from './protocol.ts'
 import type { ThreadJob, ThreadReply } from './sync-thread.ts'
 
@@ -47,7 +47,7 @@ export function registerSpanTextHandler(orca: OrcaWorkerApi, deps: SpanTextHandl
 			if (reply.type !== 'span-source' || !reply.ready) return { status: 'syncing' }
 			if (reply.source === null) return { status: 'not_found' }
 			if (reply.source.provider !== 'claude') return { status: 'unsupported', provider: reply.source.provider }
-			const path = claudeTranscriptPath(reply.source.file)
+			const path = await resolveClaudeTranscript(reply.source.file)
 			if (path === null) return { status: 'gone' }
 			const text = await read(path, query.span)
 			return text === null ? { status: 'gone' } : { status: 'ready', input: text.input, output: text.output }

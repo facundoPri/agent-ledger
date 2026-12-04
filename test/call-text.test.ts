@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
-import { CALL_TEXT_CAP, claudeTranscriptPath, readClaudeCallText } from '../src/adapters/claude-call-text.ts'
+import { CALL_TEXT_CAP, claudeTranscriptPath, MAX_LINE_CHARS, readClaudeCallText, resolveClaudeTranscript } from '../src/adapters/claude-call-text.ts'
 import type { Thread, ThreadId, ToolSpan } from '../src/domain.ts'
 import { answerSize, PART_BUDGET_BYTES } from '../src/engine/snapshot.ts'
 import type { SpanTextResponse } from '../src/plugin/protocol.ts'
@@ -93,6 +93,80 @@ test('a transcript path stays inside the projects directory of the Claude direct
 	const env = { AGENT_LEDGER_CLAUDE_DIR: '/claude-root' }
 	assert.equal(claudeTranscriptPath('slug/s.jsonl', env), '/claude-root/projects/slug/s.jsonl')
 	for (const bad of ['../s.jsonl', 'slug/../../s.jsonl', '/etc/passwd', '/claude-root/projects/../s.jsonl', 'slug/s.txt', '', '.']) assert.equal(claudeTranscriptPath(bad, env), null, bad)
+})
+
+test('a symlink inside projects that points outside it is refused, a real transcript and a link inside are read', async () => {
+	const root = scratch()
+	try {
+		const claude = join(root, 'claude')
+		const outside = join(root, 'outside')
+		mkdirSync(join(claude, 'projects', 'slug'), { recursive: true })
+		mkdirSync(outside)
+		writeFileSync(join(outside, 'secret.jsonl'), `${result('toolu_x', `${SENTINEL_PRIVATE}-outside`)}\n`)
+		writeFileSync(join(claude, 'projects', 'slug', 'real.jsonl'), `${assistant('toolu_x', {})}\n`)
+		symlinkSync(join(outside, 'secret.jsonl'), join(claude, 'projects', 'slug', 'link.jsonl'))
+		symlinkSync(outside, join(claude, 'projects', 'linkdir'))
+		symlinkSync(join(claude, 'projects', 'slug', 'real.jsonl'), join(claude, 'projects', 'slug', 'inner.jsonl'))
+		mkdirSync(join(claude, 'projects', 'slug', 'dir.jsonl'))
+		const env = { AGENT_LEDGER_CLAUDE_DIR: claude }
+		assert.equal(await resolveClaudeTranscript('slug/link.jsonl', env), null, 'a file link out of projects')
+		assert.equal(await resolveClaudeTranscript('linkdir/secret.jsonl', env), null, 'a directory link out of projects')
+		assert.equal(await resolveClaudeTranscript('slug/dir.jsonl', env), null, 'not a regular file')
+		assert.equal(await resolveClaudeTranscript('slug/missing.jsonl', env), null)
+		assert.equal(await resolveClaudeTranscript('../outside/secret.jsonl', env), null)
+		assert.equal(await resolveClaudeTranscript('slug/real.jsonl', env), join(realpathSync(claude), 'projects', 'slug', 'real.jsonl'))
+		assert.ok((await resolveClaudeTranscript('slug/inner.jsonl', env))?.endsWith('real.jsonl'), 'a link that stays inside is followed')
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test('a line that quotes the call id inside another record does not leak that record', async () => {
+	const dir = scratch()
+	try {
+		const file = transcript(dir, [
+			assistant('toolu_other', { command: `grep toolu_a ${SENTINEL_PRIVATE}-other-input` }),
+			result('toolu_other', `the id toolu_a is quoted here ${SENTINEL_PRIVATE}-other-result`),
+			JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: `see toolu_a ${SENTINEL_PRIVATE}-prompt` }] } }),
+			assistant('toolu_c', { command: `echo toolu_a ${SENTINEL_PRIVATE}-c` }),
+			result('toolu_b', 'toolu_a'),
+		])
+		assert.equal(await readClaudeCallText(file, 'toolu_a'), null, 'quoted, never the record of that id')
+		const other = JSON.stringify(await readClaudeCallText(file, 'toolu_other'))
+		assert.ok(!other.includes('-prompt') && !other.includes('-c"'))
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('a line over the length bound is skipped, the lines around it are still read, and a last line needs no newline', async () => {
+	const dir = scratch()
+	try {
+		const file = transcript(dir, [
+			assistant('toolu_a', { command: 'ls' }),
+			result('toolu_big', 'x'.repeat(MAX_LINE_CHARS + 10)),
+			`{"torn": "toolu_a ${SENTINEL_PRIVATE}`,
+			result('toolu_a', 'fine'),
+		])
+		assert.equal(await readClaudeCallText(file, 'toolu_big'), null, 'the oversize line is not read')
+		assert.deepEqual((await readClaudeCallText(file, 'toolu_a'))?.output, { kind: 'text', text: 'fine', cut: 0 })
+		const tail = join(dir, 'tail.jsonl')
+		writeFileSync(tail, result('toolu_tail', 'last line'))
+		assert.deepEqual((await readClaudeCallText(tail, 'toolu_tail'))?.output, { kind: 'text', text: 'last line', cut: 0 })
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('the worst answer, every character escaped, stays far under the limit', async () => {
+	const dir = scratch()
+	try {
+		const control = '\u0001'.repeat(100_000)
+		const text = await readClaudeCallText(transcript(dir, [assistant('toolu_c', { c: control }), result('toolu_c', control)]), 'toolu_c')
+		assert.ok(answerSize({ status: 'ready', ...text! }) < 1_048_576 / 2)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
 })
 
 const thread = (id: string, sessionId: string, file: string, provider: Thread['provider'] = 'claude'): Thread => ({ id: id as ThreadId, provider, sessionId, parent: null, agentType: null, source: 'main', startedAt: 0, file })

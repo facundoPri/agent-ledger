@@ -1748,6 +1748,14 @@ test('span-text: shows a call\'s text from the transcript and keeps it nowhere, 
 	const stored = filesUnder(process.env.AGENT_LEDGER_HOME!)
 	assert.ok(stored.some((file) => file.endsWith('cache.db')))
 	for (const file of stored) assert.ok(!readFileSync(file).includes(SENTINEL), `${file} holds no text`)
+
+	// A cache file can hold a page only after a checkpoint: close the worker and look again, logs included.
+	const closing = worker
+	worker = undefined
+	await closing.deactivate()
+	for (const file of filesUnder(process.env.AGENT_LEDGER_HOME!)) assert.ok(!readFileSync(file).includes(SENTINEL), `${file} holds no text after close`)
+	assert.ok(!closing.logs.join('\n').includes(SENTINEL), 'no log line carries it after close')
+	assert.ok(!JSON.stringify(closing.posts).includes(SENTINEL))
 })
 
 test('span-text: answers only for ids the ledger indexed, and rejects anything but the two ids', async () => {
