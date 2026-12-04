@@ -177,6 +177,52 @@ test('dollars come from the price table the snapshot is built with', () => {
 	assert.equal(dear.parts.core.daily.usd[0], cheap.parts.core.daily.usd[0]! * 2)
 })
 
+test("dollars by token kind add up to the row's dollars, long-context tier included, and are null with it", () => {
+	const prices = [
+		parsePriceSnapshot({
+			asOf: '2026-01-01',
+			source: 'test',
+			models: {
+				'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8, largePrompt: { above: 100_000, input: 8, output: 30, cacheRead: 0.4, cacheWrite5m: 10, cacheWrite1h: 16 } },
+				'claude-haiku-x': { input: 1, output: 5, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: null },
+			},
+		}),
+	]
+	const threads = [thread('a'), thread('b', { sessionId: 'b' })]
+	const requests = [
+		request('a', 0, T0, { tokens: tokens({ uncached: 1_000, cacheRead: 50_000, cacheWrite5m: 2_000, cacheWrite1h: 3_000, output: 700 }) }),
+		// Over the long-context threshold: the whole request is priced at the higher tier.
+		request('a', 1, T0 + MIN, { tokens: tokens({ uncached: 5_000, cacheRead: 200_000, cacheWrite5m: 1_000, output: 900 }) }),
+		// Priced and unpriced requests of one model in one row: the row is partly priced.
+		request('b', 0, T0, { model: 'claude-haiku-x' as ModelId, tokens: tokens({ uncached: 10_000, cacheWrite5m: 4_000, output: 100 }) }),
+		request('b', 1, T0 + MIN, { model: 'claude-haiku-x' as ModelId, tokens: tokens({ uncached: 10_000, cacheWrite1h: 4_000, output: 100 }) }),
+		request('b', 2, T0 + 2 * MIN, { model: 'gpt-x' as ModelId, tokens: tokens({ uncached: 10, output: 5 }) }),
+	]
+	const { daily, dims } = buildSnapshot(input({ threads, requests, snapshots: prices })).parts.core
+	const opus = daily.model.findIndex((m) => dims.model[m] === 'claude-opus-5-5')
+	// Hand-priced: request 0 at the base tier, request 1 at the long-context tier.
+	const uncached = (1_000 * 4 + 5_000 * 8) / 1e6
+	const cacheRead = (50_000 * 0.2 + 200_000 * 0.4) / 1e6
+	const cacheWrite = (2_000 * 5 + 3_000 * 8 + 1_000 * 10) / 1e6
+	const output = (700 * 20 + 900 * 30) / 1e6
+	assert.equal(daily.usdUncached[opus], uncached)
+	assert.equal(daily.usdCacheRead[opus], cacheRead)
+	assert.equal(daily.usdCacheWrite[opus], cacheWrite)
+	assert.ok(Math.abs(daily.usd[opus]! - (uncached + cacheRead + cacheWrite + output)) < 1e-9)
+	assert.ok(Math.abs(daily.usd[opus]! - daily.usdUncached[opus]! - daily.usdCacheRead[opus]! - daily.usdCacheWrite[opus]! - output) < 1e-5, 'output is the rest, to the cent')
+
+	const haiku = daily.model.findIndex((m) => dims.model[m] === 'claude-haiku-x')
+	assert.equal(daily.unpriced[haiku], 1)
+	assert.equal(daily.usdUncached[haiku], 10_000 / 1e6, 'only the priced request counts, in usd and in its kinds alike')
+	assert.equal(daily.usdCacheWrite[haiku], (4_000 * 1.25) / 1e6)
+	assert.equal(daily.usd[haiku], (10_000 * 1 + 4_000 * 1.25 + 100 * 5) / 1e6)
+
+	const unknown = daily.model.findIndex((m) => dims.model[m] === 'gpt-x')
+	for (const col of [daily.usd, daily.usdUncached, daily.usdCacheRead, daily.usdCacheWrite]) assert.equal(col[unknown], null)
+	for (const i of daily.usd.keys()) assert.equal(daily.usdUncached[i] === null, daily.usd[i] === null, 'null exactly when usd is')
+	assert.equal(daily.usdUncached.length, daily.usd.length)
+})
+
 test('Codex request times: own when distinct, interpolated inside the turn when shared, none without a turn', () => {
 	const list = [request('c', 0, T0 + MIN), request('c', 1, T0 + 10 * MIN), request('c', 2, T0 + 10 * MIN), request('c', 3, T0 + 10 * MIN)]
 	const { at, basis } = requestTimes(list, [T0 + 4 * MIN], true)

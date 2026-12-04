@@ -1,12 +1,49 @@
 import type { CorePart } from '../../../../src/engine/snapshot.ts'
+import { unpricedShare } from '@/screens/plan/model'
 import { inRange, type DayRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
+import { ratePer1M } from '@/shell/rate'
 
-/** Tokens and dollars of one slice. `unpricedTokens` is the part of `tokens` with no price, never counted in `usd`. */
+/** The four token kinds, in tokens or in dollars. `cacheWrite` is the 5 m and 1 h writes together. */
+export interface Kinds {
+	uncached: number
+	cacheRead: number
+	cacheWrite: number
+	output: number
+}
+export const KIND_KEYS = ['cacheRead', 'cacheWrite', 'uncached', 'output'] as const satisfies readonly (keyof Kinds)[]
+const noKinds = (): Kinds => ({ uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 })
+const addKinds = (into: Kinds, from: Kinds) => {
+	for (const k of KIND_KEYS) into[k] += from[k]
+}
+
+/**
+ * Tokens and dollars of one slice. `unpricedTokens` is the part of `tokens` with no price, never counted in `usd`.
+ * A row with any unpriced request counts whole as unpriced there. The fields below follow the Plan screen's rule
+ * instead (shared `ratePer1M`): a partly priced row keeps its priced dollars and counts its unpriced requests at the
+ * row's average request size, so a rate here is the rate Plan shows for the same filters.
+ */
 export interface Amount {
 	tokens: number
 	usd: number
 	unpricedTokens: number
+	/** Dollars of every row with a price, partly priced rows included. */
+	rateUsd: number
+	/** Tokens of the unpriced requests, estimated for a partly priced row. */
+	rateUnpricedTokens: number
+	/** Some row is partly priced: its rate is an estimate. */
+	partial: boolean
+	/** All tokens by kind. */
+	byKind: Kinds
+	/** The priced share of the tokens by kind: the tokens a rate divides by. */
+	pricedByKind: Kinds
+	/** Dollars by kind, summing to `rateUsd`. */
+	usdByKind: Kinds
 }
+
+/** Dollars per 1M priced tokens of a slice, or null when none of it is priced. */
+export const rateOf = (a: Amount): number | null => ratePer1M({ usd: a.rateUsd, tokens: a.tokens, unpricedTokens: a.rateUnpricedTokens })
+/** The priced tokens of a slice, the denominator of a rate. */
+export const pricedTokensOf = (a: Amount): number => a.tokens - a.rateUnpricedTokens
 
 /** Main agent; Subagents (spawned threads: subagent and workflow); other roles (auto-review and automation). */
 export type Role = 'main' | 'sub' | 'other'
@@ -65,11 +102,17 @@ const MIN_OF_MODEL = 0.05
 const MIN_OF_TABLE = 0.02
 const MIN_MIX_GAP = 0.15
 
-const zero = (): Amount => ({ tokens: 0, usd: 0, unpricedTokens: 0 })
+const zero = (): Amount => ({ tokens: 0, usd: 0, unpricedTokens: 0, rateUsd: 0, rateUnpricedTokens: 0, partial: false, byKind: noKinds(), pricedByKind: noKinds(), usdByKind: noKinds() })
 const add = (into: Amount, from: Amount) => {
 	into.tokens += from.tokens
 	into.usd += from.usd
 	into.unpricedTokens += from.unpricedTokens
+	into.rateUsd += from.rateUsd
+	into.rateUnpricedTokens += from.rateUnpricedTokens
+	into.partial ||= from.partial
+	addKinds(into.byKind, from.byKind)
+	addKinds(into.pricedByKind, from.pricedByKind)
+	addKinds(into.usdByKind, from.usdByKind)
 }
 
 interface MutablePart {
@@ -124,7 +167,30 @@ export function modelsView(core: CorePart, filter: ModelsFilter, unit: Unit): Mo
 		const tokens = daily.uncached[i]! + daily.cacheRead[i]! + daily.cacheWrite[i]! + daily.output[i]!
 		// A row with any unpriced request counts whole as unpriced: its partial sum would read as the whole.
 		const priced = daily.unpriced[i]! === 0 && daily.usd[i] !== null
-		const amount: Amount = { tokens, usd: priced ? daily.usd[i]! : 0, unpricedTokens: priced ? 0 : tokens }
+		const usd = daily.usd[i] ?? null
+		const unpricedPart = unpricedShare(daily.requests[i]!, daily.unpriced[i]!, usd)
+		const byKind: Kinds = { uncached: daily.uncached[i]!, cacheRead: daily.cacheRead[i]!, cacheWrite: daily.cacheWrite[i]!, output: daily.output[i]! }
+		const pricedByKind = noKinds()
+		for (const k of KIND_KEYS) pricedByKind[k] = byKind[k] * (1 - unpricedPart)
+		const usdByKind = noKinds()
+		if (usd !== null) {
+			usdByKind.uncached = daily.usdUncached[i] ?? 0
+			usdByKind.cacheRead = daily.usdCacheRead[i] ?? 0
+			usdByKind.cacheWrite = daily.usdCacheWrite[i] ?? 0
+			// Output is the rest; the columns are rounded to a millionth of a dollar, so it can come out a hair below 0.
+			usdByKind.output = Math.max(0, usd - usdByKind.uncached - usdByKind.cacheRead - usdByKind.cacheWrite)
+		}
+		const amount: Amount = {
+			tokens,
+			usd: priced ? daily.usd[i]! : 0,
+			unpricedTokens: priced ? 0 : tokens,
+			rateUsd: usd ?? 0,
+			rateUnpricedTokens: tokens * unpricedPart,
+			partial: usd !== null && unpricedPart > 0 && unpricedPart < 1,
+			byKind,
+			pricedByKind,
+			usdByKind,
+		}
 		const effort = dims.effort[daily.effort[i]!]!
 		const role = roleOf(dims.role[daily.role[i]!]!)
 		const model = dims.model[daily.model[i]!]!

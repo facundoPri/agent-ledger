@@ -1,15 +1,16 @@
 import { ChevronRightIcon, InfoIcon } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
-import { shareText, Swatch } from '@/charts/base'
+import { Legend, shareText, Swatch } from '@/charts/base'
 import { modelPalette, NEUTRAL, type ModelPalette } from '@/charts/palette'
-import { SegmentedBar } from '@/charts/segmented-bar'
+import { SegmentedBar, type Segment } from '@/charts/segmented-bar'
 import { cn } from '@/lib/utils'
 import { Basis } from '@/shell/basis'
 import type { Unit } from '@/shell/filters'
 import { formatTokens, formatUsd, modelLabel } from '@/shell/format'
+import { formatRate, rateExplain } from '@/shell/rate'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { SHADE_MIX, shadeAt, shadeOf } from './models/shade'
-import { effortColumns, modelsView, UNKNOWN_EFFORT, valueOf, type Amount, type ModelRow, type Part } from './models/view'
+import { effortColumns, KIND_KEYS, modelsView, pricedTokensOf, rateOf, UNKNOWN_EFFORT, valueOf, type Amount, type Kinds, type ModelRow, type Part } from './models/view'
 
 export function ModelsScreen({ core, filters }: ScreenProps) {
 	const { unit } = filters
@@ -28,10 +29,12 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 					<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 						{(unit === 'tokens' || view.total.tokens > view.total.unpricedTokens) && <span className="num text-[28px] leading-tight font-semibold tracking-[-0.02em]">{amountText(view.total, unit)}</span>}
 						{unit === 'usd' && view.total.unpricedTokens > 0 && <UnpricedMark tokens={view.total.unpricedTokens} className="text-[13px]" />}
+						<BlendedRate total={view.total} />
 						<RoleShares main={view.main} sub={view.sub} other={view.other} unit={unit} className="text-[13px]" separator=" · " amounts />
 					</div>
 				)}
 			</header>
+			{pricedTokensOf(view.total) > 0 && view.total.rateUsd > 0 && <KindBars total={view.total} />}
 			{view.rows.length === 0 ? (
 				<p className="text-sm text-muted-foreground">Nothing in this filter.</p>
 			) : (
@@ -47,6 +50,12 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 		</div>
 	)
 }
+
+const KIND_LABEL: Readonly<Record<keyof Kinds, string>> = { cacheRead: 'Cache read', cacheWrite: 'Cache write', uncached: 'Uncached input', output: 'Output' }
+/** The same neutral step per kind as the token kinds on Plan. */
+const KIND_FILL: Readonly<Record<keyof Kinds, (typeof NEUTRAL)[number]>> = { uncached: NEUTRAL[0]!, output: NEUTRAL[1]!, cacheRead: NEUTRAL[2]!, cacheWrite: NEUTRAL[3]! }
+const PAIR_EXPLAIN =
+	"Each model's share of the priced tokens (tok) against its share of the dollars ($), on one scale for every model. A dollars bar longer than the tokens bar means the model costs more per token than the blended rate and pulls it up. A shorter one pulls it down. Models with no price are in neither."
 
 const amountText = (a: Amount, unit: Unit): string => (unit === 'usd' ? formatUsd(a.usd) : formatTokens(a.tokens))
 /** Inside a cell the unit is the column's: "12.3K", not "12.3K tok". */
@@ -81,26 +90,38 @@ function cellMax(rows: readonly ModelRow[], unit: Unit): number {
 }
 
 /** Name, amount and role bar at their widest, and an effort cell's widest: past them the table stops growing. */
-const NAME_PX = 168
+const NAME_PX = 140
 const AMOUNT_PX = 84
-/** Room for "main 89% other <1% subagents 11%" under the bar. */
-const BAR_PX = 240
 /** "<1%" and "100%" in the column of a model's share of the total. */
-const SHARE_PX = 76
-const TABLE_FIXED_PX = NAME_PX + AMOUNT_PX + SHARE_PX + BAR_PX
+const SHARE_PX = 60
+/** "$1,234.56" at its widest, as "$ / 1M". */
+const RATE_PX = 66
+/** "tok" and "$" labels, a bar, and "100%". */
+const PAIR_PX = 140
+/** "88% tok" over "31% $". */
+const CACHE_PX = 74
+/** "main 89% other <1% subagents 11%" wraps to two lines under the bar. */
+const BAR_PX = 170
+const TABLE_FIXED_PX = NAME_PX + AMOUNT_PX + SHARE_PX + RATE_PX + PAIR_PX + CACHE_PX + BAR_PX
 const EFFORT_MAX_PX = 150
 
 /** Wide, a table with one effort column each. Narrow, a block per model with its effort strip. */
 function ModelTable({ rows, efforts, unit, palette, total, flat = false }: TableProps) {
 	const max = cellMax(rows, unit)
 	const scale = { efforts, max: flat ? Infinity : max, unit }
+	// The fold has no price, so no rate and no shares of dollars: its columns stay, empty, so both tables line up.
+	const mixes = new Map(rows.map((r) => [r.model, mixOf(r.all.total, total ?? r.all.total)]))
+	const pairScale = total === null ? 0 : pairMax(rows.filter((r) => r.priced).map((r) => mixes.get(r.model)!))
 	return (
 		<>
-			<table aria-label={unit === 'usd' ? 'Dollars by model and effort' : 'Tokens by model and effort'} className="hidden w-full table-fixed border-collapse min-[900px]:table" style={{ maxWidth: TABLE_FIXED_PX + efforts.length * EFFORT_MAX_PX }}>
+			<table aria-label={unit === 'usd' ? 'Dollars by model and effort' : 'Tokens by model and effort'} className="hidden w-full table-fixed border-collapse min-[1100px]:table" style={{ maxWidth: TABLE_FIXED_PX + efforts.length * EFFORT_MAX_PX }}>
 				<colgroup>
 					<col style={{ width: NAME_PX }} />
 					<col style={{ width: AMOUNT_PX }} />
 					<col style={{ width: SHARE_PX }} />
+					<col style={{ width: RATE_PX }} />
+					<col style={{ width: PAIR_PX }} />
+					<col style={{ width: CACHE_PX }} />
 					<col style={{ width: BAR_PX }} />
 					{efforts.map((e) => (
 						<col key={e} />
@@ -110,7 +131,16 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 					<tr className="text-xs text-muted-foreground [&>th]:border-b">
 						<th scope="col" className="pb-1.5 text-left font-normal">Model</th>
 						<th scope="col" className="pb-1.5 text-right font-normal">{unit === 'usd' ? 'Dollars' : 'Tokens'}</th>
-						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '% of total'}</th>
+						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '% total'}</th>
+						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '$ / 1M'}</th>
+						<th scope="col" className="pb-1.5 pl-3 text-left font-normal whitespace-nowrap">
+							{total !== null && (
+								<Basis kind="term" explain={PAIR_EXPLAIN}>
+									Tokens vs dollars
+								</Basis>
+							)}
+						</th>
+						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">Cache read</th>
 						<th scope="col" className="pr-2 pb-1.5 pl-3 text-left font-normal">Main vs subagents</th>
 						{efforts.map((e) => (
 							<th key={e} scope="col" className="px-0.5 pb-1.5 text-center font-normal">
@@ -129,6 +159,11 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 								<RowAmount amount={r.all.total} unit={unit} />
 							</td>
 							<td className="num pl-2 text-right align-middle text-[13px] text-muted-foreground">{rowShare(r.all.total, total, unit)}</td>
+							<td className="num pl-2 text-right align-middle text-[13px]">{total !== null && <RateText mix={mixes.get(r.model)!} />}</td>
+							<td className="pl-3 align-middle">{total !== null && r.priced && <PairBar mix={mixes.get(r.model)!} max={pairScale} />}</td>
+							<td className="pl-2 text-right align-middle text-[13px]">
+								<CacheShares mix={mixes.get(r.model)!} className="items-end" />
+							</td>
 							<td className="pr-2 pl-3 align-middle">
 								<RoleBar row={r} unit={unit} />
 							</td>
@@ -147,8 +182,7 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 									<td className="num pt-1 text-right">
 										<RowAmount amount={r[role].total} unit={unit} />
 									</td>
-									<td />
-									<td />
+									<td colSpan={5} />
 									{efforts.map((e) => (
 										<td key={e} className="px-0.5 pt-1">
 											<EffortCell part={r[role]} effort={e} compact {...scale} />
@@ -159,7 +193,14 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 					</tbody>
 				))}
 			</table>
-			<div className="min-[900px]:hidden">
+			<div className="min-[1100px]:hidden">
+				{total !== null && (
+					<p className="pb-2 text-xs text-muted-foreground">
+						<Basis kind="term" explain={PAIR_EXPLAIN}>
+							How to read the tok and $ bars
+						</Basis>
+					</p>
+				)}
 				{rows.map((r) => (
 					<section key={r.model} className="space-y-2 border-t py-3 first:border-t-0 first:pt-0" aria-label={modelLabel(r.model)}>
 						<div className="flex items-baseline justify-between gap-3">
@@ -169,6 +210,16 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 								<NarrowShare share={rowShare(r.all.total, total, unit)} />
 							</span>
 						</div>
+						<div className="num flex flex-wrap items-baseline justify-between gap-x-3 text-[13px]">
+							{total !== null && (
+								<span>
+									<RateText mix={mixes.get(r.model)!} />
+									{mixes.get(r.model)!.rate !== null && <span className="text-muted-foreground"> / 1M tokens</span>}
+								</span>
+							)}
+							<NarrowCache mix={mixes.get(r.model)!} />
+						</div>
+						{total !== null && r.priced && <PairBar mix={mixes.get(r.model)!} max={pairScale} />}
 						<RoleBar row={r} unit={unit} />
 						<Strip efforts={efforts}>
 							{efforts.map((e) => (
@@ -321,6 +372,126 @@ function EffortCell({ part, effort, unit, max, compact = false, narrow = false }
 			<span className={cn('font-medium', compact ? 'text-xs' : 'text-[13px]')}>{shareText(value / rowValue)}</span>
 			{!compact && <span className="text-xs">{unit === 'usd' && narrow ? compactUsd(amount.usd) : cellText(amount, unit)}</span>}
 		</div>
+	)
+}
+
+/** The blended rate of the header: the same figure and popover as Usage on Plan, over the same filters. */
+function BlendedRate({ total }: { total: Amount }) {
+	const rate = rateOf(total)
+	if (rate === null) return null
+	return (
+		<span className="num text-[13px] text-muted-foreground">
+			<Basis kind={total.partial ? 'estimated' : 'exact'} explain={rateExplain(total.partial)}>
+				<b className="font-semibold text-foreground">{formatRate(rate)}</b> / 1M tokens
+			</Basis>
+		</span>
+	)
+}
+
+/** Priced tokens and dollars split by kind, each as a whole: what the cache is worth is the gap between the two bars. */
+function KindBars({ total }: { total: Amount }) {
+	const sum = (k: Kinds) => KIND_KEYS.reduce((s, key) => s + k[key], 0)
+	const tokens = sum(total.pricedByKind)
+	const dollars = sum(total.usdByKind)
+	const parts = (k: Kinds, text: (v: number) => string): Segment[] => KIND_KEYS.map((key) => ({ key, label: KIND_LABEL[key], ...KIND_FILL[key], value: k[key], text: text(k[key]) }))
+	const legend = KIND_KEYS.map((key) => ({ key, label: KIND_LABEL[key], color: KIND_FILL[key].color }))
+	const values = Object.fromEntries(KIND_KEYS.map((key) => [key, `${shareText(total.pricedByKind[key] / tokens)} of tokens · ${shareText(total.usdByKind[key] / dollars)} of dollars`]))
+	return (
+		<section aria-label="Tokens and dollars by kind" className="space-y-2">
+			<div className="grid grid-cols-[3.25rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
+				<span className="text-xs text-muted-foreground">Tokens</span>
+				<SegmentedBar label="Priced tokens by kind" height={24} parts={parts(total.pricedByKind, formatTokens)} />
+				<span className="text-xs text-muted-foreground">Dollars</span>
+				<SegmentedBar label="Dollars by kind" height={24} parts={parts(total.usdByKind, formatUsd)} />
+			</div>
+			<Legend items={legend} values={values} />
+		</section>
+	)
+}
+
+/** What one model brings to the blended rate: its rate, and its share of the priced tokens and of the dollars. */
+interface Mix {
+	readonly rate: number | null
+	readonly partial: boolean
+	readonly tokens: number
+	readonly dollars: number
+	/** Cache read as a share of the model's tokens, and of its dollars (null without a price). */
+	readonly cacheTokens: number | null
+	readonly cacheDollars: number | null
+}
+
+function mixOf(a: Amount, whole: Amount): Mix {
+	const wholePriced = pricedTokensOf(whole)
+	return {
+		rate: rateOf(a),
+		partial: a.partial,
+		tokens: wholePriced > 0 ? pricedTokensOf(a) / wholePriced : 0,
+		dollars: whole.rateUsd > 0 ? a.rateUsd / whole.rateUsd : 0,
+		cacheTokens: a.tokens > 0 ? a.byKind.cacheRead / a.tokens : null,
+		cacheDollars: a.rateUsd > 0 ? a.usdByKind.cacheRead / a.rateUsd : null,
+	}
+}
+
+/** The longest bar of the table, so the shares of every model share one scale. */
+const pairMax = (mixes: readonly Mix[]): number => Math.max(0, ...mixes.flatMap((m) => [m.tokens, m.dollars]))
+
+function RateText({ mix }: { mix: Mix }) {
+	if (mix.rate === null) return <span aria-label="no price">–</span>
+	const text = `${mix.partial ? '~' : ''}${formatRate(mix.rate)}`
+	return mix.partial ? (
+		<Basis kind="estimated" explain={rateExplain(true)}>
+			{text}
+		</Basis>
+	) : (
+		<>{text}</>
+	)
+}
+
+/** Share of tokens above share of dollars, one scale for every row. */
+function PairBar({ mix, max }: { mix: Mix; max: number }) {
+	const lines = [
+		{ label: 'tok', share: mix.tokens, color: NEUTRAL[3]!.color },
+		{ label: '$', share: mix.dollars, color: NEUTRAL[0]!.color },
+	]
+	return (
+		<div role="img" aria-label={`Share of tokens ${shareText(mix.tokens)}, share of dollars ${shareText(mix.dollars)}`} className="num space-y-1">
+			{lines.map((l) => (
+				<div key={l.label} aria-hidden className="flex items-center gap-1.5 text-xs leading-none">
+					<span className="w-[18px] text-muted-foreground">{l.label}</span>
+					<span className="h-2 min-w-0 flex-1 rounded-full" style={{ background: 'var(--chart-track)' }}>
+						<span className="block h-full rounded-full" style={{ width: `${max > 0 ? (l.share / max) * 100 : 0}%`, minWidth: l.share > 0 ? 3 : 0, background: l.color }} />
+					</span>
+					<span className="w-[30px] text-right">{shareText(l.share)}</span>
+				</div>
+			))}
+		</div>
+	)
+}
+
+/** "88% tok" over "31% $": cache read's part of the model's tokens and of its dollars. */
+function CacheShares({ mix, className }: { mix: Mix; className?: string }) {
+	if (mix.cacheTokens === null) return null
+	return (
+		<span className={cn('num flex flex-col leading-tight', className)}>
+			<span>
+				{shareText(mix.cacheTokens)} <span className="text-muted-foreground">tok</span>
+			</span>
+			{mix.cacheDollars !== null && (
+				<span>
+					{shareText(mix.cacheDollars)} <span className="text-muted-foreground">$</span>
+				</span>
+			)}
+		</span>
+	)
+}
+
+/** "cache read 88% of tokens · 31% of dollars", named in full because the narrow block has no column heads. */
+function NarrowCache({ mix }: { mix: Mix }) {
+	if (mix.cacheTokens === null) return null
+	return (
+		<span className="text-muted-foreground">
+			cache read {shareText(mix.cacheTokens)} of tokens{mix.cacheDollars !== null && ` · ${shareText(mix.cacheDollars)} of dollars`}
+		</span>
 	)
 }
 

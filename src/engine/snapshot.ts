@@ -16,7 +16,7 @@ import type {
 	ToolSpan,
 } from '../domain.ts'
 import { analyzeCacheBreaks, type CacheBreakEvent } from './breaks.ts'
-import { priceRequest, resolveRequestTierPrices, type PriceSnapshot } from './cost.ts'
+import { priceRequest, resolveRequestTierPrices, type PriceSnapshot, type UsdByKind } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { linkSessionToPrs, type PrCandidate, type SessionPrLink } from './project.ts'
 import { buildSlices, timeSplit } from './slices.ts'
@@ -204,6 +204,12 @@ export function promptOf(request: Request): number {
 export function priceOf(snapshots: readonly PriceSnapshot[], request: Request): number | null {
 	const priced = priceRequest(snapshots, request)
 	return priced.kind === 'priced' ? priced.costUsd : null
+}
+
+/** The request's dollars and the same dollars by token kind, or null without a price. */
+function priceWithKinds(snapshots: readonly PriceSnapshot[], request: Request): { usd: number; byKind: UsdByKind } | null {
+	const priced = priceRequest(snapshots, request)
+	return priced.kind === 'priced' ? { usd: priced.costUsd, byKind: priced.byKind } : null
 }
 
 /** Estimated tokens of a tool result, from its characters at the default ratio of the reading model. */
@@ -412,6 +418,16 @@ export interface TokenColumns {
 	readonly unpriced: number[]
 }
 
+/**
+ * `core.daily` only: the row's `usd` split by token kind, `null` exactly when `usd` is. Output is the rest:
+ * `usd` minus these three. They are summed from the same requests as `usd`, so the split is exact.
+ */
+export interface DailyUsdKinds {
+	readonly usdUncached: (number | null)[]
+	readonly usdCacheRead: (number | null)[]
+	readonly usdCacheWrite: (number | null)[]
+}
+
 export interface UsageDims {
 	readonly harness: string[]
 	readonly subscription: (string | null)[]
@@ -470,7 +486,7 @@ export interface CoverageRow {
 export interface CorePart extends PartBase<'core'> {
 	readonly timeZone: string
 	readonly dims: UsageDims & { readonly day: string[] }
-	readonly daily: UsageColumns & { readonly day: number[] }
+	readonly daily: UsageColumns & DailyUsdKinds & { readonly day: number[] }
 	readonly subscriptions: readonly SnapshotSubscription[]
 	readonly coverage: readonly CoverageRow[]
 	readonly priceWarnings: readonly string[]
@@ -701,7 +717,10 @@ class TokenAcc {
 	priced = 0
 	unpriced = 0
 	unpricedTokens = 0
-	add(request: Request, usd: number | null): void {
+	usdUncached = 0
+	usdCacheRead = 0
+	usdCacheWrite = 0
+	add(request: Request, usd: number | null, byKind: UsdByKind | null = null): void {
 		const t = request.tokens
 		this.requests += 1
 		this.uncached += t.uncached
@@ -714,6 +733,11 @@ class TokenAcc {
 		} else {
 			this.usd += usd
 			this.priced += 1
+			if (byKind !== null) {
+				this.usdUncached += byKind.uncached
+				this.usdCacheRead += byKind.cacheRead
+				this.usdCacheWrite += byKind.cacheWrite
+			}
 		}
 	}
 }
@@ -906,9 +930,10 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 	const infos = threadInfos(input.threads, input.codexThreads)
 	const info = (thread: ThreadId) => infos.get(thread) ?? UNKNOWN_THREAD(thread)
 	const byThread = liveRequestsByThread(input.requests)
-	const usdById = new Map<Request, number | null>()
-	for (const list of byThread.values()) for (const request of list) usdById.set(request, priceOf(input.snapshots, request))
-	const usd = (request: Request) => usdById.get(request) ?? null
+	const priceById = new Map<Request, { usd: number; byKind: UsdByKind } | null>()
+	for (const list of byThread.values()) for (const request of list) priceById.set(request, priceWithKinds(input.snapshots, request))
+	const usd = (request: Request) => priceById.get(request)?.usd ?? null
+	const kindsOf = (request: Request) => priceById.get(request)?.byKind ?? null
 
 	// core and hourly
 	const subscriptionOf = requestSubscriptions(input.subscriptions)
@@ -957,7 +982,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 				dc = { key: dKey, day, acc: new TokenAcc() }
 				dailyCells.set(dk, dc)
 			}
-			dc.acc.add(request, price)
+			dc.acc.add(request, price, kindsOf(request))
 			if (at >= hourlyFrom) {
 				const hKey = hourly.keyOf(ti, request)
 				const hour = Math.floor(at / 3_600_000)
@@ -971,11 +996,15 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			}
 		}
 	}
-	const dailyCols = { day: [] as number[], ...usageColumns() }
+	const dailyCols = { day: [] as number[], ...usageColumns(), usdUncached: [] as (number | null)[], usdCacheRead: [] as (number | null)[], usdCacheWrite: [] as (number | null)[] }
 	for (const cell of dailyCells.values()) {
 		dailyCols.day.push(cell.day)
 		pushUsageKey(dailyCols, cell.key)
 		pushTokens(dailyCols, cell.acc)
+		const priced = cell.acc.priced > 0
+		dailyCols.usdUncached.push(priced ? roundUsd(cell.acc.usdUncached) : null)
+		dailyCols.usdCacheRead.push(priced ? roundUsd(cell.acc.usdCacheRead) : null)
+		dailyCols.usdCacheWrite.push(priced ? roundUsd(cell.acc.usdCacheWrite) : null)
 	}
 	const hourlyCols = { hour: [] as number[], ...usageColumns() }
 	for (const cell of hourlyCells.values()) {

@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import type { IsoDay } from '@/shell/filters'
+import { coreRows, usageTotals } from '@/screens/plan/model'
+import { ratePer1M } from '@/shell/rate'
 import { coreOf, type Row } from './fixture'
-import { effortColumns, modelsView, showsSplit, type ModelsFilter } from './view'
+import { effortColumns, modelsView, rateOf, showsSplit, type Amount, type ModelsFilter } from './view'
 
 const november: ModelsFilter = { range: { from: '2026-11-01' as IsoDay, to: '2026-11-30' as IsoDay }, harnesses: new Set(['claude', 'codex']), repo: { kind: 'all' } }
 
@@ -17,14 +19,14 @@ describe('modelsView', () => {
 		])
 		const view = modelsView(core, november, 'usd')
 		const opus = view.rows[0]!
-		expect(opus.all.total).toEqual({ tokens: 187, usd: 19, unpricedTokens: 0 })
-		expect(opus.main.byEffort.get('high')).toEqual({ tokens: 107, usd: 11, unpricedTokens: 0 })
-		expect(opus.sub.total).toEqual({ tokens: 80, usd: 8, unpricedTokens: 0 })
+		expect(opus.all.total).toMatchObject({ tokens: 187, usd: 19, unpricedTokens: 0 })
+		expect(opus.main.byEffort.get('high')).toMatchObject({ tokens: 107, usd: 11, unpricedTokens: 0 })
+		expect(opus.sub.total).toMatchObject({ tokens: 80, usd: 8, unpricedTokens: 0 })
 		expect(view.main.usd).toBe(11)
 		expect(view.sub.usd).toBe(8)
 		expect(view.other.usd).toBe(0)
 		const others = modelsView(core, { ...november, repo: { kind: 'others' } }, 'usd')
-		expect(others.total).toEqual({ tokens: 7, usd: 1, unpricedTokens: 0 })
+		expect(others.total).toMatchObject({ tokens: 7, usd: 1, unpricedTokens: 0 })
 	})
 
 	test('subagent and workflow threads are subagents; auto-review, automation and unknown roles are other', () => {
@@ -52,8 +54,37 @@ describe('modelsView', () => {
 			['opus', true],
 			['gpt-6.2-sol', false],
 		])
-		expect(view.rows[0]!.all.total).toEqual({ tokens: 140, usd: 10, unpricedTokens: 40 })
-		expect(view.total).toEqual({ tokens: 5_140, usd: 10, unpricedTokens: 5_040 })
+		expect(view.rows[0]!.all.total).toMatchObject({ tokens: 140, usd: 10, unpricedTokens: 40 })
+		expect(view.total).toMatchObject({ tokens: 5_140, usd: 10, unpricedTokens: 5_040 })
+	})
+
+	test('the blended rate is the rate Plan shows for the same filters, partly priced rows included', () => {
+		const core = coreOf([
+			{ model: 'opus', effort: 'high', tokens: 2_000_000, usd: 30, kinds: { uncached: 100_000, cacheRead: 1_500_000, cacheWrite: 100_000, usdUncached: 5, usdCacheRead: 3, usdCacheWrite: 4 } },
+			// 1 of 4 requests has no price: a quarter of the row's tokens leave the rate's denominator.
+			{ model: 'opus', effort: 'low', tokens: 400_000, usd: 8, requests: 4, unpriced: 1 },
+			{ model: 'sonnet', effort: 'high', tokens: 1_000_000, usd: 6 },
+			{ harness: 'codex', model: 'gpt-6.2-sol', effort: 'max', tokens: 5_000_000, usd: null },
+			{ day: '2026-10-31', model: 'opus', effort: 'high', tokens: 999_999, usd: 999 },
+		])
+		const view = modelsView(core, november, 'usd')
+		const plan = usageTotals(coreRows(core), { range: november.range, harnesses: november.harnesses, repo: november.repo }, 'usd', '2026-11-30' as IsoDay)
+		expect(rateOf(view.total)).toBe(ratePer1M(plan.total))
+		expect(view.total.partial).toBe(plan.partial)
+		expect(plan.partial).toBe(true)
+		expect(rateOf(view.total)).toBeCloseTo(44 / ((2_000_000 + 300_000 + 1_000_000) / 1e6), 9)
+	})
+
+	test('dollars by kind follow the row: output is the rest, and the priced tokens leave the unpriced out', () => {
+		const core = coreOf([
+			{ model: 'opus', effort: 'high', tokens: 1_000, usd: 10, kinds: { uncached: 100, cacheRead: 600, cacheWrite: 100, usdUncached: 1, usdCacheRead: 2, usdCacheWrite: 3 } },
+			{ model: 'opus', effort: 'high', tokens: 500, usd: null },
+		])
+		const total = modelsView(core, november, 'usd').rows[0]!.all.total
+		expect(total.usdByKind).toEqual({ uncached: 1, cacheRead: 2, cacheWrite: 3, output: 4 })
+		expect(Object.values(total.usdByKind).reduce((a, b) => a + b, 0)).toBe(total.usd)
+		expect(total.byKind).toEqual({ uncached: 100, cacheRead: 600, cacheWrite: 100, output: 700 })
+		expect(total.pricedByKind).toEqual({ uncached: 100, cacheRead: 600, cacheWrite: 100, output: 200 })
 	})
 
 	test('priced models sort by the unit, so Tokens can reorder them', () => {
@@ -145,8 +176,9 @@ describe('the Main agent and Subagents rule', () => {
 	})
 
 	test('needs both parts of the model, measured against all its roles', () => {
-		const main = { total: { tokens: 10, usd: 0, unpricedTokens: 0 }, byEffort: new Map([['high', { tokens: 10, usd: 0, unpricedTokens: 0 }]]) }
-		const sub = { total: { tokens: 10, usd: 0, unpricedTokens: 0 }, byEffort: new Map([['low', { tokens: 10, usd: 0, unpricedTokens: 0 }]]) }
+		const ten = { tokens: 10, usd: 0, unpricedTokens: 0 } as Amount
+		const main = { total: ten, byEffort: new Map([['high', ten]]) }
+		const sub = { total: ten, byEffort: new Map([['low', ten]]) }
 		expect(showsSplit(main, sub, 20, 20)).toBe(true)
 		expect(showsSplit(main, sub, 1_000, 1_000)).toBe(false)
 	})

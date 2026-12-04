@@ -57,7 +57,7 @@ describe('Models screen', () => {
 	test('Tokens: every model is a row, shaded by tokens, and nothing is folded', () => {
 		const html = text(render('tokens'))
 		expect(html).toContain('gpt-6.2-sol')
-		expect(html).not.toContain('no price')
+		expect(html).not.toContain('has no price')
 		expect(html).toContain('shade = tokens')
 		expect(html.indexOf('opus-5-5')).toBeLessThan(html.indexOf('sonnet-5-5'))
 	})
@@ -96,8 +96,8 @@ describe('Models screen', () => {
 	test('$: each priced row shows its share of the priced total, wide and narrow, and the fold shows none', () => {
 		const html = render('usd')
 		expect(text(table(html))).toMatch(/sonnet-5-5 \$56\.00 58% .*opus-5-5 \$41\.00 42%/)
-		expect(text(html.slice(html.indexOf('min-[900px]:hidden')))).toMatch(/sonnet-5-5 \$56\.00 58% of total/)
-		expect(text(table(html))).toContain('% of total')
+		expect(text(html.slice(html.indexOf('min-[1100px]:hidden')))).toMatch(/sonnet-5-5 \$56\.00 58% of total/)
+		expect(text(table(html))).toContain('% total')
 		expect(text(html)).toMatch(/1 model has no price \(30 tok\) shade/)
 	})
 
@@ -116,6 +116,39 @@ describe('Models screen', () => {
 		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={unpriced} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
 		expect(text(html)).toContain('2.00K tok')
 		expect(html).not.toContain('$0')
+	})
+
+	describe('rate and cache', () => {
+		const mix = coreOf([
+			{ model: 'claude-opus-5-5', effort: 'high', tokens: 1_000_000, usd: 30, kinds: { uncached: 100_000, cacheRead: 800_000, cacheWrite: 50_000, usdUncached: 5, usdCacheRead: 6, usdCacheWrite: 4 } },
+			{ model: 'claude-sonnet-5-5', effort: 'high', tokens: 3_000_000, usd: 10, kinds: { uncached: 300_000, cacheRead: 2_400_000, cacheWrite: 150_000, usdUncached: 1, usdCacheRead: 2, usdCacheWrite: 1 } },
+			{ harness: 'codex', model: 'gpt-6.2-sol', effort: 'max', tokens: 500_000, usd: null },
+		])
+		const renderMix = (unit: 'usd' | 'tokens') => renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={mix} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+
+		test('the header carries the blended rate, in both units', () => {
+			expect(text(renderMix('usd'))).toMatch(/Models \$40\.00 .*\$10\.00 \/ 1M tokens/)
+			expect(text(renderMix('tokens'))).toMatch(/Models 4\.50M tok .*\$10\.00 \/ 1M tokens/)
+		})
+
+		test('each model has its rate, its shares of tokens and dollars, and its cache read shares, wide and narrow', () => {
+			const html = renderMix('usd')
+			expect(text(table(html))).toMatch(/opus-5-5 \$30\.00 75% \$30\.00 tok 25% \$ 75% 80% tok 20% \$ .*sonnet-5-5 \$10\.00 25% \$3\.33 tok 75% \$ 25% 80% tok 20% \$/)
+			const narrow = text(html.slice(html.indexOf('min-[1100px]:hidden')))
+			expect(narrow).toMatch(/opus-5-5 \$30\.00 75% of total \$30\.00 \/ 1M tokens cache read 80% of tokens · 20% of dollars tok 25% \$ 75%/)
+		})
+
+		test('two bars split the priced tokens and the dollars by kind, with the shares named', () => {
+			const html = text(renderMix('usd'))
+			expect(html).toContain('Cache read 80% of tokens · 20% of dollars')
+			expect(html).toContain('Uncached input 10% of tokens · 15% of dollars')
+		})
+
+		test('a model with no price has no rate and no bars, and the shares leave it out; its cache read is still of its tokens', () => {
+			const html = text(table(renderMix('tokens')))
+			expect(html).toMatch(/gpt-6\.2-sol 500K tok 11% – 0% tok/)
+			expect(html).not.toMatch(/gpt-6\.2-sol.*tok \d+% \$ \d+%.*shade/)
+		})
 	})
 
 	test('an empty filter says so instead of a $0 table', () => {

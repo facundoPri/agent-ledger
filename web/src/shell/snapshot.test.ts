@@ -120,6 +120,9 @@ describe('shellSnapshotFromCore', () => {
 				output: [1, 2, 3, 0],
 				usd: [1.5, 2, null, null],
 				unpriced: [0, 0, 1, 1],
+				usdUncached: [1.5, 2, null, null],
+				usdCacheRead: [0, 0, null, null],
+				usdCacheWrite: [0, 0, null, null],
 			},
 			subscriptions: [{ id: 'claude:x:default', harness: 'claude', label: 'Max 20x', limitBucket: 'default', kind: 'windows', lastActivityAt: 1, inactive: false }],
 			coverage: [],
@@ -139,7 +142,7 @@ describe('shellSnapshotFromCore', () => {
 	})
 
 	test('a row with some unpriced requests counts as unpriced, never as a partial dollar sum', () => {
-		const daily = { day: [0, 0], harness: [0, 0], subscription: [0, 0], model: [0, 0], effort: [0, 0], role: [0, 0], repo: [0, 0], requests: [1, 3], uncached: [10, 20], cacheRead: [0, 0], cacheWrite: [0, 0], output: [0, 0], usd: [1, 2], unpriced: [0, 1] }
+		const daily = { day: [0, 0], harness: [0, 0], subscription: [0, 0], model: [0, 0], effort: [0, 0], role: [0, 0], repo: [0, 0], requests: [1, 3], uncached: [10, 20], cacheRead: [0, 0], cacheWrite: [0, 0], output: [0, 0], usd: [1, 2], unpriced: [0, 1], usdUncached: [1, 2], usdCacheRead: [0, 0], usdCacheWrite: [0, 0] }
 		const dims = { day: ['2026-11-04'], harness: ['claude'], subscription: [null], model: ['a'], effort: ['high'], role: ['main'], repo: ['big'] }
 		const core = { part: 'core', version: 'v', builtAt: 1, timeZone: 'UTC', dims, daily, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
 		expect(shellSnapshotFromCore(core).repoDays).toEqual([
