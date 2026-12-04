@@ -7,6 +7,7 @@ import { STATUS, TIME_KIND, type ModelPalette } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
 import { busyStretches, modelLookup, modelSwitches, type SubagentRow, type ThreadView } from './detail-model'
 import { clock, formatDuration } from './list-model'
+import { stretchLabel, type Stretch } from './stretch'
 import { Amount } from './ui'
 import type { Unit } from '@/shell/filters'
 
@@ -21,10 +22,12 @@ export interface TimelineProps {
 	readonly unit: Unit
 	readonly onCall: (spanId: string) => void
 	readonly onGroup: (mark: number) => void
+	readonly stretch: Stretch | null
+	readonly onStretch: (stretch: Stretch | null) => void
 }
 
 /** Lanes for Model, Tools, Skills, You and Subagents, every subagent drawn, idle gaps folded. */
-export function Timeline({ detail: d, views, subagents, palette, unit, onCall, onGroup }: TimelineProps) {
+export function Timeline({ detail: d, views, subagents, palette, unit, onCall, onGroup, stretch, onStretch }: TimelineProps) {
 	const { lanes, markers, models, anyTool, anyFailed, anyYou } = useMemo(() => {
 		const roots = new Set(views.filter((v) => v.role !== 'subagent').map((v) => v.id))
 		const lookups = new Map(views.map((v) => [v.id, modelLookup(d, v.rows)]))
@@ -112,7 +115,17 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 	const sampled = d.spans.marks < d.spans.toolCalls || d.requests.merged
 	return (
 		<div className="flex flex-col gap-1.5">
-			<PackedLanes lanes={lanes} markers={markers} foldOverMs={FOLD_OVER_MS} label="Session timeline" />
+			{stretch !== null && (
+				<div className="flex items-center text-xs tabular-nums">
+					<span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-px text-muted-foreground">
+						{stretchLabel(stretch)} ·
+						<button type="button" className="rounded-sm underline hover:text-foreground" onClick={() => onStretch(null)}>
+							Reset
+						</button>
+					</span>
+				</div>
+			)}
+			<PackedLanes lanes={lanes} markers={markers} foldOverMs={FOLD_OVER_MS} label="Session timeline" view={stretch} onSelect={onStretch} />
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 				<Legend items={legend} />
 				{sampled && (

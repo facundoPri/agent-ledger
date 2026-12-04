@@ -80,11 +80,15 @@ _Avoid_: Trigger, cause
 
 **Repo**:
 The git repository a session ran in, identified by the git common dir and its remote, or by the Orca `workspaces/<repo>/<worktree>` path when the worktree is gone. A Thread stores it as `repo_key`, and `repo_resolution` says which step matched: `git`, `orca-path`, or `none`. Replaces "workspace" in filters.
-_Avoid_: Workspace, project, folder, directory (a worktree is one checkout of a repo and does not split it)
+_Avoid_: Workspace, project, directory (a worktree is one checkout of a repo and does not split it)
 
 **Others**:
-Sessions outside any repo, such as general orchestrators. A Thread whose `repo_resolution` is `none`.
+Sessions outside any repo, such as general orchestrators. A Thread whose `repo_resolution` is `none`. The Repos screen calls the row "No repo"; the global repo filter keeps "Others".
 _Avoid_: Unknown, uncategorized
+
+**Folder**:
+The working directory of a session's first request that has one, with the home directory written as `~`. A path only. Inside a repo the Repos screen shows it from the worktree or repo root; a session with none is "unknown folder".
+_Avoid_: Directory, workspace
 
 **Harness**:
 The agent program that ran a session: Claude Code, Codex, Antigravity, opencode, or pi. A GPT model run inside Claude Code belongs to the Claude harness but does not spend the Claude subscription. `Thread.provider` names the harness.

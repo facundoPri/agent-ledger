@@ -5,7 +5,7 @@ import { modelPalette } from '@/charts/palette'
 import { Ranking } from './list'
 import type { SessionRow } from './list-model'
 
-const base: SessionRow = { id: 's', harness: 'claude', repo: 'owner/app', worktree: 'wt', start: new Date('2026-12-02T14:10:00').getTime(), end: new Date('2026-12-02T15:30:00').getTime(), activeMs: 72 * 60_000, subagents: 3, requests: 412, tokens: 5_000, cacheShare: 0.91, usd: 4.2, unpriced: 0, unpricedTokens: 0, rebuilds: 2, topModel: 'claude-opus-5-5', topClass: 'git', classes: [], skills: [], pr: 'owner/app#161' }
+const base: SessionRow = { id: 's', harness: 'claude', repo: 'owner/app', worktree: 'wt', folder: null, start: new Date('2026-12-02T14:10:00').getTime(), end: new Date('2026-12-02T15:30:00').getTime(), activeMs: 72 * 60_000, subagents: 3, requests: 412, tokens: 5_000, cacheShare: 0.91, usd: 4.2, unpriced: 0, unpricedTokens: 0, rebuilds: 2, topModel: 'claude-opus-5-5', topClass: 'git', classes: [], skills: [], pr: 'owner/app#161' }
 const total = { usd: 4.2, tokens: 5_000, unpriced: 0, unpricedTokens: 0 }
 const render = (row: Partial<SessionRow>, unit: 'usd' | 'tokens' = 'usd') =>
 	renderToString(<Ranking rows={[{ ...base, ...row }]} unit={unit} sort="spend" onSort={() => {}} palette={modelPalette(['claude-opus-5-5'])} selected={null} total={total} />).replace(/<!-- -->/g, '')

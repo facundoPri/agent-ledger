@@ -10,7 +10,7 @@ vi.mock('@/orca', () => ({ host: { request: async () => ({}), on: () => ({ dispo
 const NOW = new Date(2026, 10, 26, 15).getTime()
 const today = '2026-11-26' as IsoDay
 
-function render(opts: { scenario?: Scenario; harnesses?: string[]; unit?: Unit; wide?: boolean; repo?: RepoFilter; partlyPriced?: boolean } = {}) {
+function render(opts: { empty?: boolean; scenario?: Scenario; harnesses?: string[]; unit?: Unit; wide?: boolean; repo?: RepoFilter; partlyPriced?: boolean } = {}) {
 	const f = planFixture(NOW, opts.scenario ?? 'full')
 	if (opts.partlyPriced) {
 		f.core.daily.usd.forEach((u, i) => {
@@ -19,13 +19,30 @@ function render(opts: { scenario?: Scenario; harnesses?: string[]; unit?: Unit; 
 			f.core.daily.unpriced[i] = 1
 		})
 	}
+	const core = opts.empty ? { ...f.core, daily: Object.fromEntries(Object.keys(f.core.daily).map((k) => [k, []])) as unknown as typeof f.core.daily, dims: { ...f.core.dims, harness: [] } } : f.core
 	const filters = { range: resolveRange({ kind: 'preset', preset: 'this-month' }, today), harnesses: new Set(opts.harnesses ?? ['claude', 'codex']), repo: opts.repo ?? { kind: 'all' as const }, unit: opts.unit ?? 'usd', priced: true }
-	return renderToString(<PlanBody core={f.core} hourly={f.hourly} plan={{ kind: 'ready', plan: f.plan, timeZone: 'UTC', errorName: null }} sessions={f.sessions} filters={filters} today={today} now={NOW} wide={opts.wide ?? true} onPickDay={() => undefined} />).replaceAll('<!-- -->', '')
+	return renderToString(<PlanBody core={core} hourly={f.hourly} plan={{ kind: 'ready', plan: f.plan, timeZone: 'UTC', errorName: null }} sessions={f.sessions} filters={filters} today={today} now={NOW} wide={opts.wide ?? true} onPickDay={() => undefined} />).replaceAll('<!-- -->', '')
 }
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 
 describe('Plan', () => {
+	test('an empty ledger with subscriptions keeps Limits and says there are no sessions in place of Usage', () => {
+		const t = text(render({ empty: true, harnesses: [] }))
+		expect(t).toMatch(/Limits per account, right now.*Claude Max 20x/)
+		expect(t).toContain('No sessions yet. Run an agent, then come back.')
+		expect(t).not.toMatch(/Usage|Where it went|NaN/)
+	})
+
+	test('an empty ledger with no subscription is the one line alone', () => {
+		const f = planFixture(NOW, 'full')
+		const core = { ...f.core, daily: Object.fromEntries(Object.keys(f.core.daily).map((k) => [k, []])) as never, subscriptions: [] }
+		const filters = { range: resolveRange({ kind: 'preset', preset: 'this-month' }, today), harnesses: new Set<string>(), repo: { kind: 'all' as const }, unit: 'usd' as Unit, priced: true }
+		const plan = { ...f.plan, subscriptions: [] }
+		const html = renderToString(<PlanBody core={core} hourly={null} plan={{ kind: 'ready', plan, timeZone: 'UTC', errorName: null }} filters={filters} today={today} now={NOW} wide onPickDay={() => undefined} />)
+		expect(text(html.replaceAll('<!-- -->', '')).trim()).toBe('Plan No sessions yet. Run an agent, then come back.')
+	})
+
 	test('Limits: a row per subscription with 5 h and Week meters, the monthly cap, and the account mark', () => {
 		const t = text(render({ harnesses: ['claude', 'codex', 'opencode'] }))
 		expect(t).toContain('Limits per account, right now')
