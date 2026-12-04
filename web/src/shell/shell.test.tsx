@@ -115,7 +115,10 @@ describe('shell', () => {
 	})
 
 	test('Plan opens on Limits and Usage', () => {
-		expect(render('#plan')).toMatch(/Reading limits…[\s\S]*Usage/)
+		const one = Object.fromEntries(Object.keys(columns).map((k) => [k, [0]])) as unknown as CorePart['daily']
+		const filled = { ...core, dims: { ...dims, day: ['2026-11-27'], harness: ['claude'], subscription: [null], model: ['m'], effort: [null], role: ['main'], repo: [null] }, daily: one } as unknown as CorePart
+		const html = renderToString(<Shell route={parseHash('#plan')} filters={DEFAULT_FILTERS} today={'2026-11-27' as IsoDay} snapshot={snapshot} core={filled} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+		expect(html).toMatch(/Reading limits…[\s\S]*Usage/)
 	})
 
 	test('a screen gets the core part and can change the filters', () => {
@@ -136,5 +139,16 @@ describe('shell', () => {
 		expect(html).toMatch(/aria-describedby="([^"]+)"/)
 		expect(html).toContain('role="tooltip"')
 		expect(html).toContain('From the last read, 6 h old.')
+	})
+
+	test('an empty ledger says so on every screen but Settings, and a filter with no match does not', () => {
+		const empty = { ...snapshot, repoDays: [] }
+		const line = 'No sessions yet. Run an agent, then come back.'
+		const renderEmpty = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} today={'2026-11-27' as IsoDay} snapshot={empty} core={core} onFilters={() => undefined} />)
+		for (const hash of ['#models', '#sessions', '#tools', '#repos', '#sessions/s1']) expect(renderEmpty(hash)).toContain(line)
+		expect(renderEmpty('#settings')).not.toContain(line)
+		expect(renderEmpty('#settings')).toContain('href="#plan"')
+		const nothing = { ...DEFAULT_FILTERS, range: { kind: 'exact' as const, from: '2020-01-01' as IsoDay, to: '2020-01-02' as IsoDay } }
+		expect(render('#models', nothing)).not.toContain(line)
 	})
 })

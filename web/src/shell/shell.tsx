@@ -11,7 +11,7 @@ import type { Filters, IsoDay } from './filters'
 import { Footer } from './footer'
 import { Nav, SettingsLink } from './nav'
 import { routeHref, routeScreen, type Route } from './route'
-import type { ScreenProps } from './screen'
+import { EmptyLedger, type ScreenProps } from './screen'
 import { resolveFilters, type ShellSnapshot } from './snapshot'
 import { UnitToggle } from './unit-toggle'
 
@@ -24,6 +24,9 @@ interface ShellProps {
 	readonly core: CorePart
 	readonly onFilters: (patch: Partial<Filters>) => void
 }
+
+/** Plan shows its own empty state: the subscriptions found before any session still show their limits. */
+const isPlan = (route: Route): boolean => route.kind === 'screen' && route.screen === 'plan'
 
 function Screen(props: ScreenProps) {
 	switch (props.route.kind) {
@@ -73,7 +76,11 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 			</header>
 			<main className="mt-3 min-w-0 flex-1">
 				<PanelErrorBoundary resetKey={routeHref(route)}>
-					<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
+					{snapshot.repoDays.length === 0 && route.kind !== 'settings' && !isPlan(route) ? (
+						<EmptyLedger />
+					) : (
+						<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
+					)}
 				</PanelErrorBoundary>
 			</main>
 			<Footer asOf={snapshot.asOf} pricesAsOf={core.pricesAsOf ?? null} dollars={resolved.unit === 'usd'} />
