@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CallTextPart } from '../../../../src/adapters/claude-call-text.ts'
 import type { SpanTextResponse } from '../../../../src/plugin/protocol.ts'
 import { host } from '@/orca'
@@ -66,10 +66,14 @@ export function Part({ title, part, missing }: { title: string; part: CallTextPa
 export function CallText({ sessionId, spanId }: { sessionId: string; spanId: string }) {
 	const [state, setState] = useState<CallTextState>({ kind: 'idle' })
 	const [ask, setAsk] = useState(0)
+	// A button that was pressed leaves the DOM when the state changes: the next one takes focus, so keyboard focus stays in the drawer. Not on first render, or it would take focus from the drawer.
+	const [touched, setTouched] = useState(false)
+	const section = useRef<HTMLElement>(null)
 	useEffect(() => {
 		if (ask === 0) return
 		const abort = new AbortController()
 		setState({ kind: 'loading' })
+		section.current?.focus({ preventScroll: true })
 		host
 			.request('span-text', { id: sessionId, span: spanId }, { signal: abort.signal })
 			.then((reply) => !abort.signal.aborted && setState({ kind: 'done', reply }))
@@ -77,17 +81,18 @@ export function CallText({ sessionId, spanId }: { sessionId: string; spanId: str
 		return () => abort.abort()
 	}, [ask, sessionId, spanId])
 	const hide = () => {
+		setTouched(true)
 		setAsk(0)
 		setState({ kind: 'idle' })
 	}
 	const reply = state.kind === 'done' ? state.reply : null
 	const note = reply === null ? null : noteFor(reply)
 	return (
-		<section className="mt-4" aria-live="polite">
+		<section ref={section} tabIndex={-1} className="mt-4 outline-none" aria-live="polite">
 			<h3 className="mb-1.5 text-xs font-semibold">Text</h3>
 			{state.kind === 'idle' && (
 				<>
-					<button type="button" title="Reads the arguments and the result from the transcript on this computer. Nothing is stored." className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
+					<button type="button" title="Reads the arguments and the result from the transcript on this computer. Nothing is stored." autoFocus={touched} className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
 						Show text
 					</button>
 				</>
@@ -98,7 +103,7 @@ export function CallText({ sessionId, spanId }: { sessionId: string; spanId: str
 					<p role={reply.status === 'error' ? 'alert' : undefined} className="mb-2 text-muted-foreground">
 						{note}
 					</p>
-					<button type="button" className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
+					<button type="button" autoFocus className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
 						Try again
 					</button>
 				</>
@@ -107,7 +112,7 @@ export function CallText({ sessionId, spanId }: { sessionId: string; spanId: str
 				<>
 					<Part title="Arguments" part={reply.input} missing="The transcript has no arguments for this call." />
 					<Part title="Result" part={reply.output} missing="No result is in the transcript yet." />
-					<button type="button" className="mt-3 rounded-md border px-2.5 py-1 hover:bg-muted" onClick={hide}>
+					<button type="button" autoFocus className="mt-3 rounded-md border px-2.5 py-1 hover:bg-muted" onClick={hide}>
 						Hide text
 					</button>
 				</>
