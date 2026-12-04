@@ -24,6 +24,7 @@ import {
 	type ThreadView,
 } from './detail-model'
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
+import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
 import { Amount, Chip, Count, Figure, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 
@@ -46,6 +47,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 	const t = d.totals
 	const tokens = t.uncached + t.cacheRead + t.cacheWrite + t.output
 	const subagentCount = views.filter((v) => v.role === 'subagent').length
+	const [stretch, setStretch] = useState<Stretch | null>(null)
 	const extent = useMemo(() => {
 		let start = Infinity
 		let end = -Infinity
@@ -83,20 +85,24 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 				</div>
 			</header>
 			<TimeSplit detail={d} />
-			<CacheSection detail={d} openRequest={openRequest} />
+			<CacheSection detail={d} openRequest={openRequest} stretch={stretch} />
 			<section aria-label="Timeline">
 				<SectionTitle>Timeline</SectionTitle>
-				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onGroup={openGroup} />
+				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onGroup={openGroup} stretch={stretch} onStretch={setStretch} />
 			</section>
-			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} />
-			<ToolsSection detail={d} openCall={openCall} />
-			<ModelsSection detail={d} views={views} unit={unit} palette={palette} />
+			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} stretch={stretch} onStretch={setStretch} />
+			<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
+			<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
 			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} />}
 			<SkillsSection detail={d} />
 		</article>
 		</SectionLevel.Provider>
 	)
 }
+
+/** Next to a section title while a stretch is selected: the figures below count only that stretch. */
+const InStretch = () => <Chip>in the selected stretch</Chip>
+const NothingInStretch = () => <p className="text-xs text-muted-foreground">Nothing in the selected stretch.</p>
 
 function TimeSplit({ detail: d }: { detail: SessionDetail }) {
 	const time = d.totals.time
@@ -118,17 +124,17 @@ function TimeSplit({ detail: d }: { detail: SessionDetail }) {
 	)
 }
 
-function CacheSection({ detail: d, openRequest }: { detail: SessionDetail; openRequest: (id: string) => void }) {
-	const t = d.totals
+function CacheSection({ detail: d, openRequest, stretch }: { detail: SessionDetail; openRequest: (id: string) => void; stretch: Stretch | null }) {
+	const t = stretchTotals(d, stretch)
 	const rate = hitRate(t)
 	const b = t.breaks
-	const first = firstRebuild(d)
+	const first = firstRebuild(d, stretch)
 	const causes = (['afterIdle', 'afterCompaction', 'modelSwitch', 'prefixChange', 'unexplained'] as const)
 		.map((key) => ({ key, label: CAUSE_LABEL[{ afterIdle: 'ttl_expiry', afterCompaction: 'compaction', modelSwitch: 'model_switch', prefixChange: 'prefix_mutation', unexplained: 'unexplained' }[key]]!, ...b[key] }))
 		.filter((c) => c.count > 0)
 	return (
 		<section aria-label="Cache">
-			<SectionTitle>Cache</SectionTitle>
+			<SectionTitle>Cache {stretch !== null && <InStretch />}</SectionTitle>
 			<div className="grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 				<Figure label="Uncached input">{tok(t.uncached)}</Figure>
 				<Figure label="Cache read">{tok(t.cacheRead)}</Figure>
@@ -191,7 +197,7 @@ function CacheSection({ detail: d, openRequest }: { detail: SessionDetail; openR
 	)
 }
 
-function ContextSection({ detail: d, views, unit, openRequest }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; openRequest: (id: string) => void }) {
+function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretch }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; openRequest: (id: string) => void; stretch: Stretch | null; onStretch: (s: Stretch | null) => void }) {
 	const threads = useMemo(() => {
 		const r = d.requests.rows
 		const tokensOf = (v: ThreadView) => v.rows.reduce((s, i) => s + r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!, 0)
@@ -214,24 +220,18 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 		})
 	}, [d, views, unit])
 	const [picked, setPicked] = useState<string | null>(null)
-	// Held as request ids, so a refresh that moves or merges rows keeps the same stretch, or drops it.
-	const [selectedIds, setSelectedIds] = useState<readonly [string, string] | null>(null)
 	// The options sort by the unit; the chart opens on the main thread.
 	const thread = threads.find((v) => v.id === picked) ?? threads.find((v) => v.role !== 'subagent') ?? threads[0]
-	const selection = useMemo((): readonly [number, number] | null => {
-		if (selectedIds === null) return null
-		const a = d.requests.rows.id.indexOf(selectedIds[0])
-		const b = d.requests.rows.id.indexOf(selectedIds[1])
-		return a < 0 || b < 0 ? null : [a, b]
-	}, [d, selectedIds])
-	const onSelect = useCallback((s: readonly [number, number] | null) => setSelectedIds(s === null ? null : [d.requests.rows.id[s[0]]!, d.requests.rows.id[s[1]]!]), [d])
-	const setSelection = (s: null) => setSelectedIds(s)
+	// The stretch is on the clock; the chart's axis is the request, so it shows the rows of this thread inside it.
+	const selection = useMemo(() => (thread === undefined ? null : stretchToRowRange(d, thread.rows, stretch)), [d, thread, stretch])
+	const onSelect = useCallback((s: readonly [number, number] | null) => onStretch(s === null || thread === undefined ? null : rowRangeToStretch(d, thread.rows, s[0], s[1])), [d, thread, onStretch])
 	const Sub = useContext(SectionLevel) === 'h2' ? 'h3' : 'h4'
 	if (thread === undefined) return null
-	const selected = selection === null ? thread.rows : thread.rows.filter((i) => i >= selection[0] && i <= selection[1])
+	const selected = stretchRows(d, thread.rows, stretch)
 	const added = addedBySource(d, selected)
 	const addedTotal = added.reduce((s, a) => s + a.tokens, 0)
-	const totalRebuilds = d.totals.breaks.rebuilds
+	const totalRebuilds = stretchTotals(d, stretch).breaks.rebuilds
+	const threadRebuilds = stretch === null ? thread.rebuilds : selected.filter((i) => d.requests.rows.breakCause[i]! >= 0 && d.requests.dims.cause[d.requests.rows.breakCause[i]!] !== 'compaction').length
 	const legend: Series[] = [
 		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n3)' },
 		{ key: 'fresh', label: 'not from cache', color: 'var(--chart-n1)' },
@@ -244,11 +244,10 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 					threads.length > 1 && (
 						<select
 							aria-label="Thread"
-							className="max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
+							className="min-w-0 max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
 							value={thread.id}
 							onChange={(e) => {
 								setPicked(e.target.value)
-								setSelection(null)
 							}}
 						>
 							{threads.map((v) => (
@@ -260,27 +259,29 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 					)
 				}
 			>
-				Context and cache
+				Context and cache {stretch !== null && <InStretch />}
 			</SectionTitle>
 			<ContextChart detail={d} rows={thread.rows} onOpen={openRequest} selection={selection} onSelect={onSelect} />
 			<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
 				<Legend items={legend} />
 				{d.totals.breakAnalysis && (
 					<span>
-						<span style={{ color: STATUS.warn }}>▼</span> {thread.rebuilds} of {totalRebuilds} on this thread
+						<span style={{ color: STATUS.warn }}>▼</span> {threadRebuilds} of {totalRebuilds} on this thread
 					</span>
 				)}
 				<span>⫽ idle past 5 min</span>
 				<span>┆ {d.totals.breakAnalysis ? 'compaction' : 'context reset'}</span>
 				<span>▲ model switch</span>
 			</div>
+			{stretch !== null && selected.length === 0 && <p className="mt-3 text-xs text-muted-foreground">No request of this thread in the selected stretch.</p>}
 			{addedTotal > 0 && (
 				<div className="mt-4">
 					<div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
 						<Sub className="text-xs font-semibold">What entered the context</Sub>
-						<span className="text-[11px] text-muted-foreground tabular-nums">{selection === null ? `all ${requestsIn(thread.rows).toLocaleString('en-US')} requests` : `${requestsIn(selected).toLocaleString('en-US')} selected`}</span>
-						{selection !== null && (
-							<button type="button" className="rounded-sm text-[11px] text-muted-foreground underline hover:text-foreground" onClick={() => setSelection(null)}>
+						<span className="text-[11px] text-muted-foreground tabular-nums">{stretch === null ? `all ${requestsIn(thread.rows).toLocaleString('en-US')} requests` : `${requestsIn(selected).toLocaleString('en-US')} selected`}</span>
+						{stretch !== null && <InStretch />}
+						{stretch !== null && (
+							<button type="button" className="rounded-sm text-[11px] text-muted-foreground underline hover:text-foreground" onClick={() => onStretch(null)}>
 								clear
 							</button>
 						)}
@@ -304,17 +305,27 @@ function ContextSection({ detail: d, views, unit, openRequest }: { detail: Sessi
 	)
 }
 
-function ToolsSection({ detail: d, openCall }: { detail: SessionDetail; openCall: (spanId: string) => void }) {
-	const rows = useMemo(() => toolsByTime(d), [d])
+function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail; openCall: (spanId: string) => void; stretch: Stretch | null }) {
+	const rows = useMemo(() => toolsByTime(d, stretch), [d, stretch])
 	const [all, setAll] = useState(false)
 	const [open, setOpen] = useState<string | null>(null)
-	if (rows.length === 0) return null
+	// A stretch with no tool call in it keeps the section in place (the page does not jump); only a whole session without one drops it.
+	if (rows.length === 0 && stretch === null) return null
 	const shown = all ? rows : rows.slice(0, 7)
 	const max = Math.max(...rows.map((r) => r.ms), 1)
+	if (rows.length === 0)
+		return (
+			<section aria-label="Tools by time">
+				<SectionTitle>
+					Tools by time <InStretch />
+				</SectionTitle>
+				<NothingInStretch />
+			</section>
+		)
 	return (
 		<section aria-label="Tools by time">
 			<SectionTitle>
-				Tools by time <Count>{d.spans.toolCalls.toLocaleString('en-US')} calls</Count>
+				Tools by time <Count>{(stretch === null ? d.spans.toolCalls : rows.reduce((n, r) => n + r.calls, 0)).toLocaleString('en-US')} calls</Count> {stretch !== null && <InStretch />}
 			</SectionTitle>
 			<ul className="flex flex-col">
 				{shown.map((r) => {
@@ -357,13 +368,23 @@ function ToolsSection({ detail: d, openCall }: { detail: SessionDetail; openCall
 	)
 }
 
-function ModelsSection({ detail: d, views, unit, palette }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; palette: ModelPalette }) {
-	const rows = useMemo(() => modelRoles(d, unit), [d, unit])
-	const efforts = useMemo(() => effortMix(d), [d])
+function ModelsSection({ detail: d, views, unit, palette, stretch }: { detail: SessionDetail; views: readonly ThreadView[]; unit: Unit; palette: ModelPalette; stretch: Stretch | null }) {
+	const rows = useMemo(() => modelRoles(d, unit, stretch), [d, unit, stretch])
+	const efforts = useMemo(() => effortMix(d, stretch), [d, stretch])
 	const main = views.find((v) => v.role !== 'subagent')
-	const switches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.model[i] !== d.requests.rows.model[main.rows[k - 1]!] ? n + 1 : n), 0)
-	const effortSwitches = main === undefined ? 0 : main.rows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[main.rows[k - 1]!] ? n + 1 : n), 0)
-	if (rows.length === 0) return null
+	const mainRows = main === undefined ? [] : stretchRows(d, main.rows, stretch)
+	const switches = main === undefined ? 0 : mainRows.reduce((n, i, k) => (k > 0 && d.requests.rows.model[i] !== d.requests.rows.model[mainRows[k - 1]!] ? n + 1 : n), 0)
+	const effortSwitches = mainRows.reduce((n, i, k) => (k > 0 && d.requests.rows.effort[i] !== d.requests.rows.effort[mainRows[k - 1]!] ? n + 1 : n), 0)
+	if (rows.length === 0 && stretch === null) return null
+	if (rows.length === 0)
+		return (
+			<section aria-label="Models">
+				<SectionTitle>
+					Models <InStretch />
+				</SectionTitle>
+				<NothingInStretch />
+			</section>
+		)
 	return (
 		<section aria-label="Models">
 			<SectionTitle
@@ -377,7 +398,7 @@ function ModelsSection({ detail: d, views, unit, palette }: { detail: SessionDet
 					)
 				}
 			>
-				Models
+				Models {stretch !== null && <InStretch />}
 			</SectionTitle>
 			<ul className="flex flex-col gap-1 text-xs">
 				{rows.map((r) => (

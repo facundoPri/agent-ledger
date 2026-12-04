@@ -36,7 +36,7 @@ describe('parseDraft', () => {
 		expect(draftOf({ unit: 'tokens', amount: 600_000_000, resetDay: 1 }).amount).toBe('600M')
 		expect(draftOf({ unit: 'tokens', amount: 1_500_000_000, resetDay: 1 }).amount).toBe('1.5B')
 		expect(draftOf({ unit: 'tokens', amount: 250_000, resetDay: 1 }).amount).toBe('250K')
-		expect(draftOf({ unit: 'tokens', amount: 1_234_567, resetDay: 1 }).amount).toBe('1234567')
+		expect(draftOf({ unit: 'tokens', amount: 1_234_567, resetDay: 1 }).amount).toBe('1.234567M')
 		expect(draftOf({ unit: 'usd', amount: 450, resetDay: 1 }).amount).toBe('450')
 	})
 

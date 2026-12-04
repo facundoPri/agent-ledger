@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useChartFrame } from './base'
 
 export interface LaneSpan {
@@ -36,6 +36,44 @@ export interface PackedLanesProps {
 	foldOverMs?: number
 	label: string
 	width?: number
+	/** Draw only this stretch: spans are cut to it and the idle folding is redone inside it. */
+	view?: LaneView | null
+	/** A drag, or Shift+arrows then Enter or Shift released, picked a stretch; Escape picks none. Without it the lanes do not select. */
+	onSelect?: (view: LaneView | null) => void
+}
+
+export interface LaneView {
+	start: number
+	end: number
+}
+
+/** The spans of lanes cut to a stretch: those outside it go, those across its edge are clipped. */
+export function clipLanes(lanes: readonly Lane[], view: LaneView | null | undefined): readonly Lane[] {
+	if (view === null || view === undefined) return lanes
+	return lanes.map((l) => ({
+		...l,
+		spans: l.spans.flatMap((p) => {
+			const end = p.start + p.durMs
+			if (end < view.start || p.start > view.end) return []
+			const start = Math.max(p.start, view.start)
+			return [{ ...p, start, durMs: Math.max(1, Math.min(end, view.end) - start) }]
+		}),
+	}))
+}
+
+/** A keyboard cursor over the lanes: positions 0..1 of the drawn axis. The stretch picked is anchor to head. */
+export interface Cursor {
+	anchor: number
+	head: number
+}
+export const CURSOR_STEP = 0.05
+
+/** Arrows move the cursor by 5 %; Shift+arrows move only its head, so it extends the stretch. Null for any other key. */
+export function stepCursor(c: Cursor, key: string, shift: boolean): Cursor | null {
+	const dir = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
+	if (dir === 0) return null
+	const head = Math.max(0, Math.min(1, Math.round((c.head + dir * CURSOR_STEP) * 1e6) / 1e6))
+	return { anchor: shift ? c.anchor : head, head }
 }
 
 /** Greedy interval packing: each span goes to the first row free at its start; past `maxRows`, the row that frees first. */
@@ -56,6 +94,8 @@ export function packRows<T extends { start: number; durMs: number }>(spans: read
 export interface FoldedAxis {
 	/** Epoch ms to a 0..1 position. */
 	x: (t: number) => number
+	/** A 0..1 position back to epoch ms; one inside a folded gap lands on the nearer edge of the gap. */
+	invert: (p: number) => number
 	/** Active stretches, each with its folded start position. */
 	segs: readonly { from: number; to: number; at: number }[]
 	activeMs: number
@@ -90,12 +130,25 @@ export function foldGaps(spans: readonly { start: number; durMs: number }[], fol
 		if (g === undefined) return 0
 		return (g.at + Math.max(0, Math.min(t, g.to) - g.from)) / total
 	}
-	return { x, segs, activeMs }
+	const invert = (p: number): number => {
+		if (segs.length === 0) return 0
+		const pos = Math.max(0, Math.min(1, p)) * total
+		let k = 0
+		while (k + 1 < segs.length && segs[k + 1]!.at <= pos) k += 1
+		const g = segs[k]!
+		const offset = pos - g.at
+		const len = g.to - g.from
+		if (offset <= len) return g.from + offset
+		const next = segs[k + 1]
+		return next !== undefined && pos > (g.at + len + next.at) / 2 ? next.from : g.to
+	}
+	return { x, invert, segs, activeMs }
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-const STEPS = [60_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 10_800_000, 21_600_000]
+const hhmmss = (d: Date) => `${hhmm(d)}:${String(d.getSeconds()).padStart(2, '0')}`
+const STEPS = [5_000, 10_000, 30_000, 60_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 10_800_000, 21_600_000]
 
 /** Clock ticks inside the active stretches at a round step, never closer than 56 px; the day on the first tick of each day. */
 export function foldedTicks(axis: FoldedAxis, w: number): { at: number; x: number; label: string }[] {
@@ -112,7 +165,8 @@ export function foldedTicks(axis: FoldedAxis, w: number): { at: number; x: numbe
 			if (x * w < 24 || x * w > w - 24 || (out.length > 0 && (x - out.at(-1)!.x) * w < (multiDay ? 84 : 56))) continue
 			const d = new Date(t)
 			const day = d.toDateString()
-			out.push({ at: t, x, label: multiDay && day !== lastDay ? `${MONTHS[d.getMonth()]} ${d.getDate()} ${hhmm(d)}` : hhmm(d) })
+			const time = step < 60_000 ? hhmmss(d) : hhmm(d)
+			out.push({ at: t, x, label: multiDay && day !== lastDay ? `${MONTHS[d.getMonth()]} ${d.getDate()} ${time}` : time })
 			lastDay = day
 		}
 	}
@@ -125,10 +179,12 @@ const ROW_GAP = 5
 const TOP = 12
 
 /** Session timeline: one lane per kind, packed rows where spans overlap, idle gaps folded, hour ticks under it. */
-export function PackedLanes({ lanes, markers = [], foldOverMs = 180_000, label, width: fixed }: PackedLanesProps) {
+export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOverMs = 180_000, label, width: fixed, view = null, onSelect }: PackedLanesProps) {
 	const frame = useChartFrame(fixed)
 	const width = frame.width
 	// Hover re-renders the chart for its tip: fold and pack once per data change, not per pointer move.
+	const lanes = useMemo(() => clipLanes(allLanes, view), [allLanes, view])
+	const markers = useMemo(() => (view === null ? allMarkers : allMarkers.filter((m) => m.at >= view.start && m.at <= view.end)), [allMarkers, view])
 	const { axis, rows } = useMemo(() => {
 		const folded = foldGaps(lanes.flatMap((l) => l.spans), foldOverMs)
 		const packed = lanes.flatMap((l) => packRows(l.spans, l.rows ?? 1).map((spans, i) => ({ key: `${l.key}:${i}`, label: i === 0 ? l.label : '', spans })))
@@ -136,13 +192,106 @@ export function PackedLanes({ lanes, markers = [], foldOverMs = 180_000, label, 
 	}, [lanes, foldOverMs])
 	const w = Math.max(0, width - LABEL_W)
 	const ticks = useMemo(() => foldedTicks(axis, w), [axis, w])
-	if (axis.segs.length === 0) return <div ref={frame.ref} className="ck" />
+	const drag = useRef<{ x: number; from: number; moved: boolean } | null>(null)
+	const swallowClick = useRef(false)
+	const [dragView, setDragView] = useState<readonly [number, number] | null>(null)
+	const [focused, setFocused] = useState(false)
+	const [cursor, setCursor] = useState<Cursor>({ anchor: 0, head: 0 })
+	// The axis is redrawn on every stretch, so a cursor kept from the last one would point somewhere else.
+	useEffect(() => setCursor({ anchor: 0, head: 0 }), [view?.start, view?.end])
+	if (axis.segs.length === 0)
+		return (
+			<div ref={frame.ref} className="ck">
+				{view !== null && <p className="text-xs text-muted-foreground">Nothing ran in this stretch.</p>}
+			</div>
+		)
+	const posAt = (e: PointerEvent) => Math.max(0, Math.min(1, (e.clientX - (e.currentTarget as SVGElement).getBoundingClientRect().left - LABEL_W) / Math.max(1, w)))
+	const pick = (a: number, b: number) => {
+		const t0 = axis.invert(Math.min(a, b))
+		const t1 = axis.invert(Math.max(a, b))
+		if (t1 > t0) onSelect?.({ start: t0, end: t1 })
+	}
+	const onKeyDown = (e: KeyboardEvent) => {
+		if (onSelect === undefined) return
+		if (e.key === 'Escape') {
+			if (view !== null || cursor.anchor !== cursor.head) e.stopPropagation()
+			setCursor({ anchor: 0, head: 0 })
+			onSelect(null)
+			return
+		}
+		if (e.key === 'Enter' && cursor.anchor !== cursor.head) {
+			e.preventDefault()
+			pick(cursor.anchor, cursor.head)
+			return
+		}
+		const next = stepCursor(cursor, e.key, e.shiftKey)
+		if (next === null) return
+		e.preventDefault()
+		setCursor(next)
+	}
+	// While Shift is held the stretch is only drawn: zooming at every key would move the axis under the cursor.
+	const onKeyUp = (e: KeyboardEvent) => {
+		if (e.key === 'Shift' && cursor.anchor !== cursor.head) pick(cursor.anchor, cursor.head)
+	}
+	const range = dragView ?? (focused && cursor.anchor !== cursor.head ? ([cursor.anchor, cursor.head] as const) : null)
 	const lanesH = TOP + rows.length * (ROW_H + ROW_GAP)
 	const height = lanesH + 14
 	return (
 		<div ref={frame.ref} className="ck">
 			{width > 0 && (
-				<svg width={width} height={height} role="img" aria-label={label} onPointerLeave={frame.hide}>
+				<svg
+					width={width}
+					height={height}
+					role={onSelect === undefined ? 'img' : 'application'}
+					aria-label={label}
+					onPointerLeave={frame.hide}
+					{...(onSelect === undefined
+						? {}
+						: {
+								tabIndex: 0,
+								'aria-keyshortcuts': 'ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Enter Escape',
+								style: { touchAction: 'pan-y', outlineOffset: 2, userSelect: 'none' },
+								onFocus: () => setFocused(true),
+								onBlur: () => {
+									setFocused(false)
+									setCursor((c) => ({ anchor: c.head, head: c.head }))
+								},
+								onKeyDown,
+								onKeyUp,
+								onClickCapture: (e: { stopPropagation: () => void }) => {
+									if (!swallowClick.current) return
+									swallowClick.current = false
+									e.stopPropagation()
+								},
+								onPointerDown: (e: PointerEvent) => {
+									if (e.button !== 0) return
+									drag.current = { x: e.clientX, from: posAt(e), moved: false }
+								},
+								onPointerMove: (e: PointerEvent) => {
+									const g = drag.current
+									if (g === null) return
+									if (!g.moved && Math.abs(e.clientX - g.x) > 3) {
+										g.moved = true
+										;(e.currentTarget as SVGElement).setPointerCapture(e.pointerId)
+										frame.hide()
+									}
+									if (g.moved) setDragView([g.from, posAt(e)])
+								},
+								onPointerUp: (e: PointerEvent) => {
+									const g = drag.current
+									drag.current = null
+									setDragView(null)
+									if (g === null || !g.moved) return
+									swallowClick.current = true
+									setTimeout(() => (swallowClick.current = false), 0)
+									pick(g.from, posAt(e))
+								},
+								onPointerCancel: () => {
+									drag.current = null
+									setDragView(null)
+								},
+							})}
+				>
 					{axis.segs.slice(1).map((g, i) => {
 						const gx = LABEL_W + axis.x(g.from) * w - 1.5
 						return <line key={i} data-fold x1={gx} x2={gx} y1={TOP - 2} y2={lanesH} stroke="var(--chart-ink-3)" strokeWidth={1} strokeDasharray="2 2" />
@@ -185,6 +334,8 @@ export function PackedLanes({ lanes, markers = [], foldOverMs = 180_000, label, 
 							</g>
 						)
 					})}
+					{range !== null && <rect data-range x={LABEL_W + Math.min(range[0], range[1]) * w} y={TOP - 2} width={Math.abs(range[1] - range[0]) * w} height={lanesH - TOP + 2} fill="var(--chart-ink)" opacity={0.1} pointerEvents="none" />}
+					{focused && onSelect !== undefined && <line data-cursor x1={LABEL_W + cursor.head * w} x2={LABEL_W + cursor.head * w} y1={TOP - 2} y2={lanesH} stroke="var(--chart-ink)" strokeWidth={1.5} pointerEvents="none" />}
 					{ticks.map((t) => (
 						<text key={t.at} className="ck-text" x={LABEL_W + t.x * w} y={height - 3} textAnchor="middle">
 							{t.label}
