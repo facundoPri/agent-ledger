@@ -111,7 +111,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 9
+export const CACHE_SCHEMA_VERSION = 10
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1398,6 +1398,7 @@ CREATE TABLE tool_span (
 	shape TEXT,
 	permission_source TEXT,
 	permission_wait_ms INTEGER,
+	input_chars INTEGER,
 	PRIMARY KEY (thread, ord)
 );
 
@@ -1768,8 +1769,8 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 			INSERT INTO tool_span (
 				thread, ord, tool_use_id, tool, program, sub, start_at, end_at,
 				background, result_chars, is_error, subagent_type, subagent_model, browser,
-				cls, mcp_tool, chain, shape, permission_source, permission_wait_ms
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				cls, mcp_tool, chain, shape, permission_source, permission_wait_ms, input_chars
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		insertWake: db.prepare('INSERT INTO wake (thread, ord, at, source, detail) VALUES (?, ?, ?, ?, ?)'),
 		insertCompaction: db.prepare(
@@ -1888,6 +1889,7 @@ function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): Tim
 			...optionalText('shape', row.shape),
 			...optionalText('permissionSource', row.permission_source),
 			...optionalNumber('permissionWaitMs', row.permission_wait_ms),
+			...optionalNumber('inputChars', row.input_chars),
 			thread: row.thread as ThreadId,
 			toolUseId: row.tool_use_id as string,
 			tool: row.tool as string,
@@ -2205,6 +2207,7 @@ function createBatchWriter(
 						span.shape ?? null,
 						span.permissionSource ?? null,
 						span.permissionWaitMs ?? null,
+						span.inputChars ?? null,
 					)
 				}
 				for (let ord = 0; ord < timeline.wakes.length; ord += 1) {

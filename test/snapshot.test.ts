@@ -22,6 +22,7 @@ import {
 	durationBucket,
 	histogramQuantile,
 	requestTimes,
+	sessionFolder,
 	resultTokensOf,
 	SNAPSHOT_PARTS,
 	sparseHistogram,
@@ -175,6 +176,12 @@ test('dollars come from the price table the snapshot is built with', () => {
 	const doubled = parsePriceSnapshot({ asOf: '2026-01-01', source: 'override', models: { 'claude-opus-5-5': { input: 8, output: 40, cacheRead: 0.4, cacheWrite5m: 10, cacheWrite1h: 16 } } })
 	const dear = buildSnapshot(input({ threads, requests, snapshots: [doubled] }))
 	assert.equal(dear.parts.core.daily.usd[0], cheap.parts.core.daily.usd[0]! * 2)
+})
+
+test('pricesAsOf is the oldest table date, null with no table', () => {
+	const later = parsePriceSnapshot({ asOf: '2026-02-01', source: 'test', models: { 'gpt-6-sol': { input: 1, output: 2, cacheRead: 0.1, cacheWrite5m: 1, cacheWrite1h: 1 } } })
+	assert.equal(buildSnapshot(input({ snapshots: [later, ...PRICES] })).parts.core.pricesAsOf, '2026-01-01')
+	assert.equal(buildSnapshot(input({ snapshots: [] })).parts.core.pricesAsOf, null)
 })
 
 test('Codex request times: own when distinct, interpolated inside the turn when shared, none without a turn', () => {
@@ -343,6 +350,29 @@ test('repos and sessions: PR from pr-link evidence first, else the branch; cache
 	assert.equal(sessions.dims.repo[s.repo[s.id.indexOf('o')]!], null)
 	assert.equal(repos.prs[repos.dims.pr.indexOf('owner/demo#7')]?.via, 'branch')
 	assert.equal(sum(repos.prDaily.requests), 4)
+})
+
+test('sessions: the folder is the first request\'s working directory, with the home directory as ~', () => {
+	const home = '/home/someone'
+	const threads = [thread('a'), thread('b'), thread('c'), thread('d')]
+	const requests = [
+		request('a', 1, T0 + MIN, { cwd: `${home}/code/app/src` }),
+		request('a', 0, T0, { cwd: `${home}/code/app` }),
+		request('b', 0, T0, { cwd: '/tmp/scratch' }),
+		request('c', 0, T0, { cwd: home }),
+		request('d', 0, T0),
+	]
+	const { sessions } = buildSnapshot(input({ threads, requests, homeDir: home })).parts
+	const folderOf = (id: string) => sessions.dims.folder[sessions.sessions.folder[sessions.sessions.id.indexOf(id)]!]
+	assert.equal(folderOf('a'), '~/code/app')
+	assert.equal(folderOf('b'), '/tmp/scratch')
+	assert.equal(folderOf('c'), '~')
+	assert.equal(folderOf('d'), null)
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/home/someonelse/x' })], home), '/home/someonelse/x', 'a sibling of home is not inside it')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/Users/abc/x' })], '/Users/ab'), '/Users/abc/x', 'a path that starts with the home string is not inside it')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/home/someone/app/' })], '/home/someone/'), '~/app', 'trailing slashes on both')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: 'C:\\Users\\x\\app' })], 'C:\\Users\\x'), '~\\app', 'a Windows path')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/srv/app' })], '/'), '/srv/app', 'a root home leaves paths as written')
 })
 
 test('sessions: active time, repo resolution, classes with at least 10 % of tool time, and skills run', () => {

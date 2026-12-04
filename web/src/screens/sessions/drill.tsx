@@ -251,13 +251,46 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 							['Started', shortDateTime(c.start)],
 							['Took', c.ms === null ? 'no end recorded' : formatDuration(c.ms)],
 							c.permissionWaitMs !== null && ['Waited for permission', `${formatDuration(c.permissionWaitMs)}${c.permissionSource === null ? '' : ` · ${c.permissionSource}`}`],
-							['Result', <Basis kind="estimated" explain="Estimated from the number of characters in the result.">{tok(c.resultTokens)}</Basis>],
+							[
+								'Tokens',
+								<>
+									in{' '}
+									{c.inputTokens === null ? (
+										'unknown'
+									) : (
+										<Basis kind="estimated" explain="From the characters of the call's arguments. The text is not kept.">
+											{tok(c.inputTokens)}
+										</Basis>
+									)}{' '}
+									(arguments) · out{' '}
+									<Basis kind="estimated" explain="Estimated from the number of characters in the result. The text is not kept.">
+										{tok(c.resultTokens)}
+									</Basis>{' '}
+									(result)
+								</>,
+							],
 							c.failed && ['Failed', 'yes'],
 							c.background && ['Background', 'yes'],
 							c.chained && ['Chained', 'yes, in one command line'],
 							c.subagentType !== null && ['Subagent', [c.subagentType, c.subagentModel].filter(Boolean).join(' · ')],
 						]}
 					/>
+					{c.spawned !== null && (
+						<Block title={c.spawned.threads === 1 ? 'Thread it started' : `${c.spawned.threads} threads it started`}>
+							<Facts
+								rows={[
+									['Requests', c.spawned.requests.toLocaleString('en-US')],
+									['Uncached input', tok(c.spawned.uncached)],
+									['Cache read', tok(c.spawned.cacheRead)],
+									['Cache write', tok(c.spawned.cacheWrite)],
+									['Output', tok(c.spawned.output)],
+									[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={c.spawned.usd} tokens={c.spawned.uncached + c.spawned.cacheRead + c.spawned.cacheWrite + c.spawned.output} unit={unit} unpriced={c.spawned.unpriced} />],
+									['Report returned', <Basis kind="estimated" explain="From the characters of the result the call handed back to its caller.">{tok(c.resultTokens)}</Basis>],
+									c.spawned.firstRequest !== null && ['Open', <Linked href={hrefRequest(c.spawned.firstRequest)}>its first request</Linked>],
+								]}
+							/>
+						</Block>
+					)}
 					<Block title="In the context">
 						<Facts
 							rows={[

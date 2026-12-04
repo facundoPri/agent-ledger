@@ -16,7 +16,7 @@ const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(
 const filters = (from: string | null, to: string, harnesses = ['claude', 'codex']) => ({ range: { from: from as IsoDay | null, to: to as IsoDay }, harnesses: new Set(harnesses), repo: { kind: 'all' } as const })
 
 function row(partial: Partial<SessionRow> & Pick<SessionRow, 'id'>): SessionRow {
-	return { harness: 'claude', repo: 'owner/app', worktree: null, start: at('2026-11-10'), end: at('2026-11-10', 14), activeMs: 60_000, subagents: 0, requests: 1, tokens: 1_000, cacheShare: null, usd: 1, unpriced: 0, unpricedTokens: 0, rebuilds: 0, topModel: 'claude-opus-5-5', topClass: null, classes: [], skills: [], pr: null, ...partial }
+	return { harness: 'claude', repo: 'owner/app', worktree: null, folder: null, start: at('2026-11-10'), end: at('2026-11-10', 14), activeMs: 60_000, subagents: 0, requests: 1, tokens: 1_000, cacheShare: null, usd: 1, unpriced: 0, unpricedTokens: 0, rebuilds: 0, topModel: 'claude-opus-5-5', topClass: null, classes: [], skills: [], pr: null, ...partial }
 }
 
 describe('session list', () => {
@@ -25,10 +25,10 @@ describe('session list', () => {
 			part: 'sessions',
 			version: 'v',
 			builtAt: 0,
-			dims: { harness: ['claude'], repo: ['owner/app', null], worktree: ['wt', null], model: ['m'], cls: [null, 'git'], pr: [null, 'owner/app#4'], skill: ['tdd'], repoResolution: ['git'] },
-			sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], start: [1], end: [2], threads: [1], subagents: [2], rebuilds: [0], compactions: [0], toolCalls: [3], topModel: [0], topClass: [1], pr: [1], repoResolution: [0], activeMs: [500], classes: [[1]], skills: [[0]], requests: [4], uncached: [1], cacheRead: [2], cacheWrite: [3], output: [4], usd: [null], unpriced: [4], unpricedTokens: [10] },
+			dims: { harness: ['claude'], repo: ['owner/app', null], worktree: ['wt', null], folder: ['~/code/app', null], model: ['m'], cls: [null, 'git'], pr: [null, 'owner/app#4'], skill: ['tdd'], repoResolution: ['git'] },
+			sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], folder: [0], start: [1], end: [2], threads: [1], subagents: [2], rebuilds: [0], compactions: [0], toolCalls: [3], topModel: [0], topClass: [1], pr: [1], repoResolution: [0], activeMs: [500], classes: [[1]], skills: [[0]], requests: [4], uncached: [1], cacheRead: [2], cacheWrite: [3], output: [4], usd: [null], unpriced: [4], unpricedTokens: [10] },
 		} as unknown as SessionsPart
-		expect(decodeSessions(part)[0]).toMatchObject({ id: 'a', repo: 'owner/app', worktree: 'wt', tokens: 10, cacheShare: 2 / 6, usd: null, topClass: 'git', classes: ['git'], skills: ['tdd'], pr: 'owner/app#4', activeMs: 500 })
+		expect(decodeSessions(part)[0]).toMatchObject({ id: 'a', repo: 'owner/app', worktree: 'wt', folder: '~/code/app', tokens: 10, cacheShare: 2 / 6, usd: null, topClass: 'git', classes: ['git'], skills: ['tdd'], pr: 'owner/app#4', activeMs: 500 })
 	})
 
 	test('a session is in a range when any of its days is; harness and PR filter', () => {
@@ -59,7 +59,7 @@ describe('session list', () => {
 	})
 
 	test('cache share is the detail Hit rate, null with no prompt', () => {
-		const part = (u: number, r: number, w: number) => ({ dims: { harness: ['claude'], repo: [null], worktree: [null], model: ['m'], cls: [null], pr: [null], skill: [], repoResolution: ['git'] }, sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], start: [1], end: [2], threads: [1], subagents: [0], rebuilds: [0], compactions: [0], toolCalls: [0], topModel: [0], topClass: [0], pr: [0], repoResolution: [0], activeMs: [0], classes: [[]], skills: [[]], requests: [1], uncached: [u], cacheRead: [r], cacheWrite: [w], output: [9], usd: [1], unpriced: [0], unpricedTokens: [0] } }) as unknown as SessionsPart
+		const part = (u: number, r: number, w: number) => ({ dims: { harness: ['claude'], repo: [null], worktree: [null], folder: [null], model: ['m'], cls: [null], pr: [null], skill: [], repoResolution: ['git'] }, sessions: { id: ['a'], harness: [0], repo: [0], worktree: [0], folder: [0], start: [1], end: [2], threads: [1], subagents: [0], rebuilds: [0], compactions: [0], toolCalls: [0], topModel: [0], topClass: [0], pr: [0], repoResolution: [0], activeMs: [0], classes: [[]], skills: [[]], requests: [1], uncached: [u], cacheRead: [r], cacheWrite: [w], output: [9], usd: [1], unpriced: [0], unpricedTokens: [0] } }) as unknown as SessionsPart
 		const totals = (u: number, r: number, w: number) => ({ uncached: u, cacheRead: r, cacheWrite: w }) as Parameters<typeof hitRate>[0]
 		for (const [u, r, w] of [[1, 2, 3], [0, 0, 0], [5, 0, 0], [0, 7, 0]] as const) expect(decodeSessions(part(u, r, w))[0]!.cacheShare).toBe(hitRate(totals(u, r, w)))
 	})
@@ -119,8 +119,8 @@ function detail(): SessionDetail {
 		id: 's',
 		harness: 'claude',
 		threads: [
-			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 3, rebuilds: 1, compactions: 0, usd: 2.3, unpriced: 0 },
-			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0 },
+			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 3, rebuilds: 1, compactions: 0, usd: 2.3, unpriced: 0, spawn: null },
+			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0, spawn: { inputTokens: 180, resultTokens: 12_400 } },
 		],
 		totals: { requests: 4, uncached: 40, cacheRead: 100, cacheWrite: 270, output: 20, usd: 2.8, unpriced: 0, compactions: 0, breaks: { rebuilds: 1, afterIdle: { count: 1, usd: 0.4 }, afterCompaction: { count: 0, usd: null }, modelSwitch: { count: 0, usd: null }, prefixChange: { count: 0, usd: null }, unexplained: { count: 0, usd: null } }, breakAnalysis: true, time: { activeMs: 1, modelMs: 1, toolMs: 0, waitMs: 0, idleMs: 0 } },
 		requests: { total: 4, groupSize: 1, merged: false, dims: { thread: ['main', 'sub'], model: ['opus', 'sonnet'], effort: ['high'], cause: ['ttl_expiry'] }, timeBases: ['own', 'interpolated', 'none'], rows },
@@ -145,7 +145,7 @@ describe('session detail', () => {
 		])
 		expect(toolsByTime(d)[0]!.slowest[0]).toEqual({ span: 't3', ms: 500, n: 2, start: 1_200 })
 		const views = threadViews(d)
-		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65 }])
+		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65, tokensIn: 180, tokensOut: 12_400 }])
 		expect(modelSwitches(d, views[0]!.rows)).toEqual([{ row: 2, from: 'opus', to: 'sonnet' }])
 	})
 
