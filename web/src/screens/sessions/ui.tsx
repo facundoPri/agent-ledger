@@ -110,24 +110,6 @@ export const Term = ({ children, explain }: { children: ReactNode; explain: stri
 	</Basis>
 )
 
-/** A two or three way switch for a section's view, built like the unit toggle. */
-export function Seg<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly { readonly id: T; readonly label: string }[]; onChange: (id: T) => void }) {
-	return (
-		<div role="group" aria-label={label} className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-			{options.map((o) => (
-				<button
-					key={o.id}
-					type="button"
-					aria-pressed={value === o.id}
-					onClick={() => onChange(o.id)}
-					className={cn(
-						'h-6 rounded-md px-2 text-xs transition-[background-color,color,box-shadow] duration-100',
-						value === o.id ? 'bg-background font-medium text-foreground shadow-[0_0_0_1px_var(--border),0_1px_2px_oklch(0_0_0/0.08)]' : 'text-muted-foreground hover:text-foreground',
-					)}
-				>
-					{o.label}
-				</button>
-			))}
-		</div>
-	)
-}
+/** What the `~` on a call's tokens says, in the call drawer and in the Tools section alike. */
+export const OUT_EXPLAIN = 'Estimated from the number of characters in the result. The text is not kept.'
+export const IN_EXPLAIN = "From the characters of the call's arguments. The text is not kept."

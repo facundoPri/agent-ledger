@@ -249,6 +249,20 @@ test('merged marks keep the sums of tokens in and out, the unknown inputs and th
 	assert.equal(rows.largestTokens[big], calls[3_000]!.resultTokens, 'the largest call, not the mark sum')
 })
 
+test('a class with one call carries the tokens the call drawer shows for it', () => {
+	const spans = [span('s', 'a', T0, 900, { cls: 'git', resultChars: 4_000, inputChars: 120 }), span('s', 'b', T0 + 5_000, 900, { cls: 'test', resultChars: 700 })]
+	const inp = input({ requests: [request('s', 0, T0)], timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })
+	const d = detail(inp)
+	for (const sp of spans) {
+		const call = buildSessionAnswer(inp, { id: 's', span: sp.toolUseId }) as SpanDetail
+		const m = d.spans.rows.largest.indexOf(sp.toolUseId)
+		assert.equal(d.spans.rows.resultTokens[m], call.resultTokens)
+		assert.equal(d.spans.rows.largestTokens[m], call.resultTokens)
+		assert.equal(d.spans.rows.inputTokens[m], call.inputTokens ?? 0)
+		assert.equal(d.spans.rows.inputUnknown[m], call.inputTokens === null ? 1 : 0)
+	}
+})
+
 test('a session too large for 1 MiB merges request rows and keeps the largest single prompt', () => {
 	const requests: Request[] = []
 	for (let k = 0; k < 30_000; k += 1) {

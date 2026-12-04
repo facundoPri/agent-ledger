@@ -27,7 +27,8 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { Amount, Chip, Count, Figure, RowBar, SectionLevel, Seg, SectionTitle, ShowMore, Term, tok } from './ui'
+import { Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { Seg } from '../plan/ui'
 
 export interface DetailProps {
 	readonly detail: SessionDetail
@@ -307,17 +308,28 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 }
 
 type ToolsView = 'time' | 'tokens'
-const TOOLS_VIEWS: readonly { readonly id: ToolsView; readonly label: string }[] = [
-	{ id: 'time', label: 'Time' },
-	{ id: 'tokens', label: 'Tokens' },
+const TOOLS_VIEWS: readonly { value: ToolsView; label: string }[] = [
+	{ value: 'time', label: 'Time' },
+	{ value: 'tokens', label: 'Tokens' },
 ]
 
-/** The tokens of a call or a class, estimated from characters: the `~` of the call drawer. */
-const EstimatedTokens = ({ tokens }: { tokens: number }) => (
-	<Basis kind="estimated" explain="Estimated from the number of characters. The text is not kept.">
+/** The tokens of a class, estimated from characters: the `~` and the wording of the call drawer. */
+const EstimatedTokens = ({ tokens, explain }: { tokens: number; explain: string }) => (
+	<Basis kind="estimated" explain={explain}>
 		~{tok(tokens)}
 	</Basis>
 )
+
+/** Tokens in for a class: with some calls of unknown argument length the figure is a floor and says how many are left out. */
+function TokensIn({ tokens, unknown }: { tokens: number | null; unknown: number }) {
+	if (tokens === null) return <span className="text-muted-foreground">–</span>
+	if (unknown === 0) return <EstimatedTokens tokens={tokens} explain={IN_EXPLAIN} />
+	return (
+		<Basis kind="estimated" explain={`${IN_EXPLAIN} ${unknown.toLocaleString('en-US')} ${unknown === 1 ? 'call has' : 'calls have'} no known argument length and ${unknown === 1 ? 'is' : 'are'} not counted.`}>
+			≥ ~{tok(tokens)}
+		</Basis>
+	)
+}
 
 function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail; openCall: (spanId: string) => void; stretch: Stretch | null }) {
 	const [view, setView] = useState<ToolsView>('time')
@@ -409,9 +421,9 @@ function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail;
 									<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
 									<RowBar share={r.tokensOut / Math.max(...byTokens.map((x) => x.tokensOut), 1)} />
 									<span className="text-right tabular-nums">
-										<EstimatedTokens tokens={r.tokensOut} />
+										<EstimatedTokens tokens={r.tokensOut} explain={OUT_EXPLAIN} />
 									</span>
-									<span className="text-right tabular-nums">{r.tokensIn === null ? <span className="text-muted-foreground">–</span> : <EstimatedTokens tokens={r.tokensIn} />}</span>
+									<span className="text-right tabular-nums"><TokensIn tokens={r.tokensIn} unknown={r.inputUnknown} /></span>
 									<span className="text-right text-muted-foreground tabular-nums">×{r.calls.toLocaleString('en-US')}</span>
 									<span className="text-right text-muted-foreground tabular-nums max-[520px]:hidden">~{tok(Math.round(r.tokensOut / r.calls))}</span>
 								</button>

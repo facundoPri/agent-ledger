@@ -9,7 +9,7 @@ import type { Unit } from '@/shell/filters'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
 import { answerOf, useSessionAnswer, type AnswerState } from './use-session'
-import { Amount, Note, Pending, RowBar, tok } from './ui'
+import { Amount, IN_EXPLAIN, Note, OUT_EXPLAIN, Pending, RowBar, tok } from './ui'
 
 /** One modal `<dialog>`: a right panel at 900 px and wider, a bottom sheet under it. Escape and the close button leave. */
 export function DrillDialog({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
@@ -258,12 +258,12 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 									{c.inputTokens === null ? (
 										'unknown'
 									) : (
-										<Basis kind="estimated" explain="From the characters of the call's arguments. The text is not kept.">
+										<Basis kind="estimated" explain={IN_EXPLAIN}>
 											{tok(c.inputTokens)}
 										</Basis>
 									)}{' '}
 									(arguments) · out{' '}
-									<Basis kind="estimated" explain="Estimated from the number of characters in the result. The text is not kept.">
+									<Basis kind="estimated" explain={OUT_EXPLAIN}>
 										{tok(c.resultTokens)}
 									</Basis>{' '}
 									(result)

@@ -145,6 +145,7 @@ describe('session detail', () => {
 		])
 		expect(toolsByTokens(d)[0]!.largest[0]).toEqual({ span: 't2', tokens: 8_000, n: 2, start: 1_200 })
 		const none = { ...d, spans: { ...d.spans, rows: { ...d.spans.rows, inputUnknown: [1, 2, 1] } } } as SessionDetail
+		expect(toolsByTokens(d)[0]!.inputUnknown).toBe(1)
 		expect(toolsByTokens(none).map((t) => t.tokensIn)).toEqual([null, null])
 	})
 
