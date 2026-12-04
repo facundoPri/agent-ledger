@@ -8,7 +8,7 @@ import type { IsoDay } from '@/shell/filters'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
-import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime } from './detail-model'
+import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime, toolsByTokens } from './detail-model'
 import { decodeSessions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -129,7 +129,7 @@ function detail(): SessionDetail {
 			toolCalls: 4,
 			marks: 3,
 			dims: { thread: ['main', 'sub'], cls: ['git', 'browser'], family: ['shell', 'mcp'] },
-			rows: { thread: [0, 0, 1], cls: [0, 1, 1], start: [1_100, 1_200, 1_600], end: [1_200, 1_900, 1_700], n: [1, 2, 1], ms: [100, 600, 100], errors: [0, 1, 0], slowest: ['t1', 't3', 't4'], slowestMs: [100, 500, 100] },
+			rows: { thread: [0, 0, 1], cls: [0, 1, 1], start: [1_100, 1_200, 1_600], end: [1_200, 1_900, 1_700], n: [1, 2, 1], ms: [100, 600, 100], errors: [0, 1, 0], slowest: ['t1', 't3', 't4'], slowestMs: [100, 500, 100], resultTokens: [50, 9_000, 200], inputTokens: [10, 100, 0], inputUnknown: [0, 0, 1], largest: ['t1', 't2', 't4'], largestTokens: [50, 8_000, 200] },
 		},
 		activity: { dims: { thread: ['main', 'sub'] }, rows: { thread: [1], state: ['model'], start: [1_400], end: [1_800], ms: [400] } },
 		skills: { dims: { thread: ['main', 'sub'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [] } },
@@ -137,6 +137,17 @@ function detail(): SessionDetail {
 }
 
 describe('session detail', () => {
+	test('tools by tokens: per class, largest result first; input unknown is not zero', () => {
+		const d = detail()
+		expect(toolsByTokens(d).map((t) => [t.cls, t.calls, t.tokensOut, t.tokensIn, t.inputUnknown])).toEqual([
+			['browser', 3, 9_200, 100, 1],
+			['git', 1, 50, 10, 0],
+		])
+		expect(toolsByTokens(d)[0]!.largest[0]).toEqual({ span: 't2', tokens: 8_000, n: 2, start: 1_200 })
+		const none = { ...d, spans: { ...d.spans, rows: { ...d.spans.rows, inputUnknown: [1, 2, 1] } } } as SessionDetail
+		expect(toolsByTokens(none).map((t) => t.tokensIn)).toEqual([null, null])
+	})
+
 	test('tools by time: per class, slowest marks first; subagents with model, time and tools', () => {
 		const d = detail()
 		expect(toolsByTime(d).map((t) => [t.cls, t.ms, t.calls, t.errors])).toEqual([

@@ -150,6 +150,15 @@ export interface SpanMarks {
 		/** The slowest call of the mark, for the group drill-down, and how long it took. */
 		readonly slowest: string[]
 		readonly slowestMs: number[]
+		/** Estimated tokens of the results of the calls in the mark, summed. */
+		readonly resultTokens: number[]
+		/** Estimated tokens of the arguments of the calls whose length is known, summed. */
+		readonly inputTokens: number[]
+		/** Calls of the mark whose argument length is not known; they add nothing to `inputTokens`. */
+		readonly inputUnknown: number[]
+		/** The call with the largest result, for the group drill-down, and its result tokens. */
+		readonly largest: string[]
+		readonly largestTokens: number[]
 	}
 }
 
@@ -572,11 +581,14 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 	const { first, toolCalls } = spanExtent(models)
 	const cls = new Dict<string>()
 	const family: ToolFamily[] = []
-	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [], slowestMs: [] }
+	const rows: SpanMarks['rows'] = { thread: [], cls: [], start: [], end: [], n: [], ms: [], errors: [], slowest: [], slowestMs: [], resultTokens: [], inputTokens: [], inputUnknown: [], largest: [], largestTokens: [] }
 	for (const model of models) {
 		const thread = threadDict.id(model.thread.id)
-		const marks = new Map<string, { cls: number; start: number; end: number; n: number; ms: number; errors: number; slowest: string; slowestMs: number }>()
-		for (const span of model.spans) {
+		const marks = new Map<string, { cls: number; start: number; end: number; n: number; ms: number; errors: number; slowest: string; slowestMs: number; resultTokens: number; inputTokens: number; inputUnknown: number; largest: string; largestTokens: number }>()
+		for (let s = 0; s < model.spans.length; s += 1) {
+			const span = model.spans[s]!
+			const out = model.carries[s]!.resultTokens
+			const into = inputTokensOf(span, callerModel(model, s))
 			const c = toolClassOf(span)
 			const clsId = cls.id(c.cls)
 			family[clsId] = c.family
@@ -584,7 +596,7 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 			const ms = spanMs(span) ?? 0
 			const mark = marks.get(key)
 			if (mark === undefined) {
-				marks.set(key, { cls: clsId, start: span.start, end: span.end ?? span.start, n: 1, ms, errors: span.isError ? 1 : 0, slowest: span.toolUseId, slowestMs: ms })
+				marks.set(key, { cls: clsId, start: span.start, end: span.end ?? span.start, n: 1, ms, errors: span.isError ? 1 : 0, slowest: span.toolUseId, slowestMs: ms, resultTokens: out, inputTokens: into ?? 0, inputUnknown: into === null ? 1 : 0, largest: span.toolUseId, largestTokens: out })
 				continue
 			}
 			mark.start = Math.min(mark.start, span.start)
@@ -592,6 +604,13 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 			mark.n += 1
 			mark.ms += ms
 			if (span.isError) mark.errors += 1
+			mark.resultTokens += out
+			mark.inputTokens += into ?? 0
+			if (into === null) mark.inputUnknown += 1
+			if (out > mark.largestTokens) {
+				mark.largest = span.toolUseId
+				mark.largestTokens = out
+			}
 			if (ms > mark.slowestMs) {
 				mark.slowest = span.toolUseId
 				mark.slowestMs = ms
@@ -607,6 +626,11 @@ function buildMarks(models: readonly ThreadModel[], threadDict: Dict<string>, bu
 			rows.errors.push(mark.errors)
 			rows.slowest.push(mark.slowest)
 			rows.slowestMs.push(mark.slowestMs)
+			rows.resultTokens.push(mark.resultTokens)
+			rows.inputTokens.push(mark.inputTokens)
+			rows.inputUnknown.push(mark.inputUnknown)
+			rows.largest.push(mark.largest)
+			rows.largestTokens.push(mark.largestTokens)
 		}
 	}
 	return { bucketMs, toolCalls, marks: rows.n.length, dims: { thread: threadDict.values, cls: cls.values, family }, rows }
