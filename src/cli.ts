@@ -26,8 +26,8 @@ import { loadAntigravityDoctor } from './antigravity-doctor.ts'
 import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
-import { isValidCap, isValidResetDay, writeBudgetCap, writeUsageApiEnabled } from './budget-config.ts'
-import type { BudgetCap } from './engine/budget.ts'
+import { writeBudgetCap, writeUsageApiEnabled } from './budget-config.ts'
+import { isValidCap, isValidResetDay, parseCapAmount, type BudgetCap } from './engine/budget.ts'
 import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
 import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
@@ -195,14 +195,6 @@ function parseFormatFlag(
 	return { matched: false, format: current, conflict: false }
 }
 
-const AMOUNT_SUFFIX: Readonly<Record<string, number>> = { k: 1e3, m: 1e6, b: 1e9 }
-
-/** `400`, `600M`, `1.5B`: a positive number with an optional K, M or B. */
-function parseAmount(text: string): number {
-	const match = /^(\d+(?:\.\d+)?)([kmb])?$/i.exec(text)
-	return match === null ? Number(text) : Number(match[1]) * (match[2] === undefined ? 1 : AMOUNT_SUFFIX[match[2].toLowerCase()]!)
-}
-
 const BUDGET_SET_USAGE = 'budget set takes an amount, for example `budget set 400` or `budget set 600M --tokens --reset-day 15`'
 
 function parseBudgetSet(args: readonly string[]): Extract<CliCommand, { kind: 'error' | 'budget-set' }> {
@@ -217,7 +209,7 @@ function parseBudgetSet(args: readonly string[]): Extract<CliCommand, { kind: 'e
 			const value = arg === '--reset-day' ? args[(i += 1)] : arg.slice('--reset-day='.length)
 			resetDay = value !== undefined && /^\d+$/.test(value) ? Number(value) : NaN
 			if (!isValidResetDay(resetDay)) return { kind: 'error', message: '--reset-day takes a day of the month from 1 to 31' }
-		} else if (amount === null && !arg.startsWith('--')) amount = parseAmount(arg)
+		} else if (amount === null && !arg.startsWith('--')) amount = parseCapAmount(arg)
 		else return { kind: 'error', message: BUDGET_SET_USAGE }
 	}
 	if (amount === null || !isValidCap(amount)) return { kind: 'error', message: BUDGET_SET_USAGE }
