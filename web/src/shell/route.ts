@@ -14,6 +14,8 @@ export type Route =
 	| { readonly kind: 'screen'; readonly screen: ScreenId }
 	/** Sessions filtered to the sessions linked to one PR, keyed `repo#number`. */
 	| { readonly kind: 'screen'; readonly screen: 'sessions'; readonly pr: string }
+	/** Tools with one slow call open in the drawer over it, so the table keeps its place. */
+	| { readonly kind: 'screen'; readonly screen: 'tools'; readonly call: { readonly id: string; readonly spanId: string } }
 	| { readonly kind: 'session'; readonly id: string }
 	/** One request of a session, by its request id. */
 	| { readonly kind: 'request'; readonly id: string; readonly req: string }
@@ -26,7 +28,7 @@ const isScreen = (value: string): value is ScreenId => SCREENS.some((s) => s.id 
 
 /**
  * Reads `#<screen>`, `#sessions?pr=<repo%23number>`, `#sessions/<id>`, `#sessions/<id>/req/<requestId>`,
- * `#sessions/<id>/call/<spanId>` and `#settings`. Anything else is Plan.
+ * `#sessions/<id>/call/<spanId>`, `#tools/call/<sessionId>/<spanId>` and `#settings`. Anything else is Plan.
  */
 export function parseHash(hash: string): Route {
 	const [path = '', query, ...extra] = hash.replace(/^#\/?/, '').split('?')
@@ -56,6 +58,7 @@ export function parseHash(hash: string): Route {
 		if (parts.length === 4 && sub === 'call' && leaf !== undefined && leaf !== '') return { kind: 'call', id, spanId: leaf }
 		return DEFAULT_ROUTE
 	}
+	if (head === 'tools' && parts.length === 4 && id === 'call' && leaf !== undefined && sub !== undefined && sub !== '' && leaf !== '') return { kind: 'screen', screen: 'tools', call: { id: sub, spanId: leaf } }
 	if (parts.length === 1 && isScreen(head)) return { kind: 'screen', screen: head }
 	return DEFAULT_ROUTE
 }
@@ -64,7 +67,9 @@ export function routeHref(route: Route): string {
 	const enc = encodeURIComponent
 	switch (route.kind) {
 		case 'screen':
-			return 'pr' in route ? `#sessions?pr=${enc(route.pr)}` : `#${route.screen}`
+			if ('pr' in route) return `#sessions?pr=${enc(route.pr)}`
+			if ('call' in route) return `#tools/call/${enc(route.call.id)}/${enc(route.call.spanId)}`
+			return `#${route.screen}`
 		case 'session':
 			return `#sessions/${enc(route.id)}`
 		case 'request':
