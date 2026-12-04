@@ -49,7 +49,7 @@ describe('the call drawer on Tools', () => {
 		const html = text(renderToString(<CallDrawer session="s 1" span="sp2" unit="usd" onClose={() => undefined} />))
 		expect(html).toContain('<dialog')
 		expect(html).toContain('aria-label="Loading the tool call"')
-		expect(html).toContain('href="#sessions/s%201"')
+		expect(html).toContain('href="#sessions/s%201/call/sp2"')
 		expect(html).toContain('Open session →')
 	})
 
@@ -58,6 +58,7 @@ describe('the call drawer on Tools', () => {
 		const html = text(renderToString(<CallDrill state={{ kind: 'ready', answer: call, syncing: false }} unit="usd" hrefRequest={null} onClose={() => undefined} footer={footer} />))
 		expect(html).toContain('git log --oneline')
 		expect(html).toContain('Carry cost')
+		expect(html).not.toContain('Asked for by')
 		expect([...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1])).toEqual(['#sessions/s1'])
 	})
 
@@ -72,6 +73,7 @@ describe('the call drawer on Tools', () => {
 		const gone = text(renderToString(<CallDrill state={{ kind: 'not_found' }} unit="usd" hrefRequest={null} onClose={() => undefined} footer={<a href="#sessions/s1">Open session →</a>} />))
 		expect(gone).toContain('This tool call is not in the data any more.')
 		const failed = text(renderToString(<CallDrill state={{ kind: 'error', errorName: 'Boom' }} unit="usd" hrefRequest={null} onClose={() => undefined} />))
+		expect(failed).toContain('role="alert"')
 		expect(failed).toContain('Could not read the tool call (Boom).')
 	})
 })

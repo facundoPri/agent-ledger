@@ -49,7 +49,7 @@ export function ToolsScreen({ route, filters, today }: ScreenProps) {
 export function CallDrawer({ session, span, unit, onClose }: { session: string; span: string; unit: Unit; onClose: () => void }) {
 	const state = answerOf(useSessionAnswer({ id: session, span }), 'span')
 	const footer = (
-		<a href={routeHref({ kind: 'session', id: session })} className="rounded-sm underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">
+		<a href={routeHref({ kind: 'call', id: session, spanId: span })} className="rounded-sm underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">
 			Open session →
 		</a>
 	)

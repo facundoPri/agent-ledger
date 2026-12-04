@@ -43,7 +43,7 @@ function Linked({ href, children }: { href: string; children: ReactNode }) {
 function stateNote(state: AnswerState<unknown>, what: string): ReactNode | null {
 	if (state.kind === 'loading') return <Pending height={220} label={`Loading the ${what}`} />
 	if (state.kind === 'not_found') return <Note>This {what} is not in the data any more.</Note>
-	if (state.kind === 'error') return <Note>Could not read the {what} ({state.errorName}).</Note>
+	if (state.kind === 'error') return <Note role="alert">Could not read the {what} ({state.errorName}).</Note>
 	return null
 }
 
@@ -202,7 +202,7 @@ export interface CallDrillProps {
 }
 
 export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDrillProps) {
-	const request = (id: string, label: ReactNode) => (hrefRequest === null ? label : <Linked href={hrefRequest(id)}>{label}</Linked>)
+	const request = (id: string | null, label: ReactNode) => (id === null ? '–' : hrefRequest === null ? label : <Linked href={hrefRequest(id)}>{label}</Linked>)
 	const c = state.kind === 'ready' ? state.answer : null
 	const shape = c === null ? null : c.shape !== null && c.shape !== c.cls ? c.shape : null
 	const title = c === null ? 'Tool call' : (c.mcpTool ?? c.cls)
@@ -263,8 +263,8 @@ export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDri
 					<Block title="In the context">
 						<Facts
 							rows={[
-								['Asked for by', c.calledBy === null ? '–' : request(c.calledBy, 'request')],
-								['First read by', c.firstReadBy === null ? '–' : request(c.firstReadBy, 'request')],
+								hrefRequest !== null && ['Asked for by', request(c.calledBy, 'request')],
+								hrefRequest !== null && ['First read by', request(c.firstReadBy, 'request')],
 								['Carried by', `${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`],
 								c.carriedBy > 0 && [
 									'Carry cost',
