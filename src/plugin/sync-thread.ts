@@ -382,7 +382,7 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 	try {
 		const sources = readPlanSources(state.store, undefined)
 		const spend = state.spend ?? planSpend(full.threads, full.requests, prices.snapshots)
-		subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+		subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, cap: sources.cap })
 		const context = snapshotContext(localDayKeyer()(started), timeZone, subscriptions)
 		version = `${state.epoch}:${identity ?? `g${state.generation}`}|${prices.version}|${context}`
 	} catch (error) {

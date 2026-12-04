@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { WindowSample } from '../domain.ts'
 import { STATUSLINE_RETENTION_MS } from './claude-statusline.ts'
+import { codexbarHistoryDir } from './platform-paths.ts'
 
 // `agent-ledger windows import-codexbar`: copies the Claude window history CodexBar kept on disk into the ledger home,
 // once, so Plan's curves keep the readings taken while CodexBar ran. Only `history/claude.json` is read (a sibling file
@@ -11,7 +12,13 @@ import { STATUSLINE_RETENTION_MS } from './claude-statusline.ts'
 // imported. Nothing else reads CodexBar.
 
 export const IMPORTED_READINGS_FILENAME = 'claude-imported-readings.jsonl'
-export const CODEXBAR_HISTORY_DIR = join(homedir(), 'Library', 'Application Support', 'com.steipete.codexbar', 'history')
+
+/** CodexBar's history folder on this machine, or null off macOS (CodexBar is a macOS app). */
+export function defaultCodexbarHistoryDir(): string | null {
+	return codexbarHistoryDir({ platform: process.platform, home: homedir(), env: process.env })
+}
+
+export const MACOS_ONLY = 'The CodexBar import is macOS-only: CodexBar keeps its history only there. Pass --from <history dir> to import a copy.'
 
 /** One imported reading: percent 0 to 100, times in epoch ms. */
 export interface ImportedReading {
@@ -56,8 +63,10 @@ export interface ImportResult {
 }
 
 /** Merges CodexBar's Claude history into `<ledgerHome>/claude-imported-readings.jsonl`. Throws when the history is missing or unreadable. */
-export function importCodexbarHistory(ledgerHome: string, historyDir: string = CODEXBAR_HISTORY_DIR): ImportResult {
-	const path = join(historyDir, 'claude.json')
+export function importCodexbarHistory(ledgerHome: string, historyDir?: string): ImportResult {
+	const dir = historyDir ?? defaultCodexbarHistoryDir()
+	if (dir === null) throw new Error(MACOS_ONLY)
+	const path = join(dir, 'claude.json')
 	if (!existsSync(path)) throw new Error('No CodexBar Claude history found (history/claude.json).')
 	let raw: unknown
 	try {

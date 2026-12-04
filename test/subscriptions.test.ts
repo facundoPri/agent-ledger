@@ -18,6 +18,7 @@ import {
 	WINDOW_LOOKBACK_MS,
 } from '../src/adapters/subscriptions.ts'
 import type { Provider, WindowSample } from '../src/domain.ts'
+import type { BudgetCap } from '../src/engine/budget.ts'
 import { CacheStore } from '../src/store.ts'
 import { syncCache, syncOpencodeCache } from '../src/sync.ts'
 
@@ -54,13 +55,13 @@ function sources(partial: Partial<SubscriptionSources> = {}): SubscriptionSource
 	return { ...NO_SUBSCRIPTION_SOURCES, ...partial }
 }
 
-function detect(input: { sources?: SubscriptionSources; codex?: WindowSample[]; requests?: [Provider, number][]; capUsd?: number | null }): readonly Subscription[] {
+function detect(input: { sources?: SubscriptionSources; codex?: WindowSample[]; requests?: [Provider, number][]; capUsd?: number | null; cap?: BudgetCap | null }): readonly Subscription[] {
 	return detectSubscriptions({
 		nowMs: NOW,
 		sources: input.sources ?? sources(),
 		codexSamples: input.codex ?? [],
 		lastRequestAt: new Map(input.requests ?? []),
-		capUsd: input.capUsd ?? null,
+		cap: input.cap ?? (input.capUsd === undefined || input.capUsd === null ? null : { unit: 'usd', amount: input.capUsd, resetDay: 1 }),
 	})
 }
 
@@ -123,10 +124,10 @@ test('monthly: a cap and no windows, for a company seat found only through its l
 	const enterprise = parseClaudeAccount(oauth({ organizationType: 'claude_enterprise', organizationRateLimitTier: 'default_claude_ai', seatTier: null }))
 	const input = { sources: sources({ claudeAccount: enterprise }), requests: [['claude', NOW - 2 * HOUR]] as [Provider, number][] }
 	const [withCap] = detect({ ...input, capUsd: 1500 })
-	assert.deepEqual([withCap?.kind, withCap?.capUsd, withCap?.label, withCap?.inactive], ['monthly', 1500, 'Enterprise', false])
+	assert.deepEqual([withCap?.kind, withCap?.cap?.amount, withCap?.label, withCap?.inactive], ['monthly', 1500, 'Enterprise', false])
 	assert.deepEqual(withCap?.windows, [])
 	const [noCap] = detect(input)
-	assert.deepEqual([noCap?.kind, noCap?.capUsd], ['payg', null])
+	assert.deepEqual([noCap?.kind, noCap?.cap], ['payg', null])
 })
 
 test('a cap does not turn a plan with windows into monthly, and it does not turn opencode into a plan', () => {
@@ -138,7 +139,7 @@ test('a cap does not turn a plan with windows into monthly, and it does not turn
 		}),
 		capUsd: 1500,
 	})
-	assert.deepEqual(subs.map((s) => [s.harness, s.kind, s.capUsd]), [['claude', 'windows', null], ['opencode', 'payg', null]])
+	assert.deepEqual(subs.map((s) => [s.harness, s.kind, s.cap]), [['claude', 'windows', null], ['opencode', 'payg', null]])
 })
 
 test('the cap belongs to one subscription: the active plan without windows that answered most recently', () => {

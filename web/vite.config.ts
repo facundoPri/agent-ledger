@@ -5,6 +5,8 @@ import { defineConfig, type Plugin } from 'vitest/config'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 
+const dataMode = () => (process.env.LEDGER_DATA === 'fixtures' || process.env.LEDGER_DATA === 'demo' ? process.env.LEDGER_DATA : 'real')
+
 /** Serves the plugin worker's requests to the browser app (see dev/bridge.ts). Dev server only. */
 function ledgerBridge(): Plugin {
 	return {
@@ -12,7 +14,7 @@ function ledgerBridge(): Plugin {
 		apply: 'serve',
 		async configureServer(server) {
 			if (process.env.VITEST !== undefined) return
-			const mode = process.env.LEDGER_DATA === 'fixtures' ? 'fixtures' : 'real'
+			const mode = dataMode()
 			// A runtime path keeps the worker out of the config bundle: Node loads the .ts sources as they are.
 			const bridgeUrl = pathToFileURL(here('./dev/bridge.ts')).href
 			const { startBridge, bridgeMiddleware } = await import(bridgeUrl)
@@ -33,8 +35,8 @@ function noCrossorigin(): Plugin {
 
 export default defineConfig({
 	root: here('.'),
-	// One cache (and dev lock) per data mode, so the real and fixture servers can run side by side.
-	cacheDir: here(`../node_modules/.vite-${process.env.LEDGER_DATA === 'fixtures' ? 'fixtures' : 'real'}`),
+	// One cache (and dev lock) per data mode, and per plan in demo mode, so servers of different data can run side by side.
+	cacheDir: here(`../node_modules/.vite-${dataMode()}${dataMode() === 'demo' ? `-${process.env.LEDGER_PLAN ?? 'max'}` : ''}`),
 	base: './',
 	plugins: [react(), tailwindcss(), ledgerBridge(), noCrossorigin()],
 	resolve: { alias: { '@': here('./src') } },

@@ -316,7 +316,7 @@ test('a Claude login with only statusline readings is one windows subscription, 
 		const alone = readSubscriptionSources({ claudeJsonPath: claudeJson, ledgerHome: home, nowMs: NOW, opencodeDir: join(root, 'no-oc') })
 		assert.equal(alone.sources.statuslineSamples.length, 2)
 		assert.ok(alone.sources.statuslineSamples.every((sample) => sample.account === alone.sources.claudeAccount?.account), 'the readings take the login account')
-		const plans = detectSubscriptions({ nowMs: NOW, sources: alone.sources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
+		const plans = detectSubscriptions({ nowMs: NOW, sources: alone.sources, codexSamples: [], lastRequestAt: new Map(), cap: null })
 		assert.deepEqual(plans.map((plan) => [plan.harness, plan.kind, plan.windows, plan.label]), [['claude', 'windows', [300, 10080], 'Max 20x']])
 	})
 })

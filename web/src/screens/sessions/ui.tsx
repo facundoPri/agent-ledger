@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 export const tok = (n: number): string => formatTokens(n).replace(/ tok$/, '')
 
 /** Dollars, or tokens in Tokens mode. No price is never $0: it shows its tokens with the no-price mark. */
-export function Amount({ usd, tokens, unit, unpriced = 0, unpricedTokens, className }: { usd: number | null; tokens: number; unit: Unit; unpriced?: number; unpricedTokens?: number; className?: string }) {
+export function Amount({ usd, tokens, unit, unpriced = 0, unpricedTokens, separate = false, className }: { usd: number | null; tokens: number; unit: Unit; unpriced?: number; unpricedTokens?: number; /** The caller shows the no-price mark itself. */ separate?: boolean; className?: string }) {
 	if (unit === 'tokens') return <span className={cn('tabular-nums', className)}>{formatTokens(tokens)}</span>
 	if (usd === null)
 		return (
@@ -21,15 +21,22 @@ export function Amount({ usd, tokens, unit, unpriced = 0, unpricedTokens, classN
 	return (
 		<span className={cn('tabular-nums', className)}>
 			{formatUsd(usd)}
-			{unpriced > 0 && (
+			{unpriced > 0 && !separate && (
 				<>
 					{' '}
-					<Basis kind="noPrice" explain={`${unpriced.toLocaleString('en-US')} request${unpriced === 1 ? ' has' : 's have'} no price and ${unpriced === 1 ? 'is' : 'are'} left out of the dollars.`}>
-						{unpricedTokens === undefined ? <span className="sr-only">some requests have no price</span> : <span className="text-[0.85em] font-normal text-muted-foreground">+{formatTokens(unpricedTokens)}</span>}
-					</Basis>
+					<NoPrice unpriced={unpriced} unpricedTokens={unpricedTokens} />
 				</>
 			)}
 		</span>
+	)
+}
+
+/** The no-price mark with the tokens left out of the dollars. */
+export function NoPrice({ unpriced, unpricedTokens }: { unpriced: number; unpricedTokens?: number }) {
+	return (
+		<Basis kind="noPrice" explain={`${unpriced.toLocaleString('en-US')} request${unpriced === 1 ? ' has' : 's have'} no price and ${unpriced === 1 ? 'is' : 'are'} left out of the dollars.`}>
+			{unpricedTokens === undefined ? <span className="sr-only">some requests have no price</span> : <span className="text-[0.85em] font-normal text-muted-foreground">+{formatTokens(unpricedTokens)}</span>}
+		</Basis>
 	)
 }
 
@@ -87,18 +94,18 @@ export function Note({ children }: { children: ReactNode }) {
 
 /** A short mark next to a number or a title. Its meaning is in the tooltip, never in a sentence on screen. */
 export function Chip({ children, title }: { children: ReactNode; title?: string }) {
+	const className = 'inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-px text-[11px] whitespace-nowrap text-muted-foreground'
+	if (title === undefined) return <span className={className}>{children}</span>
 	return (
-		<span title={title} className="inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-px text-[11px] whitespace-nowrap text-muted-foreground">
+		<Basis kind="term" explain={title} className={cn(className, 'no-underline')}>
 			{children}
-		</span>
+		</Basis>
 	)
 }
 
 /** A term with its definition in a tooltip (the text rule: definitions never sit on screen). */
-export function Term({ children, explain }: { children: ReactNode; explain: string }) {
-	return (
-		<span title={explain} className="cursor-help underline decoration-current/40 decoration-dotted underline-offset-[3px]">
-			{children}
-		</span>
-	)
-}
+export const Term = ({ children, explain }: { children: ReactNode; explain: string }) => (
+	<Basis kind="term" explain={explain}>
+		{children}
+	</Basis>
+)

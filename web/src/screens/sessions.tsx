@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { XIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { modelPalette } from '@/charts/palette'
-import { BackLink, ScreenTitle, type ScreenProps } from '@/shell/screen'
+import { BackLink, DetailTitle, ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { routeHref, type Route } from '@/shell/route'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
 import { CallDrill, GroupDrill, RequestDrill } from './sessions/drill'
 import { Ranking, SkillsTable, TopTenRan } from './sessions/list'
-import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, topRan } from './sessions/list-model'
+import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, sortSessions, type SessionSort, topRan } from './sessions/list-model'
 import { Note, Pending } from './sessions/ui'
 import { answerOf, useSessionAnswer } from './sessions/use-session'
 
@@ -31,13 +31,14 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const [pr, setPr] = useState<string | undefined>(route.kind === 'screen' && 'pr' in route ? route.pr : undefined)
 	if (route.kind === 'screen' && ('pr' in route ? route.pr : undefined) !== pr) setPr('pr' in route ? route.pr : undefined)
 	const [process, setProcess] = useState<string | null>(null)
+	const [sort, setSort] = useState<SessionSort>('spend')
 
 	const all = useMemo(() => (sessionsPart.kind === 'ready' ? decodeSessions(sessionsPart.part) : []), [sessionsPart])
 	const ranked = useMemo(() => rankSessions(filterSessions(all, filters, pr), filters.unit), [all, filters, pr])
 	const top = useMemo(() => topRan(ranked), [ranked])
 	// A picked process whose row left "What the top 10 ran" has nothing left to unpick it with.
 	if (process !== null && !top.some((t) => t.process.key === process)) setProcess(null)
-	const listed = useMemo(() => (process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process))), [ranked, process])
+	const listed = useMemo(() => sortSessions(process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process)), sort), [ranked, process, sort])
 	const skills = useMemo(() => (skillsPart.kind === 'ready' ? skillRows(skillsPart.part, filters, ranked) : []), [skillsPart, filters, ranked])
 	const palette = useMemo(() => modelPalette(core.dims.model), [core])
 	const total = useMemo(() => {
@@ -106,7 +107,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 				<Note>No sessions in this filter.</Note>
 			) : (
 				<>
-					<Ranking rows={listed} unit={filters.unit} selected={shownId} total={total} />
+					<Ranking rows={listed} unit={filters.unit} sort={sort} onSort={setSort} palette={palette} selected={shownId} total={total} />
 					<TopTenRan rows={top} rest={Math.max(0, ranked.length - 10)} picked={process} onPick={setProcess} />
 					<SkillsTable rows={skills} />
 				</>
@@ -139,7 +140,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 		) : (
 			<div className="min-w-0">
 				<BackLink href={routeHref(pr === undefined ? { kind: 'screen', screen: 'sessions' } : { kind: 'screen', screen: 'sessions', pr })}>Sessions</BackLink>
-				{detail === null && <ScreenTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</ScreenTitle>}
+				{detail === null && <DetailTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</DetailTitle>}
 				{detailPane}
 				{drills}
 			</div>

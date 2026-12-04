@@ -3,7 +3,8 @@ import type { WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { IsoDay } from '@/shell/filters'
 import { planFixture } from './fixtures'
 import { topSessions } from './where'
-import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, monthOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
+import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, periodOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
+import { ratePer1M, rateChange } from '@/shell/rate'
 import { HOUR_MS } from './time'
 
 const MIN = 60_000
@@ -112,15 +113,29 @@ describe('limits', () => {
 		expect(kinds('statusline', 'claude')).toEqual({ source: 'statusline', gauges: ['reading', 'reading'] })
 	})
 
-	test('a month: spend of its own subscription, the 7-day pace to month end, and the day the cap runs out', () => {
+	test('a month: spend of its own subscription, the 7-day pace to the reset, and the day the cap runs out', () => {
 		const rows = [row('2026-11-01', 'team', 100), ...Array.from({ length: 7 }, (_, i) => row(`2026-11-${20 + i}`, 'team', 70)), row('2026-11-25', 'other', 999)]
-		const m = monthOf(rows, 'team', 800, '2026-11-26' as IsoDay)
+		const m = periodOf(rows, 'team', { unit: 'usd', amount: 800, resetDay: 1 }, '2026-11-26' as IsoDay)
 		expect(m.spent.usd).toBe(590)
-		expect(m.cadenceUsd).toBe(70)
-		expect(m.projectedUsd).toBe(590 + 70 * 4)
-		expect(m.outDay).toBe(29)
+		expect(m.perDay).toBe(70)
+		expect(m.projected).toBe(590 + 70 * 4)
+		expect(m.outOn).toBe('2026-11-29')
+		expect(m.resetsOn).toBe('2026-12-01')
 		expect(m.cumulative).toHaveLength(26)
-		expect(monthOf(rows, 'team', 2000, '2026-11-26' as IsoDay).outDay).toBeNull()
+		expect(periodOf(rows, 'team', { unit: 'usd', amount: 2000, resetDay: 1 }, '2026-11-26' as IsoDay).outOn).toBeNull()
+	})
+
+	test('a token cap counts every token kind from its reset day, and the last day of a short month stands for a later reset day', () => {
+		const rows = [row('2026-11-14', 'team', 5, 900), row('2026-11-15', 'team', 5, 100), ...Array.from({ length: 7 }, (_, i) => row(`2026-11-${20 + i}`, 'team', null, 70))]
+		const m = periodOf(rows, 'team', { unit: 'tokens', amount: 1000, resetDay: 15 }, '2026-11-26' as IsoDay)
+		expect([m.unit, m.start, m.resetsOn, m.day, m.daysInPeriod]).toEqual(['tokens', '2026-11-15', '2026-12-15', 12, 30])
+		expect(m.used).toBe(100 + 7 * 70)
+		expect(m.perDay).toBe(70)
+		expect(m.projected).toBe(590 + 70 * 18)
+		expect(m.outOn).toBe('2026-12-02')
+		expect(m.cumulative.at(-1)).toBe(m.used)
+		const short = periodOf(rows, 'team', { unit: 'tokens', amount: 1000, resetDay: 31 }, '2026-11-26' as IsoDay)
+		expect([short.start, short.resetsOn]).toEqual(['2026-10-31', '2026-11-30'])
 	})
 })
 
@@ -177,6 +192,43 @@ describe('usage', () => {
 		const a = aggOf([mixed])
 		expect(a.usd).toBe(40)
 		expect(a.unpricedTokens).toBe(250)
+	})
+
+	describe('rate per 1M', () => {
+		const tok = (r: Partial<UsageRow> & Pick<UsageRow, 'day'>): UsageRow => ({ harness: 'claude', subscription: null, model: 'm', repo: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, usd: null, unpriced: 0, ...r })
+		// opus: 100k input + 800k cache read + 50k write + 50k output = 1.0M tokens, $5, wholly priced.
+		const opus = (day: string) => tok({ day: day as IsoDay, model: 'opus', input: 100_000, cacheRead: 800_000, cacheWrite: 50_000, output: 50_000, usd: 5 })
+		// no-price model: 1.0M tokens, wholly unpriced.
+		const none = (day: string) => tok({ day: day as IsoDay, model: 'x', input: 1_000_000, usd: null, unpriced: 1 })
+		// sonnet: 2.0M tokens, $4 for the priced 75 % of its requests, so 0.5M tokens are unpriced.
+		const sonnet = (day: string) => tok({ day: day as IsoDay, model: 'sonnet', cacheRead: 2_000_000, usd: 4, unpriced: 0.25 })
+		const today = '2026-11-26' as IsoDay
+
+		test('hand-computed: mixed models, cache reads, an unpriced model and a partly priced row', () => {
+			const t = usageTotals([opus('2026-11-10'), none('2026-11-10'), sonnet('2026-11-11')], filter('2026-11-01', '2026-11-26'), 'usd', today)
+			expect(t.total.tokens).toBe(4_000_000)
+			expect(t.total.unpricedTokens).toBe(1_500_000)
+			expect(ratePer1M(t.total)).toBeCloseTo(9 / 2.5)
+			expect(t.partial).toBe(true)
+		})
+
+		test('wholly priced and wholly unpriced rows give an exact figure', () => {
+			const t = usageTotals([opus('2026-11-10'), none('2026-11-10')], filter('2026-11-01', '2026-11-26'), 'usd', today)
+			expect(ratePer1M(t.total)).toBe(5)
+			expect(t.partial).toBe(false)
+		})
+
+		test('no change when the previous period has no priced tokens', () => {
+			const t = usageTotals([none('2026-11-05'), opus('2026-11-20')], filter('2026-11-16', '2026-11-26'), 'usd', today)
+			expect(ratePer1M(t.previous)).toBeNull()
+			expect(rateChange(t.total, t.previous)).toBeNull()
+		})
+
+		test('a one-day range compares with the day before', () => {
+			const t = usageTotals([{ ...opus('2026-11-25'), usd: 10 }, opus('2026-11-26')], filter('2026-11-26', '2026-11-26'), 'usd', today)
+			expect(t.days).toBe(1)
+			expect(rateChange(t.total, t.previous)).toBeCloseTo(-0.5)
+		})
 	})
 
 	test('the heatmap skips unpriced rows in dollars and counts them in tokens', () => {
