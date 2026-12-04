@@ -7,6 +7,8 @@ import type {
 	SessionResponse,
 	SnapshotRequestInput,
 	SnapshotResponse,
+	SpanTextRequestInput,
+	SpanTextResponse,
 	ViewRequestInput,
 	ViewResponse,
 } from '../../src/plugin/protocol.ts'
@@ -20,6 +22,7 @@ export interface Requests {
 	plan: { input: PlanRequestInput; output: PlanResponse }
 	snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }
 	session: { input: SessionRequestInput; output: SessionResponse }
+	'span-text': { input: SpanTextRequestInput; output: SpanTextResponse }
 	prices: { input: PricesRequestInput; output: PricesResponse }
 }
 

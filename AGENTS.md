@@ -8,6 +8,7 @@
   - Roadmap implementation (`docs/architecture/001-roadmap.md`): **Gemini 4 Neon**.
   - Process tools (P1 to P15 in `docs/process/003-tools-plan.md`): **Sonnet**, with **Opus** only for P10, P13, and P15.
 - **Privacy**: Never commit personal session logs, raw transcripts, prompts, tokens, credentials, or user-specific private paths/data from `~/.claude`, `~/.codex`, `~/.gemini`, `~/.orca`, or `~/Library/Application Support/`. Use synthetic fixtures for tests and sanitized schemas in docs.
+- **Content is shown, never stored.** Owner decision of 2026-12-03 (#204): the call drawer's "Show text" may display one tool call's arguments and result, read from the local transcript when the user asks. That text is never stored (cache, snapshot, journal, logs, errors) and never committed; the rule above on committing transcripts and personal data is unchanged.
 - **Pre-commit guard**: `.githooks/pre-commit` (installed by `npm ci` via `prepare`) and a CI step run `scripts/check-private-paths.ts`, which rejects files under `local/`, `fixtures/private/`, `.scratch/`, or `.orca/`. Never bypass it with `--no-verify`.
 - **PRs**: Never merge PRs without explicit owner approval.
 

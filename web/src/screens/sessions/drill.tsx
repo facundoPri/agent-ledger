@@ -7,6 +7,7 @@ import { Basis } from '@/shell/basis'
 import { DrillDialog } from '@/shell/drawer'
 import { formatUsd, modelLabel } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
+import { CallText } from './call-text'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
 import { answerOf, useSessionAnswer, type AnswerState } from './use-session'
@@ -275,6 +276,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDri
 							]}
 						/>
 					</Block>
+					<CallText key={c.id} sessionId={c.sessionId} spanId={c.id} />
 				</>
 			)}
 		</DrillDialog>

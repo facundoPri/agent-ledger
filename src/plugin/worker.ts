@@ -56,6 +56,7 @@ import {
 } from './sync-thread.ts'
 import { registerPricesHandler } from './prices-handler.ts'
 import { registerSnapshotHandlers } from './snapshot-handler.ts'
+import { registerSpanTextHandler } from './span-text-handler.ts'
 
 export const ORCA_SYNC_INTERVAL_MS = 10 * 60 * 1000
 export const CLAUDE_SYNC_INTERVAL_MS = 60 * 1000
@@ -904,6 +905,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		orca.panels.handle('view', (input) => handleViewRequest(runtime, orca, input)),
 		orca.panels.handle('plan', (input) => trackPlanRequest(runtime, handlePlanRequest(runtime, orca, input))),
 		...registerSnapshotHandlers(orca, { call: (job) => callThread(runtime, orca, job), busy: () => runtime.threadBusy > 0, disposed: () => runtime.disposed, notify: () => orca.panels.post('ledger.changed', { updatedAt: runtime.dataAt ?? Date.now() }) }),
+		registerSpanTextHandler(orca, { call: (job) => callThread(runtime, orca, job), busy: () => runtime.threadBusy > 0, disposed: () => runtime.disposed }),
 		// A price edit reloads the corpus too: the Plan windows, the status bar and the views priced it at load time.
 		registerPricesHandler(orca, { overridesPath: priceOverridesPath, disposed: () => runtime.disposed, changed: () => runBackgroundClaudeSync(runtime, orca, 'refresh', true), track: (work) => trackPlanRequest(runtime, work) }),
 		orca.commands.register(LEDGER_SUMMARY_COMMAND, () => runtime.lastStatusBar.text),

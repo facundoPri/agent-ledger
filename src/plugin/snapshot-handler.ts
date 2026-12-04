@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
-import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan, Wake } from '../domain.ts'
+import type { Addition, PrefixMutationEvent, Provider, Request, Thread, ThreadId, ToolSpan, Wake } from '../domain.ts'
 import type { PriceSnapshot } from '../engine/cost.ts'
 import { dedupeRequests } from '../engine/dedupe.ts'
 import { answerSession, buildSessionModel, type SessionAnswer, type SessionModel, type SessionQuery } from '../engine/session-detail.ts'
@@ -129,6 +129,20 @@ export function indexSessions(full: ClaudeSyncResult): SessionIndex {
 	for (const span of full.timeline.toolSpans) sliceOf.get(span.thread)?.toolSpans.push(span)
 	for (const wake of full.timeline.wakes) sliceOf.get(wake.thread)?.wakes.push(wake)
 	return index
+}
+
+/** The transcript of one tool call, as the ledger indexed it: its harness and its path relative to that harness's root. */
+export interface SpanSource {
+	readonly provider: Provider
+	readonly file: string
+}
+
+/** Finds a call by session and `tool_use` id in the indexed corpus. A path only ever comes from here. */
+export function locateSpan(index: SessionIndex, sessionId: string, toolUseId: string): SpanSource | null {
+	const slice = index.get(sessionId)
+	const span = slice?.toolSpans.find((candidate) => candidate.toolUseId === toolUseId)
+	const thread = span === undefined ? undefined : slice!.threads.find((candidate) => candidate.id === span.thread)
+	return thread === undefined ? null : { provider: thread.provider, file: thread.file }
 }
 
 const SESSION_MODELS_MAX = 4

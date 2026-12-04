@@ -136,6 +136,12 @@ const CALLS: readonly Call[] = [
 	{ name: 'mcp__browser__click', weight: 2, ms: [300, 1800], chars: [100, 1500], input: () => ({ ref: 'e1' }) },
 	{ name: 'mcp__linear__list_issues', weight: 2.5, ms: [700, 2500], chars: [80_000, 200_000], input: () => ({ team: 'DEMO' }) },
 ]
+/** Synthetic result text of exactly `chars` characters, so the call drawer has something readable to show. */
+function demoResult(chars: number, input: Record<string, unknown>): string {
+	let text = typeof input.command === 'string' && input.command.endsWith('echo done') ? 'done\n' : ''
+	for (let n = 1; text.length < chars; n += 1) text += `demo output line ${n}\n`
+	return text.slice(0, chars)
+}
 const SUBAGENTS = [
 	{ type: 'Explore', weight: 4, models: ['claude-haiku-5-5-20260901', 'claude-sonnet-5-5'] },
 	{ type: 'general-purpose', weight: 3, models: ['claude-sonnet-5-5', 'claude-opus-5-5'] },
@@ -386,7 +392,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 							JSON.stringify({ ...base, type: 'assistant', isSidechain: true, timestamp: stamp(t), effort: subEffort, message: { id: `msg_demo_${counter++}`, type: 'message', role: 'assistant', model: subModel.id, stop_reason: n === steps ? 'end_turn' : 'tool_use', content, usage: usageOf(rng, sub, t, subModel.id, int(rng, 100, 900)) } }),
 						)
 						for (const c of [...subUses].sort((x, y) => x.ms - y.ms)) {
-							const block = { type: 'tool_result', tool_use_id: c.id, content: 'x'.repeat(c.chars) }
+							const block = { type: 'tool_result', tool_use_id: c.id, content: demoResult(c.chars, c.input) }
 							subLines.push(JSON.stringify({ ...base, type: 'user', isSidechain: true, timestamp: stamp(t + Math.min(c.ms, gap * 0.8)), message: { role: 'user', content: [block] } }))
 						}
 					}
@@ -396,7 +402,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 				at += wait
 				// Each result is its own line, stamped when that call ends, so a quick Read beside a slow test run keeps its own duration.
 				for (const u of [...uses].sort((a, b) => a.ms - b.ms)) {
-					const block = { type: 'tool_result', tool_use_id: u.id, content: 'x'.repeat(u.chars), ...(u.call.name === 'Bash' && rng() < 0.08 ? { is_error: true } : {}) }
+					const block = { type: 'tool_result', tool_use_id: u.id, content: demoResult(u.chars, u.input), ...(u.call.name === 'Bash' && rng() < 0.08 ? { is_error: true } : {}) }
 					lines.push(JSON.stringify({ ...base, type: 'user', timestamp: stamp(sent + u.ms), message: { role: 'user', content: [block] } }))
 				}
 				for (const u of uses) {

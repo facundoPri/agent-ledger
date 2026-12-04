@@ -1,4 +1,5 @@
 import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
+import type { CallText } from '../adapters/claude-call-text.ts'
 import type { BudgetCap } from '../engine/budget.ts'
 import type { PriceTier } from '../engine/cost.ts'
 import type { SessionAnswer } from '../engine/session-detail.ts'
@@ -110,6 +111,23 @@ export type SessionResponse =
 	| { readonly status: 'not_found'; readonly answer: null }
 	| { readonly status: 'error'; readonly errorName: string; readonly answer: SessionAnswer | null }
 
+/** `span-text` request: the text of one tool call. The ids are the whole request; the transcript is found from the ledger's own data. */
+export interface SpanTextRequestInput {
+	readonly id: string
+	readonly span: string
+}
+
+/**
+ * The input and output text of one call, read from its transcript for this one answer and kept nowhere. `syncing`: the
+ * ledger has no snapshot yet or a sync is running, ask again. `not_found`: no such call in the ledger. `gone`: the
+ * transcript or the call is no longer on disk. `unsupported`: this harness's transcripts are not read yet.
+ */
+export type SpanTextResponse =
+	| ({ readonly status: 'ready' } & CallText)
+	| { readonly status: 'syncing' | 'not_found' | 'gone' }
+	| { readonly status: 'unsupported'; readonly provider: string }
+	| { readonly status: 'error'; readonly errorName: string }
+
 /** One edit to `prices.local.json`. `usdPerMTok` null clears that tier's override; `long` targets the long-context rate. */
 export interface PriceEdit {
 	readonly model: string
@@ -172,6 +190,7 @@ declare module 'orca' {
 		plan: { input: PlanRequestInput; output: PlanResponse }
 		snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }
 		session: { input: SessionRequestInput; output: SessionResponse }
+		'span-text': { input: SpanTextRequestInput; output: SpanTextResponse }
 		prices: { input: PricesRequestInput; output: PricesResponse }
 	}
 
