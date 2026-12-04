@@ -2,6 +2,7 @@ import {
 	fetchRepoPrs,
 	GithubConfigError,
 	readGithubRepos,
+	readReviewBots,
 	resolveSyncRepos,
 	type GithubClientOptions,
 } from './adapters/github.ts'
@@ -57,6 +58,7 @@ export async function syncGithub(options: SyncGithubOptions): Promise<GithubSync
 	try {
 		const configured = readGithubRepos(store.ledgerHome)
 		const overridden = configured.length > 0
+		const reviewBots = readReviewBots(store.ledgerHome)
 		const host = process.env.GH_HOST
 		if (!overridden && host !== undefined && host !== '' && host !== 'github.com') {
 			throw new GithubConfigError(`GH_HOST is ${host}, so repos found from sessions would be read from that host. List the repos under github.repos in config.json`)
@@ -69,7 +71,7 @@ export async function syncGithub(options: SyncGithubOptions): Promise<GithubSync
 		for (const repo of repos) {
 			let page: Awaited<ReturnType<typeof fetchRepoPrs>>
 			try {
-				page = await fetchRepoPrs(options, repo, options.sinceMs, store.getPullRequestCursors(repo))
+				page = await fetchRepoPrs({ ...options, reviewBots: options.reviewBots ?? reviewBots }, repo, options.sinceMs, store.getPullRequestCursors(repo))
 			} catch (error) {
 				if (overridden) throw error
 				results.push({ repo, fetched: 0, unchanged: 0, error: error instanceof Error ? error.message : String(error) })

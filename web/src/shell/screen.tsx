@@ -16,7 +16,13 @@ export interface ScreenProps {
 	readonly onFilters: (patch: Partial<Filters>) => void
 }
 
+/** The nav pill already names the screen, so its `h1` is for screen readers only. */
 export function ScreenTitle({ children }: { children: ReactNode }) {
+	return <h1 className="sr-only">{children}</h1>
+}
+
+/** A title for a page the nav does not name, such as one session. */
+export function DetailTitle({ children }: { children: ReactNode }) {
 	return <h1 className="text-[15px] font-semibold tracking-[-0.005em]">{children}</h1>
 }
 
