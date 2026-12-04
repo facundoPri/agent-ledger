@@ -7,7 +7,8 @@ import type { ThreadId, TimeRange } from '../domain.ts'
 import { analyzeLedger } from '../engine/ledger.ts'
 import { ALL_TIME_RANGE, resolveTimeRange } from '../engine/range.ts'
 import type { SessionAnswer, SessionQuery } from '../engine/session-detail.ts'
-import { localDayKeyer, type SnapshotPart, type SnapshotPartName } from '../engine/snapshot.ts'
+import { pageSessions } from '../engine/sessions-pages.ts'
+import { localDayKeyer, type SessionsPart, type SnapshotPart, type SnapshotPartName } from '../engine/snapshot.ts'
 import { computeTodaySpend, getLocalDayBounds, type TodaySpendSummary, type WaitingSummary } from '../engine/status.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
@@ -62,7 +63,7 @@ export type ThreadJob =
 	| { readonly type: 'orca' }
 	| { readonly type: 'view'; readonly query: ViewQuery }
 	| { readonly type: 'plan' }
-	| { readonly type: 'snapshot'; readonly part: SnapshotPartName; readonly known: string | null }
+	| { readonly type: 'snapshot'; readonly part: SnapshotPartName; readonly known: string | null; readonly page?: number }
 	| { readonly type: 'session'; readonly query: SessionQuery; readonly known: string | null }
 	| { readonly type: 'close' }
 
@@ -136,6 +137,8 @@ interface ThreadState {
 	snapshot: ThreadSnapshot | null
 	/** Built on the first `session` job after a snapshot built, from that snapshot's corpus. */
 	sessions: SessionIndex | null
+	/** The `sessions` part in pages, built with each snapshot. */
+	sessionPages: SessionsPart[] | null
 	sessionModels: SessionModels
 	/** Differs per thread, so a respawned thread never repeats a version an older one handed out. */
 	readonly epoch: string
@@ -382,7 +385,7 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 	try {
 		const sources = readPlanSources(state.store, undefined)
 		const spend = state.spend ?? planSpend(full.threads, full.requests, prices.snapshots)
-		subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+		subscriptions = detectSubscriptions({ nowMs: started, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, cap: sources.cap })
 		const context = snapshotContext(localDayKeyer()(started), timeZone, subscriptions)
 		version = `${state.epoch}:${identity ?? `g${state.generation}`}|${prices.version}|${context}`
 	} catch (error) {
@@ -398,7 +401,9 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 	state.failedVersion = null
 	state.sessions = null
 	state.sessionModels.clear()
-	const oversize = oversizeParts(state.snapshot)
+	// Built here, once per snapshot, for the size check and for every page request that follows; the old snapshot's pages go.
+	state.sessionPages = pageSessions(state.snapshot.parts.sessions)
+	const oversize = oversizeParts(state.snapshot, state.sessionPages)
 	if (oversize.length > 0) logs.push(`snapshot parts over the part budget: ${oversize.join(', ')}`)
 	logs.push(`snapshot built: ${version} (${Date.now() - started}ms${prices.warnings.length > 0 ? `, price warnings: ${prices.warnings.map((w) => w.code).join(',')}` : ''})`)
 	return true
@@ -476,7 +481,10 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 		case 'snapshot': {
 			const snapshot = state.snapshot
 			if (snapshot === null) return { type: 'snapshot', version: null, part: null, errorName: state.snapshotError }
-			return { type: 'snapshot', version: snapshot.version, part: job.known === snapshot.version ? null : snapshot.parts[job.part], errorName: null }
+			if (job.known === snapshot.version) return { type: 'snapshot', version: snapshot.version, part: null, errorName: null }
+			if (job.part !== 'sessions') return { type: 'snapshot', version: snapshot.version, part: snapshot.parts[job.part], errorName: null }
+			const pages = (state.sessionPages ??= pageSessions(snapshot.parts.sessions))
+			return { type: 'snapshot', version: snapshot.version, part: pages[Math.min(job.page ?? 0, pages.length - 1)]!, errorName: null }
 		}
 		case 'session': {
 			const snapshot = state.snapshot
@@ -498,6 +506,7 @@ function serve(port: MessagePort, start: { readonly generation: number; readonly
 		full: null,
 		snapshot: null,
 		sessions: null,
+		sessionPages: null,
 		sessionModels: new Map(),
 		epoch: randomUUID().slice(0, 8),
 		snapshotError: null,

@@ -40,6 +40,17 @@ To follow your checkout while you change it, load the folder as a development pl
 
 `npm ci`, `orca plugin validate src` and `orca plugin check src` were run for this README. `install`, `open`, `dev load`, `dev unload` and `uninstall` change the state of a running Orca, so they were taken from `orca plugin <command> --help` and not run. `orca plugin install --help` lists the other sources.
 
+### Install from a release
+
+Instead of cloning, download `agent-ledger-<version>.tgz` from the [releases page](https://github.com/facundoPri/agent-ledger/releases), unpack it, and install the unpacked folder:
+
+```sh
+tar -xzf agent-ledger-<version>.tgz
+orca plugin install "$PWD/agent-ledger-<version>/src"
+```
+
+The archive holds `src/` with the built panel, `package.json`, `LICENSE` and this README. Approve the fingerprint as above. The `orca plugin` steps from a release archive have not been run end to end yet: `npm run pack:release` builds the same archive locally, and only its contents were checked.
+
 ## Use the CLI
 
 There is no build step. Run the TypeScript entry point with Node 24:
@@ -103,6 +114,12 @@ What the ledger reads, and never writes:
 
 A source that is missing is skipped.
 
+### Prices
+
+Dollars are USD at list prices, from the dated tables in `src/prices/` (one `YYYY-MM-DD.json` per update). The panel footer and Settings show the date of the oldest table, and Settings warns when it is more than 60 days old.
+
+To update, add a newer table file and rebuild, or set a rate by hand in Settings, which writes `prices.local.json` in the ledger home. Hand-set rates win over the table.
+
 ### Config keys
 
 `~/.agent-ledger/config.json` is a JSON object. Every key is optional.
@@ -110,6 +127,7 @@ A source that is missing is skipped.
 | Key | Meaning |
 |---|---|
 | `budget.monthlyUsd` | Monthly cap in USD, a positive number. Set it with `agent-ledger budget set <usd>` or the panel's form. |
+| `budget.cap` | `{ "unit": "usd" or "tokens", "amount": a positive number, "resetDay": 1 to 31 }`. A cap in USD or tokens that resets on that day of the month. Wins over `budget.monthlyUsd` when both are set. Set it from the panel's Plan form. |
 | `github.repos` | List of `"owner/name"` strings. When non-empty it replaces the repos found from your sessions, and `sync --github` refuses any repo outside it. Required when `GH_HOST` is not `github.com`. |
 | `github.reviewBots` | List of review-bot logins (case-insensitive, `[bot]` optional). Without it the only review bot is `coderabbitai`. Every listed bot counts by authorship: its check runs, reviews and comments. The rate-limit and skip notices are read from CodeRabbit's comment text only. |
 | `claudeUsageApi.enabled` | `true` after `claude-usage-api enable`. Off unless it is exactly `true`. |
@@ -133,6 +151,10 @@ A source that is missing is skipped.
 Nothing leaves your machine, with two exceptions you start yourself: `sync --github` runs `gh`, which calls GitHub, and `claude-usage-api enable` calls Anthropic as described above.
 
 The cache stores lengths, counts, names, ids, timestamps and token figures. It does not store message text, prompts, tool arguments or tool output. The email, name and account ids in `~/.claude.json` are never read into the ledger.
+
+## License
+
+MIT. See `LICENSE`.
 
 ## Platforms
 
@@ -159,7 +181,7 @@ npm run dev:fixtures   # http://127.0.0.1:5198, synthetic test fixtures
 npm run dev:demo       # http://127.0.0.1:5199 (the next free port), 30 synthetic days
 ```
 
-`dev:demo` seeds a temporary home with 30 days ending today: three repos (`acme/web`, `acme/api`, `acme/infra`) with worktrees and PRs, sessions in folders outside any repo, Claude and Codex, subagents, many tool classes, cache rebuilds and compactions. The same day gives the same data. Pick the plan with `LEDGER_PLAN=max|pro|enterprise-usd|payg` (default `max`) and the port with `npm run dev:demo -- --port 5300`. The generator is `test/fixtures/demo.ts`.
+`dev:demo` seeds a temporary home with 30 days ending today: three repos (`acme/web`, `acme/api`, `acme/infra`) with worktrees and PRs, sessions in folders outside any repo, Claude and Codex, subagents, many tool classes, cache rebuilds and compactions. The same day gives the same data. Pick the plan with `LEDGER_PLAN=max|pro|enterprise-usd|payg|team|codex-only|empty` (default `max`) and the port with `npm run dev:demo -- --port 5300`. The generator is `test/fixtures/demo.ts`.
 
 `LEDGER_DATA` (`real`, `fixtures` or `demo`) is required: the dev server refuses to start without it, so a bare `vite` in a worktree never reads your real ledger. In real mode it also refuses to start when this checkout's cache schema differs from the one in `~/.agent-ledger/cache.db`, because the worker would rebuild the cache under the running Orca plugin. Set `LEDGER_ALLOW_REBUILD=1` to allow that.
 

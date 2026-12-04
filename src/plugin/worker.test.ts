@@ -934,17 +934,17 @@ test('a cap saved during a sync answers with the new cap at once', async () => {
 	try {
 		appendThirdRequest(claudeDir)
 		await worker.request('view', { name: 'summary', refresh: true })
-		const capped = await worker.request('plan', { capUsd: 300 })
+		const capped = await worker.request('plan', { cap: { unit: 'usd', amount: 300, resetDay: 1 } })
 		assert.equal(capped.status, 'ready')
-		assert.equal(capped.plan?.budget.capUsd, 300)
+		assert.equal(capped.plan?.budget.cap, 300)
 		assert.notEqual(capped.plan?.budget.status, 'no_cap', 'the whole budget follows the new cap')
-		assert.ok(capped.plan?.budget.sustainableUsdPerDay !== null)
+		assert.ok(capped.plan?.budget.sustainablePerDay !== null)
 		assert.equal(worker.logs.filter((line) => line.includes('claude synced:')).length, 1, 'the sync is still waiting')
 	} finally {
 		release()
 	}
 	await waitFor(() => worker!.logs.filter((line) => line.includes('claude synced:')).length === 2, 8_000)
-	assert.equal((await worker.request('plan', {})).plan?.budget.capUsd, 300)
+	assert.equal((await worker.request('plan', {})).plan?.budget.cap, 300)
 })
 
 test('deactivate aborts a sync waiting on the cache lock and the work queued behind it', async () => {
@@ -1649,7 +1649,7 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 	assert.equal(ready.status, 'ready')
 	assert.equal(ready.plan?.claude?.fiveHour.current?.usedPercent, 92)
 	assert.equal(ready.plan?.claude?.weekly.current?.usedPercent, 40)
-	assert.equal(ready.plan?.budget.capUsd, null)
+	assert.equal(ready.plan?.budget.cap, null)
 	assert.equal(ready.plan?.windowsSource.claude.fiveHour, 'statusline')
 
 	const calls = worker.host.callsOf('statusBar.update') as { text?: string; tone?: string; tooltip?: string }[]
@@ -1658,15 +1658,32 @@ test('plan: answers syncing, then the statusline burndown, names the window in t
 	assert.equal(latest.tone, 'danger')
 	assert.match(latest.tooltip ?? '', /weekly 40% used, /)
 
-	const capped = await worker.request('plan', { capUsd: 300 })
+	const capped = await worker.request('plan', { cap: { unit: 'usd', amount: 300, resetDay: 1 } })
 	assert.equal(capped.status, 'ready')
-	assert.equal(capped.plan?.budget.capUsd, 300)
+	assert.equal(capped.plan?.budget.cap, 300)
 	const config = JSON.parse(readFileSync(join(process.env.AGENT_LEDGER_HOME!, 'config.json'), 'utf8'))
 	assert.deepEqual(config, { budget: { monthlyUsd: 300 } })
-	const cleared = await worker.request('plan', { capUsd: null })
-	assert.equal(cleared.plan?.budget.capUsd, null)
+	const cleared = await worker.request('plan', { cap: null })
+	assert.equal(cleared.plan?.budget.cap, null)
+	assert.deepEqual(JSON.parse(readFileSync(join(process.env.AGENT_LEDGER_HOME!, 'config.json'), 'utf8')), {}, 'Remove clears monthlyUsd too')
 
-	await assert.rejects(worker.request('plan', { capUsd: -5 }), (error: unknown) => (error as { code?: string }).code === 'invalid_params')
+	// The form writes the unit and the reset day too, as `budget set` does.
+	const configPath = join(process.env.AGENT_LEDGER_HOME!, 'config.json')
+	const tokens = await worker.request('plan', { cap: { unit: 'tokens', amount: 600_000_000, resetDay: 15 } })
+	assert.deepEqual([tokens.plan?.budget.unit, tokens.plan?.budget.cap, tokens.plan?.budget.resetDay], ['tokens', 600_000_000, 15])
+	assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')), { budget: { cap: { unit: 'tokens', amount: 600_000_000, resetDay: 15 } } })
+
+	for (const cap of [
+		{ unit: 'usd', amount: -5, resetDay: 1 },
+		{ unit: 'usd', amount: 0, resetDay: 1 },
+		{ unit: 'usd', amount: 5, resetDay: 0 },
+		{ unit: 'usd', amount: 5, resetDay: 32 },
+		{ unit: 'eur', amount: 5, resetDay: 1 },
+		{ amount: 5 },
+	]) {
+		await assert.rejects(worker.request('plan', { cap } as never), (error: unknown) => (error as { code?: string }).code === 'invalid_params')
+	}
+	assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).budget.cap.amount, 600_000_000, 'a refused cap leaves the config alone')
 })
 
 test('plan: deactivate waits for a cap write in flight, and the request does not reopen the cache', async () => {
@@ -1678,7 +1695,7 @@ test('plan: deactivate waits for a cap write in flight, and the request does not
 	// Another process holds the config lock, so the cap write waits.
 	const lock = join(process.env.AGENT_LEDGER_HOME!, 'config.json.lock')
 	writeFileSync(lock, `${process.pid}:0:held`)
-	const pending = worker.request('plan', { capUsd: 300 })
+	const pending = worker.request('plan', { cap: { unit: 'usd', amount: 300, resetDay: 1 } })
 	const outcome = pending.then(
 		() => 'resolved',
 		(error: unknown) => (error as { code?: string }).code,

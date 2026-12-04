@@ -552,6 +552,8 @@ export interface ToolSpan {
 	readonly end: number | null
 	readonly background: boolean
 	readonly resultChars: number
+	/** Characters of the serialized arguments, never the arguments. Absent when the harness does not expose them. */
+	readonly inputChars?: number
 	readonly isError: boolean
 	readonly subagentType: string | null
 	readonly subagentModel: string | null

@@ -4,11 +4,13 @@ import { cn } from '@/lib/utils'
 import { modelPalette } from '@/charts/palette'
 import { BackLink, DetailTitle, ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { routeHref, type Route } from '@/shell/route'
+import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
+import { seeRoute, sessionOf, type OriginMemory } from './sessions/drill-origin'
 import { CallDrill, GroupDrill, RequestDrill } from './sessions/drill'
 import { Ranking, SkillsTable, TopTenRan } from './sessions/list'
-import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, topRan } from './sessions/list-model'
+import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, sortSessions, type SessionSort, topRan } from './sessions/list-model'
 import { Note, Pending } from './sessions/ui'
 import { answerOf, useSessionAnswer } from './sessions/use-session'
 
@@ -21,23 +23,23 @@ const subscribeWide = (onChange: () => void) => {
 /** List and detail side by side at 900 px and wider; under it, one at a time with Back. */
 const useWide = (): boolean => useSyncExternalStore(subscribeWide, () => window.matchMedia(WIDE).matches, () => true)
 
-const sessionOf = (route: Route): string | null => (route.kind === 'session' || route.kind === 'request' || route.kind === 'call' ? route.id : null)
-
 export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const wide = useWide()
-	const sessionsPart = useSnapshotPart('sessions')
 	const skillsPart = useSnapshotPart('skills')
 	// The PR filter lives on the list route; opening a session or a drill from it keeps the list filtered.
 	const [pr, setPr] = useState<string | undefined>(route.kind === 'screen' && 'pr' in route ? route.pr : undefined)
 	if (route.kind === 'screen' && ('pr' in route ? route.pr : undefined) !== pr) setPr('pr' in route ? route.pr : undefined)
+	// A PR filter lists its sessions from any range, so it needs every page.
+	const sessionsPart = useSessionsPart(pr === undefined ? filters.range : null)
 	const [process, setProcess] = useState<string | null>(null)
+	const [sort, setSort] = useState<SessionSort>('spend')
 
 	const all = useMemo(() => (sessionsPart.kind === 'ready' ? decodeSessions(sessionsPart.part) : []), [sessionsPart])
 	const ranked = useMemo(() => rankSessions(filterSessions(all, filters, pr), filters.unit), [all, filters, pr])
 	const top = useMemo(() => topRan(ranked), [ranked])
 	// A picked process whose row left "What the top 10 ran" has nothing left to unpick it with.
 	if (process !== null && !top.some((t) => t.process.key === process)) setProcess(null)
-	const listed = useMemo(() => (process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process))), [ranked, process])
+	const listed = useMemo(() => sortSessions(process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process)), sort), [ranked, process, sort])
 	const skills = useMemo(() => (skillsPart.kind === 'ready' ? skillRows(skillsPart.part, filters, ranked) : []), [skillsPart, filters, ranked])
 	const palette = useMemo(() => modelPalette(core.dims.model), [core])
 	const total = useMemo(() => {
@@ -71,16 +73,13 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const groupMark = group !== null && detail !== null && group.session === detail.id ? detail.spans.rows.slowest.indexOf(group.slowest) : -1
 
 	// Close steps back when the drill was opened from this session in the panel, so Back and close agree.
-	const previous = useRef<Route | null>(null)
-	const cameFromSession = useRef(false)
+	const origin = useRef<OriginMemory>({ href: null, route: null, came: false })
 	useEffect(() => {
-		const prev = previous.current
-		if (route.kind === 'request' || route.kind === 'call') cameFromSession.current = cameFromSession.current || (prev !== null && sessionOf(prev) === route.id)
-		else cameFromSession.current = false
-		previous.current = route
+		// Idempotent per route: StrictMode runs this twice on mount, and a second run must not read the first as "came from".
+		seeRoute(origin.current, route, routeHref(route))
 	}, [route])
 	const closeDrill = useCallback(() => {
-		if (cameFromSession.current) window.history.back()
+		if (origin.current.came) window.history.back()
 		else window.location.replace(sessionHref)
 	}, [sessionHref])
 
@@ -106,7 +105,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 				<Note>No sessions in this filter.</Note>
 			) : (
 				<>
-					<Ranking rows={listed} unit={filters.unit} selected={shownId} total={total} />
+					<Ranking rows={listed} unit={filters.unit} sort={sort} onSort={setSort} palette={palette} selected={shownId} total={total} />
 					<TopTenRan rows={top} rest={Math.max(0, ranked.length - 10)} picked={process} onPick={setProcess} />
 					<SkillsTable rows={skills} />
 				</>

@@ -22,6 +22,7 @@ import {
 	durationBucket,
 	histogramQuantile,
 	requestTimes,
+	sessionFolder,
 	resultTokensOf,
 	SNAPSHOT_PARTS,
 	sparseHistogram,
@@ -175,6 +176,58 @@ test('dollars come from the price table the snapshot is built with', () => {
 	const doubled = parsePriceSnapshot({ asOf: '2026-01-01', source: 'override', models: { 'claude-opus-5-5': { input: 8, output: 40, cacheRead: 0.4, cacheWrite5m: 10, cacheWrite1h: 16 } } })
 	const dear = buildSnapshot(input({ threads, requests, snapshots: [doubled] }))
 	assert.equal(dear.parts.core.daily.usd[0], cheap.parts.core.daily.usd[0]! * 2)
+})
+
+test("dollars by token kind add up to the row's dollars, long-context tier included, and are null with it", () => {
+	const prices = [
+		parsePriceSnapshot({
+			asOf: '2026-01-01',
+			source: 'test',
+			models: {
+				'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8, largePrompt: { above: 100_000, input: 8, output: 30, cacheRead: 0.4, cacheWrite5m: 10, cacheWrite1h: 16 } },
+				'claude-haiku-x': { input: 1, output: 5, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: null },
+			},
+		}),
+	]
+	const threads = [thread('a'), thread('b', { sessionId: 'b' })]
+	const requests = [
+		request('a', 0, T0, { tokens: tokens({ uncached: 1_000, cacheRead: 50_000, cacheWrite5m: 2_000, cacheWrite1h: 3_000, output: 700 }) }),
+		// Over the long-context threshold: the whole request is priced at the higher tier.
+		request('a', 1, T0 + MIN, { tokens: tokens({ uncached: 5_000, cacheRead: 200_000, cacheWrite5m: 1_000, output: 900 }) }),
+		// Priced and unpriced requests of one model in one row: the row is partly priced.
+		request('b', 0, T0, { model: 'claude-haiku-x' as ModelId, tokens: tokens({ uncached: 10_000, cacheWrite5m: 4_000, output: 100 }) }),
+		request('b', 1, T0 + MIN, { model: 'claude-haiku-x' as ModelId, tokens: tokens({ uncached: 10_000, cacheWrite1h: 4_000, output: 100 }) }),
+		request('b', 2, T0 + 2 * MIN, { model: 'gpt-x' as ModelId, tokens: tokens({ uncached: 10, output: 5 }) }),
+	]
+	const { daily, dims } = buildSnapshot(input({ threads, requests, snapshots: prices })).parts.core
+	const opus = daily.model.findIndex((m) => dims.model[m] === 'claude-opus-5-5')
+	// Hand-priced: request 0 at the base tier, request 1 at the long-context tier.
+	const uncached = (1_000 * 4 + 5_000 * 8) / 1e6
+	const cacheRead = (50_000 * 0.2 + 200_000 * 0.4) / 1e6
+	const cacheWrite = (2_000 * 5 + 3_000 * 8 + 1_000 * 10) / 1e6
+	const output = (700 * 20 + 900 * 30) / 1e6
+	assert.equal(daily.usdUncached[opus], uncached)
+	assert.equal(daily.usdCacheRead[opus], cacheRead)
+	assert.equal(daily.usdCacheWrite[opus], cacheWrite)
+	assert.ok(Math.abs(daily.usd[opus]! - (uncached + cacheRead + cacheWrite + output)) < 1e-9)
+	assert.ok(Math.abs(daily.usd[opus]! - daily.usdUncached[opus]! - daily.usdCacheRead[opus]! - daily.usdCacheWrite[opus]! - output) < 1e-5, 'output is the rest, to the cent')
+
+	const haiku = daily.model.findIndex((m) => dims.model[m] === 'claude-haiku-x')
+	assert.equal(daily.unpriced[haiku], 1)
+	assert.equal(daily.usdUncached[haiku], 10_000 / 1e6, 'only the priced request counts, in usd and in its kinds alike')
+	assert.equal(daily.usdCacheWrite[haiku], (4_000 * 1.25) / 1e6)
+	assert.equal(daily.usd[haiku], (10_000 * 1 + 4_000 * 1.25 + 100 * 5) / 1e6)
+
+	const unknown = daily.model.findIndex((m) => dims.model[m] === 'gpt-x')
+	for (const col of [daily.usd, daily.usdUncached, daily.usdCacheRead, daily.usdCacheWrite]) assert.equal(col[unknown], null)
+	for (const i of daily.usd.keys()) assert.equal(daily.usdUncached[i] === null, daily.usd[i] === null, 'null exactly when usd is')
+	assert.equal(daily.usdUncached.length, daily.usd.length)
+})
+
+test('pricesAsOf is the oldest table date, null with no table', () => {
+	const later = parsePriceSnapshot({ asOf: '2026-02-01', source: 'test', models: { 'gpt-6-sol': { input: 1, output: 2, cacheRead: 0.1, cacheWrite5m: 1, cacheWrite1h: 1 } } })
+	assert.equal(buildSnapshot(input({ snapshots: [later, ...PRICES] })).parts.core.pricesAsOf, '2026-01-01')
+	assert.equal(buildSnapshot(input({ snapshots: [] })).parts.core.pricesAsOf, null)
 })
 
 test('Codex request times: own when distinct, interpolated inside the turn when shared, none without a turn', () => {
@@ -343,6 +396,29 @@ test('repos and sessions: PR from pr-link evidence first, else the branch; cache
 	assert.equal(sessions.dims.repo[s.repo[s.id.indexOf('o')]!], null)
 	assert.equal(repos.prs[repos.dims.pr.indexOf('owner/demo#7')]?.via, 'branch')
 	assert.equal(sum(repos.prDaily.requests), 4)
+})
+
+test('sessions: the folder is the first request\'s working directory, with the home directory as ~', () => {
+	const home = '/home/someone'
+	const threads = [thread('a'), thread('b'), thread('c'), thread('d')]
+	const requests = [
+		request('a', 1, T0 + MIN, { cwd: `${home}/code/app/src` }),
+		request('a', 0, T0, { cwd: `${home}/code/app` }),
+		request('b', 0, T0, { cwd: '/tmp/scratch' }),
+		request('c', 0, T0, { cwd: home }),
+		request('d', 0, T0),
+	]
+	const { sessions } = buildSnapshot(input({ threads, requests, homeDir: home })).parts
+	const folderOf = (id: string) => sessions.dims.folder[sessions.sessions.folder[sessions.sessions.id.indexOf(id)]!]
+	assert.equal(folderOf('a'), '~/code/app')
+	assert.equal(folderOf('b'), '/tmp/scratch')
+	assert.equal(folderOf('c'), '~')
+	assert.equal(folderOf('d'), null)
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/home/someonelse/x' })], home), '/home/someonelse/x', 'a sibling of home is not inside it')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/Users/abc/x' })], '/Users/ab'), '/Users/abc/x', 'a path that starts with the home string is not inside it')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/home/someone/app/' })], '/home/someone/'), '~/app', 'trailing slashes on both')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: 'C:\\Users\\x\\app' })], 'C:\\Users\\x'), '~\\app', 'a Windows path')
+	assert.equal(sessionFolder([request('a', 0, T0, { cwd: '/srv/app' })], '/'), '/srv/app', 'a root home leaves paths as written')
 })
 
 test('sessions: active time, repo resolution, classes with at least 10 % of tool time, and skills run', () => {
@@ -528,12 +604,12 @@ test('a heavy tools part packs under the part budget and unpacks to the same col
 
 type Handler = (input: unknown) => Promise<unknown>
 
-function handlerHarness(replies: ((job: { type: string; known: string | null }) => { seq: number; reply: unknown })[]) {
+function handlerHarness(replies: ((job: { type: string; known: string | null; page?: number }) => { seq: number; reply: unknown })[]) {
 	const handlers = new Map<string, Handler>()
 	const orca = { panels: { handle: (name: string, handler: Handler) => (handlers.set(name, handler), { dispose: () => handlers.delete(name) }) } }
 	const state = { busy: false, notified: 0, calls: [] as { type: string; known: string | null }[], gates: [] as (() => void)[] }
 	const deps = {
-		call: (job: { type: string; known: string | null }) => {
+		call: (job: { type: string; known: string | null; page?: number }) => {
 			state.calls.push(job)
 			const next = replies.shift()!
 			return new Promise((resolve) => state.gates.push(() => resolve(next(job))))
@@ -574,6 +650,31 @@ test('snapshot handler: idle asks the thread, a held version answers unchanged, 
 	await h.release()
 	assert.equal(((await late) as { version: string }).version, 'v2', 'a reply with an older seq is dropped')
 	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'nope' })), /part must be one of/)
+})
+
+test('snapshot handler: each page of the sessions part is cached and asked for on its own, and a bad page is refused', async () => {
+	const page = (version: string, index: number) => ({ part: 'sessions', version, page: { index, pages: [] } }) as never
+	const h = handlerHarness([
+		() => ({ seq: 1, reply: { type: 'snapshot', version: 'v1', part: page('v1', 0), errorName: null } }),
+		() => ({ seq: 2, reply: { type: 'snapshot', version: 'v1', part: page('v1', 2), errorName: null } }),
+		(job) => ({ seq: 3, reply: { type: 'snapshot', version: 'v1', part: job.known === 'v1' ? null : page('v1', 2), errorName: null } }),
+	])
+	const first = h.ask('snapshot', { part: 'sessions' })
+	await h.release()
+	assert.equal(((await first) as { part: { page: { index: number } } }).part.page.index, 0, 'no page asks for the first')
+	const third = h.ask('snapshot', { part: 'sessions', page: 2 })
+	await h.release()
+	assert.equal(((await third) as { part: { page: { index: number } } }).part.page.index, 2)
+	assert.deepEqual(
+		h.state.calls.map((c) => (c as { page?: number }).page),
+		[0, 2],
+	)
+	const again = h.ask('snapshot', { part: 'sessions', page: 2 })
+	await h.release()
+	assert.equal(h.state.calls[2]!.known, 'v1', 'a page held is asked with its version')
+	assert.equal(((await again) as { unchanged: boolean }).unchanged, false)
+	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'sessions', page: -1 })), /page must be/)
+	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'sessions', page: 1.5 })), /page must be/)
 })
 
 test('snapshot handler: during a sync it answers at once, asks behind it, and notifies once when the part lands', async () => {

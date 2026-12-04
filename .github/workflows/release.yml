@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Pack and publish
+    if: github.repository == 'facundoPri/agent-ledger'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Tag matches package.json
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version v${version}" >&2
+            exit 1
+          fi
+      - run: npm ci
+      # Same checks as ci.yml. The `orca` CLI is not installed on the runner, so the Orca plugin steps of `npm run check` are left to a local run.
+      - run: npm test
+      - name: Web app types
+        run: npx tsc -p web/tsconfig.json
+      - name: Web app tests
+        run: npm run test:web
+      - name: Committed panel build is current
+        run: npm run check:panel
+      - name: Pack
+        run: npm run pack:release
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" "dist/agent-ledger-${GITHUB_REF_NAME#v}.tgz" --title "${GITHUB_REF_NAME}" --generate-notes

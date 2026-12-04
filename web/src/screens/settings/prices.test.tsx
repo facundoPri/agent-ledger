@@ -49,6 +49,9 @@ const daily = {
 	output: [100, 50, 0, 0, 0, 0],
 	usd: [2.5, 0.4, null, 9, null, 0.01],
 	unpriced: [0, 0, 1, 0, 1, 0],
+	usdUncached: [2.5, 0.4, null, 9, null, 0.01],
+	usdCacheRead: [0, 0, null, 0, null, 0],
+	usdCacheWrite: [0, 0, null, 0, null, 0],
 }
 const core = { part: 'core', version: 'cache|pv1|ctx', builtAt: 1, timeZone: 'UTC', dims, daily, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
 const filters = (unit: 'usd' | 'tokens' = 'usd'): ResolvedFilters => ({ range: { from: '2026-11-01' as IsoDay, to: '2026-11-28' as IsoDay }, harnesses: new Set(['claude', 'codex', 'gemini']), repo: { kind: 'all' }, unit, priced: true })
@@ -121,11 +124,11 @@ describe('rate input', () => {
 })
 
 describe('section', () => {
-	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = []) =>
+	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = [], pricesAsOf?: string) =>
 		renderToString(
 			<PricesSection
 				prices={{ kind: 'ready', version: 'pv1', rows: PRICES, warnings, savedAt: null }}
-				core={core}
+				core={pricesAsOf === undefined ? core : { ...core, pricesAsOf }}
 				filters={filters(unit)}
 				snapshot={snapshot}
 				today={'2026-11-28' as IsoDay}
@@ -158,6 +161,15 @@ describe('section', () => {
 		const html = render('usd', ['overrides_malformed'])
 		expect(html).toContain('prices.local.json is malformed')
 		expect(/aria-label="claude-opus-5-5 Input: [^"]*"[^>]*disabled=""|disabled=""[^>]*aria-label="claude-opus-5-5 Input:/.test(html)).toBe(true)
+	})
+
+	test('the header gives the table date, and warns past 60 days with how to update', () => {
+		expect(render('usd', [], '2026-11-27')).toContain('USD per 1M tokens, list prices of Nov 27')
+		expect(render('usd', [], '2026-11-27')).not.toContain('out of date')
+		expect(render('usd', [], '2026-09-29')).not.toContain('out of date')
+		const old = render('usd', [], '2026-09-28')
+		expect(old).toContain('may be out of date')
+		expect(old).toContain('prices.local.json')
 	})
 
 	test('the section has a title and no sentence under it', () => {

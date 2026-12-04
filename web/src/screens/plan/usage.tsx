@@ -8,8 +8,9 @@ import { StackedColumns, type Bucket } from '@/charts/stacked-columns'
 import { Basis } from '@/shell/basis'
 import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens } from '@/shell/format'
+import { formatRate, rateChange, rateExplain, ratePer1M } from '@/shell/rate'
 import { cn } from '@/lib/utils'
-import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced } from './model'
+import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced, isPartlyPriced } from './model'
 import { SectionTitle, Seg, amount, axisValue, harnessColor, harnessLabel, modelLabel } from './ui'
 
 export interface UsageProps {
@@ -68,8 +69,10 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 
 	const buckets = useMemo(() => {
 		const slots = new Map<string, Map<string, Agg>>()
+		const partialSlots = new Set<string>()
 		for (const r of inFilter) {
 			const key = weekly ? weekStart(r.day) : r.day
+			if (isPartlyPriced(r)) partialSlots.add(key)
 			const k = view === 'total' ? r.harness : modelKey(r.model)
 			let slot = slots.get(key)
 			if (slot === undefined) slots.set(key, (slot = new Map()))
@@ -80,11 +83,15 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 			const slot = slots.get(d) ?? new Map<string, Agg>()
 			const values: Record<string, number> = {}
 			const notes: string[] = []
+			const whole = emptyAgg()
 			for (const [k, a] of slot) {
+				for (const f of ['usd', 'tokens', 'unpricedTokens'] as const) whole[f] += a[f]
 				if (unit === 'usd' && hasUnpriced(a)) notes.push(`${view === 'total' ? harnessLabel(k) : k === OTHER ? 'Other models' : modelLabel(k)}: no price, ${formatTokens(a.unpricedTokens)}`)
 				const v = measure(a, unit)
 				if (v > 0) values[k] = v
 			}
+			const dayRate = ratePer1M(whole)
+			if (dayRate !== null) notes.unshift(`${partialSlots.has(d) ? '~ ' : ''}${formatRate(dayRate)} / 1M tokens`)
 			const date = parseDay(d)
 			const tick = weekly ? (date.getDate() <= 7 ? monthName(d) : undefined) : days > 45 ? (date.getDate() === 1 ? monthName(d) : undefined) : date.getDate() === 1 || d === from ? shortDay(d) : date.getDate() % 5 === 0 || days <= 14 ? String(date.getDate()) : undefined
 			out.push({ key: d, label: weekly ? `Week of ${shortDay(d)}` : `${weekdayOf(d)}, ${shortDay(d)}${d === today ? ' (so far)' : ''}`, tick, values, note: notes.join(' · ') || undefined })
@@ -100,6 +107,8 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 	const kinds: Segment[] = TOKEN_KINDS.map((k, i) => ({ key: k.key, label: k.label, ...NEUTRAL[i]!, value: totals.total[k.key], text: formatTokens(totals.total[k.key]) }))
 	const repoNote = filter.repo.kind === 'all' ? null : filter.repo.kind === 'others' ? 'Others' : filter.repo.id
 	const hasAny = totals.total.tokens > 0
+	const rate = ratePer1M(totals.total)
+	const change = rateChange(totals.total, totals.previous)
 
 	return (
 		<section aria-label="Usage">
@@ -109,6 +118,20 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 				{totals.delta !== null && (
 					<span className="text-xs text-muted-foreground tabular-nums">
 						{totals.delta >= 0 ? '↑' : '↓'} {Math.round(Math.abs(totals.delta) * 100)}% vs prior {totals.days} d
+					</span>
+				)}
+				{rate !== null && (
+					<span className="text-xs text-muted-foreground tabular-nums">
+						<Basis kind={totals.partial ? 'estimated' : 'exact'} explain={rateExplain(totals.partial)}>
+							<b className="font-semibold text-foreground">{formatRate(rate)}</b> / 1M tokens
+						</Basis>
+						{change !== null && (
+							<>
+								{' '}
+								{totals.partial || totals.previousPartial ? '~ ' : ''}
+								{change >= 0 ? '↑' : '↓'} {Math.round(Math.abs(change) * 100)}%
+							</>
+						)}
 					</span>
 				)}
 				{totals.projection !== null && hasAny && (

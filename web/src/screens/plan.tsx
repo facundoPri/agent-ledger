@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { modelPalette } from '@/charts/palette'
 import type { IsoDay } from '@/shell/filters'
 import type { ScreenProps } from '@/shell/screen'
-import { ScreenTitle } from '@/shell/screen'
+import { EmptyLedger, ScreenTitle } from '@/shell/screen'
 import type { ResolvedFilters } from '@/shell/snapshot'
+import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import type { CorePart, HourlyPart, SessionsPart } from '../../../src/engine/snapshot.ts'
 import { LimitsSection } from './plan/limits'
@@ -52,9 +53,9 @@ export function PlanScreen({ core, filters, today, onFilters }: ScreenProps) {
 	)
 }
 
-/** Asks for the sessions part only while it renders, so a narrow panel never fetches it. */
+/** Asks for the sessions part only while it renders, so a narrow panel never fetches it, and only the pages the range needs. */
 function LiveWhereItWent(props: Omit<Parameters<typeof WhereItWent>[0], 'sessions'>) {
-	const sessions = useSnapshotPart('sessions')
+	const sessions = useSessionsPart(props.filter.range)
 	return <WhereItWent {...props} sessions={sessions.kind === 'ready' ? sessions.part : null} />
 }
 
@@ -73,6 +74,7 @@ export interface PlanBodyProps {
 
 export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPickDay, sessions }: PlanBodyProps) {
 	const rows = useMemo(() => coreRows(core), [core])
+	const empty = core.daily.day.length === 0
 	const hours = useMemo(() => (hourly === null ? null : hourRows(hourly)), [hourly])
 	const filter: UsageFilter = useMemo(() => ({ range: filters.range, harnesses: filters.harnesses, repo: filters.repo }), [filters.range, filters.harnesses, filters.repo])
 	const palette = useMemo(() => modelPalette(core.dims.model), [core])
@@ -82,13 +84,15 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 		const data = planData ?? {
 			claude: null,
 			codex: null,
-			budget: { capUsd: null } as never,
+			budget: { cap: null } as never,
 			windowsSource: { claude: { fiveHour: 'estimated' as const, weekly: 'estimated' as const, fiveHourAt: null, weeklyAt: null } },
 			subscriptions: subscriptionsFromCore(core.subscriptions),
 			errors: { cap: null, subscriptions: null },
 		}
-		return limitsOf(data, rows, filters.harnesses, spending, today, now)
-	}, [planData, core.subscriptions, rows, filters.harnesses, spending, today, now])
+		// With no request there are no harnesses to filter by: the subscriptions found before any session all show.
+		const shown = empty ? new Set(data.subscriptions.map((s) => s.harness)) : filters.harnesses
+		return limitsOf(data, rows, shown, spending, today, now)
+	}, [planData, core.subscriptions, rows, filters.harnesses, spending, today, now, empty])
 	const timeZone = plan.kind === 'ready' ? plan.timeZone : core.timeZone
 	const errorName = plan.kind === 'loading' ? null : plan.errorName
 	return (
@@ -99,12 +103,18 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 			) : (
 				<LimitsSection limits={limits} hours={hours} palette={palette} repo={filters.repo} today={today} now={now} timeZone={timeZone} wide={wide} errorName={errorName} held={plan.kind === 'ready'} />
 			)}
-			<div className="h-px bg-border" />
-			<UsageSection rows={rows} hours={hours} filter={filter} unit={filters.unit} palette={palette} today={today} wide={wide} onPickDay={onPickDay} />
-			{wide && (
+			{(!empty || plan.kind === 'loading' || limits.rows.length > 0 || limits.idle.length > 0) && <div className="h-px bg-border" />}
+			{empty ? (
+				<EmptyLedger />
+			) : (
 				<>
-					<div className="h-px bg-border" />
-					{sessions === undefined ? <LiveWhereItWent rows={rows} filter={filter} unit={filters.unit} palette={palette} /> : <WhereItWent rows={rows} sessions={sessions} filter={filter} unit={filters.unit} palette={palette} />}
+					<UsageSection rows={rows} hours={hours} filter={filter} unit={filters.unit} palette={palette} today={today} wide={wide} onPickDay={onPickDay} />
+					{wide && (
+						<>
+							<div className="h-px bg-border" />
+							{sessions === undefined ? <LiveWhereItWent rows={rows} filter={filter} unit={filters.unit} palette={palette} /> : <WhereItWent rows={rows} sessions={sessions} filter={filter} unit={filters.unit} palette={palette} />}
+						</>
+					)}
 				</>
 			)}
 		</div>

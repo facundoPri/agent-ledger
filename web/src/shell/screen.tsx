@@ -34,3 +34,8 @@ export function BackLink({ href, children }: { href: string; children: ReactNode
 		</a>
 	)
 }
+
+/** What a screen says when the ledger has no request at all, whatever the filter. */
+export function EmptyLedger() {
+	return <p className="text-[13px] text-muted-foreground">No sessions yet. Run an agent, then come back.</p>
+}

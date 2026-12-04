@@ -1,50 +1,16 @@
-import { useEffect, useRef, type ReactNode } from 'react'
-import { XIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { useEffect, type ReactNode } from 'react'
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { ADDITION_KINDS } from '../../../../src/domain.ts'
 import type { RequestDetail, SessionDetail, SpanDetail } from '../../../../src/engine/session-detail.ts'
 import { STATUS } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
+import { DrillDialog } from '@/shell/drawer'
 import { formatUsd, modelLabel } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
 import { answerOf, useSessionAnswer, type AnswerState } from './use-session'
 import { Amount, Note, Pending, RowBar, tok } from './ui'
-
-/** One modal `<dialog>`: a right panel at 900 px and wider, a bottom sheet under it. Escape and the close button leave. */
-export function DrillDialog({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
-	const ref = useRef<HTMLDialogElement>(null)
-	useEffect(() => {
-		const el = ref.current
-		if (el === null || el.open) return
-		el.showModal()
-		// The dialog takes focus, not its first button: a ring on Close at open reads as a selection.
-		el.focus()
-	}, [])
-	return (
-		<dialog
-			ref={ref}
-			tabIndex={-1}
-			aria-label={typeof title === 'string' ? title : 'Detail'}
-			className="drill fixed m-0 flex max-h-[85vh] w-full max-w-none flex-col overflow-hidden border bg-background p-0 text-foreground shadow-xl outline-none backdrop:bg-black/30 dark:backdrop:bg-black/60 [inset:auto_0_0_0] max-[899px]:rounded-t-xl min-[900px]:h-full min-[900px]:max-h-none min-[900px]:w-[440px] min-[900px]:[inset:0_0_0_auto]"
-			onCancel={(e) => {
-				e.preventDefault()
-				onClose()
-			}}
-			onClick={(e) => {
-				if (e.target === e.currentTarget) onClose()
-			}}
-		>
-			<div className="flex items-center gap-2 border-b px-4 py-2.5">
-				<h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{title}</h2>
-				<button type="button" aria-label="Close" className="-mr-1 rounded-sm p-1 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onClose}>
-					<XIcon className="size-4" aria-hidden />
-				</button>
-			</div>
-			<div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-xs">{children}</div>
-		</dialog>
-	)
-}
 
 function Facts({ rows }: { rows: readonly (readonly [ReactNode, ReactNode] | null | false)[] }) {
 	return (
@@ -77,7 +43,7 @@ function Linked({ href, children }: { href: string; children: ReactNode }) {
 function stateNote(state: AnswerState<unknown>, what: string): ReactNode | null {
 	if (state.kind === 'loading') return <Pending height={220} label={`Loading the ${what}`} />
 	if (state.kind === 'not_found') return <Note>This {what} is not in the data any more.</Note>
-	if (state.kind === 'error') return <Note>Could not read the {what} ({state.errorName}).</Note>
+	if (state.kind === 'error') return <Note role="alert">Could not read the {what} ({state.errorName}).</Note>
 	return null
 }
 
@@ -229,16 +195,19 @@ function CallLinks({ ids, names, hrefCall }: { ids: readonly string[]; names: Re
 export interface CallDrillProps {
 	readonly state: AnswerState<SpanDetail>
 	readonly unit: Unit
-	readonly hrefRequest: (id: string) => string
+	/** `null` outside the session: the requests are then named, not linked, so the footer is the one way out. */
+	readonly hrefRequest: ((id: string) => string) | null
 	readonly onClose: () => void
+	readonly footer?: ReactNode
 }
 
-export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps) {
+export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDrillProps) {
+	const request = (id: string | null, label: ReactNode) => (id === null ? '–' : hrefRequest === null ? label : <Linked href={hrefRequest(id)}>{label}</Linked>)
 	const c = state.kind === 'ready' ? state.answer : null
 	const shape = c === null ? null : c.shape !== null && c.shape !== c.cls ? c.shape : null
 	const title = c === null ? 'Tool call' : (c.mcpTool ?? c.cls)
 	return (
-		<DrillDialog title={title} onClose={onClose}>
+		<DrillDialog title={title} onClose={onClose} footer={footer}>
 			{c === null ? (
 				stateNote(state, 'tool call')
 			) : (
@@ -251,18 +220,51 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 							['Started', shortDateTime(c.start)],
 							['Took', c.ms === null ? 'no end recorded' : formatDuration(c.ms)],
 							c.permissionWaitMs !== null && ['Waited for permission', `${formatDuration(c.permissionWaitMs)}${c.permissionSource === null ? '' : ` · ${c.permissionSource}`}`],
-							['Result', <Basis kind="estimated" explain="Estimated from the number of characters in the result.">{tok(c.resultTokens)}</Basis>],
+							[
+								'Tokens',
+								<>
+									in{' '}
+									{c.inputTokens === null ? (
+										'unknown'
+									) : (
+										<Basis kind="estimated" explain="From the characters of the call's arguments. The text is not kept.">
+											{tok(c.inputTokens)}
+										</Basis>
+									)}{' '}
+									(arguments) · out{' '}
+									<Basis kind="estimated" explain="Estimated from the number of characters in the result. The text is not kept.">
+										{tok(c.resultTokens)}
+									</Basis>{' '}
+									(result)
+								</>,
+							],
 							c.failed && ['Failed', 'yes'],
 							c.background && ['Background', 'yes'],
 							c.chained && ['Chained', 'yes, in one command line'],
 							c.subagentType !== null && ['Subagent', [c.subagentType, c.subagentModel].filter(Boolean).join(' · ')],
 						]}
 					/>
+					{c.spawned !== null && (
+						<Block title={c.spawned.threads === 1 ? 'Thread it started' : `${c.spawned.threads} threads it started`}>
+							<Facts
+								rows={[
+									['Requests', c.spawned.requests.toLocaleString('en-US')],
+									['Uncached input', tok(c.spawned.uncached)],
+									['Cache read', tok(c.spawned.cacheRead)],
+									['Cache write', tok(c.spawned.cacheWrite)],
+									['Output', tok(c.spawned.output)],
+									[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={c.spawned.usd} tokens={c.spawned.uncached + c.spawned.cacheRead + c.spawned.cacheWrite + c.spawned.output} unit={unit} unpriced={c.spawned.unpriced} />],
+									['Report returned', <Basis kind="estimated" explain="From the characters of the result the call handed back to its caller.">{tok(c.resultTokens)}</Basis>],
+									hrefRequest !== null && c.spawned.firstRequest !== null && ['Open', request(c.spawned.firstRequest, 'its first request')],
+								]}
+							/>
+						</Block>
+					)}
 					<Block title="In the context">
 						<Facts
 							rows={[
-								['Asked for by', c.calledBy === null ? '–' : <Linked href={hrefRequest(c.calledBy)}>request</Linked>],
-								['First read by', c.firstReadBy === null ? '–' : <Linked href={hrefRequest(c.firstReadBy)}>request</Linked>],
+								hrefRequest !== null && ['Asked for by', request(c.calledBy, 'request')],
+								hrefRequest !== null && ['First read by', request(c.firstReadBy, 'request')],
 								['Carried by', `${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`],
 								c.carriedBy > 0 && [
 									'Carry cost',

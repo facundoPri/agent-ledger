@@ -5,11 +5,11 @@ import { Meter } from '@/charts/meter'
 import type { ModelPalette } from '@/charts/palette'
 import { TimeChart, type StripBar, type TimeLine } from '@/charts/time-chart'
 import { Basis } from '@/shell/basis'
-import type { IsoDay, RepoFilter } from '@/shell/filters'
-import { formatUsd } from '@/shell/format'
+import type { IsoDay, RepoFilter, Unit } from '@/shell/filters'
+import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import type { FiveHourWindow, WeeklyRunsOut } from '../../../../src/engine/plan.ts'
-import { allocate, allocatedText, burndownOf, monthName, priced, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type MonthState, type Reading, type Subscription } from './model'
+import { addDays, allocate, allocatedText, burndownOf, parseDay, priced, shortDay, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type PeriodState, type Reading, type Subscription } from './model'
 import { DAY_MS, HOUR_MS, clock, dayClock, duration, localMidnight, timeTicks } from './time'
 import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
 
@@ -43,7 +43,7 @@ const subName = (sub: Subscription): string => {
 	return sub.label.toLowerCase().includes(h.toLowerCase()) ? sub.label : `${h} ${sub.label}`
 }
 
-const hasDetail = (row: LimitRow): boolean => (row.kind === 'windows' ? row.gauges.some((g) => g.kind === 'reading') : row.kind === 'monthly' && row.month.capUsd !== null && priced(row.month.spent))
+const hasDetail = (row: LimitRow): boolean => (row.kind === 'windows' ? row.gauges.some((g) => g.kind === 'reading') : row.kind === 'monthly' && row.month.cap !== null && (row.month.unit === 'tokens' || priced(row.month.spent)))
 
 export function LimitsSection({ limits, hours, palette, repo, today, now, timeZone, wide, errorName, held }: LimitsProps) {
 	const [picked, setPicked] = useState<string | null | undefined>(undefined)
@@ -102,7 +102,7 @@ function Row({ row, now, timeZone, today, open, expandable, wide, onToggle }: { 
 			</div>
 			<div className="mt-2 grid items-center gap-x-2.5 gap-y-2.5" style={{ gridTemplateColumns: wide ? '40px minmax(0,1fr) 44px 136px' : '40px minmax(0,1fr) 44px 118px' }}>
 				{row.kind === 'windows' && row.gauges.map((g) => <GaugeLine key={g.minutes} g={g} now={now} timeZone={timeZone} weeklyRunsOut={g.minutes === 300 ? (row.view?.fiveHourAllowance?.weeklyRunsOut ?? null) : null} />)}
-				{row.kind === 'monthly' && <MonthLine m={row.month} today={today} />}
+				{row.kind === 'monthly' && <PeriodLine m={row.month} />}
 				{row.kind === 'payg' && (
 					<>
 						<span className="col-span-2 text-xs text-muted-foreground">{row.sub.ownCostUsd !== null ? 'Charged in total' : 'This month'}</span>
@@ -128,17 +128,14 @@ function RowAside({ row, now }: { row: LimitRow; now: number }) {
 	if (row.kind === 'payg') return <>pay per token</>
 	if (row.kind === 'monthly') {
 		const m = row.month
-		if (!priced(m.spent) && m.spent.tokens > 0) return <>monthly cost</>
-		return m.capUsd === null ? (
+		if (m.unit === 'usd' && !priced(m.spent) && m.spent.tokens > 0) return <>monthly cost</>
+		return m.cap === null ? (
 			<>
 				<b className="font-semibold text-foreground">{formatUsd(m.spent.usd)}</b> this month, no cap set
 				<AlsoUnpriced tokens={m.spent.unpricedTokens} />
 			</>
 		) : (
-			<>
-				<b className="font-semibold text-foreground">{formatUsd(m.spent.usd)}</b> of {formatUsd(m.capUsd)} cap
-				<AlsoUnpriced tokens={m.spent.unpricedTokens} />
-			</>
+			<>resets {shortDay(m.resetsOn)}</>
 		)
 	}
 	const r = row.reading
@@ -231,45 +228,74 @@ function GaugeLine({ g, now, timeZone, weeklyRunsOut }: { g: Gauge; now: number;
 const weeklyRunsOutExplain = (w: WeeklyRunsOut, now: number, timeZone: string): string =>
 	`What is left of the weekly window, about ${formatUsd(w.usd)} of API-equivalent use, converted into points of this 5 h window through the calibrated %/$ of each window. The weekly limit stops this window near ${Math.round(w.fiveHourPercent)}% used${w.at === null ? '' : `, around ${clock(w.at, now, timeZone)} at the current pace`}.`
 
-function MonthLine({ m, today }: { m: MonthState; today: IsoDay }) {
-	const month = monthName(today)
-	if (!priced(m.spent) && m.spent.tokens > 0)
+/** 412M, 600M, 1.70B; dollars as `formatUsd`. */
+export const amountText = (v: number, unit: Unit): string => (unit === 'usd' ? formatUsd(v) : formatTokens(v).replace(/ tok$/, ''))
+
+const TOKENS_EXPLAIN = "A token cap counts every token kind: input, output, cache read and cache write. Only this machine's requests are counted here, so the real figure can be higher."
+
+/** "412M of 600M tokens": the unit word of a token cap carries the explanation of what is counted. */
+function UnitWord({ unit }: { unit: Unit }) {
+	return unit === 'tokens' ? (
+		<>
+			{' '}
+			<Basis kind="sample" explain={TOKENS_EXPLAIN}>
+				tokens
+			</Basis>
+		</>
+	) : null
+}
+
+function PeriodLine({ m }: { m: PeriodState }) {
+	if (m.unit === 'usd' && !priced(m.spent) && m.spent.tokens > 0)
 		return (
 			<>
-				<span className="text-xs text-muted-foreground">Month</span>
+				<span className="text-xs text-muted-foreground">Period</span>
 				<span className="col-span-3 text-right text-[13px] font-semibold">
 					<NoPrice tokens={m.spent.tokens} />
 				</span>
 			</>
 		)
-	if (m.capUsd === null || m.capUsd <= 0)
+	if (m.cap === null || m.cap <= 0)
 		return (
 			<>
-				<span className="text-xs text-muted-foreground">Month</span>
+				<span className="text-xs text-muted-foreground">Period</span>
 				<span className="col-span-3 text-right text-[13px] font-semibold tabular-nums">{formatUsd(m.spent.usd)}</span>
 			</>
 		)
-	const used = (m.spent.usd / m.capUsd) * 100
-	const reached = m.spent.usd >= m.capUsd
+	const used = (m.used / m.cap) * 100
+	const reached = m.used >= m.cap
+	// Days to the reset date, today counted: the same distance "resets Dec 15" and "by Dec 15" name.
+	const left = m.daysInPeriod - m.day + 1
 	return (
 		<>
-			<span className="text-xs text-muted-foreground">Month</span>
-			<Meter used={used} pace={(m.day / m.daysInMonth) * 100} tone={reached ? 'crit' : m.outDay !== null ? 'warn' : 'ok'} label="Month used of the cap" />
+			<span className="text-xs text-muted-foreground">Period</span>
+			<Meter used={used} pace={(m.day / m.daysInPeriod) * 100} tone={reached ? 'crit' : m.outOn !== null ? 'warn' : 'ok'} label={`Period used of the cap, in ${m.unit === 'usd' ? 'dollars' : 'tokens'}`} />
 			<span className="text-right text-[13px] font-semibold tabular-nums">{Math.round(used)}%</span>
 			<span className="text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">
 				{reached ? (
 					<span className="font-medium text-foreground">cap reached</span>
-				) : m.outDay !== null ? (
+				) : m.outOn !== null ? (
 					<span className="inline-flex items-center gap-1 font-medium text-foreground">
 						<WarnIcon />
-						out by {month} {m.outDay}
+						out by {shortDay(m.outOn)}
 					</span>
 				) : (
 					<>
-						→ {Math.round((m.projectedUsd / m.capUsd) * 100)}% by {month} {m.daysInMonth}
+						→ {Math.round((m.projected / m.cap) * 100)}% by {shortDay(m.resetsOn)}
 					</>
 				)}
 			</span>
+			<div className="pointer-events-none relative z-[1] col-span-4 text-xs text-muted-foreground tabular-nums [&_button]:pointer-events-auto">
+				{amountText(m.used, m.unit)} of {amountText(m.cap, m.unit)}
+				<UnitWord unit={m.unit} />
+				{m.unit === 'usd' && <AlsoUnpriced tokens={m.spent.unpricedTokens} />}
+				{!reached && ` · ${amountText(m.cap - m.used, m.unit)} left`}
+				{' · '}
+				<Basis kind="estimated" explain={`The last 7 days' pace, ${amountText(m.perDay, m.unit)} a day, carried to the reset.`}>
+					{amountText(m.perDay, m.unit)}/day now
+				</Basis>
+				{` · ${left} ${left === 1 ? 'day' : 'days'} left`}
+			</div>
 		</>
 	)
 }
@@ -279,7 +305,7 @@ function MonthLine({ m, today }: { m: MonthState; today: IsoDay }) {
 function Detail(props: { row: LimitRow; hours: readonly HourRow[] | null; palette: ModelPalette; today: IsoDay; now: number; timeZone: string; wide: boolean }) {
 	const { row } = props
 	if (row.kind === 'windows') return <WindowsDetail {...props} row={row} />
-	if (row.kind === 'monthly') return <MonthDetail m={row.month} color={harnessColor(row.sub.harness)} today={props.today} now={props.now} timeZone={props.timeZone} wide={props.wide} />
+	if (row.kind === 'monthly') return <PeriodDetail m={row.month} color={harnessColor(row.sub.harness)} today={props.today} now={props.now} timeZone={props.timeZone} wide={props.wide} />
 	return null
 }
 
@@ -488,33 +514,43 @@ function ModelSplit({ split, palette }: { split: readonly { model: string; perce
 	)
 }
 
-function MonthDetail({ m, color, today, now, timeZone, wide }: { m: MonthState; color: string; today: IsoDay; now: number; timeZone: string; wide: boolean }) {
+function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color: string; today: IsoDay; now: number; timeZone: string; wide: boolean }) {
 	const frame = useChartFrame()
-	const [y, mo] = m.monthStart.split('-').map(Number) as [number, number]
-	const start = localMidnight(y, mo, 1, timeZone)
-	const end = localMidnight(y, mo + 1, 1, timeZone)
-	const dayEnd = (d: number) => Math.min(now, localMidnight(y, mo, d + 1, timeZone))
+	const midnight = (day: IsoDay) => {
+		const d = parseDay(day)
+		return localMidnight(d.getFullYear(), d.getMonth() + 1, d.getDate(), timeZone)
+	}
+	const start = midnight(m.start)
+	const end = midnight(m.resetsOn)
+	const dayEnd = (i: number) => Math.min(now, midnight(addDays(m.start, i)))
 	const spent: { x: number; y: number }[] = [{ x: start, y: 0 }, ...m.cumulative.map((v, i) => ({ x: dayEnd(i + 1), y: v }))]
 	const last = spent.at(-1)!
-	const cap = m.capUsd ?? 0
-	const top = Math.max(m.projectedUsd, cap, last.y) * 1.08 || 1
+	const cap = m.cap ?? 0
+	const top = Math.max(m.projected, cap, last.y) * 1.08 || 1
 	const lines: TimeLine[] = [
 		{ key: 'cap', points: [{ x: start, y: cap }, { x: end, y: cap }], basis: 'measured', color: 'var(--chart-n3)' },
 		{ key: 'spent', points: spent, basis: 'measured', color, area: true },
-		{ key: 'projection', points: [last, { x: end, y: m.projectedUsd }], basis: 'projection', color },
+		{ key: 'projection', points: [last, { x: end, y: m.projected }], basis: 'projection', color },
 	]
-	const month = monthName(today)
-	const ticks = [1, 8, 15, 22, 29].filter((d) => d <= m.daysInMonth).map((d) => ({ at: localMidnight(y, mo, d, timeZone) + DAY_MS / 2, label: d === 1 ? `${month} 1` : String(d) }))
-	const fmt = (v: number) => (v >= 1000 ? `$${Math.round(v / 100) / 10}K` : `$${Math.round(v)}`)
+	const ticks = [0, 7, 14, 21, 28]
+		.filter((n) => n < m.daysInPeriod)
+		.map((n, i, all) => {
+			const day = addDays(m.start, n)
+			const monthChanged = i === 0 || parseDay(day).getMonth() !== parseDay(addDays(m.start, all[i - 1]!)).getMonth()
+			return { at: midnight(day) + DAY_MS / 2, label: monthChanged ? shortDay(day) : String(parseDay(day).getDate()) }
+		})
+	const fmt = (v: number) => (m.unit === 'usd' ? (v >= 1000 ? `$${Math.round(v / 100) / 10}K` : `$${Math.round(v)}`) : amountText(v, 'tokens'))
+	const unitName = m.unit === 'usd' ? 'dollars' : 'tokens'
+	const dayAt = (x: number) => Math.max(0, Math.min(m.daysInPeriod - 1, Math.floor((x - start) / DAY_MS)))
 	return (
 		<div ref={frame.ref} className="min-w-0">
 			<div className="flex flex-wrap items-baseline gap-x-2">
-				<h3 className="text-xs font-semibold">This month</h3>
+				<h3 className="text-xs font-semibold">{m.resetDay === 1 ? 'This month' : 'This period'}</h3>
 				<span className="text-[11px] text-muted-foreground tabular-nums">
-					<Basis kind="estimated" explain={`${formatUsd(m.cadenceUsd)} a day over the last 7 days, carried to the month end.`}>
-						{formatUsd(m.projectedUsd)} by {month} {m.daysInMonth}
+					<Basis kind="estimated" explain={`${amountText(m.perDay, m.unit)} a day over the last 7 days, carried to the reset.`}>
+						{amountText(m.projected, m.unit)} by {shortDay(m.resetsOn)}
 					</Basis>
-					{m.capUsd !== null && `, ${m.projectedUsd > m.capUsd ? `${formatUsd(m.projectedUsd - m.capUsd)} over` : `${formatUsd(m.capUsd - m.projectedUsd)} under`} the cap`}
+					{m.cap !== null && `, ${m.projected > m.cap ? `${amountText(m.projected - m.cap, m.unit)} over` : `${amountText(m.cap - m.projected, m.unit)} under`} the cap`}
 				</span>
 			</div>
 			{frame.width > 0 && (
@@ -522,23 +558,25 @@ function MonthDetail({ m, color, today, now, timeZone, wide }: { m: MonthState; 
 					x={[start, end]}
 					y={[0, top]}
 					lines={lines}
+					even={m.cap === null ? undefined : [{ x: start, y: 0 }, { x: end, y: cap }]}
 					now={now}
 					xTicks={ticks}
 					yTicks={[0, cap > 0 ? cap / 2 : top / 2, cap > 0 ? cap : top].map((v) => ({ at: v, label: fmt(v) }))}
-					callout={{ x: last.x, y: last.y, text: formatUsd(last.y) }}
+					callout={{ x: last.x, y: last.y, text: amountText(last.y, m.unit) }}
 					hover={(x) => {
-						const i = Math.max(0, Math.min(m.cumulative.length - 1, Math.floor((x - start) / DAY_MS)))
-						return x > now ? <TipRow label={`${month} ${Math.min(m.daysInMonth, Math.floor((x - start) / DAY_MS) + 1)}`} value={`~${formatUsd(last.y + ((x - now) / DAY_MS) * m.cadenceUsd)} at this pace`} /> : <TipRow label={`${month} ${i + 1}`} value={formatUsd(m.cumulative[i] ?? 0)} />
+						const i = Math.min(m.cumulative.length - 1, dayAt(x))
+						return x > now ? <TipRow label={shortDay(addDays(m.start, dayAt(x)))} value={`~${amountText(last.y + ((x - now) / DAY_MS) * m.perDay, m.unit)} at this pace`} /> : <TipRow label={shortDay(addDays(m.start, i))} value={amountText(m.cumulative[i] ?? 0, m.unit)} />
 					}}
 					height={wide ? 190 : 160}
-					label={`This month: ${formatUsd(last.y)} spent${m.capUsd !== null ? ` of ${formatUsd(m.capUsd)}` : ''}`}
+					label={`${m.resetDay === 1 ? 'This month' : 'This period'}: ${amountText(last.y, m.unit)} used${m.cap !== null ? ` of ${amountText(m.cap, m.unit)}` : ''}, in ${unitName}`}
 					width={frame.width}
 				/>
 			)}
 			<div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-				<LineKey label="Spent so far" color={color} />
+				<LineKey label="Used so far" color={color} />
 				<LineKey label="At the 7-day pace" dash="5 4" color={color} />
-				{m.capUsd !== null && <LineKey label="Cap" color="var(--chart-n3)" />}
+				{m.cap !== null && <LineKey label="Cap" color="var(--chart-n3)" />}
+				{m.cap !== null && <LineKey label="Even pace" color="var(--chart-even)" />}
 			</div>
 		</div>
 	)

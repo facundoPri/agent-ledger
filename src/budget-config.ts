@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONFIG_FILENAME } from './adapters/github.ts'
+import { isValidCap, isValidResetDay, type BudgetCap } from './engine/budget.ts'
 import { withFileLock } from './store.ts'
 
 export class BudgetConfigError extends Error {
@@ -24,30 +25,39 @@ export function readConfig(ledgerHome: string): Record<string, unknown> {
 	return parsed as Record<string, unknown>
 }
 
-/** `budget.monthlyUsd` of `<ledgerHome>/config.json`; null when unset. */
-export function readMonthlyCap(ledgerHome: string): number | null {
+/**
+ * The cap of `<ledgerHome>/config.json`; null when unset. `budget.cap` is `{ unit, amount, resetDay }`; `budget.monthlyUsd`
+ * reads as `{ unit: 'usd', resetDay: 1 }`, and `budget.cap` wins when both are set.
+ */
+export function readBudgetCap(ledgerHome: string): BudgetCap | null {
 	const budget = readConfig(ledgerHome).budget
-	if (budget === undefined) return null
-	const cap = (budget as { monthlyUsd?: unknown } | null)?.monthlyUsd
-	if (cap === undefined || cap === null) return null
-	if (!isValidCap(cap)) throw new BudgetConfigError('budget.monthlyUsd in config.json must be a positive number')
-	return cap
-}
-
-export function isValidCap(value: unknown): value is number {
-	return typeof value === 'number' && Number.isFinite(value) && value > 0
+	if (typeof budget !== 'object' || budget === null) return null
+	const { cap, monthlyUsd } = budget as { cap?: unknown; monthlyUsd?: unknown }
+	if (cap !== undefined && cap !== null) {
+		const { unit, amount, resetDay } = (typeof cap === 'object' ? cap : {}) as Record<string, unknown>
+		if ((unit !== 'usd' && unit !== 'tokens') || !isValidCap(amount) || !isValidResetDay(resetDay)) {
+			throw new BudgetConfigError('budget.cap in config.json must be { "unit": "usd" | "tokens", "amount": a positive number, "resetDay": 1 to 31 }')
+		}
+		return { unit, amount, resetDay }
+	}
+	if (monthlyUsd === undefined || monthlyUsd === null) return null
+	if (!isValidCap(monthlyUsd)) throw new BudgetConfigError('budget.monthlyUsd in config.json must be a positive number')
+	return { unit: 'usd', amount: monthlyUsd, resetDay: 1 }
 }
 
 /**
- * Sets or clears `budget.monthlyUsd`, keeping every other key. The read and the write run under `config.json.lock`, and the
- * file is published through a private temp file and `rename()`.
+ * Sets or clears the cap, keeping every other key. A dollar cap that resets on the 1st is written as `budget.monthlyUsd`,
+ * any other as `budget.cap`; the other form is removed. The read and the write run under `config.json.lock`, and the file is
+ * published through a private temp file and `rename()`.
  */
-export async function writeMonthlyCap(ledgerHome: string, cap: number | null): Promise<void> {
-	if (cap !== null && !isValidCap(cap)) throw new BudgetConfigError('the monthly cap must be a positive number of USD')
+export async function writeBudgetCap(ledgerHome: string, cap: BudgetCap | null): Promise<void> {
+	if (cap !== null && (!isValidCap(cap.amount) || !isValidResetDay(cap.resetDay))) throw new BudgetConfigError('the cap must be a positive amount and a reset day from 1 to 31')
 	await updateConfig(ledgerHome, (config) => {
 		const budget = typeof config.budget === 'object' && config.budget !== null && !Array.isArray(config.budget) ? { ...(config.budget as Record<string, unknown>) } : {}
-		if (cap === null) delete budget.monthlyUsd
-		else budget.monthlyUsd = cap
+		delete budget.monthlyUsd
+		delete budget.cap
+		if (cap !== null && cap.unit === 'usd' && cap.resetDay === 1) budget.monthlyUsd = cap.amount
+		else if (cap !== null) budget.cap = { unit: cap.unit, amount: cap.amount, resetDay: cap.resetDay }
 		const next = { ...config }
 		if (Object.keys(budget).length === 0) delete next.budget
 		else next.budget = budget

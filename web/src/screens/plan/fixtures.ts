@@ -1,13 +1,20 @@
 // Synthetic Plan inputs for the tests and the dev page (demo.html). Every number is made up; same output for the same `now`.
 import type { CorePart, HourlyPart, SessionsPart, SnapshotSubscription } from '../../../../src/engine/snapshot.ts'
+import { periodBounds, type BudgetCap } from '../../../../src/engine/budget.ts'
 import { READING_FRESH_MS, weeklyRunsOutOf, type FiveHourWindow, type PlanView, type WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { WindowSampleSource } from '../../../../src/domain.ts'
 import type { PlanData } from '../../../../src/plan-cli.ts'
 import type { Subscription } from './model'
 import { DAY_MS, HOUR_MS } from './time'
 
-/** `weekly-short`: a live reading where the weekly window runs out inside the open 5 h window (2% and 98% used). */
-export type Scenario = 'full' | 'statusline' | 'monthly' | 'no-readings' | 'weekly-short'
+/**
+ * `weekly-short`: a live reading where the weekly window runs out inside the open 5 h window (2% and 98% used).
+ * `enterprise-usd` and `enterprise-tokens`: a company plan with no windows and a cap that resets mid-month, in dollars or in tokens.
+ */
+export type Scenario = 'full' | 'statusline' | 'monthly' | 'enterprise-usd' | 'enterprise-tokens' | 'no-readings' | 'weekly-short'
+
+/** A company plan: every Claude request books to it, no Codex, one Period row. */
+const isCapped = (scenario: Scenario): boolean => scenario === 'monthly' || scenario.startsWith('enterprise-')
 
 export interface PlanFixture {
 	core: CorePart
@@ -30,7 +37,7 @@ const SUBS = {
 }
 
 function subscription(id: string, harness: string, label: string, kind: Subscription['kind'], extra: Partial<Subscription> = {}): Subscription {
-	return { id, harness, account: id.split(':')[1]!, limitBucket: id.split(':')[2]!, label, planType: null, kind, windows: kind === 'windows' ? [300, 10080] : [], lastWindowAt: null, lastActivityAt: null, inactive: false, capUsd: null, ownCostUsd: null, ...extra } as Subscription
+	return { id, harness, account: id.split(':')[1]!, limitBucket: id.split(':')[2]!, label, planType: null, kind, windows: kind === 'windows' ? [300, 10080] : [], lastWindowAt: null, lastActivityAt: null, inactive: false, cap: null, ownCostUsd: null, ...extra } as Subscription
 }
 
 class Dict {
@@ -80,20 +87,32 @@ function cells(now: number, scenario: Scenario): Cell[] {
 		if (rand() > busy) continue
 		const r = rand()
 		const repo = REPOS[REPO_WEIGHT.findIndex((_, i) => r < REPO_WEIGHT.slice(0, i + 1).reduce((a, b) => a + b, 0))] ?? null
-		const claudeSub = scenario === 'monthly' || (scenario === 'full' && hour === 13) ? SUBS.team : SUBS.max
+		const claudeSub = isCapped(scenario) || (scenario === 'full' && hour === 13) ? SUBS.team : SUBS.max
 		MODELS.claude.forEach((model, i) => {
 			const tokens = Math.round(rand() * MODEL_WEIGHT[i]! * 2_400_000)
 			if (tokens > 0) out.push({ at, harness: 'claude', sub: claudeSub, model, repo, tokens })
 		})
-		if (scenario !== 'monthly' && rand() < 0.5) MODELS.codex.forEach((model, i) => out.push({ at, harness: 'codex', sub: SUBS.codex, model, repo, tokens: Math.round(rand() * (i === 0 ? 1_500_000 : 200_000)) }))
+		if (!isCapped(scenario) && rand() < 0.5) MODELS.codex.forEach((model, i) => out.push({ at, harness: 'codex', sub: SUBS.codex, model, repo, tokens: Math.round(rand() * (i === 0 ? 1_500_000 : 200_000)) }))
 		if (scenario === 'full' && rand() < 0.01) out.push({ at, harness: 'opencode', sub: SUBS.opencode, model: MODELS.opencode[0], repo: 'notes-app', tokens: Math.round(rand() * 300_000) })
 	}
 	return out
 }
 
+/** A cap whose period opened 20 days ago, sized so the plan has used about `share` of it. */
+function enterpriseCap(now: number, source: readonly Cell[], unit: BudgetCap['unit'], share: number): BudgetCap {
+	const resetDay = new Date(now - 20 * DAY_MS).getDate()
+	const t = new Date(now)
+	const { start } = periodBounds({ year: t.getFullYear(), month: t.getMonth() + 1, day: t.getDate() }, resetDay)
+	const from = new Date(start.year, start.month - 1, start.day).getTime()
+	let used = 0
+	for (const c of source) if (c.sub === SUBS.team && c.at >= from) used += unit === 'tokens' ? c.tokens : c.tokens * (PRICE[c.model] ?? 0)
+	const step = unit === 'tokens' ? 50e6 : 100
+	return { unit, resetDay, amount: Math.max(step, Math.ceil(used / share / step) * step) }
+}
+
 function columns(rows: readonly { key: string; c: Cell }[]) {
 	const dims = { harness: new Dict(), subscription: new Dict(), model: new Dict(), effort: new Dict(), role: new Dict(), repo: new Dict() }
-	const cols = { harness: [] as number[], subscription: [] as number[], model: [] as number[], effort: [] as number[], role: [] as number[], repo: [] as number[], requests: [] as number[], uncached: [] as number[], cacheRead: [] as number[], cacheWrite: [] as number[], output: [] as number[], usd: [] as (number | null)[], unpriced: [] as number[] }
+	const cols = { harness: [] as number[], subscription: [] as number[], model: [] as number[], effort: [] as number[], role: [] as number[], repo: [] as number[], requests: [] as number[], uncached: [] as number[], cacheRead: [] as number[], cacheWrite: [] as number[], output: [] as number[], usd: [] as (number | null)[], unpriced: [] as number[], usdUncached: [] as (number | null)[], usdCacheRead: [] as (number | null)[], usdCacheWrite: [] as (number | null)[] }
 	for (const { c } of rows) {
 		cols.harness.push(dims.harness.id(c.harness))
 		cols.subscription.push(dims.subscription.id(c.sub))
@@ -107,7 +126,11 @@ function columns(rows: readonly { key: string; c: Cell }[]) {
 		cols.cacheRead.push(Math.round(c.tokens * 0.86))
 		cols.cacheWrite.push(c.tokens - Math.round(c.tokens * 0.04) - Math.round(c.tokens * 0.03) - Math.round(c.tokens * 0.86))
 		const price = PRICE[c.model]
-		cols.usd.push(price === undefined ? null : Math.round(c.tokens * price * 100) / 100)
+		const usd = price === undefined ? null : Math.round(c.tokens * price * 100) / 100
+		cols.usd.push(usd)
+		cols.usdUncached.push(usd === null ? null : Math.round(usd * 0.1 * 100) / 100)
+		cols.usdCacheRead.push(usd === null ? null : Math.round(usd * 0.2 * 100) / 100)
+		cols.usdCacheWrite.push(usd === null ? null : Math.round(usd * 0.25 * 100) / 100)
 		cols.unpriced.push(price === undefined ? cols.requests.at(-1)! : 0)
 	}
 	return { dims: { harness: dims.harness.values as string[], subscription: dims.subscription.values, model: dims.model.values as string[], effort: dims.effort.values as string[], role: dims.role.values as string[], repo: dims.repo.values }, cols }
@@ -179,6 +202,12 @@ function view(provider: 'claude' | 'codex', source: WindowSampleSource, now: num
 	return { provider, generatedAt: now, fiveHour, weekly, fiveHourAllowance: null, outsideUseShare: null, calibrationIntervals: { fiveHour: 10, weekly: 10 }, fiveHourWindows: fiveHourWindows(weekly, now) }
 }
 
+function capOf(scenario: Scenario, now: number, source: readonly Cell[]): BudgetCap {
+	if (scenario === 'enterprise-usd') return enterpriseCap(now, source, 'usd', 0.55)
+	if (scenario === 'enterprise-tokens') return enterpriseCap(now, source, 'tokens', 0.69)
+	return { unit: 'usd', amount: 2000, resetDay: 1 }
+}
+
 export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixture {
 	const all = cells(now, scenario)
 	const dayStart = (at: number) => {
@@ -198,29 +227,29 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 	const stale = now - 40 * 60_000
 	const live = scenario === 'statusline' || scenario === 'weekly-short'
 	const subs: Subscription[] =
-		scenario === 'monthly'
-			? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { capUsd: 2000, lastActivityAt: now })]
+		isCapped(scenario)
+			? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { cap: capOf(scenario, now, all), lastActivityAt: now })]
 			: [
 					subscription(SUBS.max, 'claude', 'Max 20x', 'windows', { lastWindowAt: live ? now - 3 * 60_000 : stale, lastActivityAt: now }),
 					subscription(SUBS.codex, 'codex', 'Plus', 'windows', { lastWindowAt: now - 5 * 60_000, lastActivityAt: now }),
-					...(scenario === 'full' ? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { capUsd: 300, lastActivityAt: now })] : []),
+					...(scenario === 'full' ? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { cap: { unit: 'usd', amount: 300, resetDay: 1 }, lastActivityAt: now })] : []),
 					subscription(SUBS.opencode, 'opencode', 'opencode', 'payg', { lastActivityAt: now - 40 * DAY_MS, inactive: true, ownCostUsd: 18.3 }),
 				]
 	subscriptions.push(...subs.map(({ id, harness, label, limitBucket, kind, lastActivityAt, inactive }): SnapshotSubscription => ({ id, harness, label, limitBucket, kind, lastActivityAt, inactive })))
 	const claudeAt = live ? now - 3 * 60_000 : scenario === 'no-readings' ? null : stale
-	const claudeView = scenario === 'monthly' || claudeAt === null ? null : view('claude', live ? 'statusline' : 'claude_json', now, live ? now : stale, live ? now : stale, scenario === 'weekly-short' ? { used: 2, perHour: 5 } : { used: 12, perHour: 14 }, scenario === 'weekly-short' ? { used: 98, perHour: 1.2 } : { used: 66, perHour: 0.9 })
+	const claudeView = isCapped(scenario) || claudeAt === null ? null : view('claude', live ? 'statusline' : 'claude_json', now, live ? now : stale, live ? now : stale, scenario === 'weekly-short' ? { used: 2, perHour: 5 } : { used: 12, perHour: 14 }, scenario === 'weekly-short' ? { used: 98, perHour: 1.2 } : { used: 66, perHour: 0.9 })
 	// Made-up calibrated rates: 0.18 %/$ for 5 h, 0.04 %/$ for the week, so a full 5 h window costs 22% of the week.
 	const [fiveRate, weekRate] = [0.18, 0.04]
 	const claude =
 		claudeView === null || scenario !== 'weekly-short'
 			? claudeView
 			: { ...claudeView, fiveHourAllowance: { byTime: 6, byWeeklyBudget: 2 / ((100 * weekRate) / fiveRate), weeklyPercentPerFiveHour: (100 * weekRate) / fiveRate, weeklyRunsOut: weeklyRunsOutOf(claudeView.fiveHour, claudeView.weekly, fiveRate, weekRate, now) } }
-	const codex = scenario === 'monthly' ? null : view('codex', 'codex_rollout', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
+	const codex = isCapped(scenario) ? null : view('codex', 'codex_rollout', now, now - 5 * 60_000, now - 5 * 60_000, { used: 37, perHour: 6 }, { used: 54, perHour: 0.15 })
 	const source = live ? 'statusline' : claudeAt === null ? 'estimated' : 'claude_json'
 	const plan: PlanData = {
 		claude,
 		codex,
-		budget: { capUsd: null } as PlanData['budget'],
+		budget: { cap: null } as PlanData['budget'],
 		subscriptions: subs as PlanData['subscriptions'],
 		windowsSource: { claude: { fiveHour: source, weekly: source, fiveHourAt: claudeAt, weeklyAt: claudeAt } },
 		errors: { cap: null, subscriptions: null },
@@ -240,6 +269,7 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 		harness: ss.map(([, c]) => sessionDims.harness.id(c.harness)),
 		repo: ss.map(([, c]) => sessionDims.repo.id(c.repo)),
 		worktree: ss.map(([id, c]) => sessionDims.worktree.id(c.repo === null ? null : `${c.repo}-${id.slice(8, 10)}`)),
+		pr: ss.map(() => sessionDims.pr.id(null)),
 		start: ss.map(([, c]) => c.at),
 		end: ss.map(([, c]) => c.at + HOUR_MS),
 		requests: ss.map(([, c]) => Math.round(c.tokens / 90_000)),
