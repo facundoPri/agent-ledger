@@ -9,6 +9,7 @@ import { isoDay, rangeLabel, type IsoDay, type Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { routeHref } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
+import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { prInfos, REPO_ROOT, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type FolderSession, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
 import { shortDateTime } from './sessions/list-model'
@@ -32,7 +33,8 @@ function useWide(): boolean {
 const rowKey = (repo: string | null) => (repo === null ? '\0others' : `repo:${repo}`)
 
 export function ReposScreen({ snapshot, filters, today }: ScreenProps) {
-	const sessionsPart = useSnapshotPart('sessions')
+	// Every page: a PR's rows count its sessions from any range.
+	const sessionsPart = useSessionsPart(null)
 	const reposPart = useSnapshotPart('repos')
 	const rows = useMemo(() => (sessionsPart.kind === 'ready' ? sessionRows(sessionsPart.part) : null), [sessionsPart])
 	const infos = useMemo(() => (reposPart.kind === 'ready' ? prInfos(reposPart.part) : null), [reposPart])

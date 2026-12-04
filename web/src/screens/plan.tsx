@@ -4,6 +4,7 @@ import type { IsoDay } from '@/shell/filters'
 import type { ScreenProps } from '@/shell/screen'
 import { ScreenTitle } from '@/shell/screen'
 import type { ResolvedFilters } from '@/shell/snapshot'
+import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import type { CorePart, HourlyPart, SessionsPart } from '../../../src/engine/snapshot.ts'
 import { LimitsSection } from './plan/limits'
@@ -52,9 +53,9 @@ export function PlanScreen({ core, filters, today, onFilters }: ScreenProps) {
 	)
 }
 
-/** Asks for the sessions part only while it renders, so a narrow panel never fetches it. */
+/** Asks for the sessions part only while it renders, so a narrow panel never fetches it, and only the pages the range needs. */
 function LiveWhereItWent(props: Omit<Parameters<typeof WhereItWent>[0], 'sessions'>) {
-	const sessions = useSnapshotPart('sessions')
+	const sessions = useSessionsPart(props.filter.range)
 	return <WhereItWent {...props} sessions={sessions.kind === 'ready' ? sessions.part : null} />
 }
 

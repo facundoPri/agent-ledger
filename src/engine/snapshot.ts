@@ -641,7 +641,17 @@ export interface ReposPart extends PartBase<'repos'> {
 	readonly prDaily: TokenColumns & { readonly day: number[]; readonly repo: number[]; readonly worktree: number[]; readonly pr: number[] }
 }
 
+/** What one page of the `sessions` part holds, so a panel picks the pages a range needs. */
+export interface SessionsPageBounds {
+	readonly count: number
+	/** The earliest start and the latest end among the page's sessions. */
+	readonly startMin: number
+	readonly endMax: number
+}
+
 export interface SessionsPart extends PartBase<'sessions'> {
+	/** On a page of the part (`pageSessions`): its place and the bounds of every page, newest first. Absent on a whole part. */
+	readonly page?: { readonly index: number; readonly pages: readonly SessionsPageBounds[] }
 	readonly dims: {
 		readonly harness: string[]
 		readonly repo: (string | null)[]

@@ -8,6 +8,7 @@ import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan
 import type { PriceSnapshot } from '../engine/cost.ts'
 import { dedupeRequests } from '../engine/dedupe.ts'
 import { answerSession, buildSessionModel, type SessionAnswer, type SessionModel, type SessionQuery } from '../engine/session-detail.ts'
+import { pageSessions } from '../engine/sessions-pages.ts'
 import { buildSnapshot, dedupeFacts, requestSubscriptions, SNAPSHOT_PARTS, answerSize, PART_BUDGET_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
 import type { PriceTable } from '../prices/load.ts'
 import type { CacheStore } from '../store.ts'
@@ -51,10 +52,10 @@ export function prepareCorpus(store: CacheStore, loaded: ClaudeSyncResult): Clau
 	}
 }
 
-/** Parts at or over the part budget, with their size as Orca measures it. Empty when every part fits. */
+/** Parts at or over the part budget, with their size as Orca measures it (`sessions`: its largest page). Empty when every part fits. */
 export function oversizeParts(snapshot: Snapshot): string[] {
 	return SNAPSHOT_PARTS.flatMap((name) => {
-		const size = answerSize(snapshot.parts[name])
+		const size = name === 'sessions' ? Math.max(...pageSessions(snapshot.parts.sessions).map((page) => answerSize(page))) : answerSize(snapshot.parts[name])
 		return size >= PART_BUDGET_BYTES ? [`${name} ${size} B`] : []
 	})
 }
@@ -199,6 +200,7 @@ interface SessionEntry {
 
 const SESSION_CACHE_MAX = 24
 const MAX_ID_LENGTH = 256
+const MAX_PAGES = 10_000
 
 function makeHostError(message: string): Error & { code: string } {
 	return Object.assign(new Error(message), { code: 'invalid_params' })
@@ -208,14 +210,17 @@ function toErrorName(error: unknown): string {
 	return error instanceof Error && error.name.length > 0 ? error.name : 'Error'
 }
 
+const partKey = (name: SnapshotPartName, page: number): string => (name === 'sessions' ? `sessions:${page}` : name)
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null
 }
 
-function parseSnapshotInput(input: unknown): { part: SnapshotPartName; version: string | null } {
+function parseSnapshotInput(input: unknown): { part: SnapshotPartName; version: string | null; page: number } {
 	if (!isRecord(input) || !SNAPSHOT_PARTS.includes(input.part as SnapshotPartName)) throw makeHostError(`part must be one of ${SNAPSHOT_PARTS.join(', ')}`)
 	if (input.version !== undefined && input.version !== null && typeof input.version !== 'string') throw makeHostError('version must be a string')
-	return { part: input.part as SnapshotPartName, version: (input.version as string | undefined) ?? null }
+	if (input.page !== undefined && !(Number.isInteger(input.page) && (input.page as number) >= 0 && (input.page as number) < MAX_PAGES)) throw makeHostError('page must be a page number')
+	return { part: input.part as SnapshotPartName, version: (input.version as string | undefined) ?? null, page: input.part === 'sessions' ? ((input.page as number | undefined) ?? 0) : 0 }
 }
 
 function parseSessionInput(input: unknown): SessionQuery {
@@ -236,8 +241,9 @@ function parseSessionInput(input: unknown): SessionQuery {
  * a respawn or a slower job never overwrites a newer one.
  */
 export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHandlerDeps): Disposable[] {
-	const parts = new Map<SnapshotPartName, PartEntry>()
-	const partFetches = new Map<SnapshotPartName, Promise<boolean>>()
+	/** By part name, and `sessions:<page>` for each page of the sessions part. */
+	const parts = new Map<string, PartEntry>()
+	const partFetches = new Map<string, Promise<boolean>>()
 	const sessions = new Map<string, SessionEntry>()
 	const sessionFetches = new Map<string, Promise<boolean>>()
 	/** The newest snapshot version any reply reported, with its seq. */
@@ -255,11 +261,12 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 	}
 
 	/** Asks the thread for one part. Resolves true when the cache now holds a version it did not hold before. */
-	const fetchPart = (part: SnapshotPartName): Promise<boolean> => {
+	const fetchPart = (name: SnapshotPartName, page: number): Promise<boolean> => {
+		const part = partKey(name, page)
 		const running = partFetches.get(part)
 		if (running !== undefined) return running
 		const known = parts.get(part)
-		const fetch = ask<'snapshot'>({ type: 'snapshot', part, known: known?.version ?? null })
+		const fetch = ask<'snapshot'>({ type: 'snapshot', part: name, known: known?.version ?? null, page })
 			.then(({ seq, reply }) => {
 				if (deps.disposed()) return false
 				const entry = parts.get(part)
@@ -359,8 +366,9 @@ export function registerSnapshotHandlers(orca: OrcaWorkerApi, deps: SnapshotHand
 	}
 
 	const handleSnapshot = async (input: SnapshotRequestInput): Promise<SnapshotResponse> => {
-		const { part, version } = parseSnapshotInput(input)
-		const errorName = await refresh(() => fetchPart(part), () => parts.has(part))
+		const { part: name, version, page } = parseSnapshotInput(input)
+		const part = partKey(name, page)
+		const errorName = await refresh(() => fetchPart(name, page), () => parts.has(part))
 		const entry = parts.get(part) ?? null
 		if (errorName !== null) return { status: 'error', errorName, version: entry?.version ?? null, unchanged: false, part: entry?.part ?? null }
 		if (entry === null) return { status: 'syncing', version: null, unchanged: false, part: null }

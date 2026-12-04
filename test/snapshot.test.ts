@@ -552,12 +552,12 @@ test('a heavy tools part packs under the part budget and unpacks to the same col
 
 type Handler = (input: unknown) => Promise<unknown>
 
-function handlerHarness(replies: ((job: { type: string; known: string | null }) => { seq: number; reply: unknown })[]) {
+function handlerHarness(replies: ((job: { type: string; known: string | null; page?: number }) => { seq: number; reply: unknown })[]) {
 	const handlers = new Map<string, Handler>()
 	const orca = { panels: { handle: (name: string, handler: Handler) => (handlers.set(name, handler), { dispose: () => handlers.delete(name) }) } }
 	const state = { busy: false, notified: 0, calls: [] as { type: string; known: string | null }[], gates: [] as (() => void)[] }
 	const deps = {
-		call: (job: { type: string; known: string | null }) => {
+		call: (job: { type: string; known: string | null; page?: number }) => {
 			state.calls.push(job)
 			const next = replies.shift()!
 			return new Promise((resolve) => state.gates.push(() => resolve(next(job))))
@@ -598,6 +598,31 @@ test('snapshot handler: idle asks the thread, a held version answers unchanged, 
 	await h.release()
 	assert.equal(((await late) as { version: string }).version, 'v2', 'a reply with an older seq is dropped')
 	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'nope' })), /part must be one of/)
+})
+
+test('snapshot handler: each page of the sessions part is cached and asked for on its own, and a bad page is refused', async () => {
+	const page = (version: string, index: number) => ({ part: 'sessions', version, page: { index, pages: [] } }) as never
+	const h = handlerHarness([
+		() => ({ seq: 1, reply: { type: 'snapshot', version: 'v1', part: page('v1', 0), errorName: null } }),
+		() => ({ seq: 2, reply: { type: 'snapshot', version: 'v1', part: page('v1', 2), errorName: null } }),
+		(job) => ({ seq: 3, reply: { type: 'snapshot', version: 'v1', part: job.known === 'v1' ? null : page('v1', 2), errorName: null } }),
+	])
+	const first = h.ask('snapshot', { part: 'sessions' })
+	await h.release()
+	assert.equal(((await first) as { part: { page: { index: number } } }).part.page.index, 0, 'no page asks for the first')
+	const third = h.ask('snapshot', { part: 'sessions', page: 2 })
+	await h.release()
+	assert.equal(((await third) as { part: { page: { index: number } } }).part.page.index, 2)
+	assert.deepEqual(
+		h.state.calls.map((c) => (c as { page?: number }).page),
+		[0, 2],
+	)
+	const again = h.ask('snapshot', { part: 'sessions', page: 2 })
+	await h.release()
+	assert.equal(h.state.calls[2]!.known, 'v1', 'a page held is asked with its version')
+	assert.equal(((await again) as { unchanged: boolean }).unchanged, false)
+	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'sessions', page: -1 })), /page must be/)
+	await assert.rejects(Promise.resolve().then(() => h.ask('snapshot', { part: 'sessions', page: 1.5 })), /page must be/)
 })
 
 test('snapshot handler: during a sync it answers at once, asks behind it, and notifies once when the part lands', async () => {

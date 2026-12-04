@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { detectSubscriptions } from '../src/adapters/subscriptions.ts'
 import { syncCodexCache } from '../src/codex-sync.ts'
 import type { SessionDetail } from '../src/engine/session-detail.ts'
+import { pageSessions } from '../src/engine/sessions-pages.ts'
 import { ANSWER_MAX_BYTES, answerSize, PART_BUDGET_BYTES, SNAPSHOT_PARTS } from '../src/engine/snapshot.ts'
 import { localTimeZone, planSpend, readPlanSources } from '../src/plan-cli.ts'
 import { buildPanelSnapshot, indexSessions, prepareCorpus, sessionAnswer } from '../src/plugin/snapshot-handler.ts'
@@ -66,9 +67,12 @@ try {
 	print(`snapshot build: ${ms(t)} ms (${full.requests.length} requests, ${full.timeline.toolSpans.length} tool calls, ${full.threads.length} threads)`)
 
 	for (const name of SNAPSHOT_PARTS) {
-		const size = answerSize(snapshot.parts[name])
+		// The sessions part travels in pages: each answer is one page, so the largest page is what the budget bounds.
+		const pages = name === 'sessions' ? pageSessions(snapshot.parts.sessions) : null
+		const size = pages === null ? answerSize(snapshot.parts[name]) : Math.max(...pages.map((p) => answerSize(p)))
 		if (size >= PART_BUDGET_BYTES) over.push(`part ${name}`)
-		print(`part ${name}: ${kb(size)} (JSON ${kb(Buffer.byteLength(JSON.stringify(snapshot.parts[name])))})${size >= PART_BUDGET_BYTES ? `  OVER ${kb(PART_BUDGET_BYTES)}` : ''}`)
+		const note = pages === null ? '' : `, ${pages.length} pages of ${pages.map((p) => kb(answerSize(p))).join(' / ')}; unpaged ${kb(answerSize(snapshot.parts[name]))}`
+		print(`part ${name}: ${kb(size)} (JSON ${kb(Buffer.byteLength(JSON.stringify(snapshot.parts[name])))})${size >= PART_BUDGET_BYTES ? `  OVER ${kb(PART_BUDGET_BYTES)}` : ''}${note}`)
 	}
 	for (const cov of snapshot.parts.core.coverage) {
 		const pct = (n: number) => (cov.requests === 0 ? '-' : `${((100 * n) / cov.requests).toFixed(1)} %`)
