@@ -436,6 +436,8 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 						<th className="pb-1 text-left font-normal">Type, model, effort</th>
 						<th className="w-[4.5rem] pb-1 text-right font-normal">Time</th>
 						<th className="w-12 pb-1 text-right font-normal">Tools</th>
+						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="The size of the prompt the call sent to the thread, estimated from the characters of its arguments.">Prompt in</Term></th>
+						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="The size of the report the thread returned, estimated from the characters of the result. The thread's own tokens are in the last column.">Report out</Term></th>
 						<th className="w-[4.5rem] pb-1 text-right font-normal">{unit === 'usd' ? 'Cost' : 'Tokens'}</th>
 					</tr>
 				</thead>
@@ -451,6 +453,8 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 							</td>
 							<td className="py-1.5 text-right tabular-nums">{formatDuration(r.ms)}</td>
 							<td className="py-1.5 text-right tabular-nums">{r.tools.toLocaleString('en-US')}</td>
+							<td className="py-1.5 text-right tabular-nums">{r.tokensIn === null ? '–' : `~${tok(r.tokensIn)}`}</td>
+							<td className="py-1.5 text-right tabular-nums">{r.tokensOut === null ? '–' : `~${tok(r.tokensOut)}`}</td>
 							<td className="py-1.5 text-right font-medium">
 								<Amount usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} />
 							</td>

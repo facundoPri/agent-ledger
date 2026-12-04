@@ -134,6 +134,7 @@ test('tool spans pair by call id, keep structure, and a browser-driving call set
 		],
 	)
 	assert.equal(spans[0]!.resultChars, 5)
+	assert.equal(spans[0]!.inputChars, JSON.stringify({ cmd: 'git status' }).length)
 })
 
 test('wakes follow the turn trigger and the first user message class', () => {

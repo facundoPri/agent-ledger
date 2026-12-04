@@ -43,8 +43,8 @@ function detail(): SessionDetail {
 		id: 's',
 		harness: 'claude',
 		threads: [
-			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 5, rebuilds: 1, compactions: 0, usd: 2.6, unpriced: 0 },
-			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0 },
+			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 5, rebuilds: 1, compactions: 0, usd: 2.6, unpriced: 0, spawn: null },
+			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0, spawn: null },
 		],
 		totals: { requests: 6, uncached: 60, cacheRead: 300, cacheWrite: 270, output: 30, usd: 3.1, unpriced: 0, compactions: 0, breaks: { rebuilds: 1, afterIdle: { count: 1, usd: 0.4 }, afterCompaction: { count: 0, usd: null }, modelSwitch: { count: 0, usd: null }, prefixChange: { count: 0, usd: null }, unexplained: { count: 0, usd: null } }, breakAnalysis: true, time: { activeMs: 1, modelMs: 1, toolMs: 0, waitMs: 0, idleMs: 0 } },
 		requests: { total: 6, groupSize: 1, merged: false, dims: { thread: ['main', 'sub'], model: ['opus', 'sonnet'], effort: ['high'], cause: ['ttl_expiry'] }, timeBases: ['own', 'interpolated', 'none'], rows },

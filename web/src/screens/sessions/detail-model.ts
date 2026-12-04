@@ -142,6 +142,9 @@ export interface SubagentRow {
 	readonly usd: number | null
 	readonly tokens: number
 	readonly unpriced: number
+	/** Estimated tokens of the spawn call's arguments, and of the report it returned. `null` when no id ties the thread to its call. */
+	readonly tokensIn: number | null
+	readonly tokensOut: number | null
 }
 
 const mostOf = (values: readonly string[]): string | null => {
@@ -164,6 +167,7 @@ export function subagentRows(d: SessionDetail, views: readonly ThreadView[], uni
 		if (at !== null && at !== undefined) widen(d.requests.dims.thread[t]!, at, at)
 	})
 	const r = d.requests.rows
+	const spawns = new Map(d.threads.map((t) => [t.id, t.spawn]))
 	return views
 		.filter((v) => v.role === 'subagent')
 		.map((v) => {
@@ -180,6 +184,8 @@ export function subagentRows(d: SessionDetail, views: readonly ThreadView[], uni
 				usd: v.usd,
 				unpriced: v.unpriced,
 				tokens: v.rows.reduce((sum, i) => sum + r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!, 0),
+				tokensIn: spawns.get(v.id)?.inputTokens ?? null,
+				tokensOut: spawns.get(v.id)?.resultTokens ?? null,
 			}
 		})
 		.sort(byUnit(unit))
