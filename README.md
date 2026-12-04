@@ -103,6 +103,12 @@ What the ledger reads, and never writes:
 
 A source that is missing is skipped.
 
+### Prices
+
+Dollars are USD at list prices, from the dated tables in `src/prices/` (one `YYYY-MM-DD.json` per update). The panel footer and Settings show the date of the oldest table, and Settings warns when it is more than 60 days old.
+
+To update, add a newer table file and rebuild, or set a rate by hand in Settings, which writes `prices.local.json` in the ledger home. Hand-set rates win over the table.
+
 ### Config keys
 
 `~/.agent-ledger/config.json` is a JSON object. Every key is optional.
