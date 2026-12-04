@@ -1,8 +1,8 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { BudgetCap } from '../../../../src/engine/budget.ts'
 import { cn } from '@/lib/utils'
 import { amountText } from '../plan/limits'
-import { draftOf, parseDraft, sameCap, type CapDraft, type CapErrors } from './cap-model'
+import { draftOf, isBlank, parseDraft, sameCap, withUnit, type CapDraft, type CapErrors } from './cap-model'
 import type { CapSave, CapState } from './use-cap'
 
 const FIELD = 'num h-8 min-w-0 rounded-md border bg-background px-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60'
@@ -12,7 +12,7 @@ export function CapSection({ cap, save }: { cap: CapState; save: (cap: BudgetCap
 	let body
 	if (cap.kind === 'error') body = <p className="text-[13px] text-muted-foreground">The plan could not be read ({cap.errorName}).</p>
 	else if (cap.kind === 'loading') body = <div aria-busy className="h-8 max-w-sm rounded-md bg-muted" />
-	else body = <CapForm key={JSON.stringify(cap.cap)} saved={cap.cap} save={save} />
+	else body = <CapForm saved={cap.cap} save={save} />
 	return (
 		<section aria-labelledby="cap-title" className="mb-8">
 			<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -25,21 +25,38 @@ export function CapSection({ cap, save }: { cap: CapState; save: (cap: BudgetCap
 	)
 }
 
-/** Seeded from the saved cap; the section remounts it when the saved cap changes, so the fields never show a stale one. */
+/** Seeded from the saved cap; the fields are reset in place when the saved cap changes, so focus stays and they never show a stale cap. */
 export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: BudgetCap | null) => Promise<CapSave> }) {
 	const [draft, setDraft] = useState<CapDraft>(() => draftOf(saved))
 	const [errors, setErrors] = useState<CapErrors>({})
 	const [busy, setBusy] = useState(false)
 	const [failure, setFailure] = useState<string | null>(null)
 	const ids = { amount: useId(), amountError: useId(), day: useId(), dayError: useId() }
-	const edit = (patch: Partial<CapDraft>) => {
-		setDraft({ ...draft, ...patch })
+	const amountRef = useRef<HTMLInputElement>(null)
+	const refocus = useRef(false)
+	const savedKey = JSON.stringify(saved)
+	const [seenKey, setSeenKey] = useState(savedKey)
+	if (seenKey !== savedKey) {
+		setSeenKey(savedKey)
+		setDraft(draftOf(saved))
+		setErrors({})
+	}
+	// Disabling the fields while saving drops focus to the page; put it back on the amount once they are enabled.
+	useEffect(() => {
+		if (!busy && refocus.current) {
+			refocus.current = false
+			amountRef.current?.focus()
+		}
+	}, [busy])
+	const edit = (next: CapDraft) => {
+		setDraft(next)
 		setErrors({})
 		setFailure(null)
 	}
 	const run = async (cap: BudgetCap | null) => {
 		setBusy(true)
 		const outcome = await save(cap)
+		refocus.current = true
 		setBusy(false)
 		if (!outcome.ok) setFailure(outcome.message)
 	}
@@ -73,7 +90,7 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 								role="radio"
 								aria-checked={draft.unit === unit}
 								disabled={busy}
-								onClick={() => edit({ unit })}
+								onClick={() => edit(withUnit(draft, unit, saved))}
 								className={cn('rounded-sm px-3 text-[13px] transition-colors duration-100', draft.unit === unit ? 'bg-muted font-medium' : 'text-muted-foreground enabled:hover:text-foreground')}
 							>
 								{unit === 'usd' ? '$' : 'Tokens'}
@@ -83,6 +100,7 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 				</div>
 				<Field id={ids.amount} errorId={ids.amountError} label={draft.unit === 'usd' ? 'Amount (USD)' : 'Amount (tokens)'} error={errors.amount}>
 					<input
+						ref={amountRef}
 						id={ids.amount}
 						inputMode="decimal"
 						autoComplete="off"
@@ -92,7 +110,7 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 						placeholder={draft.unit === 'usd' ? '400' : '600M'}
 						aria-invalid={errors.amount !== undefined}
 						aria-describedby={errors.amount === undefined ? undefined : ids.amountError}
-						onChange={(e) => edit({ amount: e.target.value })}
+						onChange={(e) => edit({ ...draft, amount: e.target.value })}
 						className={cn(FIELD, 'w-32 text-right', errors.amount !== undefined && 'border-[var(--chart-crit)] focus-visible:ring-[var(--chart-crit)]/30')}
 					/>
 				</Field>
@@ -105,13 +123,13 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 						disabled={busy}
 						aria-invalid={errors.resetDay !== undefined}
 						aria-describedby={errors.resetDay === undefined ? undefined : ids.dayError}
-						onChange={(e) => edit({ resetDay: e.target.value })}
+						onChange={(e) => edit({ ...draft, resetDay: e.target.value })}
 						className={cn(FIELD, 'w-20 text-right', errors.resetDay !== undefined && 'border-[var(--chart-crit)] focus-visible:ring-[var(--chart-crit)]/30')}
 					/>
 				</Field>
 			</div>
 			<div className="flex flex-wrap items-center gap-2">
-				<button type="submit" disabled={busy || unchanged} className={cn(BUTTON, 'bg-foreground text-background enabled:hover:bg-foreground/90')}>
+				<button type="submit" disabled={busy || unchanged || isBlank(saved, draft)} className={cn(BUTTON, 'bg-foreground text-background enabled:hover:bg-foreground/90')}>
 					{busy ? 'Saving' : 'Save'}
 				</button>
 				<button type="button" disabled={busy || saved === null} onClick={() => void run(null)} className={BUTTON}>
@@ -122,9 +140,9 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 						{failure}
 					</span>
 				)}
-				{failure === null && (
-					<span className="num text-xs text-muted-foreground">{saved === null ? 'No cap set' : `Saved: ${amountText(saved.amount, saved.unit)}${saved.unit === 'tokens' ? ' tokens' : ''}, resets on day ${saved.resetDay}`}</span>
-				)}
+				<span role="status" className="num text-xs text-muted-foreground">
+					{failure === null && (saved === null ? 'No cap set' : `Saved: ${amountText(saved.amount, saved.unit)}${saved.unit === 'tokens' ? ' tokens' : ''}, resets on day ${saved.resetDay}`)}
+				</span>
 			</div>
 		</form>
 	)

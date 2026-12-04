@@ -1,7 +1,7 @@
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test } from 'vitest'
 import { CapSection } from './cap'
-import { draftOf, parseDraft } from './cap-model'
+import { draftOf, isBlank, parseDraft, withUnit } from './cap-model'
 
 const save = async () => ({ ok: true }) as const
 
@@ -32,6 +32,29 @@ describe('parseDraft', () => {
 		expect(parseDraft(draftOf(cap))).toEqual({ ok: true, cap })
 	})
 
+	test('a saved token cap opens in the short form, dollars as the plain number', () => {
+		expect(draftOf({ unit: 'tokens', amount: 600_000_000, resetDay: 1 }).amount).toBe('600M')
+		expect(draftOf({ unit: 'tokens', amount: 1_500_000_000, resetDay: 1 }).amount).toBe('1.5B')
+		expect(draftOf({ unit: 'tokens', amount: 250_000, resetDay: 1 }).amount).toBe('250K')
+		expect(draftOf({ unit: 'tokens', amount: 1_234_567, resetDay: 1 }).amount).toBe('1234567')
+		expect(draftOf({ unit: 'usd', amount: 450, resetDay: 1 }).amount).toBe('450')
+	})
+
+	test('nothing to save while no cap is set and the amount is empty', () => {
+		expect(isBlank(null, draftOf(null))).toBe(true)
+		expect(isBlank(null, { unit: 'usd', amount: ' ', resetDay: '1' })).toBe(true)
+		expect(isBlank(null, { unit: 'usd', amount: '0', resetDay: '1' })).toBe(false)
+		expect(isBlank({ unit: 'usd', amount: 5, resetDay: 1 }, draftOf(null))).toBe(false)
+	})
+
+	test('switching unit drops the saved amount of the other unit and keeps a typed one', () => {
+		const saved = { unit: 'usd', amount: 450, resetDay: 3 } as const
+		expect(withUnit(draftOf(saved), 'tokens', saved)).toEqual({ unit: 'tokens', amount: '', resetDay: '3' })
+		expect(withUnit({ unit: 'usd', amount: '450', resetDay: '3' }, 'usd', saved).amount).toBe('450')
+		expect(withUnit({ unit: 'usd', amount: '77', resetDay: '3' }, 'tokens', saved).amount).toBe('77')
+		expect(withUnit({ unit: 'usd', amount: '12', resetDay: '1' }, 'tokens', null).amount).toBe('12')
+	})
+
 	test('dollars are the default unit', () => {
 		expect(draftOf(null).unit).toBe('usd')
 	})
@@ -43,12 +66,15 @@ describe('CapSection', () => {
 		expect(html).toContain('Plan cap')
 		expect(html).toMatch(/aria-checked="true"[^>]*>\$</)
 		expect(html).toContain('No cap set')
+		expect(html).toContain('role="status"')
+		expect(html).not.toContain('Enter an amount')
+		expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Save/)
 		expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Remove/)
 	})
 
 	test('a saved token cap fills the fields and turns on Remove', () => {
 		const html = renderToString(<CapSection cap={{ kind: 'ready', cap: { unit: 'tokens', amount: 600_000_000, resetDay: 15 } }} save={save} />)
-		expect(html).toContain('value="600000000"')
+		expect(html).toContain('value="600M"')
 		expect(html).toContain('value="15"')
 		expect(html).toMatch(/aria-checked="true"[^>]*>Tokens</)
 		expect(html.replaceAll('<!-- -->', '')).toContain('Saved: 600M tokens, resets on day 15')
