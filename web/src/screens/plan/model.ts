@@ -310,7 +310,7 @@ const minDay = (a: IsoDay, b: IsoDay): IsoDay => (a < b ? a : b)
  * monthly, then pay per token. `spending` is the subscriptions requests are booked to (from `core`).
  */
 /** The cap the plan's budget view was built under, for a period row whose subscription holds none. */
-const budgetCap = (budget: PlanData['budget']): BudgetCap | null => (budget.cap === null ? null : { unit: budget.unit, amount: budget.cap, resetDay: budget.resetDay })
+export const budgetCap = (budget: PlanData['budget']): BudgetCap | null => (budget.cap === null ? null : { unit: budget.unit, amount: budget.cap, resetDay: budget.resetDay })
 
 export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: ReadonlySet<string>, spending: ReadonlySet<string>, today: IsoDay, now: number): Limits {
 	const mine = plan.subscriptions.filter((s) => harnesses.has(s.harness))

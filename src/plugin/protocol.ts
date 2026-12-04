@@ -1,4 +1,5 @@
 import type { TimeRangeInput, TimeRangePreset } from '../domain.ts'
+import type { BudgetCap } from '../engine/budget.ts'
 import type { PriceTier } from '../engine/cost.ts'
 import type { SessionAnswer } from '../engine/session-detail.ts'
 import type { SnapshotPart, SnapshotPartName } from '../engine/snapshot.ts'
@@ -66,9 +67,9 @@ export type ViewResponse =
 			readonly view: LedgerView | null
 	  })
 
-/** `plan` request: with `capUsd` it first sets (a number) or clears (null) the monthly cap. */
+/** `plan` request: with `cap` it first sets (a cap) or clears (null) the plan cap, the same one `budget set` writes. */
 export interface PlanRequestInput {
-	readonly capUsd?: number | null
+	readonly cap?: BudgetCap | null
 }
 
 export type PlanResponse =
