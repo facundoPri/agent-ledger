@@ -540,7 +540,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 
 	if (plan === 'payg' || plan === 'codex-only' || empty) return { claudeJsonPath: null }
 	const claudeJsonPath = join(dirs.root, 'claude.json')
-	const account = plan === 'max' ? ['claude_max', 'default_claude_max_20x'] : plan === 'pro' ? ['claude_pro', 'default_claude_pro'] : plan === 'team' ? ['claude_team', 'default_claude_team'] : ['claude_enterprise', 'default_claude_enterprise']
+	const account = plan === 'max' ? ['claude_max', 'default_claude_max_20x'] : plan === 'pro' ? ['claude_pro', 'default_claude_pro'] : plan === 'team' ? ['claude_team', 'default_raven'] : ['claude_enterprise', 'default_claude_enterprise']
 	writeFileSync(claudeJsonPath, JSON.stringify({ oauthAccount: { accountUuid: 'demo-account', organizationType: account[0], organizationRateLimitTier: account[1], ...(plan === 'team' ? { seatTier: 'premium' } : {}) } }))
 	return { claudeJsonPath }
 }

@@ -142,7 +142,7 @@ test('each first-run account kind is detected: nothing, Codex only, Claude on an
 	const [proSub] = detect({ sources: sources({ claudeAccount: pro, statuslineSamples: [sample('claude', 'k', 300, NOW - HOUR), sample('claude', 'k', 10080, NOW - HOUR)] }) })
 	assert.deepEqual([proSub?.label, proSub?.kind, proSub?.windows], ['Pro', 'windows', [300, 10080]])
 
-	const team = parseClaudeAccount(oauth({ organizationType: 'claude_team', organizationRateLimitTier: 'default_claude_team', seatTier: 'premium' }))
+	const team = parseClaudeAccount(oauth({ organizationType: 'claude_team', organizationRateLimitTier: 'default_raven', seatTier: 'premium' }))
 	const seat = { sources: sources({ claudeAccount: team }), requests: [['claude', NOW - HOUR]] as [Provider, number][] }
 	assert.deepEqual([detect({ ...seat, capUsd: 150 })[0]?.label, detect({ ...seat, capUsd: 150 })[0]?.kind, detect({ ...seat, capUsd: 150 })[0]?.capUsd], ['Team Premium', 'monthly', 150])
 	assert.deepEqual([detect(seat)[0]?.kind, detect(seat)[0]?.capUsd], ['payg', null], 'a Team seat with no cap set is pay per token')
