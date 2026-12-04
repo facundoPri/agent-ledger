@@ -5,7 +5,10 @@ import { defineConfig, type Plugin } from 'vitest/config'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 
-const dataMode = () => (process.env.LEDGER_DATA === 'fixtures' || process.env.LEDGER_DATA === 'demo' ? process.env.LEDGER_DATA : 'real')
+const DATA_MODES = ['real', 'fixtures', 'demo']
+
+/** The mode the dev server runs in, or null when LEDGER_DATA is unset or unknown: reading the real ledger is never the default. */
+const dataMode = () => DATA_MODES.find((mode) => mode === process.env.LEDGER_DATA) ?? null
 
 /** Serves the plugin worker's requests to the browser app (see dev/bridge.ts). Dev server only. */
 function ledgerBridge(): Plugin {
@@ -15,11 +18,18 @@ function ledgerBridge(): Plugin {
 		async configureServer(server) {
 			if (process.env.VITEST !== undefined) return
 			const mode = dataMode()
+			if (mode === null) {
+				const given = process.env.LEDGER_DATA === undefined ? 'is not set' : `is "${process.env.LEDGER_DATA}"`
+				throw new Error(`LEDGER_DATA ${given}. Set it to one of ${DATA_MODES.join(', ')} (npm run dev, dev:fixtures and dev:demo set it).`)
+			}
 			// A runtime path keeps the worker out of the config bundle: Node loads the .ts sources as they are.
 			const bridgeUrl = pathToFileURL(here('./dev/bridge.ts')).href
 			const { startBridge, bridgeMiddleware } = await import(bridgeUrl)
 			server.config.logger.info(`  agent-ledger data: ${mode}`)
-			server.middlewares.use(bridgeMiddleware(startBridge(mode)))
+			// Awaited so a refused start (see startBridge) stops the dev server instead of failing each request.
+			const bridge = startBridge(mode)
+			await bridge
+			server.middlewares.use(bridgeMiddleware(bridge))
 		},
 	}
 }
@@ -36,7 +46,7 @@ function noCrossorigin(): Plugin {
 export default defineConfig({
 	root: here('.'),
 	// One cache (and dev lock) per data mode, and per plan in demo mode, so servers of different data can run side by side.
-	cacheDir: here(`../node_modules/.vite-${dataMode()}${dataMode() === 'demo' ? `-${process.env.LEDGER_PLAN ?? 'max'}` : ''}`),
+	cacheDir: here(`../node_modules/.vite-${dataMode() ?? 'real'}${dataMode() === 'demo' ? `-${process.env.LEDGER_PLAN ?? 'max'}` : ''}`),
 	base: './',
 	plugins: [react(), tailwindcss(), ledgerBridge(), noCrossorigin()],
 	resolve: { alias: { '@': here('./src') } },

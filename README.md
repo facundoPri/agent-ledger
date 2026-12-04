@@ -40,6 +40,17 @@ To follow your checkout while you change it, load the folder as a development pl
 
 `npm ci`, `orca plugin validate src` and `orca plugin check src` were run for this README. `install`, `open`, `dev load`, `dev unload` and `uninstall` change the state of a running Orca, so they were taken from `orca plugin <command> --help` and not run. `orca plugin install --help` lists the other sources.
 
+### Install from a release
+
+Instead of cloning, download `agent-ledger-<version>.tgz` from the [releases page](https://github.com/facundoPri/agent-ledger/releases), unpack it, and install the unpacked folder:
+
+```sh
+tar -xzf agent-ledger-<version>.tgz
+orca plugin install "$PWD/agent-ledger-<version>/src"
+```
+
+The archive holds `src/` with the built panel, `package.json`, `LICENSE` and this README. Approve the fingerprint as above. The `orca plugin` steps from a release archive have not been run end to end yet: `npm run pack:release` builds the same archive locally, and only its contents were checked.
+
 ## Use the CLI
 
 There is no build step. Run the TypeScript entry point with Node 24:
@@ -141,6 +152,10 @@ Nothing leaves your machine, with two exceptions you start yourself: `sync --git
 
 The cache stores lengths, counts, names, ids, timestamps and token figures. It does not store message text, prompts, tool arguments or tool output. The email, name and account ids in `~/.claude.json` are never read into the ledger.
 
+## License
+
+MIT. See `LICENSE`.
+
 ## Platforms
 
 Checked on macOS only. Two default paths are macOS paths (Orca's data folder and the CodexBar history), so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder and expect the Orca and CodexBar sources to be missing otherwise. Linux and Windows are not tested.
@@ -167,6 +182,8 @@ npm run dev:demo       # http://127.0.0.1:5199 (the next free port), 30 syntheti
 ```
 
 `dev:demo` seeds a temporary home with 30 days ending today: three repos (`acme/web`, `acme/api`, `acme/infra`) with worktrees and PRs, sessions in folders outside any repo, Claude and Codex, subagents, many tool classes, cache rebuilds and compactions. The same day gives the same data. Pick the plan with `LEDGER_PLAN=max|pro|enterprise-usd|payg|team|codex-only|empty` (default `max`) and the port with `npm run dev:demo -- --port 5300`. The generator is `test/fixtures/demo.ts`.
+
+`LEDGER_DATA` (`real`, `fixtures` or `demo`) is required: the dev server refuses to start without it, so a bare `vite` in a worktree never reads your real ledger. In real mode it also refuses to start when this checkout's cache schema differs from the one in `~/.agent-ledger/cache.db`, because the worker would rebuild the cache under the running Orca plugin. Set `LEDGER_ALLOW_REBUILD=1` to allow that.
 
 The dev server runs the plugin worker (`src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. In real mode it writes what Orca's worker writes: the ledger cache in `~/.agent-ledger`, and the monthly cap when you save one in the form. It answers only same-origin JSON requests. Outside Orca, `web/src/orca.ts` stands in for the frame API. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
 
