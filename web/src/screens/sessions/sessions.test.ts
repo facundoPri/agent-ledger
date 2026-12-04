@@ -52,6 +52,7 @@ describe('session list', () => {
 		expect(ids({ wt: 'fix-1', model: 'claude-sonnet-5' })).toEqual(['b'])
 		expect(ids({ q: '  NOTES ' }), 'the folder titles a session with no repo, so it is searched').toEqual(['c'])
 		expect(ids({ q: '#1' })).toEqual(['a'])
+		expect(filterSessions([row({ id: 'z', repo: null, folder: '~/Café' })], f, { q: 'cafe' }).map((r) => r.id), 'accents fold').toEqual(['z'])
 		expect(ids({ q: 'owner/app' })).toEqual(['a', 'b'])
 		expect(ids({ q: 'nothing like this' })).toEqual([])
 		expect(filterSessions(rows, f, { pr: 'owner/app#1', model: 'claude-sonnet-5' })).toEqual([])
@@ -65,6 +66,14 @@ describe('session list', () => {
 		expect(facetOptions(rows, f, { wt: 'y' }, 'model').map((o) => [o.label, o.count])).toEqual([['sonnet-5', 1]])
 		expect(facetOptions(rows, f, { wt: 'x', model: 'claude-haiku' }, 'model').map((o) => [o.value, o.count])).toContainEqual(['claude-haiku', 0])
 		expect(facetOptions(rows, f, {}, 'folder')).toEqual([])
+	})
+
+	test('the chosen PR counts what the list shows, from any range', () => {
+		const rows = [row({ id: 'in', pr: 'o/a#1' }), row({ id: 'old', pr: 'o/a#1', start: at('2026-01-01'), end: at('2026-01-01') }), row({ id: 'other', pr: 'o/a#2' })]
+		const f = filters('2026-11-01', '2026-11-30')
+		const options = facetOptions(rows, f, { pr: 'o/a#1' }, 'pr')
+		expect(options.find((o) => o.value === 'o/a#1')?.count).toBe(filterSessions(rows, f, { pr: 'o/a#1' }).length)
+		expect(options.find((o) => o.value === 'o/a#1')?.count).toBe(2)
 	})
 
 	test('in $, a session with no price ranks after every priced one, never as $0', () => {

@@ -247,4 +247,11 @@ describe('where it went', () => {
 		expect(topSessions(f.sessions, filter('codex'), 'tokens', 3).length).toBeGreaterThan(0)
 		expect(topSessions(f.sessions, filter('codex'), 'usd', 3)).toEqual([])
 	})
+
+	test('a session with no repo is titled by its folder, as in the Sessions list', () => {
+		const f = planFixture(NOW, 'full')
+		const labels = topSessions(f.sessions, { range: { from: '2026-11-01' as IsoDay, to: '2026-11-26' as IsoDay }, harnesses: new Set(['claude', 'codex']), repo: { kind: 'others' } }, 'tokens', 50).map((x) => x.label)
+		expect(labels.length).toBeGreaterThan(0)
+		expect(labels.every((l) => l === '~/notes')).toBe(true)
+	})
 })

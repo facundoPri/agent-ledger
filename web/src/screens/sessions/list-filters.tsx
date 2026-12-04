@@ -4,7 +4,7 @@ import { sessionsHref, type SessionsFilter } from '@/shell/route'
 import type { Facet, FacetOption } from './list-model'
 
 const FACETS: readonly { readonly key: Facet; readonly label: string; readonly all: string }[] = [
-	{ key: 'model', label: 'Model', all: 'All models' },
+	{ key: 'model', label: 'Top model', all: 'All top models' },
 	{ key: 'wt', label: 'Worktree', all: 'All worktrees' },
 	{ key: 'pr', label: 'PR', all: 'All PRs' },
 	{ key: 'folder', label: 'Folder', all: 'All folders' },
@@ -54,9 +54,12 @@ const chipLabel = (key: keyof SessionsFilter, value: string, options: Record<Fac
 }
 
 export function SessionsFilters({ filter, options, pickers = true }: { filter: SessionsFilter; options: Record<Facet, readonly FacetOption[]>; /** False while the sessions load: the chips stay, the pickers wait for their values. */ pickers?: boolean }) {
+	const root = useRef<HTMLDivElement>(null)
+	// Removing a chip unmounts it, so focus would fall to the page: the search box takes it.
+	const keepFocus = () => root.current?.querySelector('input')?.focus()
 	const active = (['q', 'model', 'wt', 'pr', 'folder'] as const).filter((k) => filter[k] !== undefined)
 	return (
-		<div className="flex min-w-0 flex-col gap-2">
+		<div ref={root} className="flex min-w-0 flex-col gap-2">
 			{pickers && (
 				<>
 					<Search filter={filter} />
@@ -92,13 +95,13 @@ export function SessionsFilters({ filter, options, pickers = true }: { filter: S
 					{active.map((key) => (
 						<li key={key} className="flex max-w-full items-center gap-1 rounded-full bg-muted py-0.5 pr-1 pl-2">
 							<span className="truncate">{chipLabel(key, filter[key]!, options)}</span>
-							<a href={sessionsHref(without(filter, key))} aria-label={`Remove filter: ${chipLabel(key, filter[key]!, options)}`} className="rounded-full p-0.5 text-muted-foreground hover:text-foreground">
+							<a href={sessionsHref(without(filter, key))} onClick={keepFocus} aria-label={`Remove filter: ${chipLabel(key, filter[key]!, options)}`} className="rounded-full p-0.5 text-muted-foreground hover:text-foreground">
 								<XIcon className="size-3" aria-hidden />
 							</a>
 						</li>
 					))}
 					<li>
-						<a href="#sessions" className="rounded-sm px-1 text-muted-foreground hover:text-foreground">
+						<a href="#sessions" onClick={keepFocus} aria-label="Clear all filters" className="rounded-sm px-1 text-muted-foreground hover:text-foreground">
 							Clear
 						</a>
 					</li>

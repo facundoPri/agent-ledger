@@ -71,7 +71,15 @@ const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filte
 
 const sameText = (a: string | null, b: string): boolean => a !== null && a.toLowerCase() === b.toLowerCase()
 
-const searchable = (row: SessionRow): string => [sessionLabel(row), row.repo, row.worktree, row.pr, row.folder].filter((v) => v !== null).join('\n').toLowerCase()
+/** Lower case with accents folded, so "cafe" finds "café". */
+const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+const searchTexts = new WeakMap<SessionRow, string>()
+const searchable = (row: SessionRow): string => {
+	let text = searchTexts.get(row)
+	if (text === undefined) searchTexts.set(row, (text = fold([sessionLabel(row), row.repo, row.worktree, row.pr, row.folder].filter((v) => v !== null).join('\n'))))
+	return text
+}
 
 /**
  * The sessions the global filters keep and `query` narrows. With a `pr` only the sessions linked to that PR (any
@@ -80,7 +88,7 @@ const searchable = (row: SessionRow): string => [sessionLabel(row), row.repo, ro
 export function filterSessions(rows: readonly SessionRow[], filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, query: SessionsFilter = {}, except?: keyof SessionsFilter): SessionRow[] {
 	const use = (k: keyof SessionsFilter) => (k === except ? undefined : query[k])
 	const [pr, model, wt, folder] = [use('pr'), use('model'), use('wt'), use('folder')]
-	const text = use('q')?.trim().toLowerCase() ?? ''
+	const text = fold(use('q')?.trim() ?? '')
 	return rows.filter(
 		(r) =>
 			(pr !== undefined ? sameText(r.pr, pr) : filters.harnesses.has(r.harness) && repoMatches(r.repo, filters.repo) && overlaps(r, filters.range)) &&
@@ -113,7 +121,11 @@ export function facetOptions(rows: readonly SessionRow[], filters: Pick<Resolved
 		if (value !== null && value !== '') counts.set(value, (counts.get(value) ?? 0) + 1)
 	}
 	const chosen = query[facet]
-	if (chosen !== undefined && ![...counts.keys()].some((v) => (facet === 'pr' ? sameText(v, chosen) : v === chosen))) counts.set(chosen, 0)
+	if (chosen !== undefined) {
+		const key = [...counts.keys()].find((v) => (facet === 'pr' ? sameText(v, chosen) : v === chosen)) ?? chosen
+		// A PR lists its sessions from any range, so the chosen one counts what the list shows.
+		counts.set(key, facet === 'pr' ? filterSessions(rows, filters, query).length : (counts.get(key) ?? 0))
+	}
 	return [...counts]
 		.map(([value, count]) => ({ value, label: facetLabel[facet](value), count }))
 		.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))

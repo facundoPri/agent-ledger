@@ -8,7 +8,7 @@ const html = (filter: Parameters<typeof SessionsFilters>[0]['filter'], options: 
 describe('sessions filters', () => {
 	test('no filter shows the controls and no chips', () => {
 		const out = html({})
-		expect(out).toContain('aria-label="Model"')
+		expect(out).toContain('aria-label="Top model"')
 		expect(out).toContain('type="search"')
 		expect(out).not.toContain('Active filters')
 	})

@@ -88,8 +88,12 @@ export function Pending({ height = 120, label }: { height?: number; label: strin
 	return <div role="status" aria-label={label} className="animate-pulse rounded-md bg-[var(--chart-track)]" style={{ height }} />
 }
 
-export function Note({ children }: { children: ReactNode }) {
-	return <p className="py-6 text-sm text-muted-foreground">{children}</p>
+export function Note({ children, role }: { children: ReactNode; role?: 'alert' }) {
+	return (
+		<p role={role} className="py-6 text-sm text-muted-foreground">
+			{children}
+		</p>
+	)
 }
 
 /** A short mark next to a number or a title. Its meaning is in the tooltip, never in a sentence on screen. */
