@@ -249,3 +249,7 @@ _Avoid_: Slope, coefficient
 **Burn rate**:
 Plan-window percentage per hour over the trailing 60 minutes. It drives the forecast.
 _Avoid_: Velocity
+
+**Call text**:
+The arguments and the result of one tool call, read from the local transcript when the reader presses "Show text" in the call drawer. It lives in one answer and in the open drawer, and is never stored. It is the one place the panel shows content, and it is cut at 20,000 characters per side.
+_Avoid_: Output cache, transcript copy

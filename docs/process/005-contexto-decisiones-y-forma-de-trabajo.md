@@ -65,7 +65,7 @@ Y, desde el diagnóstico del 25/11, también preguntas sobre el proceso: dónde 
 2. Los adapters quedan en el borde y el motor (`src/engine/*`) es puro, sin `node:*`, SQLite ni tipos de Orca. Hay un lint de pureza que lo controla.
 3. Solo módulos nativos de Node: nada de dependencias npm en runtime.
 4. Los tests del motor van en `test/` con `node --test`. Los del plugin van en `src/plugin/*.test.ts` con `orca plugin test src`.
-5. **Nunca se guarda contenido**, solo largos, conteos, nombres e ids. Cada adapter nuevo trae un test centinela `SENTINEL-PRIVATE`. Ningún dato privado entra al repo, y hay un pre-commit de privacidad.
+5. **Nunca se guarda contenido**, solo largos, conteos, nombres e ids. Cada adapter nuevo trae un test centinela `SENTINEL-PRIVATE`. Una excepción, decidida por el dueño el 2026-12-03 (#204): el cajón de una llamada muestra el texto de sus argumentos y de su resultado, leído del transcript local solo cuando se pide ("Show text"), en una respuesta que no se guarda en ningún lado (ni caché, ni snapshot, ni journal, ni logs). Se muestra, no se guarda. Ningún dato privado entra al repo, y hay un pre-commit de privacidad.
 6. Cada número lleva `basis: exact | allocated | estimated`. Un precio que falta es `null`, nunca 0.
 7. Cada PR trae un chequeo real contra datos reales, con ±10%. En el PR se pega solo `--summary`.
 8. El gate del plugin es CI en Node 24 más `orca plugin dev` en vivo, porque `orca plugin test` corre en el Node del sistema.

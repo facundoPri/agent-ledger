@@ -1711,3 +1711,69 @@ test('plan: deactivate waits for a cap write in flight, and the request does not
 	worker = undefined
 	assert.equal(await outcome, 'unavailable', 'the request stops before touching the closed cache')
 })
+
+function filesUnder(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnder(join(dir, entry.name)) : [join(dir, entry.name)]))
+}
+
+test('span-text: shows a call\'s text from the transcript and keeps it nowhere, even after a full sync', async () => {
+	createMinimalOrcaFixture(process.env.AGENT_LEDGER_ORCA_DIR!)
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const session = { id: 'sess-worker-001', span: 'toolu_worker_bash' }
+	let detail = await worker.request('session', session)
+	for (let tries = 0; detail.status === 'syncing' && tries < 200; tries += 1) {
+		await new Promise((resolve) => setTimeout(resolve, 15))
+		detail = await worker.request('session', session)
+	}
+	assert.equal(detail.status, 'ready')
+
+	const text = await worker.request('span-text', session)
+	assert.equal(text.status, 'ready')
+	if (text.status !== 'ready') throw new Error('expected text')
+	assert.ok(text.input.kind === 'text' && text.input.text.includes(SENTINEL), 'the arguments are shown')
+	assert.ok(text.output.kind === 'text' && text.output.text.startsWith(SENTINEL) && text.output.cut === 0, 'the result is shown whole')
+
+	const syncs = worker.logs.filter((line) => line.includes('claude synced:')).length
+	await worker.request('view', { name: 'summary', refresh: true })
+	await waitFor(() => worker!.logs.filter((line) => line.includes('claude synced:')).length > syncs)
+
+	const answers: unknown[] = []
+	for (const part of ['core', 'hourly', 'tools', 'skills', 'repos', 'sessions'] as const) answers.push(await worker.request('snapshot', { part }))
+	answers.push(await worker.request('session', { id: session.id }), await worker.request('session', session), await worker.request('view', { name: 'tools' }))
+	for (const answer of answers) assert.ok(!JSON.stringify(answer).includes(SENTINEL), 'no snapshot part, session answer or view carries the text')
+	assert.ok(!worker.logs.join('\n').includes(SENTINEL), 'no log line carries it')
+	assert.ok(!JSON.stringify(worker.posts).includes(SENTINEL), 'no event carries it')
+	const stored = filesUnder(process.env.AGENT_LEDGER_HOME!)
+	assert.ok(stored.some((file) => file.endsWith('cache.db')))
+	for (const file of stored) assert.ok(!readFileSync(file).includes(SENTINEL), `${file} holds no text`)
+})
+
+test('span-text: answers only for ids the ledger indexed, and rejects anything but the two ids', async () => {
+	createMinimalOrcaFixture(process.env.AGENT_LEDGER_ORCA_DIR!)
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	worker = await mountWorker(workerModule)
+	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+	const refused = (error: unknown) => (error as { code?: string }).code === 'invalid_params'
+	for (const input of [
+		{ id: 'sess-worker-001', span: 'toolu_worker_bash', path: '/etc/hosts' },
+		{ id: 'sess-worker-001', span: 'toolu_worker_bash', file: 'x.jsonl' },
+		{ id: 'sess-worker-001' },
+		{ span: 'toolu_worker_bash' },
+		{ id: 7, span: 'toolu_worker_bash' },
+		{ id: 'sess-worker-001', span: '' },
+		{ id: 'sess-worker-001', span: 'a'.repeat(300) },
+		'sess-worker-001',
+		null,
+	]) {
+		await assert.rejects(worker.request('span-text', input as never), refused)
+	}
+	let crafted = await worker.request('span-text', { id: 'sess-worker-001', span: '../../etc/hosts' })
+	for (let tries = 0; crafted.status === 'syncing' && tries < 200; tries += 1) {
+		await new Promise((resolve) => setTimeout(resolve, 15))
+		crafted = await worker.request('span-text', { id: 'sess-worker-001', span: '../../etc/hosts' })
+	}
+	assert.deepEqual(crafted, { status: 'not_found' })
+	assert.deepEqual(await worker.request('span-text', { id: '../proj-worker/sess-worker-001', span: 'toolu_worker_bash' }), { status: 'not_found' })
+})

@@ -31,7 +31,7 @@ import {
 } from '../views.ts'
 import { loadWaitingFacts } from '../waiting.ts'
 import type { LedgerView, ViewName } from './protocol.ts'
-import { buildPanelSnapshot, indexSessions, snapshotContext, oversizeParts, prepareCorpus, sessionAnswer, type SessionIndex, type SessionModels, type ThreadSnapshot } from './snapshot-handler.ts'
+import { buildPanelSnapshot, indexSessions, snapshotContext, oversizeParts, prepareCorpus, locateSpan, sessionAnswer, type SessionIndex, type SpanSource, type SessionModels, type ThreadSnapshot } from './snapshot-handler.ts'
 
 export const SYNC_THREAD_ROLE = 'agent-ledger-sync'
 
@@ -65,6 +65,8 @@ export type ThreadJob =
 	| { readonly type: 'plan' }
 	| { readonly type: 'snapshot'; readonly part: SnapshotPartName; readonly known: string | null; readonly page?: number }
 	| { readonly type: 'session'; readonly query: SessionQuery; readonly known: string | null }
+	/** Not `id`: a job is posted as `{ id, ...job }`, and a field of that name would replace the message id. */
+	| { readonly type: 'span-source'; readonly sessionId: string; readonly spanId: string }
 	| { readonly type: 'close' }
 
 export type ThreadMessage = ({ readonly id: number } & ThreadJob) | { readonly type: 'abort' }
@@ -100,6 +102,8 @@ export type ThreadReply =
 	| { readonly type: 'snapshot'; readonly version: string | null; readonly part: SnapshotPart | null; readonly errorName: string | null }
 	/** `answer` is null when `known` is still current, or `found` is false. */
 	| { readonly type: 'session'; readonly version: string | null; readonly found: boolean; readonly answer: SessionAnswer | null }
+	/** Where one call's transcript is: the file path the ledger indexed, never the call's content. `ready` is false before the first snapshot. */
+	| { readonly type: 'span-source'; readonly ready: boolean; readonly source: SpanSource | null }
 	| { readonly type: 'close' }
 
 /** Every reply carries `seq`, the order the thread finished jobs in, so the request thread can drop an older write. */
@@ -492,6 +496,11 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 			if (job.known === snapshot.version) return { type: 'session', version: snapshot.version, found: true, answer: null }
 			const built = sessionAnswer(snapshot.full, (state.sessions ??= indexSessions(snapshot.full)), state.sessionModels, snapshot, job.query)
 			return { type: 'session', version: snapshot.version, found: built !== null, answer: built }
+		}
+		case 'span-source': {
+			const snapshot = state.snapshot
+			if (snapshot === null) return { type: 'span-source', ready: false, source: null }
+			return { type: 'span-source', ready: true, source: locateSpan((state.sessions ??= indexSessions(snapshot.full)), job.sessionId, job.spanId) }
 		}
 		case 'close':
 			state.store.close()

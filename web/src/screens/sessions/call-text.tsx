@@ -1,0 +1,110 @@
+import { useEffect, useState } from 'react'
+import type { CallTextPart } from '../../../../src/adapters/claude-call-text.ts'
+import type { SpanTextResponse } from '../../../../src/plugin/protocol.ts'
+import { host } from '@/orca'
+
+// The text of one call, shown only when the reader presses "Show text". It lives in this component's state: closing the
+// drawer, walking to another call or pressing "Hide text" drops it. It is never put in a store, a URL or the browser's storage.
+
+export type CallTextState =
+	| { readonly kind: 'idle' }
+	| { readonly kind: 'loading' }
+	| { readonly kind: 'done'; readonly reply: SpanTextResponse }
+
+/** One line for every answer that carries no text. `null` when there is text to show. */
+export function noteFor(reply: SpanTextResponse): string | null {
+	switch (reply.status) {
+		case 'ready':
+			return null
+		case 'syncing':
+			return 'The ledger is syncing. Try again in a moment.'
+		case 'not_found':
+			return 'This call is not in the data any more.'
+		case 'gone':
+			return 'The transcript is no longer on disk.'
+		case 'unsupported':
+			return `The text of ${reply.provider} calls is not available yet.`
+		case 'error':
+			return `Could not read the text (${reply.errorName}).`
+	}
+}
+
+export function Part({ title, part, missing }: { title: string; part: CallTextPart; missing: string }) {
+	return (
+		<section className="mt-3 first:mt-0">
+			<h4 className="mb-1 text-[11px] font-semibold text-muted-foreground">{title}</h4>
+			{part.kind === 'text' ? (
+				part.text === '' ? (
+					<p className="text-muted-foreground">Empty.</p>
+				) : (
+					<>
+						<pre tabIndex={0} aria-label={title} className="max-h-[400px] overflow-auto rounded-md bg-muted px-2.5 py-1.5 font-mono text-[11.5px] break-words whitespace-pre-wrap">
+							{part.text}
+						</pre>
+						{part.cut > 0 && (
+							<p className="mt-1 text-muted-foreground">
+								Cut after {part.text.length.toLocaleString('en-US')} characters. {part.cut.toLocaleString('en-US')} more not shown.
+							</p>
+						)}
+					</>
+				)
+			) : (
+				<p className="text-muted-foreground">{part.kind === 'binary' ? 'Not text (an image or other binary content). Its bytes are not shown.' : missing}</p>
+			)}
+		</section>
+	)
+}
+
+export function CallText({ sessionId, spanId }: { sessionId: string; spanId: string }) {
+	const [state, setState] = useState<CallTextState>({ kind: 'idle' })
+	const [ask, setAsk] = useState(0)
+	useEffect(() => {
+		if (ask === 0) return
+		const abort = new AbortController()
+		setState({ kind: 'loading' })
+		host
+			.request('span-text', { id: sessionId, span: spanId }, { signal: abort.signal })
+			.then((reply) => !abort.signal.aborted && setState({ kind: 'done', reply }))
+			.catch((error: unknown) => !abort.signal.aborted && setState({ kind: 'done', reply: { status: 'error', errorName: error instanceof Error ? error.name : 'Error' } }))
+		return () => abort.abort()
+	}, [ask, sessionId, spanId])
+	const hide = () => {
+		setAsk(0)
+		setState({ kind: 'idle' })
+	}
+	const reply = state.kind === 'done' ? state.reply : null
+	const note = reply === null ? null : noteFor(reply)
+	return (
+		<section className="mt-4" aria-live="polite">
+			<h3 className="mb-1.5 text-xs font-semibold">Text</h3>
+			{state.kind === 'idle' && (
+				<>
+					<p className="mb-2 text-muted-foreground">Hidden. Showing it reads the arguments and the result from the transcript on this computer. Nothing is stored.</p>
+					<button type="button" className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
+						Show text
+					</button>
+				</>
+			)}
+			{state.kind === 'loading' && <p className="text-muted-foreground">Reading the transcript…</p>}
+			{reply !== null && note !== null && (
+				<>
+					<p role={reply.status === 'error' ? 'alert' : undefined} className="mb-2 text-muted-foreground">
+						{note}
+					</p>
+					<button type="button" className="rounded-md border px-2.5 py-1 hover:bg-muted" onClick={() => setAsk((n) => n + 1)}>
+						Try again
+					</button>
+				</>
+			)}
+			{reply !== null && reply.status === 'ready' && (
+				<>
+					<Part title="Arguments" part={reply.input} missing="The transcript has no arguments for this call." />
+					<Part title="Result" part={reply.output} missing="No result is in the transcript yet." />
+					<button type="button" className="mt-3 rounded-md border px-2.5 py-1 hover:bg-muted" onClick={hide}>
+						Hide text
+					</button>
+				</>
+			)}
+		</section>
+	)
+}
