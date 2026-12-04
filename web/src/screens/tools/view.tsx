@@ -391,7 +391,7 @@ function SlowCallRow({ call, cls }: { call: SlowCall; cls: string }) {
 	return (
 		<li>
 			<a
-				href={routeHref({ kind: 'call', id: call.session, spanId: call.span })}
+				href={routeHref({ kind: 'screen', screen: 'tools', call: { id: call.session, spanId: call.span } })}
 				className="-mx-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 rounded-sm px-1.5 py-1 hover:bg-muted/60 min-[900px]:grid-cols-[minmax(0,14rem)_minmax(0,16rem)_72px]"
 			>
 				<span className="truncate font-mono text-[13px]">{call.shape ?? cls}</span>
