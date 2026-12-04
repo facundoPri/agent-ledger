@@ -2,7 +2,7 @@
 // Mode `real` reads this machine's agent data and writes what Orca's worker writes: the ledger cache and, from the cap
 // form, the monthly cap in ~/.agent-ledger. Mode `fixtures` points every source at a temporary directory seeded with
 // the synthetic test fixtures. Mode `demo` seeds the same directories with a 30-day synthetic dataset instead, and
-// `LEDGER_PLAN` (max, pro, enterprise-usd or payg) picks the plan the demo account is on.
+// `LEDGER_PLAN` (max, pro, enterprise-usd, payg, team, codex-only or empty) picks the plan the demo account is on.
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

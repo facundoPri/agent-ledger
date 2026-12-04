@@ -74,6 +74,9 @@ test('each plan scenario writes only what that plan reads', async () => {
 		pro: { statusline: true, account: 'claude_pro', cap: null },
 		'enterprise-usd': { statusline: false, account: 'claude_enterprise', cap: 450 },
 		payg: { statusline: false, account: null, cap: null },
+		team: { statusline: false, account: 'claude_team', cap: 150 },
+		'codex-only': { statusline: false, account: null, cap: null },
+		empty: { statusline: false, account: null, cap: null },
 	}
 	for (const plan of DEMO_PLANS) {
 		const { root, dirs } = await seed(plan)
@@ -84,6 +87,18 @@ test('each plan scenario writes only what that plan reads', async () => {
 			assert.equal(config.budget?.monthlyUsd ?? null, expected[plan].cap, plan)
 			const account = readdirSync(root).includes('claude.json') ? (JSON.parse(readFileSync(join(root, 'claude.json'), 'utf8')) as { oauthAccount: { organizationType: string } }).oauthAccount.organizationType : null
 			assert.equal(account, expected[plan].account, plan)
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
+	}
+})
+
+test('codex-only has no Claude transcript and empty has no transcript at all', async () => {
+	for (const plan of ['codex-only', 'empty'] as const) {
+		const { root, dirs } = await seed(plan)
+		try {
+			assert.equal(transcripts(root, dirs.claude).size, 0, `${plan}: no Claude transcript`)
+			assert.equal(transcripts(root, dirs.codex).size > 0, plan === 'codex-only', `${plan}: Codex transcripts`)
 		} finally {
 			rmSync(root, { recursive: true, force: true })
 		}

@@ -74,6 +74,8 @@ try {
 		const note = pages === null ? '' : `, ${pages.length} pages of ${pages.map((p) => kb(answerSize(p))).join(' / ')}; unpaged ${kb(answerSize(snapshot.parts[name]))}`
 		print(`part ${name}: ${kb(size)} (JSON ${kb(Buffer.byteLength(JSON.stringify(snapshot.parts[name])))})${size >= PART_BUDGET_BYTES ? `  OVER ${kb(PART_BUDGET_BYTES)}` : ''}${note}`)
 	}
+	const { usdUncached, usdCacheRead, usdCacheWrite } = snapshot.parts.core.daily
+	print(`core daily: ${usdUncached.length} rows; the three dollars-by-kind columns weigh ${kb(answerSize([usdUncached, usdCacheRead, usdCacheWrite]))}`)
 	for (const cov of snapshot.parts.core.coverage) {
 		const pct = (n: number) => (cov.requests === 0 ? '-' : `${((100 * n) / cov.requests).toFixed(1)} %`)
 		print(`coverage ${cov.harness}: ${cov.requests} requests, effort ${pct(cov.effortKnown)}, repo ${pct(cov.repoResolved)}, priced ${pct(cov.priced)}, time own ${pct(cov.timeOwn)} / interpolated ${pct(cov.timeInterpolated)} / none ${pct(cov.timeNone)}, replays dropped ${cov.replaysDropped}`)

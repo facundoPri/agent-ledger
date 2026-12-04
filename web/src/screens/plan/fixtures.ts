@@ -112,7 +112,7 @@ function enterpriseCap(now: number, source: readonly Cell[], unit: BudgetCap['un
 
 function columns(rows: readonly { key: string; c: Cell }[]) {
 	const dims = { harness: new Dict(), subscription: new Dict(), model: new Dict(), effort: new Dict(), role: new Dict(), repo: new Dict() }
-	const cols = { harness: [] as number[], subscription: [] as number[], model: [] as number[], effort: [] as number[], role: [] as number[], repo: [] as number[], requests: [] as number[], uncached: [] as number[], cacheRead: [] as number[], cacheWrite: [] as number[], output: [] as number[], usd: [] as (number | null)[], unpriced: [] as number[] }
+	const cols = { harness: [] as number[], subscription: [] as number[], model: [] as number[], effort: [] as number[], role: [] as number[], repo: [] as number[], requests: [] as number[], uncached: [] as number[], cacheRead: [] as number[], cacheWrite: [] as number[], output: [] as number[], usd: [] as (number | null)[], unpriced: [] as number[], usdUncached: [] as (number | null)[], usdCacheRead: [] as (number | null)[], usdCacheWrite: [] as (number | null)[] }
 	for (const { c } of rows) {
 		cols.harness.push(dims.harness.id(c.harness))
 		cols.subscription.push(dims.subscription.id(c.sub))
@@ -126,7 +126,11 @@ function columns(rows: readonly { key: string; c: Cell }[]) {
 		cols.cacheRead.push(Math.round(c.tokens * 0.86))
 		cols.cacheWrite.push(c.tokens - Math.round(c.tokens * 0.04) - Math.round(c.tokens * 0.03) - Math.round(c.tokens * 0.86))
 		const price = PRICE[c.model]
-		cols.usd.push(price === undefined ? null : Math.round(c.tokens * price * 100) / 100)
+		const usd = price === undefined ? null : Math.round(c.tokens * price * 100) / 100
+		cols.usd.push(usd)
+		cols.usdUncached.push(usd === null ? null : Math.round(usd * 0.1 * 100) / 100)
+		cols.usdCacheRead.push(usd === null ? null : Math.round(usd * 0.2 * 100) / 100)
+		cols.usdCacheWrite.push(usd === null ? null : Math.round(usd * 0.25 * 100) / 100)
 		cols.unpriced.push(price === undefined ? cols.requests.at(-1)! : 0)
 	}
 	return { dims: { harness: dims.harness.values as string[], subscription: dims.subscription.values, model: dims.model.values as string[], effort: dims.effort.values as string[], role: dims.role.values as string[], repo: dims.repo.values }, cols }
