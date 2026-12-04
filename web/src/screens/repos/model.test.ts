@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { SessionsPart } from '../../../../src/engine/snapshot.ts'
 import type { IsoDay } from '@/shell/filters'
 import type { ResolvedFilters, ShellSnapshot } from '@/shell/snapshot'
-import { prLabel, reposView, sessionRows, type SessionRow } from './model'
+import { folderName, prLabel, reposView, sessionRows, type SessionRow } from './model'
 
 const day = (d: string) => d as IsoDay
 const at = (d: string, h = 12) => new Date(`${d}T${String(h).padStart(2, '0')}:00:00`).getTime()
@@ -20,6 +20,7 @@ const session = (patch: Partial<SessionRow> & Pick<SessionRow, 'id'>): SessionRo
 	harness: 'claude',
 	repo: 'agent-ledger',
 	worktree: null,
+	folder: null,
 	pr: null,
 	start: at('2026-11-10'),
 	end: at('2026-11-10', 14),
@@ -74,12 +75,12 @@ describe('reposView', () => {
 		expect(view.repos.map((r) => [r.label, r.amount.usd, r.prs, r.worktrees, r.byFolderName])).toEqual([
 			['agent-ledger', 30, 1, 2, false],
 			['website', 5, 0, 1, true],
-			['Others', 2, null, null, false],
+			['No repo', 2, null, null, false],
 		])
 		const codexOnly = reposView(snapshot, filters({ harnesses: new Set(['codex']) }), sessions, null)
 		expect(codexOnly.repos.map((r) => [r.label, r.share])).toEqual([['website', null]])
 		const tokens = reposView(snapshot, filters({ unit: 'tokens' }), sessions, null)
-		expect(tokens.repos.map((r) => r.label)).toEqual(['website', 'agent-ledger', 'Others'])
+		expect(tokens.repos.map((r) => r.label)).toEqual(['website', 'agent-ledger', 'No repo'])
 	})
 
 	test('while the sessions part loads, the ranking shows and nothing from sessions does', () => {
@@ -87,7 +88,7 @@ describe('reposView', () => {
 		expect(view.repos.map((r) => [r.label, r.prs, r.worktrees])).toEqual([
 			['agent-ledger', null, null],
 			['website', null, null],
-			['Others', null, null],
+			['No repo', null, null],
 		])
 		expect(view.coverage).toBeNull()
 		expect(view.detail('agent-ledger')).toBeNull()
@@ -110,7 +111,7 @@ describe('reposView', () => {
 		const claude = reposView(snapshot, filters({ harnesses: new Set(['claude']) }), sessions, null)
 		expect(claude.coverage?.noPr.unpricedTokens).toBe(0)
 		const others = reposView(snapshot, filters({ repo: { kind: 'others' } }), sessions, null)
-		expect(others.repos.map((r) => r.label)).toEqual(['Others'])
+		expect(others.repos.map((r) => r.label)).toEqual(['No repo'])
 		expect(others.coverage).toEqual({ linked: { usd: 0, unpricedTokens: 0, tokens: 0 }, noPr: { usd: 0, unpricedTokens: 0, tokens: 0 }, outside: { usd: 2, unpricedTokens: 0, tokens: 200 }, held: null })
 	})
 
@@ -136,12 +137,13 @@ describe('sessionRows', () => {
 			part: 'sessions',
 			version: 'v',
 			builtAt: 0,
-			dims: { harness: ['claude'], repo: [null, 'agent-ledger'], worktree: [null, 'w1'], model: ['m'], cls: [null], skill: [], pr: [null, 'agent-ledger#7'], repoResolution: ['git', 'orca-path'] },
+			dims: { harness: ['claude'], repo: [null, 'agent-ledger'], worktree: [null, 'w1'], folder: [null, '~/code/a'], model: ['m'], cls: [null], skill: [], pr: [null, 'agent-ledger#7'], repoResolution: ['git', 'orca-path'] },
 			sessions: {
 				id: ['s1', 's2', 's3'],
 				harness: [0, 0, 0],
 				repo: [1, 0, 0],
 				worktree: [1, 0, 0],
+				folder: [1, 0, 0],
 				repoResolution: [1, 0, 0],
 				start: [1, 2, 3],
 				end: [3, 4, 5],
@@ -170,9 +172,40 @@ describe('sessionRows', () => {
 
 	test('reads each session: priced dollars, tokens without a price, active time, a repo matched by folder name', () => {
 		expect(sessionRows(part())).toEqual([
-			{ id: 's1', harness: 'claude', repo: 'agent-ledger', worktree: 'w1', pr: 'agent-ledger#7', start: 1, end: 3, amount: { usd: 1.5, unpricedTokens: 0, tokens: 10 }, activeMs: 5000, byFolderName: true },
-			{ id: 's2', harness: 'claude', repo: null, worktree: null, pr: null, start: 2, end: 4, amount: { usd: 2, unpricedTokens: 4, tokens: 10 }, activeMs: 0, byFolderName: false },
-			{ id: 's3', harness: 'claude', repo: null, worktree: null, pr: null, start: 3, end: 5, amount: { usd: 0, unpricedTokens: 10, tokens: 10 }, activeMs: 0, byFolderName: false },
+			{ id: 's1', harness: 'claude', repo: 'agent-ledger', worktree: 'w1', folder: '~/code/a', pr: 'agent-ledger#7', start: 1, end: 3, amount: { usd: 1.5, unpricedTokens: 0, tokens: 10 }, activeMs: 5000, byFolderName: true },
+			{ id: 's2', harness: 'claude', repo: null, worktree: null, folder: null, pr: null, start: 2, end: 4, amount: { usd: 2, unpricedTokens: 4, tokens: 10 }, activeMs: 0, byFolderName: false },
+			{ id: 's3', harness: 'claude', repo: null, worktree: null, folder: null, pr: null, start: 3, end: 5, amount: { usd: 0, unpricedTokens: 10, tokens: 10 }, activeMs: 0, byFolderName: false },
 		])
+	})
+})
+
+describe('folders', () => {
+	const ran = (id: string, repo: string | null, folder: string | null, usd: number, worktree: string | null = null) =>
+		session({ id, repo, folder, worktree, amount: { usd, unpricedTokens: 0, tokens: usd * 100 } })
+
+	test('inside a repo a folder reads from the worktree root, else from the repo root', () => {
+		expect(folderName({ folder: '~/code/ledger/w2e-repos/src/engine', worktree: 'w2e-repos' }, 'owner/ledger')).toBe('src/engine')
+		expect(folderName({ folder: '~/code/ledger/web', worktree: null }, 'owner/ledger')).toBe('web')
+		expect(folderName({ folder: '~/code/ledger', worktree: null }, 'owner/ledger')).toBe('repo root')
+		expect(folderName({ folder: '~/elsewhere', worktree: 'w' }, 'owner/ledger')).toBe('~/elsewhere')
+	})
+
+	test('No repo groups by the whole folder, and a session without one is an unknown folder', () => {
+		const rows = [ran('a', null, '~/notes', 1), ran('b', null, '~/notes', 3), ran('c', null, '~/tmp/x', 2), ran('d', null, null, 0.5)]
+		const snap: ShellSnapshot = { ...snapshot, repoDays: [{ day: day('2026-11-10'), harness: 'claude', repo: null, usd: 6.5, tokens: 650 }] }
+		const folders = reposView(snap, filters(), rows, null).detail(null)!.folders
+		expect(folders.map((f) => [f.name, f.sessions, f.amount.usd])).toEqual([
+			['~/notes', 2, 4],
+			['~/tmp/x', 1, 2],
+			['unknown folder', 1, 0.5],
+		])
+		expect(folders[0]!.top.map((s) => s.id)).toEqual(['b', 'a'])
+	})
+
+	test('a repo merges the same folder of its worktrees', () => {
+		const rows = [ran('a', 'agent-ledger', '~/code/agent-ledger/w1/src', 1, 'w1'), ran('b', 'agent-ledger', '~/code/agent-ledger/w2/src', 2, 'w2')]
+		const folders = reposView(snapshot, filters(), rows, null).detail('agent-ledger')!.folders
+		expect(folders).toHaveLength(1)
+		expect(folders[0]).toMatchObject({ name: 'src', sessions: 2 })
 	})
 })

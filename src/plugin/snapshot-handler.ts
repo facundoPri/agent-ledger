@@ -2,6 +2,7 @@
 // version and answers parts and sessions from it; the request thread keeps the last answer of each part and session and
 // never waits on a sync for them.
 import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { Addition, PrefixMutationEvent, Request, Thread, ThreadId, ToolSpan, Wake } from '../domain.ts'
 import type { PriceSnapshot } from '../engine/cost.ts'
@@ -93,6 +94,7 @@ export function buildPanelSnapshot(store: CacheStore, full: ClaudeSyncResult, op
 		version: options.version,
 		builtAt: options.builtAt,
 		timeZone: options.timeZone,
+		homeDir: homedir(),
 	})
 	return { ...snapshot, prices: options.prices.snapshots, full }
 }
