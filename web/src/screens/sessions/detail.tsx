@@ -21,12 +21,14 @@ import {
 	subagentRows,
 	threadViews,
 	toolsByTime,
+	toolsByTokens,
 	type ThreadView,
 } from './detail-model'
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { Amount, Chip, Count, Figure, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { Seg } from '../plan/ui'
 
 export interface DetailProps {
 	readonly detail: SessionDetail
@@ -305,65 +307,151 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 	)
 }
 
-function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail; openCall: (spanId: string) => void; stretch: Stretch | null }) {
-	const rows = useMemo(() => toolsByTime(d, stretch), [d, stretch])
+export type ToolsView = 'time' | 'tokens'
+const TOOLS_VIEWS: readonly { value: ToolsView; label: string }[] = [
+	{ value: 'time', label: 'Time' },
+	{ value: 'tokens', label: 'Tokens' },
+]
+
+/** The tokens of a class, estimated from characters: the `~` and the wording of the call drawer. */
+const EstimatedTokens = ({ tokens, explain }: { tokens: number; explain: string }) => (
+	<Basis kind="estimated" explain={explain}>
+		{tok(tokens)}
+	</Basis>
+)
+
+/** Tokens in for a class: with some calls of unknown argument length the figure is a floor and says how many are left out. */
+function TokensIn({ tokens, unknown }: { tokens: number | null; unknown: number }) {
+	if (tokens === null) return <span className="text-muted-foreground">–</span>
+	if (unknown === 0) return <EstimatedTokens tokens={tokens} explain={IN_EXPLAIN} />
+	return (
+		<>
+			≥{' '}
+			<Basis kind="estimated" explain={`${IN_EXPLAIN} ${unknown.toLocaleString('en-US')} ${unknown === 1 ? 'call has' : 'calls have'} no known argument length and ${unknown === 1 ? 'is' : 'are'} not counted.`}>
+				{tok(tokens)}
+			</Basis>
+		</>
+	)
+}
+
+export function ToolsSection({ detail: d, openCall, stretch, initialView = 'time' }: { detail: SessionDetail; openCall: (spanId: string) => void; stretch: Stretch | null; initialView?: ToolsView }) {
+	const [view, setView] = useState<ToolsView>(initialView)
+	const byTime = useMemo(() => toolsByTime(d, stretch), [d, stretch])
+	const byTokens = useMemo(() => toolsByTokens(d, stretch), [d, stretch])
 	const [all, setAll] = useState(false)
 	const [open, setOpen] = useState<string | null>(null)
+	const calls = stretch === null ? d.spans.toolCalls : byTime.reduce((n, r) => n + r.calls, 0)
 	// A stretch with no tool call in it keeps the section in place (the page does not jump); only a whole session without one drops it.
-	if (rows.length === 0 && stretch === null) return null
-	const shown = all ? rows : rows.slice(0, 7)
-	const max = Math.max(...rows.map((r) => r.ms), 1)
-	if (rows.length === 0)
+	if (byTime.length === 0 && stretch === null) return null
+	const title = (
+		<SectionTitle aside={<Seg label="Tools by" value={view} options={TOOLS_VIEWS} onChange={setView} />}>
+			Tools {byTime.length > 0 && <Count>{calls.toLocaleString('en-US')} calls</Count>} {stretch !== null && <InStretch />}
+		</SectionTitle>
+	)
+	if (byTime.length === 0)
 		return (
-			<section aria-label="Tools by time">
-				<SectionTitle>
-					Tools by time <InStretch />
-				</SectionTitle>
+			<section aria-label="Tools">
+				{title}
 				<NothingInStretch />
 			</section>
 		)
+	const toggle = (key: string) => setOpen(open === key ? null : key)
+	const marker = (expanded: boolean) => (
+		<span aria-hidden className="text-muted-foreground">
+			{expanded ? '−' : '+'}
+		</span>
+	)
 	return (
-		<section aria-label="Tools by time">
-			<SectionTitle>
-				Tools by time <Count>{(stretch === null ? d.spans.toolCalls : rows.reduce((n, r) => n + r.calls, 0)).toLocaleString('en-US')} calls</Count> {stretch !== null && <InStretch />}
-			</SectionTitle>
-			<ul className="flex flex-col">
-				{shown.map((r) => {
-					const expanded = open === r.cls
-					return (
-						<li key={r.cls}>
-							<button
-								type="button"
-								aria-expanded={expanded}
-								className="grid w-full grid-cols-[0.75rem_minmax(0,9rem)_minmax(0,1fr)_4.5rem_3.25rem] items-center gap-2 rounded-sm py-1 text-left text-xs hover:bg-muted/60"
-								onClick={() => setOpen(expanded ? null : r.cls)}
-							>
-								<span aria-hidden className="text-muted-foreground">
-									{expanded ? '−' : '+'}
-								</span>
-								<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
-								<RowBar share={r.ms / max} />
-								<span className="text-right tabular-nums">{formatDuration(r.ms)}</span>
-								<span className="text-right text-muted-foreground tabular-nums">×{r.calls.toLocaleString('en-US')}</span>
-							</button>
-							{expanded && (
-								<ul className="mb-1 ml-5 flex flex-col border-l pl-2">
-									{r.slowest.map((c) => (
-										<li key={c.span + c.start}>
-											<button type="button" className="flex w-full items-baseline gap-2 rounded-sm py-0.5 text-left text-[11.5px] hover:bg-muted/60" onClick={() => openCall(c.span)}>
-												<span className="text-muted-foreground tabular-nums">{new Date(c.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
-												<span className="tabular-nums">{formatDuration(c.ms)}</span>
-												{c.n > 1 && <span className="text-muted-foreground">slowest of {c.n}</span>}
-											</button>
-										</li>
-									))}
-								</ul>
-							)}
-						</li>
-					)
-				})}
-			</ul>
-			<ShowMore shown={7} total={rows.length} open={all} onToggle={() => setAll((a) => !a)} />
+		<section aria-label="Tools">
+			{title}
+			{view === 'time' ? (
+				<ul className="flex flex-col">
+					{(all ? byTime : byTime.slice(0, 7)).map((r) => {
+						const expanded = open === r.cls
+						return (
+							<li key={r.cls}>
+								<button
+									type="button"
+									aria-expanded={expanded}
+									className="grid w-full grid-cols-[0.75rem_minmax(0,9rem)_minmax(0,1fr)_4.5rem_3.25rem] items-center gap-2 rounded-sm py-1 text-left text-xs hover:bg-muted/60"
+									onClick={() => toggle(r.cls)}
+								>
+									{marker(expanded)}
+									<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
+									<RowBar share={r.ms / Math.max(...byTime.map((x) => x.ms), 1)} />
+									<span className="text-right tabular-nums">{formatDuration(r.ms)}</span>
+									<span className="text-right text-muted-foreground tabular-nums">×{r.calls.toLocaleString('en-US')}</span>
+								</button>
+								{expanded && (
+									<ul className="mb-1 ml-5 flex flex-col border-l pl-2">
+										{r.slowest.map((c) => (
+											<li key={c.span + c.start}>
+												<button type="button" className="flex w-full items-baseline gap-2 rounded-sm py-0.5 text-left text-[11.5px] hover:bg-muted/60" onClick={() => openCall(c.span)}>
+													<span className="text-muted-foreground tabular-nums">{new Date(c.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+													<span className="tabular-nums">{formatDuration(c.ms)}</span>
+													{c.n > 1 && <span className="text-muted-foreground">slowest of {c.n}</span>}
+												</button>
+											</li>
+										))}
+									</ul>
+								)}
+							</li>
+						)
+					})}
+				</ul>
+			) : (
+				<ul className="flex flex-col">
+					<li aria-hidden className="grid grid-cols-[0.75rem_minmax(0,7rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem_3.25rem] items-center gap-2 pb-0.5 text-[11px] text-muted-foreground max-[520px]:grid-cols-[0.75rem_minmax(0,6rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem]">
+						<span />
+						<span />
+						<span />
+						<span className="text-right">Out</span>
+						<span className="text-right">In</span>
+						<span className="text-right">Calls</span>
+						<span className="text-right max-[520px]:hidden">Per call</span>
+					</li>
+					{(all ? byTokens : byTokens.slice(0, 7)).map((r) => {
+						const expanded = open === r.cls
+						return (
+							<li key={r.cls}>
+								{/* The name button toggles the row; so does a click on the rest of the row, except on a figure's own mark. The marks are siblings of the button, never inside it. */}
+								<div
+									className="grid w-full cursor-pointer grid-cols-[0.75rem_minmax(0,7rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem_3.25rem] items-center gap-2 rounded-sm py-1 text-left text-xs hover:bg-muted/60 max-[520px]:grid-cols-[0.75rem_minmax(0,6rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem]"
+									onClick={(e) => {
+										if ((e.target as Element).closest('[data-basis], [role=tooltip]') === null) toggle(r.cls)
+									}}
+								>
+									<button type="button" aria-expanded={expanded} className="col-span-2 grid grid-cols-[0.75rem_minmax(0,1fr)] items-center gap-2 rounded-sm text-left">
+										{marker(expanded)}
+										<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
+									</button>
+									<RowBar share={r.tokensOut / Math.max(...byTokens.map((x) => x.tokensOut), 1)} />
+									<span className="text-right tabular-nums">
+										<EstimatedTokens tokens={r.tokensOut} explain={OUT_EXPLAIN} />
+									</span>
+									<span className="text-right tabular-nums"><TokensIn tokens={r.tokensIn} unknown={r.inputUnknown} /></span>
+									<span className="text-right text-muted-foreground tabular-nums">×{r.calls.toLocaleString('en-US')}</span>
+									<span className="text-right text-muted-foreground tabular-nums max-[520px]:hidden">~{tok(Math.round(r.tokensOut / r.calls))}</span>
+								</div>
+								{expanded && (
+									<ul className="mb-1 ml-5 flex flex-col border-l pl-2">
+										{r.largest.map((c) => (
+											<li key={c.span + c.start}>
+												<button type="button" className="flex w-full items-baseline gap-2 rounded-sm py-0.5 text-left text-[11.5px] hover:bg-muted/60" onClick={() => openCall(c.span)}>
+													<span className="text-muted-foreground tabular-nums">{new Date(c.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+													<span className="tabular-nums">~{tok(c.tokens)}</span>
+													{c.n > 1 && <span className="text-muted-foreground">largest of {c.n}</span>}
+												</button>
+											</li>
+										))}
+									</ul>
+								)}
+							</li>
+						)
+					})}
+				</ul>
+			)}
+			<ShowMore shown={7} total={byTime.length} open={all} onToggle={() => setAll((a) => !a)} />
 		</section>
 	)
 }

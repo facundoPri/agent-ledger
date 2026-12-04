@@ -229,6 +229,40 @@ test('spans merge per time bucket and every call is counted', () => {
 	assert.equal(d.spans.rows.slowestMs[slow], 60_000, 'the slowest call, not the mark average')
 })
 
+test('merged marks keep the sums of tokens in and out, the unknown inputs and the largest call', () => {
+	const spans: ToolSpan[] = []
+	for (let k = 0; k < 6_180; k += 1) {
+		spans.push(span('s', `t${k}`, T0 + k * 2_000, 900, { cls: k % 3 === 0 ? 'test' : 'git', resultChars: 100 + (k % 50) * 40 + (k === 3_000 ? 500_000 : 0), ...(k % 5 === 0 ? {} : { inputChars: 40 + (k % 7) * 10 }) }))
+	}
+	const inp = input({ requests: [request('s', 0, T0)], timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })
+	const d = detail(inp)
+	const rows = d.spans.rows
+	assert.ok(d.spans.marks < 6_180, 'the marks merged')
+	assert.ok(answerSize(d) <= PART_BUDGET_BYTES + 1_024)
+	const calls = spans.map((sp) => buildSessionAnswer(inp, { id: 's', span: sp.toolUseId }) as SpanDetail)
+	const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0)
+	assert.equal(sum(rows.resultTokens), sum(calls.map((c) => c.resultTokens)))
+	assert.equal(sum(rows.inputTokens), sum(calls.map((c) => c.inputTokens ?? 0)))
+	assert.equal(sum(rows.inputUnknown), calls.filter((c) => c.inputTokens === null).length)
+	const big = rows.largest.indexOf('t3000')
+	assert.ok(big >= 0 && rows.n[big]! > 1)
+	assert.equal(rows.largestTokens[big], calls[3_000]!.resultTokens, 'the largest call, not the mark sum')
+})
+
+test('a class with one call carries the tokens the call drawer shows for it', () => {
+	const spans = [span('s', 'a', T0, 900, { cls: 'git', resultChars: 4_000, inputChars: 120 }), span('s', 'b', T0 + 5_000, 900, { cls: 'test', resultChars: 700 })]
+	const inp = input({ requests: [request('s', 0, T0)], timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 } })
+	const d = detail(inp)
+	for (const sp of spans) {
+		const call = buildSessionAnswer(inp, { id: 's', span: sp.toolUseId }) as SpanDetail
+		const m = d.spans.rows.largest.indexOf(sp.toolUseId)
+		assert.equal(d.spans.rows.resultTokens[m], call.resultTokens)
+		assert.equal(d.spans.rows.largestTokens[m], call.resultTokens)
+		assert.equal(d.spans.rows.inputTokens[m], call.inputTokens ?? 0)
+		assert.equal(d.spans.rows.inputUnknown[m], call.inputTokens === null ? 1 : 0)
+	}
+})
+
 test('a session too large for 1 MiB merges request rows and keeps the largest single prompt', () => {
 	const requests: Request[] = []
 	for (let k = 0; k < 30_000; k += 1) {
