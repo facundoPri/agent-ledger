@@ -198,7 +198,7 @@ function resultChars(content: unknown): number {
 
 type SpanDraft = { -readonly [K in keyof ToolSpan]: ToolSpan[K] }
 
-function openSpan(thread: ThreadId, id: string, name: string, input: JsonObject, start: number): SpanDraft {
+function openSpan(thread: ThreadId, id: string, name: string, input: JsonObject, rawInput: unknown, start: number): SpanDraft {
 	const span: SpanDraft = {
 		thread,
 		toolUseId: id,
@@ -213,6 +213,8 @@ function openSpan(thread: ThreadId, id: string, name: string, input: JsonObject,
 		subagentType: null,
 		subagentModel: null,
 	}
+	// Only the length of the serialized input is kept, as the context additions do (`callChars`).
+	if (rawInput !== undefined) span.inputChars = JSON.stringify(rawInput).length
 	const mcpTool = mcpToolOf(name)
 	if (mcpTool !== null) span.mcpTool = mcpTool
 	if (name === 'Bash') {
@@ -317,7 +319,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			const id = asString(block.id)
 			const name = asString(block.name)
 			if (id === null || name === null || spanById.has(id)) continue
-			const span = openSpan(thread, id, name, asObject(block.input) ?? {}, at)
+			const span = openSpan(thread, id, name, asObject(block.input) ?? {}, block.input, at)
 			spanById.set(id, span)
 			if (recordAt !== null) stampedStart.set(id, recordAt)
 			spans.push(span)
