@@ -121,11 +121,11 @@ describe('rate input', () => {
 })
 
 describe('section', () => {
-	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = []) =>
+	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = [], pricesAsOf?: string) =>
 		renderToString(
 			<PricesSection
 				prices={{ kind: 'ready', version: 'pv1', rows: PRICES, warnings, savedAt: null }}
-				core={core}
+				core={pricesAsOf === undefined ? core : { ...core, pricesAsOf }}
 				filters={filters(unit)}
 				snapshot={snapshot}
 				today={'2026-11-28' as IsoDay}
@@ -158,6 +158,15 @@ describe('section', () => {
 		const html = render('usd', ['overrides_malformed'])
 		expect(html).toContain('prices.local.json is malformed')
 		expect(/aria-label="claude-opus-5-5 Input: [^"]*"[^>]*disabled=""|disabled=""[^>]*aria-label="claude-opus-5-5 Input:/.test(html)).toBe(true)
+	})
+
+	test('the header gives the table date, and warns past 60 days with how to update', () => {
+		expect(render('usd', [], '2026-11-27')).toContain('USD per 1M tokens, list prices of Nov 27')
+		expect(render('usd', [], '2026-11-27')).not.toContain('out of date')
+		expect(render('usd', [], '2026-09-29')).not.toContain('out of date')
+		const old = render('usd', [], '2026-09-28')
+		expect(old).toContain('may be out of date')
+		expect(old).toContain('prices.local.json')
 	})
 
 	test('the section has a title and no sentence under it', () => {

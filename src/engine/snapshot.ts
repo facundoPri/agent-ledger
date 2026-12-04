@@ -481,6 +481,8 @@ export interface CorePart extends PartBase<'core'> {
 	readonly subscriptions: readonly SnapshotSubscription[]
 	readonly coverage: readonly CoverageRow[]
 	readonly priceWarnings: readonly string[]
+	/** Date of the oldest price table (`YYYY-MM-DD`): the date every dollar is at least as fresh as. `null` with none loaded. Absent in older snapshots. */
+	readonly pricesAsOf?: string | null
 }
 
 export interface HourlyPart extends PartBase<'hourly'> {
@@ -1026,6 +1028,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			replaysDropped: c.replays,
 		})),
 		priceWarnings: input.priceWarnings,
+		pricesAsOf: input.snapshots.reduce<PriceSnapshot | null>((best, s) => (best === null || s.asOfMs < best.asOfMs ? s : best), null)?.asOf ?? null,
 	}
 	const hourlyPart: HourlyPart = { part: 'hourly', ...base, dims: hourly.dims, hourly: hourlyCols }
 
