@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { XIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { modelPalette } from '@/charts/palette'
 import { BackLink, DetailTitle, ScreenTitle, type ScreenProps } from '@/shell/screen'
-import { routeHref, type Route } from '@/shell/route'
+import { rangeLabel } from '@/shell/filters'
+import { routeHref, sessionsFilterOf, sessionsHref, type Route, type SessionsFilter } from '@/shell/route'
 import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
 import { seeRoute, sessionOf, type OriginMemory } from './sessions/drill-origin'
 import { CallDrill, GroupDrill, RequestDrill } from './sessions/drill'
+import { SessionsFilters } from './sessions/list-filters'
 import { Ranking, SkillsTable, TopTenRan } from './sessions/list'
-import { decodeSessions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, sortSessions, type SessionSort, topRan } from './sessions/list-model'
+import { decodeSessions, facetOptions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, sortSessions, type SessionSort, topRan } from './sessions/list-model'
 import { Note, Pending } from './sessions/ui'
 import { answerOf, useSessionAnswer } from './sessions/use-session'
 
@@ -23,24 +24,26 @@ const subscribeWide = (onChange: () => void) => {
 /** List and detail side by side at 900 px and wider; under it, one at a time with Back. */
 const useWide = (): boolean => useSyncExternalStore(subscribeWide, () => window.matchMedia(WIDE).matches, () => true)
 
-export function SessionsScreen({ route, filters, core }: ScreenProps) {
+export function SessionsScreen({ route, filters, core, today }: ScreenProps) {
 	const wide = useWide()
 	const skillsPart = useSnapshotPart('skills')
-	// The PR filter lives on the list route; opening a session or a drill from it keeps the list filtered.
-	const [pr, setPr] = useState<string | undefined>(route.kind === 'screen' && 'pr' in route ? route.pr : undefined)
-	if (route.kind === 'screen' && ('pr' in route ? route.pr : undefined) !== pr) setPr('pr' in route ? route.pr : undefined)
-	// A PR filter lists its sessions from any range, so it needs every page.
-	const sessionsPart = useSessionsPart(pr === undefined ? filters.range : null)
+	// The filter lives on the list route; opening a session or a drill from it keeps the list filtered.
+	const [query, setQuery] = useState<SessionsFilter>(sessionsFilterOf(route))
+	const listFilter = route.kind === 'screen' ? sessionsFilterOf(route) : null
+	if (listFilter !== null && sessionsHref(listFilter) !== sessionsHref(query)) setQuery(listFilter)
+	// A PR filter lists its sessions from any range, so it needs every page. The other filters narrow inside the range.
+	const sessionsPart = useSessionsPart(query.pr === undefined ? filters.range : null)
 	const [process, setProcess] = useState<string | null>(null)
 	const [sort, setSort] = useState<SessionSort>('spend')
 
 	const all = useMemo(() => (sessionsPart.kind === 'ready' ? decodeSessions(sessionsPart.part) : []), [sessionsPart])
-	const ranked = useMemo(() => rankSessions(filterSessions(all, filters, pr), filters.unit), [all, filters, pr])
+	const ranked = useMemo(() => rankSessions(filterSessions(all, filters, query), filters.unit), [all, filters, query])
 	const top = useMemo(() => topRan(ranked), [ranked])
 	// A picked process whose row left "What the top 10 ran" has nothing left to unpick it with.
 	if (process !== null && !top.some((t) => t.process.key === process)) setProcess(null)
 	const listed = useMemo(() => sortSessions(process === null ? ranked : ranked.filter((r) => processesOf(r).some((p) => p.key === process)), sort), [ranked, process, sort])
 	const skills = useMemo(() => (skillsPart.kind === 'ready' ? skillRows(skillsPart.part, filters, ranked) : []), [skillsPart, filters, ranked])
+	const options = useMemo(() => ({ model: facetOptions(all, filters, query, 'model'), wt: facetOptions(all, filters, query, 'wt'), pr: facetOptions(all, filters, query, 'pr'), folder: facetOptions(all, filters, query, 'folder') }), [all, filters, query])
 	const palette = useMemo(() => modelPalette(core.dims.model), [core])
 	const total = useMemo(() => {
 		let usd: number | null = null
@@ -89,20 +92,13 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const list = (
 		<div className="flex min-w-0 flex-col gap-7">
 			<ScreenTitle>Sessions</ScreenTitle>
-			{pr !== undefined && (
-				<div className="flex items-center gap-2 text-xs">
-					<span className="rounded-full bg-muted px-2 py-0.5">PR {pr}</span>
-					<a href="#sessions" aria-label="Show every session" className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground">
-						<XIcon className="size-3.5" aria-hidden />
-					</a>
-				</div>
-			)}
+			<SessionsFilters filter={query} options={options} pickers={sessionsPart.kind === 'ready'} />
 			{sessionsPart.kind === 'loading' ? (
 				<Pending height={420} label="Loading sessions" />
 			) : sessionsPart.kind === 'error' ? (
 				<Note>Could not read the sessions ({sessionsPart.errorName}).</Note>
 			) : ranked.length === 0 ? (
-				<Note>No sessions in this filter.</Note>
+				<Note>{query.pr === undefined ? `No sessions in this filter, ${rangeLabel(filters.range, today)}.` : 'No sessions in this filter.'}</Note>
 			) : (
 				<>
 					<Ranking rows={listed} unit={filters.unit} sort={sort} onSort={setSort} palette={palette} selected={shownId} total={total} />
@@ -137,7 +133,7 @@ export function SessionsScreen({ route, filters, core }: ScreenProps) {
 			list
 		) : (
 			<div className="min-w-0">
-				<BackLink href={routeHref(pr === undefined ? { kind: 'screen', screen: 'sessions' } : { kind: 'screen', screen: 'sessions', pr })}>Sessions</BackLink>
+				<BackLink href={sessionsHref(query)}>Sessions</BackLink>
 				{detail === null && <DetailTitle>{row !== null ? sessionLabel(row) : `Session ${routed.slice(0, 8)}`}</DetailTitle>}
 				{detailPane}
 				{drills}

@@ -9,7 +9,7 @@ vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
 import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, toolsByTime, toolsByTokens } from './detail-model'
-import { decodeSessions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
+import { decodeSessions, facetOptions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
 const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`).getTime()
@@ -34,7 +34,46 @@ describe('session list', () => {
 	test('a session is in a range when any of its days is; harness and PR filter', () => {
 		const rows = [row({ id: 'in' }), row({ id: 'spans-in', start: at('2026-10-30'), end: at('2026-11-01', 2) }), row({ id: 'before', start: at('2026-10-20'), end: at('2026-10-21') }), row({ id: 'codex', harness: 'codex' }), row({ id: 'pr', pr: 'owner/app#9', start: at('2026-01-01'), end: at('2026-01-01') })]
 		expect(filterSessions(rows, filters('2026-11-01', '2026-11-30', ['claude'])).map((r) => r.id)).toEqual(['in', 'spans-in'])
-		expect(filterSessions(rows, filters('2026-11-01', '2026-11-30'), 'OWNER/app#9').map((r) => r.id), 'a PR keeps its sessions whatever the range').toEqual(['pr'])
+		expect(filterSessions(rows, filters('2026-11-01', '2026-11-30'), { pr: 'OWNER/app#9' }).map((r) => r.id), 'a PR keeps its sessions whatever the range').toEqual(['pr'])
+	})
+
+	test('filters narrow inside the range, and a search reads name, repo, worktree, PR and folder', () => {
+		const rows = [
+			row({ id: 'a', worktree: 'fix-1', pr: 'owner/app#1', topModel: 'claude-opus-5-5', folder: '~/code/app' }),
+			row({ id: 'b', worktree: 'fix-1', topModel: 'claude-sonnet-5', folder: '~/code/app' }),
+			row({ id: 'c', repo: null, folder: '~/notes', topModel: 'claude-sonnet-5' }),
+			row({ id: 'old', worktree: 'fix-1', start: at('2026-01-01'), end: at('2026-01-01') }),
+		]
+		const f = filters('2026-11-01', '2026-11-30')
+		const ids = (q: Parameters<typeof filterSessions>[2]) => filterSessions(rows, f, q).map((r) => r.id)
+		expect(ids({ wt: 'fix-1' })).toEqual(['a', 'b'])
+		expect(ids({ model: 'claude-sonnet-5' })).toEqual(['b', 'c'])
+		expect(ids({ folder: '~/notes' })).toEqual(['c'])
+		expect(ids({ wt: 'fix-1', model: 'claude-sonnet-5' })).toEqual(['b'])
+		expect(ids({ q: '  NOTES ' }), 'the folder titles a session with no repo, so it is searched').toEqual(['c'])
+		expect(ids({ q: '#1' })).toEqual(['a'])
+		expect(filterSessions([row({ id: 'z', repo: null, folder: '~/Café' })], f, { q: 'cafe' }).map((r) => r.id), 'accents fold').toEqual(['z'])
+		expect(ids({ q: 'owner/app' })).toEqual(['a', 'b'])
+		expect(ids({ q: 'nothing like this' })).toEqual([])
+		expect(filterSessions(rows, f, { pr: 'owner/app#1', model: 'claude-sonnet-5' })).toEqual([])
+	})
+
+	test('a picker lists what the other filters leave, with counts, and keeps the chosen value', () => {
+		const rows = [row({ id: 'a', worktree: 'x', topModel: 'claude-opus-5-5' }), row({ id: 'b', worktree: 'x', topModel: 'claude-sonnet-5' }), row({ id: 'c', worktree: 'y', topModel: 'claude-sonnet-5' })]
+		const f = filters('2026-11-01', '2026-11-30')
+		expect(facetOptions(rows, f, {}, 'wt')).toEqual([{ value: 'x', label: 'x', count: 2 }, { value: 'y', label: 'y', count: 1 }])
+		expect(facetOptions(rows, f, { wt: 'x' }, 'wt').map((o) => [o.value, o.count]), 'its own filter does not narrow it').toEqual([['x', 2], ['y', 1]])
+		expect(facetOptions(rows, f, { wt: 'y' }, 'model').map((o) => [o.label, o.count])).toEqual([['sonnet-5', 1]])
+		expect(facetOptions(rows, f, { wt: 'x', model: 'claude-haiku' }, 'model').map((o) => [o.value, o.count])).toContainEqual(['claude-haiku', 0])
+		expect(facetOptions(rows, f, {}, 'folder')).toEqual([])
+	})
+
+	test('the chosen PR counts what the list shows, from any range', () => {
+		const rows = [row({ id: 'in', pr: 'o/a#1' }), row({ id: 'old', pr: 'o/a#1', start: at('2026-01-01'), end: at('2026-01-01') }), row({ id: 'other', pr: 'o/a#2' })]
+		const f = filters('2026-11-01', '2026-11-30')
+		const options = facetOptions(rows, f, { pr: 'o/a#1' }, 'pr')
+		expect(options.find((o) => o.value === 'o/a#1')?.count).toBe(filterSessions(rows, f, { pr: 'o/a#1' }).length)
+		expect(options.find((o) => o.value === 'o/a#1')?.count).toBe(2)
 	})
 
 	test('in $, a session with no price ranks after every priced one, never as $0', () => {
@@ -56,6 +95,8 @@ describe('session list', () => {
 		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', pr: null })).toBe('fix-1')
 		expect(sessionLabel({ repo: 'owner/app', worktree: null, pr: null })).toBe('app')
 		expect(sessionLabel({ repo: null, worktree: null, pr: null })).toBe('No repo')
+		expect(sessionLabel({ repo: null, worktree: null, folder: '~/notes', pr: null })).toBe('~/notes')
+		expect(sessionLabel({ repo: 'owner/app', worktree: null, folder: '~/code/app', pr: null }), 'a repo names a session before its folder').toBe('app')
 	})
 
 	test('cache share is the detail Hit rate, null with no prompt', () => {
