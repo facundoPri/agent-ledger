@@ -316,7 +316,7 @@ const TOOLS_VIEWS: readonly { value: ToolsView; label: string }[] = [
 /** The tokens of a class, estimated from characters: the `~` and the wording of the call drawer. */
 const EstimatedTokens = ({ tokens, explain }: { tokens: number; explain: string }) => (
 	<Basis kind="estimated" explain={explain}>
-		~{tok(tokens)}
+		{tok(tokens)}
 	</Basis>
 )
 
@@ -325,9 +325,12 @@ function TokensIn({ tokens, unknown }: { tokens: number | null; unknown: number 
 	if (tokens === null) return <span className="text-muted-foreground">–</span>
 	if (unknown === 0) return <EstimatedTokens tokens={tokens} explain={IN_EXPLAIN} />
 	return (
-		<Basis kind="estimated" explain={`${IN_EXPLAIN} ${unknown.toLocaleString('en-US')} ${unknown === 1 ? 'call has' : 'calls have'} no known argument length and ${unknown === 1 ? 'is' : 'are'} not counted.`}>
-			≥ ~{tok(tokens)}
-		</Basis>
+		<>
+			≥{' '}
+			<Basis kind="estimated" explain={`${IN_EXPLAIN} ${unknown.toLocaleString('en-US')} ${unknown === 1 ? 'call has' : 'calls have'} no known argument length and ${unknown === 1 ? 'is' : 'are'} not counted.`}>
+				{tok(tokens)}
+			</Basis>
+		</>
 	)
 }
 
