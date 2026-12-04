@@ -229,6 +229,50 @@ export function toolsByTime(d: SessionDetail, stretch: Stretch | null = null): T
 		.sort((a, b) => b.ms - a.ms || b.calls - a.calls)
 }
 
+export interface ToolTokens {
+	readonly cls: string
+	readonly family: string
+	readonly calls: number
+	/** Estimated tokens of the results, the same figure the call drawer shows as "out". */
+	readonly tokensOut: number
+	/** Estimated tokens of the arguments of the calls whose length is known; `null` when none is. */
+	readonly tokensIn: number | null
+	/** Calls whose argument length is not known: they add nothing to `tokensIn`. */
+	readonly inputUnknown: number
+	/** Marks of this class, largest result first: each opens its largest call. */
+	readonly largest: readonly { readonly span: string; readonly tokens: number; readonly n: number; readonly start: number }[]
+}
+
+/** Tool tokens by class over every thread, largest result first. Follows the stretch the way `toolsByTime` does. */
+export function toolsByTokens(d: SessionDetail, stretch: Stretch | null = null): ToolTokens[] {
+	const s = d.spans.rows
+	const acc = new Map<number, { calls: number; out: number; into: number; unknown: number; marks: number[] }>()
+	for (let i = 0; i < s.cls.length; i += 1) {
+		if (!overlapsStretch(stretch, s.start[i]!, s.end[i]!)) continue
+		const a = acc.get(s.cls[i]!) ?? { calls: 0, out: 0, into: 0, unknown: 0, marks: [] }
+		a.calls += s.n[i]!
+		a.out += s.resultTokens[i]!
+		a.into += s.inputTokens[i]!
+		a.unknown += s.inputUnknown[i]!
+		a.marks.push(i)
+		acc.set(s.cls[i]!, a)
+	}
+	return [...acc]
+		.map(([cls, a]) => ({
+			cls: d.spans.dims.cls[cls]!,
+			family: d.spans.dims.family[cls]!,
+			calls: a.calls,
+			tokensOut: a.out,
+			tokensIn: a.unknown === a.calls ? null : a.into,
+			inputUnknown: a.unknown,
+			largest: a.marks
+				.map((m) => ({ span: s.largest[m]!, tokens: s.largestTokens[m]!, n: s.n[m]!, start: s.start[m]! }))
+				.sort((x, y) => y.tokens - x.tokens)
+				.slice(0, 5),
+		}))
+		.sort((a, b) => b.tokensOut - a.tokensOut || b.calls - a.calls)
+}
+
 export interface SkillChip {
 	readonly skill: string
 	readonly runs: number

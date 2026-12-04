@@ -3,7 +3,7 @@ import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { clipLanes, foldGaps, stepCursor, type Lane } from '@/charts/packed-lanes'
-import { effortMix, firstRebuild, modelRoles, threadViews, toolsByTime } from './detail-model'
+import { effortMix, firstRebuild, modelRoles, threadViews, toolsByTime, toolsByTokens } from './detail-model'
 import { rowRangeToStretch, stretchBetween, stretchLabel, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 
 const T0 = 1_700_000_000_000
@@ -53,7 +53,7 @@ function detail(): SessionDetail {
 			toolCalls: 4,
 			marks: 3,
 			dims: { thread: ['main'], cls: ['git', 'browser'], family: ['shell', 'mcp'] },
-			rows: { thread: [0, 0, 0], cls: [0, 0, 1], start: [s(10), s(70), s(730)], end: [s(20), s(80), s(740)], n: [1, 1, 2], ms: [10_000, 10_000, 9_000], errors: [0, 0, 0], slowest: ['t1', 't2', 't3'], slowestMs: [10_000, 10_000, 5_000] },
+			rows: { thread: [0, 0, 0], cls: [0, 0, 1], start: [s(10), s(70), s(730)], end: [s(20), s(80), s(740)], n: [1, 1, 2], ms: [10_000, 10_000, 9_000], errors: [0, 0, 0], slowest: ['t1', 't2', 't3'], slowestMs: [10_000, 10_000, 5_000], resultTokens: [100, 200, 5_000], inputTokens: [10, 20, 30], inputUnknown: [0, 0, 0], largest: ['t1', 't2', 't3'], largestTokens: [100, 200, 4_000] },
 		},
 		activity: { dims: { thread: ['main'] }, rows: { thread: [0], state: ['model'], start: [s(0)], end: [s(790)], ms: [10_000] } },
 		skills: { dims: { thread: ['main'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [] } },
@@ -149,6 +149,10 @@ describe('no stretch, and a stretch that cannot be read', () => {
 		const rows = main(d)
 		expect(stretchRows(d, rows, null)).toBe(rows)
 		expect(toolsByTime(d, null)).toEqual(toolsByTime(d))
+		expect(toolsByTokens(d, null)).toEqual(toolsByTokens(d))
+		expect(toolsByTokens(d, { start: s(900), end: s(950) })).toEqual([])
+		expect(toolsByTokens(d, { start: s(15), end: s(72) }).map((t) => [t.cls, t.calls, t.tokensOut])).toEqual([['git', 2, 300]])
+		expect(toolsByTokens(d, { start: s(0), end: s(800) }).map((t) => t.cls)).toEqual(['browser', 'git'])
 		expect(modelRoles(d, 'usd', null)).toEqual(modelRoles(d))
 		expect(effortMix(d, null)).toEqual(effortMix(d))
 		expect(firstRebuild(d, null)).toBe(firstRebuild(d))

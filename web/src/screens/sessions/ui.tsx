@@ -113,3 +113,7 @@ export const Term = ({ children, explain }: { children: ReactNode; explain: stri
 		{children}
 	</Basis>
 )
+
+/** What the `~` on a call's tokens says, in the call drawer and in the Tools section alike. */
+export const OUT_EXPLAIN = 'Estimated from the number of characters in the result. The text is not kept.'
+export const IN_EXPLAIN = "From the characters of the call's arguments. The text is not kept."
