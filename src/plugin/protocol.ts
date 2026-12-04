@@ -77,9 +77,13 @@ export type PlanResponse =
 	| { readonly status: 'ready'; readonly plan: PlanData; readonly timeZone: string }
 	| { readonly status: 'error'; readonly errorName: string; readonly plan: PlanData | null; readonly timeZone: string }
 
-/** `snapshot` request: one part. With the `version` the panel holds, an equal version answers `unchanged` and no data. */
+/**
+ * `snapshot` request: one part. With the `version` the panel holds, an equal version answers `unchanged` and no data.
+ * The `sessions` part answers one page per request (`page`, from 0, newest first; default 0); the page lists the bounds of all.
+ */
 export interface SnapshotRequestInput {
 	readonly part: SnapshotPartName
+	readonly page?: number
 	readonly version?: string | null
 }
 
