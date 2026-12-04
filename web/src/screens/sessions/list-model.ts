@@ -1,4 +1,6 @@
 import type { SessionsPart, SkillsPart } from '../../../../src/engine/snapshot.ts'
+import { modelLabel } from '@/shell/format'
+import type { SessionsFilter } from '@/shell/route'
 import { inRange, isoDay, type DayRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
 import type { ResolvedFilters } from '@/shell/snapshot'
 
@@ -67,10 +69,66 @@ export const overlaps = (row: Pick<SessionRow, 'start' | 'end'>, range: DayRange
 
 const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filter.kind === 'all' ? true : filter.kind === 'others' ? repo === null : repo === filter.id)
 
-/** The sessions the global filters keep, or with `pr` only those linked to that PR (any range). */
-export function filterSessions(rows: readonly SessionRow[], filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, pr?: string): SessionRow[] {
-	if (pr !== undefined) return rows.filter((r) => r.pr !== null && r.pr.toLowerCase() === pr.toLowerCase())
-	return rows.filter((r) => filters.harnesses.has(r.harness) && repoMatches(r.repo, filters.repo) && overlaps(r, filters.range))
+const sameText = (a: string | null, b: string): boolean => a !== null && a.toLowerCase() === b.toLowerCase()
+
+/** Lower case with accents folded, so "cafe" finds "café". */
+const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+const searchTexts = new WeakMap<SessionRow, string>()
+const searchable = (row: SessionRow): string => {
+	let text = searchTexts.get(row)
+	if (text === undefined) searchTexts.set(row, (text = fold([sessionLabel(row), row.repo, row.worktree, row.pr, row.folder].filter((v) => v !== null).join('\n'))))
+	return text
+}
+
+/**
+ * The sessions the global filters keep and `query` narrows. With a `pr` only the sessions linked to that PR (any
+ * range, any harness) are kept. `except` leaves one filter out, to count what its picker could offer.
+ */
+export function filterSessions(rows: readonly SessionRow[], filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, query: SessionsFilter = {}, except?: keyof SessionsFilter): SessionRow[] {
+	const use = (k: keyof SessionsFilter) => (k === except ? undefined : query[k])
+	const [pr, model, wt, folder] = [use('pr'), use('model'), use('wt'), use('folder')]
+	const text = fold(use('q')?.trim() ?? '')
+	return rows.filter(
+		(r) =>
+			(pr !== undefined ? sameText(r.pr, pr) : filters.harnesses.has(r.harness) && repoMatches(r.repo, filters.repo) && overlaps(r, filters.range)) &&
+			(model === undefined || r.topModel === model) &&
+			(wt === undefined || r.worktree === wt) &&
+			(folder === undefined || r.folder === folder) &&
+			(text === '' || searchable(r).includes(text)),
+	)
+}
+
+export type Facet = 'model' | 'wt' | 'pr' | 'folder'
+
+export interface FacetOption {
+	readonly value: string
+	readonly label: string
+	readonly count: number
+}
+
+const facetValue: Record<Facet, (r: SessionRow) => string | null> = { model: (r) => r.topModel, wt: (r) => r.worktree, pr: (r) => r.pr, folder: (r) => r.folder }
+const facetLabel: Record<Facet, (value: string) => string> = { model: modelLabel, wt: (v) => v, pr: (v) => v.slice(v.indexOf('/') + 1), folder: (v) => v }
+
+/**
+ * What a picker offers: the values of the sessions the other filters keep, each with its count, most sessions first.
+ * The value chosen stays listed even when nothing else is left under it.
+ */
+export function facetOptions(rows: readonly SessionRow[], filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, query: SessionsFilter, facet: Facet): FacetOption[] {
+	const counts = new Map<string, number>()
+	for (const r of filterSessions(rows, filters, query, facet)) {
+		const value = facetValue[facet](r)
+		if (value !== null && value !== '') counts.set(value, (counts.get(value) ?? 0) + 1)
+	}
+	const chosen = query[facet]
+	if (chosen !== undefined) {
+		const key = [...counts.keys()].find((v) => (facet === 'pr' ? sameText(v, chosen) : v === chosen)) ?? chosen
+		// A PR lists its sessions from any range, so the chosen one counts what the list shows.
+		counts.set(key, facet === 'pr' ? filterSessions(rows, filters, query).length : (counts.get(key) ?? 0))
+	}
+	return [...counts]
+		.map(([value, count]) => ({ value, label: facetLabel[facet](value), count }))
+		.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
 
 /** The value a session ranks by. In `$`, a session with no price ranks after every priced one, by its tokens. */
@@ -144,10 +202,10 @@ export function topRan(ranked: readonly SessionRow[]): TopRan[] {
 		.sort((a, b) => b.top.filter(Boolean).length - a.top.filter(Boolean).length || (b.restShare ?? 0) - (a.restShare ?? 0) || a.process.label.localeCompare(b.process.label))
 }
 
-/** What the session was: its worktree, then its PR number. With neither, the repo, else "No repo". */
-export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'pr'>): string {
+/** What the session was: its worktree, then its PR number. With neither, the repo; with no repo, its folder, else "No repo". */
+export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'pr'> & { readonly folder?: string | null }): string {
 	const repo = row.repo === null ? null : row.repo.split('/').at(-1)!
-	const place = row.worktree !== null && row.worktree !== '' ? row.worktree : (repo ?? 'No repo')
+	const place = row.worktree !== null && row.worktree !== '' ? row.worktree : (repo ?? (row.folder ? row.folder : 'No repo'))
 	const pr = row.pr === null ? null : row.pr.slice(row.pr.lastIndexOf('#'))
 	return pr !== null && pr.length > 1 ? `${place} · ${pr}` : place
 }

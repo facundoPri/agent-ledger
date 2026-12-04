@@ -10,10 +10,21 @@ export const SCREENS = [
 
 export type ScreenId = (typeof SCREENS)[number]['id']
 
+/**
+ * What narrows the Sessions list beyond the global range, repo and harness. `pr` is keyed `repo#number`; `model` is
+ * a session's top model; `q` is a text search. Absent: not filtered by it.
+ */
+export interface SessionsFilter {
+	readonly q?: string
+	readonly model?: string
+	readonly wt?: string
+	readonly pr?: string
+	readonly folder?: string
+}
+
 export type Route =
 	| { readonly kind: 'screen'; readonly screen: ScreenId }
-	/** Sessions filtered to the sessions linked to one PR, keyed `repo#number`. */
-	| { readonly kind: 'screen'; readonly screen: 'sessions'; readonly pr: string }
+	| ({ readonly kind: 'screen'; readonly screen: 'sessions' } & SessionsFilter)
 	/** Tools with one slow call open in the drawer over it, so the table keeps its place. */
 	| { readonly kind: 'screen'; readonly screen: 'tools'; readonly call: { readonly id: string; readonly spanId: string } }
 	| { readonly kind: 'session'; readonly id: string }
@@ -24,22 +35,48 @@ export type Route =
 
 export const DEFAULT_ROUTE: Route = { kind: 'screen', screen: 'plan' }
 
+/** The order the params are written in, so one filter has one hash. */
+const FILTER_KEYS = ['q', 'model', 'wt', 'pr', 'folder'] as const
+
+/** The filter a Sessions list route carries; empty for every other route. */
+export function sessionsFilterOf(route: Route): SessionsFilter {
+	if (route.kind !== 'screen' || route.screen !== 'sessions') return {}
+	const out: { -readonly [K in keyof SessionsFilter]: string } = {}
+	for (const key of FILTER_KEYS) if (key in route && (route as SessionsFilter)[key] !== undefined) out[key] = (route as SessionsFilter)[key]!
+	return out
+}
+
+export function sessionsHref(filter: SessionsFilter): string {
+	const params = FILTER_KEYS.filter((k) => filter[k] !== undefined && filter[k] !== '').map((k) => `${k}=${encodeURIComponent(filter[k]!)}`)
+	return params.length === 0 ? '#sessions' : `#sessions?${params.join('&')}`
+}
+
+function parseFilter(query: string): SessionsFilter | null {
+	const out: { -readonly [K in keyof SessionsFilter]: string } = {}
+	for (const pair of query.split('&')) {
+		const match = /^([a-z]+)=([^&=]+)$/.exec(pair)
+		const key = FILTER_KEYS.find((k) => k === match?.[1])
+		if (match === null || key === undefined || key in out) return null
+		try {
+			out[key] = decodeURIComponent(match[2]!)
+		} catch {
+			return null
+		}
+	}
+	return out
+}
+
 const isScreen = (value: string): value is ScreenId => SCREENS.some((s) => s.id === value)
 
 /**
- * Reads `#<screen>`, `#sessions?pr=<repo%23number>`, `#sessions/<id>`, `#sessions/<id>/req/<requestId>`,
+ * Reads `#<screen>`, `#sessions?q=&model=&wt=&pr=<repo%23number>&folder=` (any of them, each once), `#sessions/<id>`, `#sessions/<id>/req/<requestId>`,
  * `#sessions/<id>/call/<spanId>`, `#tools/call/<sessionId>/<spanId>` and `#settings`. Anything else is Plan.
  */
 export function parseHash(hash: string): Route {
 	const [path = '', query, ...extra] = hash.replace(/^#\/?/, '').split('?')
 	if (query !== undefined) {
-		const match = /^pr=([^&=]+)$/.exec(query)
-		if (path !== 'sessions' || extra.length > 0 || match === null) return DEFAULT_ROUTE
-		try {
-			return { kind: 'screen', screen: 'sessions', pr: decodeURIComponent(match[1]!) }
-		} catch {
-			return DEFAULT_ROUTE
-		}
+		const filter = path === 'sessions' && extra.length === 0 ? parseFilter(query) : null
+		return filter === null ? DEFAULT_ROUTE : { kind: 'screen', screen: 'sessions', ...filter }
 	}
 	const parts = path.split('/').map((p) => {
 		try {
@@ -67,7 +104,7 @@ export function routeHref(route: Route): string {
 	const enc = encodeURIComponent
 	switch (route.kind) {
 		case 'screen':
-			if ('pr' in route) return `#sessions?pr=${enc(route.pr)}`
+			if (route.screen === 'sessions') return sessionsHref(sessionsFilterOf(route))
 			if ('call' in route) return `#tools/call/${enc(route.call.id)}/${enc(route.call.spanId)}`
 			return `#${route.screen}`
 		case 'session':

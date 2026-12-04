@@ -256,7 +256,7 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 	}
 
 	const sessionCells = sumBy(all, (c) => `${localDay(c.at)}-${c.repo ?? 'x'}-${new Date(c.at).getHours() < 14 ? 'am' : 'pm'}`, (c) => c.at)
-	const sessionDims = { harness: new Dict(), repo: new Dict(), worktree: new Dict(), model: new Dict(), cls: new Dict(), pr: new Dict() }
+	const sessionDims = { harness: new Dict(), repo: new Dict(), worktree: new Dict(), folder: new Dict(), model: new Dict(), cls: new Dict(), pr: new Dict() }
 	const byId = new Map<string, Cell & { tokens: number }>()
 	for (const { key, c } of sessionCells) {
 		const id = `${key}-${c.harness}`
@@ -269,6 +269,7 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 		harness: ss.map(([, c]) => sessionDims.harness.id(c.harness)),
 		repo: ss.map(([, c]) => sessionDims.repo.id(c.repo)),
 		worktree: ss.map(([id, c]) => sessionDims.worktree.id(c.repo === null ? null : `${c.repo}-${id.slice(8, 10)}`)),
+		folder: ss.map(([, c]) => sessionDims.folder.id(c.repo === null ? '~/notes' : null)),
 		pr: ss.map(() => sessionDims.pr.id(null)),
 		start: ss.map(([, c]) => c.at),
 		end: ss.map(([, c]) => c.at + HOUR_MS),

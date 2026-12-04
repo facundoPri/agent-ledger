@@ -29,6 +29,12 @@ describe('session row', () => {
 		for (const gone of ['subagent', 'cached', '▼']) expect(out).not.toContain(gone)
 	})
 
+	test('a session with no repo is titled by its folder', () => {
+		const out = text(render({ repo: null, worktree: null, pr: null, folder: '~/notes' }))
+		expect(out).toContain('~/notes')
+		expect(out).not.toContain('No repo')
+	})
+
 	test('tokens without a price sit on the second line, not glued to the dollars', () => {
 		const html = render({ unpriced: 3, unpricedTokens: 2_800 })
 		expect(html).toContain('+2.80K')
