@@ -109,7 +109,7 @@ describe('first-run scenarios', () => {
 
 	test('team: the Team seat is one monthly row against its cap', () => {
 		const plan = screen('team', '#plan')
-		expect(plan).toMatch(/Claude Team Premium \$\d+ of \$150 cap Month/)
+		expect(plan).toMatch(/Claude Team Premium resets .* Period .*\$\d+ of \$150/)
 		expect(plan).not.toMatch(/Claude Team Premium[^$]*5 h/)
 	})
 

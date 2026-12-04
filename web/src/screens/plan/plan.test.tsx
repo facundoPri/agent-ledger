@@ -48,7 +48,7 @@ describe('Plan', () => {
 		expect(t).toContain('Limits per account, right now')
 		expect(t).toMatch(/Claude Max 20x .*5 h .*Week /)
 		expect(t).toMatch(/Codex Plus/)
-		expect(t).toMatch(/Acme Enterprise \(Claude Team\) \$\d+ of \$300 cap Month/)
+		expect(t).toMatch(/Acme Enterprise \(Claude Team\) resets Dec 1 Period \d+% → \d+% by Dec 1 \$\d+ of \$300 · \$\d+ left/)
 		expect(t).toContain('Not shown, no activity in 30 days: opencode')
 	})
 
@@ -94,11 +94,31 @@ describe('Plan', () => {
 		expect(render()).toContain('Where it went')
 	})
 
-	test('a monthly plan without windows shows the month meter and its cumulative spend against the cap', () => {
+	test('a monthly plan without windows shows the period meter and its cumulative spend against the cap', () => {
 		const t = text(render({ scenario: 'monthly', harnesses: ['claude'] }))
-		expect(t).toMatch(/Month \d+%/)
+		expect(t).toMatch(/Period \d+%/)
 		expect(t).toContain('This month')
 		expect(t).toContain('Cap')
+		expect(t).toContain('Even pace')
+	})
+
+	test('a capped plan in dollars: consumed, cap, percent, remaining, pace, projection, days left and the reset date', () => {
+		const t = text(render({ scenario: 'enterprise-usd', harnesses: ['claude'] }))
+		expect(t).toMatch(/Acme Enterprise \(Claude Team\) resets Dec \d+ Period \d+% (→ \d+% by Dec \d+|out by [A-Z][a-z]{2} \d+|cap reached) \$[\d,]+ of \$[\d,]+ · \$[\d,]+ left · ~ \$[\d.,]+\/day now/)
+		expect(t).toMatch(/\d+ days? left/)
+		expect(t).toContain('This period')
+		expect(t).not.toMatch(/[\d.]+[KMB] of [\d.]+[KMB] tokens/)
+	})
+
+	test('a capped plan in tokens reads in tokens whatever the unit switch says, and says what a token cap counts', () => {
+		const html = render({ scenario: 'enterprise-tokens', harnesses: ['claude'], unit: 'usd' })
+		const t = text(html)
+		expect(t).toMatch(/Period \d+% (→ \d+% by Dec \d+|out by [A-Z][a-z]{2} \d+|cap reached) [\d.]+[KMB] of [\d.]+[KMB] tokens[^·]*· [\d.]+[KMB] left · ~ [\d.]+[KMB]\/day now/)
+		expect(html).toContain('A token cap counts every token kind: input, output, cache read and cache write.')
+		expect(html).toContain('aria-label="Period used of the cap, in tokens"')
+		expect(t).toContain('This period')
+		const tokens = text(render({ scenario: 'enterprise-tokens', harnesses: ['claude'], unit: 'tokens' }))
+		expect(tokens).toMatch(/[\d.]+[KMB] of [\d.]+[KMB] tokens/)
 	})
 
 	test('missing prices read "no price" with tokens, never $0', () => {

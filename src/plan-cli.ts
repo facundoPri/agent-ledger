@@ -1,9 +1,9 @@
 import { claudeWindowsSource, formatAge, mergeClaudeSamples, type ClaudeWindowsSourceView } from './adapters/claude-statusline.ts'
 import type { OpencodeAdapterOptions } from './adapters/opencode.ts'
 import { detectSubscriptions, readSubscriptionSources, type ClaudeAccountOptions, type Subscription, type SubscriptionSources } from './adapters/subscriptions.ts'
-import { readMonthlyCap } from './budget-config.ts'
+import { readBudgetCap } from './budget-config.ts'
 import type { Provider, Request, Thread, WindowSample } from './domain.ts'
-import { buildBudgetView, type BudgetView } from './engine/budget.ts'
+import { buildBudgetView, type BudgetCap, type BudgetView } from './engine/budget.ts'
 import { priceRequest, type PriceSnapshot } from './engine/cost.ts'
 import { buildPlanView, indexSpend, type PlanView, type QuotaRejection, type SpendIndex, type SpendPoint, type WindowBurndown } from './engine/plan.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
@@ -25,7 +25,7 @@ export interface PlanData {
 	readonly errors: PlanErrors
 }
 
-/** Priced local spend, replays dropped: per provider for the windows, and all of it for the monthly cap. */
+/** Priced local spend, replays dropped: per provider for the windows. `all` is every request, priced or not, with its tokens, for the cap. */
 export interface PlanSpend {
 	readonly byProvider: ReadonlyMap<Provider, SpendIndex>
 	readonly all: readonly SpendPoint[]
@@ -39,7 +39,7 @@ export interface PlanSources {
 	readonly claudeSamples: readonly WindowSample[] | null
 	readonly codexSamples: readonly WindowSample[]
 	readonly claudeRejections: readonly QuotaRejection[]
-	readonly capUsd: number | null
+	readonly cap: BudgetCap | null
 	/** What the subscription list is built from: the Claude login, the statusline, Claude Code's cache and opencode. */
 	readonly subscriptionSources: SubscriptionSources
 	/** A source that failed to read: the other views still build. */
@@ -61,12 +61,15 @@ export function planSpend(threads: readonly Thread[], requests: readonly Request
 		const provider = providerOf.get(request.thread) ?? 'claude'
 		if (request.at > (lastRequestAt.get(provider) ?? -Infinity)) lastRequestAt.set(provider, request.at)
 		const priced = priceRequest(snapshots, request)
-		if (priced.costUsd === null || priced.costUsd <= 0) continue
-		const point = { at: request.at, costUsd: priced.costUsd }
+		const t = request.tokens
+		const tokens = t.uncached + t.cacheRead + t.cacheWrite5m + t.cacheWrite1h + t.output
+		const costUsd = priced.costUsd === null || priced.costUsd <= 0 ? 0 : priced.costUsd
+		// An unpriced request still counts against a cap in tokens; the dollar views skip points with no cost.
+		all.push({ at: request.at, costUsd, tokens })
+		if (costUsd === 0) continue
 		let list = points.get(provider)
 		if (list === undefined) points.set(provider, (list = []))
-		list.push(point)
-		all.push(point)
+		list.push({ at: request.at, costUsd })
 	}
 	return { byProvider: new Map([...points].map(([provider, list]) => [provider, indexSpend(list)])), all, lastRequestAt }
 }
@@ -79,13 +82,13 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 			return { value: null, error: error instanceof Error ? error.message : String(error) }
 		}
 	}
-	const cap = attempt(() => readMonthlyCap(resolveLedgerHome(options)))
+	const cap = attempt(() => readBudgetCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
 	return {
 		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageApiSamples, subscriptions.sources.usageCacheSamples, subscriptions.sources.importedSamples),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
-		capUsd: cap.value,
+		cap: cap.value,
 		subscriptionSources: subscriptions.sources,
 		errors: { cap: cap.error, subscriptions: subscriptions.error },
 	}
@@ -102,8 +105,8 @@ export function buildPlanData(spend: PlanSpend, sources: PlanSources, nowMs: num
 		sources.codexSamples.length === 0
 			? null
 			: buildPlanView({ provider: 'codex', samples: sources.codexSamples, spend: spend.byProvider.get('codex') ?? EMPTY_SPEND, nowMs })
-	const budget = buildBudgetView({ spend: spend.all, capUsd: sources.capUsd, nowMs, timeZone })
-	const subscriptions = detectSubscriptions({ nowMs, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+	const budget = buildBudgetView({ spend: spend.all, cap: sources.cap, nowMs, timeZone })
+	const subscriptions = detectSubscriptions({ nowMs, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, cap: sources.cap })
 	return { claude, codex, budget, subscriptions, windowsSource: { claude: claudeWindowsSource(sources.claudeSamples, nowMs) }, errors: sources.errors }
 }
 
@@ -186,14 +189,16 @@ export function formatPlanView(view: PlanView | null, provider: 'claude' | 'code
 
 export function formatBudgetView(view: BudgetView, format: 'text' | 'json' | 'summary'): string {
 	if (format === 'json') return JSON.stringify(view, null, 2)
+	const digits = view.unit === 'usd' ? 2 : 0
 	const lines = [
-		`budget month=${view.month} tz=${view.timeZone} status=${view.status} cap_usd=${num(view.capUsd, 2)} spent_usd=${num(view.spentUsd, 2)} remaining_usd=${num(view.remainingUsd, 2)}`,
-		`  avg_usd_per_day=${num(view.averageUsdPerDay, 2)} cadence_usd_per_day=${num(view.cadenceUsdPerDay, 2)} sustainable_usd_per_day=${num(view.sustainableUsdPerDay, 2)} projected_month_end_usd=${num(view.projectedMonthEndUsd, 2)}`,
+		`budget period=${view.periodStart}..${view.periodEnd} reset_day=${view.resetDay} unit=${view.unit} tz=${view.timeZone} status=${view.status} cap=${num(view.cap, digits)} spent=${num(view.spent, digits)} remaining=${num(view.remaining, digits)}`,
+		`  avg_per_day=${num(view.averagePerDay, digits)} cadence_per_day=${num(view.cadencePerDay, digits)} sustainable_per_day=${num(view.sustainablePerDay, digits)} projected_at_reset=${num(view.projectedAtEnd, digits)}`,
 		`  cap_reached_at=${iso(view.capReachedAt)}${view.capReachedProjected ? ' (projected)' : ''}`,
 	]
 	if (format === 'text') {
-		for (const day of view.days) lines.push(`  ${day.date} spent=${day.spentUsd.toFixed(2)} cumulative=${day.cumulativeUsd.toFixed(2)}`)
-		lines.push('costs are API-equivalent USD from local transcripts; set the cap with `agent-ledger budget set <usd>`')
+		for (const day of view.days) lines.push(`  ${day.date} spent=${day.spent.toFixed(digits)} cumulative=${day.cumulative.toFixed(digits)}`)
+		lines.push(view.unit === 'usd' ? 'costs are API-equivalent USD from local transcripts' : 'tokens of every kind (input, output, cache read, cache write) from local transcripts')
+		lines.push('set the cap with `agent-ledger budget set <usd>` or `agent-ledger budget set 600M --tokens --reset-day 15`')
 	}
 	return lines.join('\n')
 }
