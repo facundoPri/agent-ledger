@@ -65,9 +65,12 @@ function resolved(part: SessionsPart): Map<string, string> {
 	return out
 }
 
-test('pages of a ledger too big for one answer each fit the budget, and join back to the same rows', () => {
+test('pages of a ledger too big for one answer each fit the budget, and join back to the same rows', (t) => {
 	const part = syntheticPart([1500, 1500, 1500, 1500, 1500, 1500])
-	assert.ok(answerSize(part) > PART_BUDGET_BYTES, `unpaged is ${answerSize(part)} bytes, over the budget`)
+	// Over the budget by bytes, and past Orca's limit of 10,000 arrays and objects too.
+	const unpaged = answerSize(part, Number.POSITIVE_INFINITY)
+	assert.ok(unpaged > PART_BUDGET_BYTES, `unpaged is ${unpaged} bytes, over the budget`)
+	assert.equal(answerSize(part), Number.POSITIVE_INFINITY)
 	const pages = pageSessions(part)
 	assert.ok(pages.length >= 6)
 	for (const page of pages) assert.ok(answerSize(page) < PART_BUDGET_BYTES, `a page is ${answerSize(page)} bytes`)
@@ -77,9 +80,10 @@ test('pages of a ledger too big for one answer each fit the budget, and join bac
 	)
 	assert.equal(pages.reduce((n, p) => n + p.sessions.id.length, 0), 9000)
 	assert.deepEqual(resolved(joinSessionPages(pages)), resolved(part))
+	t.diagnostic(`unpaged ${unpaged} B; ${pages.length} pages, largest ${Math.max(...pages.map((p) => answerSize(p)))} B`)
 	// Tables hold only what a page uses; even with every folder in every month, the pages add little to the total.
 	const total = pages.reduce((n, p) => n + answerSize(p), 0)
-	assert.ok(total < answerSize(part) * 1.1, `${total} bytes in pages, ${answerSize(part)} unpaged`)
+	assert.ok(total < unpaged * 1.1, `${total} bytes in pages, ${unpaged} unpaged`)
 	assert.ok(pages.every((p) => p.dims.pr[0] === null))
 })
 
