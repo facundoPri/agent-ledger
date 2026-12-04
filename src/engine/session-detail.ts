@@ -27,6 +27,7 @@ import {
 	type SpanCarry,
 	type TimeBasis,
 	type ToolFamily,
+	inputTokensOf,
 } from './snapshot.ts'
 
 /** Marks per thread the timeline can draw; spans in the same bucket merge into one mark. */
@@ -62,6 +63,14 @@ export interface ThreadSummary {
 	readonly compactions: number
 	readonly usd: number | null
 	readonly unpriced: number
+	/** The one tool call that started this thread, with its size in tokens; `null` when no id ties the thread to a call, or the call started several. */
+	readonly spawn: SpawnCall | null
+}
+
+/** A subagent's spawn call. `inputTokens` is estimated from the arguments' length, `resultTokens` from the report's. */
+export interface SpawnCall {
+	readonly inputTokens: number | null
+	readonly resultTokens: number
 }
 
 export interface CauseTotal {
@@ -253,6 +262,12 @@ export interface SpanDetail {
 	readonly resultChars: number
 	/** Estimated from characters. */
 	readonly resultTokens: number
+	/** Characters of the call's arguments; `null` when the harness does not expose them. */
+	readonly inputChars: number | null
+	/** Estimated from characters. */
+	readonly inputTokens: number | null
+	/** The thread or threads this call started, from the id the transcript carries. `null` when it started none. */
+	readonly spawned: SpawnedThreads | null
 	readonly permissionSource: string | null
 	readonly permissionWaitMs: number | null
 	readonly subagentType: string | null
@@ -263,6 +278,20 @@ export interface SpanDetail {
 	/** Estimated. */
 	readonly carryTokens: number
 	readonly carryUsd: number | null
+}
+
+/** What the threads started by one call did. Several threads when one call started several (a workflow). */
+export interface SpawnedThreads {
+	readonly threads: number
+	readonly requests: number
+	readonly uncached: number
+	readonly cacheRead: number
+	readonly cacheWrite: number
+	readonly output: number
+	readonly usd: number | null
+	readonly unpriced: number
+	/** The first request of the first thread, the way into it. */
+	readonly firstRequest: string | null
 }
 
 export type SessionAnswer = SessionDetail | RequestDetail | SpanDetail
@@ -645,6 +674,37 @@ function threadOrder(models: ThreadModel[], facts: RequestFacts[][]): void {
 	facts.splice(0, facts.length, ...f)
 }
 
+/** The model that asked for a call: the one whose ratio sizes its arguments and result. */
+function callerModel(model: ThreadModel, index: number): string {
+	return model.requests[model.carries[index]!.calledBy ?? 0]?.model ?? ''
+}
+
+/**
+ * The call that started each child thread, tied only by the id the transcript carries: the child's `meta.json` names the
+ * `tool_use` id of the call that spawned it (`Thread.parent.toolUseId`), and a `tool_use` id is unique in a session, so it matches
+ * exactly across nested subagents too. A thread with no such id (every Codex thread) has no spawn call: no time or name guess.
+ */
+function spawnLinks(models: readonly ThreadModel[]): { byThread: Map<string, SpawnCall>; children: Map<string, number[]> } {
+	const children = new Map<string, number[]>()
+	models.forEach((model, i) => {
+		const id = model.thread.parent?.toolUseId
+		if (id === undefined) return
+		children.set(id, [...(children.get(id) ?? []), i])
+	})
+	const byThread = new Map<string, SpawnCall>()
+	if (children.size === 0) return { byThread, children }
+	for (const model of models) {
+		model.spans.forEach((span, s) => {
+			const kids = children.get(span.toolUseId)
+			if (kids === undefined) return
+			// A call that started several threads returned one report: no thread gets a share of it.
+			if (kids.length !== 1) return
+			byThread.set(models[kids[0]!]!.thread.id, { inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens })
+		})
+	}
+	return { byThread, children }
+}
+
 /** One session's facts, built once and answered many times: the list, each request, each tool call. */
 export interface SessionModel {
 	readonly input: SessionDetailInput
@@ -675,7 +735,8 @@ const byteLength = (value: unknown): number => answerSize(value)
 export function answerSession(session: SessionModel, query: SessionQuery): SessionAnswer | null {
 	const { input, models, facts, events, codex } = session
 	if (query.req !== undefined) return requestDetail(input, models, facts, query.req)
-	if (query.span !== undefined) return spanDetail(input, models, query.span)
+	if (query.span !== undefined) return spanDetail(input, models, facts, query.span)
+	const spawns = spawnLinks(models)
 
 	const threads: ThreadSummary[] = models.map((model, i) => {
 		const list = facts[i]!
@@ -690,6 +751,7 @@ export function answerSession(session: SessionModel, query: SessionQuery): Sessi
 			compactions: list.filter((f) => f.compaction).length,
 			usd: usd === null ? null : roundUsd(usd),
 			unpriced: list.filter((f) => f.usd === null).length,
+			spawn: spawns.byThread.get(model.thread.id) ?? null,
 		}
 	})
 	const all = facts.flat()
@@ -801,7 +863,26 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 	return null
 }
 
-function spanDetail(input: SessionDetailInput, models: readonly ThreadModel[], id: string): SpanDetail | null {
+function spawnedBy(models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): SpawnedThreads | null {
+	const kids = spawnLinks(models).children.get(id)
+	if (kids === undefined) return null
+	const all = kids.flatMap((k) => facts[k]!)
+	const priced = all.filter((f) => f.usd !== null)
+	const sum = (pick: (f: RequestFacts) => number) => all.reduce((acc, f) => acc + pick(f), 0)
+	return {
+		threads: kids.length,
+		requests: all.length,
+		uncached: sum((f) => f.request.tokens.uncached),
+		cacheRead: sum((f) => f.request.tokens.cacheRead),
+		cacheWrite: sum((f) => f.request.tokens.cacheWrite5m + f.request.tokens.cacheWrite1h),
+		output: sum((f) => f.request.tokens.output),
+		usd: priced.length === 0 ? null : roundUsd(priced.reduce((acc, f) => acc + f.usd!, 0)),
+		unpriced: all.length - priced.length,
+		firstRequest: facts[kids[0]!]![0]?.request.id ?? null,
+	}
+}
+
+function spanDetail(input: SessionDetailInput, models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): SpanDetail | null {
 	for (const model of models) {
 		const index = model.spans.findIndex((span) => span.toolUseId === id)
 		if (index === -1) continue
@@ -829,6 +910,9 @@ function spanDetail(input: SessionDetailInput, models: readonly ThreadModel[], i
 			chained: span.chain === true,
 			resultChars: span.resultChars,
 			resultTokens: carry.resultTokens,
+			inputChars: span.inputChars ?? null,
+			inputTokens: inputTokensOf(span, callerModel(model, index)),
+			spawned: spawnedBy(models, facts, id),
 			permissionSource: span.permissionSource ?? null,
 			permissionWaitMs: span.permissionWaitMs ?? null,
 			subagentType: span.subagentType,

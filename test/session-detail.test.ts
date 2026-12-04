@@ -176,6 +176,47 @@ test('request and tool call drill-downs answer in full', () => {
 	assert.equal(buildSessionAnswer(i, { id: 's', span: 'nope' }), null)
 })
 
+test('a call sizes its arguments, and a subagent call is tied to its thread only by the id the transcript carries', () => {
+	const base = claudeSession()
+	const spans: ToolSpan[] = [
+		span('s', 't1', T0 + 10_000, 5_000, { inputChars: 237 }),
+		span('s', 'agent1', T0 + MIN + 1_000, 90_000, { tool: 'Agent', subagentType: 'general-purpose', inputChars: 474, resultChars: 2_370 }),
+		span('s', 'noargs', T0 + 2_000, 1_000),
+	]
+	const linked = input({
+		...base,
+		threads: [thread('s'), thread('sub', { sessionId: 's', source: 'subagent', agentType: 'general-purpose', parent: { thread: 's' as ThreadId, toolUseId: 'agent1' } })],
+		timeline: { toolSpans: spans, wakes: [], compactions: [], errors: [], outOfOrder: 0 },
+	})
+	const t1 = buildSessionAnswer(linked, { id: 's', span: 't1' }) as SpanDetail
+	assert.equal(t1.inputChars, 237)
+	assert.equal(t1.inputTokens, 100, '237 characters at 2.37 per token')
+	assert.equal(t1.spawned, null)
+	assert.equal((buildSessionAnswer(linked, { id: 's', span: 'noargs' }) as SpanDetail).inputTokens, null, 'no length, no guess')
+
+	const call = buildSessionAnswer(linked, { id: 's', span: 'agent1' }) as SpanDetail
+	assert.equal(call.inputTokens, 200)
+	assert.equal(call.resultTokens, 1_000)
+	assert.equal(call.spawned?.threads, 1)
+	assert.equal(call.spawned?.requests, 1)
+	assert.equal(call.spawned?.cacheWrite, 9_000)
+	assert.equal(call.spawned?.firstRequest, 'sub:0')
+	assert.ok((call.spawned?.usd ?? 0) > 0)
+
+	const list = buildSessionAnswer(linked, { id: 's' }) as SessionDetail
+	assert.deepEqual(list.threads.find((t) => t.id === 'sub')?.spawn, { inputTokens: 200, resultTokens: 1_000 })
+	assert.equal(list.threads.find((t) => t.id === 's')?.spawn, null)
+
+	const unlinked = buildSessionAnswer({ ...linked, threads: base.threads }, { id: 's' }) as SessionDetail
+	assert.equal(unlinked.threads.find((t) => t.id === 'sub')?.spawn, null, 'the thread names a call that is not in the session')
+
+	const twin = thread('sub2', { sessionId: 's', source: 'subagent', agentType: 'general-purpose', parent: { thread: 's' as ThreadId, toolUseId: 'agent1' } })
+	const shared = input({ ...linked, threads: [...linked.threads, twin], requests: [...linked.requests, request('sub2', 0, T0 + MIN + 2_000)] })
+	const both = buildSessionAnswer(shared, { id: 's' }) as SessionDetail
+	assert.deepEqual(['sub', 'sub2'].map((id) => both.threads.find((t) => t.id === id)?.spawn), [null, null], 'one report for two threads is split between neither')
+	assert.equal((buildSessionAnswer(shared, { id: 's', span: 'agent1' }) as SpanDetail).spawned?.threads, 2)
+})
+
 test('spans merge per time bucket and every call is counted', () => {
 	const spans: ToolSpan[] = []
 	for (let k = 0; k < 6_180; k += 1) spans.push(span('s', `t${k}`, T0 + k * 2_000, k === 4_001 ? 60_000 : 900, { cls: k % 3 === 0 ? 'test' : 'git' }))

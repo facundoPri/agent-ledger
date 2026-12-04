@@ -211,6 +211,11 @@ export function resultTokensOf(span: ToolSpan, model: string): number {
 	return Math.round(span.resultChars / defaultRatioFor('tool_result', modelFamily(model)))
 }
 
+/** Estimated tokens of a call's arguments, from their serialized characters at the ratio of a result. `null` when the harness gave no length. */
+export function inputTokensOf(span: ToolSpan, model: string): number | null {
+	return span.inputChars === undefined ? null : Math.round(span.inputChars / defaultRatioFor('tool_result', modelFamily(model)))
+}
+
 /** Where a tool call sits among its thread's requests: the request that asked for it, the first that read it, how many carried it. */
 export interface SpanCarry {
 	readonly calledBy: number | null
@@ -392,6 +397,8 @@ export interface SnapshotInput {
 	readonly version: string
 	readonly builtAt: number
 	readonly timeZone: string
+	/** The home directory of this machine, so a session's folder can read `~/…`. Left out: folders stay as written. */
+	readonly homeDir?: string
 }
 
 interface PartBase<N extends SnapshotPartName> {
@@ -646,6 +653,8 @@ export interface SessionsPart extends PartBase<'sessions'> {
 		readonly harness: string[]
 		readonly repo: (string | null)[]
 		readonly worktree: (string | null)[]
+		/** The working directory of the session's first request, the home directory as `~`. `null`: none recorded. */
+		readonly folder: (string | null)[]
 		readonly model: string[]
 		readonly cls: (string | null)[]
 		readonly pr: (string | null)[]
@@ -658,6 +667,7 @@ export interface SessionsPart extends PartBase<'sessions'> {
 		readonly harness: number[]
 		readonly repo: number[]
 		readonly worktree: number[]
+		readonly folder: number[]
 		readonly start: number[]
 		readonly end: number[]
 		readonly threads: number[]
@@ -765,6 +775,18 @@ function threadInfos(threads: readonly Thread[], codexThreads: readonly CodexThr
 		})
 	}
 	return infos
+}
+
+/** The working directory of the session's first request that has one, with the home directory written as `~`. */
+export function sessionFolder(requests: readonly Request[], homeDir: string | undefined): string | null {
+	let first: Request | undefined
+	for (const request of requests) if (request.cwd !== null && request.cwd !== '' && (first === undefined || request.at < first.at)) first = request
+	if (first === undefined) return null
+	const cwd = first.cwd!.length > 1 ? first.cwd!.replace(/[\\/]+$/, '') : first.cwd!
+	const home = homeDir === undefined ? '' : homeDir.replace(/[\\/]+$/, '')
+	if (home === '') return cwd
+	if (cwd === home) return '~'
+	return cwd.startsWith(`${home}/`) || cwd.startsWith(`${home}\\`) ? `~${cwd.slice(home.length)}` : cwd
 }
 
 const UNKNOWN_THREAD = (thread: ThreadId): ThreadInfo => ({
@@ -1231,6 +1253,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		harness: new Dict<string>(),
 		repo: new Dict<string | null>(),
 		worktree: new Dict<string | null>(),
+		folder: new Dict<string | null>(),
 		model: new Dict<string>(),
 		cls: new Dict<string | null>(),
 		pr: new Dict<string | null>(),
@@ -1244,6 +1267,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		harness: [],
 		repo: [],
 		worktree: [],
+		folder: [],
 		start: [],
 		end: [],
 		threads: [],
@@ -1308,6 +1332,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		sessionCols.harness.push(ssDims.harness.id(main.harness))
 		sessionCols.repo.push(ssDims.repo.id(main.repo))
 		sessionCols.worktree.push(ssDims.worktree.id(main.worktree))
+		sessionCols.folder.push(ssDims.folder.id(sessionFolder(requests, input.homeDir)))
 		sessionCols.start.push(requests.reduce((min, request) => Math.min(min, request.at), Number.POSITIVE_INFINITY))
 		sessionCols.end.push(requests.reduce((max, request) => Math.max(max, request.at), Number.NEGATIVE_INFINITY))
 		sessionCols.threads.push(members.length)
@@ -1364,6 +1389,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 			harness: ssDims.harness.values,
 			repo: ssDims.repo.values,
 			worktree: ssDims.worktree.values,
+			folder: ssDims.folder.values,
 			model: ssDims.model.values,
 			cls: ssDims.cls.values,
 			pr: ssDims.pr.values,

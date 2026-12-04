@@ -50,9 +50,13 @@ _Avoid_: Forecast, ETA
 The 5 h windows inside the open weekly window. A 5 h window starts with the first use after the previous one expired, not on a fixed clock. It is `exact` when a window sample names its reset, and `estimated` when it starts at the first local use after the previous window ended. Time without use has no window. A window can reset early: when the next sampled window starts before its reset, it ends at that start, or at its own last reading if that comes later.
 _Avoid_: Session, block
 
-**Monthly cap**:
-`budget.monthlyUsd` in `config.json`: the API-equivalent dollars the owner allows in one calendar month of the local time zone.
-_Avoid_: Budget limit, spend limit
+**Cap**:
+`budget.cap` in `config.json`, `{ unit: "usd" | "tokens", amount, resetDay }`: what a capped plan allows in one period. A token cap counts every token kind (input, output, cache read, cache write). `budget.monthlyUsd` reads as `{ unit: "usd", resetDay: 1 }`, and `budget.cap` wins when both are set.
+_Avoid_: Budget limit, spend limit, Monthly cap
+
+**Period**:
+The span a cap counts over: from the latest reset day to the next, in the local time zone. A reset day past the month's end is the month's last day. The Plan row of a capped subscription is its Period row.
+_Avoid_: Billing month
 
 **Journal**:
 The append-only NDJSON files that hold facts with no other home, such as Orca dispatch rows, bot item events, and orchestration messages that Orca may prune. Item events and messages keep ids, kinds, statuses, times, and text lengths, never text.
@@ -76,18 +80,22 @@ _Avoid_: Trigger, cause
 
 **Repo**:
 The git repository a session ran in, identified by the git common dir and its remote, or by the Orca `workspaces/<repo>/<worktree>` path when the worktree is gone. A Thread stores it as `repo_key`, and `repo_resolution` says which step matched: `git`, `orca-path`, or `none`. Replaces "workspace" in filters.
-_Avoid_: Workspace, project, folder, directory (a worktree is one checkout of a repo and does not split it)
+_Avoid_: Workspace, project, directory (a worktree is one checkout of a repo and does not split it)
 
 **Others**:
-Sessions outside any repo, such as general orchestrators. A Thread whose `repo_resolution` is `none`.
+Sessions outside any repo, such as general orchestrators. A Thread whose `repo_resolution` is `none`. The Repos screen calls the row "No repo"; the global repo filter keeps "Others".
 _Avoid_: Unknown, uncategorized
+
+**Folder**:
+The working directory of a session's first request that has one, with the home directory written as `~`. A path only. Inside a repo the Repos screen shows it from the worktree or repo root; a session with none is "unknown folder".
+_Avoid_: Directory, workspace
 
 **Harness**:
 The agent program that ran a session: Claude Code, Codex, Antigravity, opencode, or pi. A GPT model run inside Claude Code belongs to the Claude harness but does not spend the Claude subscription. `Thread.provider` names the harness.
 _Avoid_: Provider (in screens and filters), tool, client
 
 **Subscription**:
-A plan found on this machine for one harness and one account. It has plan windows, a monthly cost, or pay per token.
+A plan found on this machine for one harness and one account. It has plan windows, a capped period, or pay per token.
 _Avoid_: Account (an account is who owns the plan), license
 
 **Effort**:
