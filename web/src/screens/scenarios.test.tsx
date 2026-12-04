@@ -22,6 +22,7 @@ interface Loaded {
 const held = vi.hoisted(() => ({ current: null as null | { parts: Record<string, unknown>; plan: unknown; prices: Record<string, unknown> } }))
 vi.mock('@/orca', () => ({ host: { request: async () => ({}), on: () => ({ dispose() {} }) } }))
 vi.mock('@/shell/use-snapshot-part', () => ({ useSnapshotPart: (name: string) => ({ kind: 'ready', part: held.current!.parts[name] }) }))
+vi.mock('@/shell/use-sessions-part', () => ({ useSessionsPart: () => ({ kind: 'ready', part: held.current!.parts.sessions }) }))
 vi.mock('./plan/use-plan', () => ({ usePlan: () => ({ kind: 'ready', ...(held.current!.plan as object), errorName: null }) }))
 vi.mock('./settings/use-prices', () => ({
 	usePrices: () => ({ state: { kind: 'ready', ...held.current!.prices, savedAt: null }, save: async () => ({ ok: true }), reset: async () => ({ ok: true }) }),

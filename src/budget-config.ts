@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONFIG_FILENAME } from './adapters/github.ts'
-import type { BudgetCap } from './engine/budget.ts'
+import { isValidCap, isValidResetDay, type BudgetCap } from './engine/budget.ts'
 import { withFileLock } from './store.ts'
 
 export class BudgetConfigError extends Error {
@@ -43,14 +43,6 @@ export function readBudgetCap(ledgerHome: string): BudgetCap | null {
 	if (monthlyUsd === undefined || monthlyUsd === null) return null
 	if (!isValidCap(monthlyUsd)) throw new BudgetConfigError('budget.monthlyUsd in config.json must be a positive number')
 	return { unit: 'usd', amount: monthlyUsd, resetDay: 1 }
-}
-
-export function isValidCap(value: unknown): value is number {
-	return typeof value === 'number' && Number.isFinite(value) && value > 0
-}
-
-export function isValidResetDay(value: unknown): value is number {
-	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
 }
 
 /**

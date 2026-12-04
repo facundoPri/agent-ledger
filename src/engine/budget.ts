@@ -10,6 +10,22 @@ export interface BudgetCap {
 	readonly resetDay: number
 }
 
+export function isValidCap(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+export function isValidResetDay(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
+}
+
+const AMOUNT_SUFFIX: Readonly<Record<string, number>> = { k: 1e3, m: 1e6, b: 1e9 }
+
+/** `400`, `600M`, `1.5B`: a number with an optional K, M or B. Anything else is read by `Number`, so it may be NaN. */
+export function parseCapAmount(text: string): number {
+	const match = /^(\d+(?:\.\d+)?)([kmb])?$/i.exec(text)
+	return match === null ? Number(text) : Number(match[1]) * (match[2] === undefined ? 1 : AMOUNT_SUFFIX[match[2].toLowerCase()]!)
+}
+
 export interface BudgetDay {
 	/** `YYYY-MM-DD` in the view's time zone. */
 	readonly date: string
