@@ -49,6 +49,9 @@ const daily = {
 	output: [100, 50, 0, 0, 0, 0],
 	usd: [2.5, 0.4, null, 9, null, 0.01],
 	unpriced: [0, 0, 1, 0, 1, 0],
+	usdUncached: [2.5, 0.4, null, 9, null, 0.01],
+	usdCacheRead: [0, 0, null, 0, null, 0],
+	usdCacheWrite: [0, 0, null, 0, null, 0],
 }
 const core = { part: 'core', version: 'cache|pv1|ctx', builtAt: 1, timeZone: 'UTC', dims, daily, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
 const filters = (unit: 'usd' | 'tokens' = 'usd'): ResolvedFilters => ({ range: { from: '2026-11-01' as IsoDay, to: '2026-11-28' as IsoDay }, harnesses: new Set(['claude', 'codex', 'gemini']), repo: { kind: 'all' }, unit, priced: true })

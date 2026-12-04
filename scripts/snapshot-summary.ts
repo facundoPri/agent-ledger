@@ -70,6 +70,8 @@ try {
 		if (size >= PART_BUDGET_BYTES) over.push(`part ${name}`)
 		print(`part ${name}: ${kb(size)} (JSON ${kb(Buffer.byteLength(JSON.stringify(snapshot.parts[name])))})${size >= PART_BUDGET_BYTES ? `  OVER ${kb(PART_BUDGET_BYTES)}` : ''}`)
 	}
+	const { usdUncached, usdCacheRead, usdCacheWrite } = snapshot.parts.core.daily
+	print(`core daily: ${usdUncached.length} rows; the three dollars-by-kind columns weigh ${kb(answerSize([usdUncached, usdCacheRead, usdCacheWrite]))}`)
 	for (const cov of snapshot.parts.core.coverage) {
 		const pct = (n: number) => (cov.requests === 0 ? '-' : `${((100 * n) / cov.requests).toFixed(1)} %`)
 		print(`coverage ${cov.harness}: ${cov.requests} requests, effort ${pct(cov.effortKnown)}, repo ${pct(cov.repoResolved)}, priced ${pct(cov.priced)}, time own ${pct(cov.timeOwn)} / interpolated ${pct(cov.timeInterpolated)} / none ${pct(cov.timeNone)}, replays dropped ${cov.replaysDropped}`)

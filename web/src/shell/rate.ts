@@ -29,3 +29,7 @@ export function rateChange(current: RateInput, previous: RateInput): number | nu
 
 /** "$1.84". Always two decimals under $100: a rate would lose its cents at one. */
 export const formatRate = (rate: number): string => (rate >= 100 ? formatUsd(rate) : `$${rate.toFixed(2)}`)
+
+/** What the popover on a rate says, one text for every screen that shows it. `partial`: some row is partly priced, so the rate is an estimate. */
+export const rateExplain = (partial: boolean): string =>
+	`Priced dollars ÷ (tokens of the priced rows ÷ 1M). Tokens are uncached input, cache read, cache write and output. Rows with no price are in neither. ${partial ? "Some rows are partly priced and count their unpriced requests at the row's average size, so this is an estimate." : 'Every row is wholly priced or wholly unpriced, so this is exact.'} A low rate means most tokens are cache reads.`
