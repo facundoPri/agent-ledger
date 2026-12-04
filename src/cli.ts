@@ -26,7 +26,8 @@ import { loadAntigravityDoctor } from './antigravity-doctor.ts'
 import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
 import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
-import { isValidCap, writeMonthlyCap, writeUsageApiEnabled } from './budget-config.ts'
+import { isValidCap, isValidResetDay, writeBudgetCap, writeUsageApiEnabled } from './budget-config.ts'
+import type { BudgetCap } from './engine/budget.ts'
 import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
 import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
@@ -147,7 +148,7 @@ export type CliCommand =
 	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
 	| { readonly kind: 'windows-import-codexbar'; readonly from: string | null }
 	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
-	| { readonly kind: 'budget-set'; readonly capUsd: number | null }
+	| { readonly kind: 'budget-set'; readonly cap: BudgetCap | null }
 	| { readonly kind: 'claude-usage-api'; readonly action: 'enable' | 'disable' | 'status' }
 	| { readonly kind: 'statusline-record' }
 	| { readonly kind: 'statusline-install'; readonly action: 'install' | 'uninstall'; readonly dryRun: boolean }
@@ -192,6 +193,35 @@ function parseFormatFlag(
 		return { matched: true, format: 'summary', conflict: false }
 	}
 	return { matched: false, format: current, conflict: false }
+}
+
+const AMOUNT_SUFFIX: Readonly<Record<string, number>> = { k: 1e3, m: 1e6, b: 1e9 }
+
+/** `400`, `600M`, `1.5B`: a positive number with an optional K, M or B. */
+function parseAmount(text: string): number {
+	const match = /^(\d+(?:\.\d+)?)([kmb])?$/i.exec(text)
+	return match === null ? Number(text) : Number(match[1]) * (match[2] === undefined ? 1 : AMOUNT_SUFFIX[match[2].toLowerCase()]!)
+}
+
+const BUDGET_SET_USAGE = 'budget set takes an amount, for example `budget set 400` or `budget set 600M --tokens --reset-day 15`'
+
+function parseBudgetSet(args: readonly string[]): Extract<CliCommand, { kind: 'error' | 'budget-set' }> {
+	let unit: BudgetCap['unit'] = 'usd'
+	let resetDay = 1
+	let amount: number | null = null
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i]!
+		if (arg === '--tokens') unit = 'tokens'
+		else if (arg === '--usd') unit = 'usd'
+		else if (arg === '--reset-day' || arg.startsWith('--reset-day=')) {
+			const value = arg === '--reset-day' ? args[(i += 1)] : arg.slice('--reset-day='.length)
+			resetDay = value !== undefined && /^\d+$/.test(value) ? Number(value) : NaN
+			if (!isValidResetDay(resetDay)) return { kind: 'error', message: '--reset-day takes a day of the month from 1 to 31' }
+		} else if (amount === null && !arg.startsWith('--')) amount = parseAmount(arg)
+		else return { kind: 'error', message: BUDGET_SET_USAGE }
+	}
+	if (amount === null || !isValidCap(amount)) return { kind: 'error', message: BUDGET_SET_USAGE }
+	return { kind: 'budget-set', cap: { unit, amount, resetDay } }
 }
 
 interface ParsedQueryFlags {
@@ -403,10 +433,8 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 
 	if (command === 'budget') {
 		if (rest[0] === 'set' || rest[0] === 'clear') {
-			if (rest[0] === 'clear') return rest.length === 1 ? { kind: 'budget-set', capUsd: null } : { kind: 'error', message: 'budget clear takes no arguments' }
-			const value = rest.length === 2 ? Number(rest[1]) : NaN
-			if (!isValidCap(value)) return { kind: 'error', message: 'budget set takes one positive USD amount, for example `budget set 400`' }
-			return { kind: 'budget-set', capUsd: value }
+			if (rest[0] === 'clear') return rest.length === 1 ? { kind: 'budget-set', cap: null } : { kind: 'error', message: 'budget clear takes no arguments' }
+			return parseBudgetSet(rest.slice(1))
 		}
 		let format: CliOutputFormat | null = null
 		for (const token of rest) {
@@ -1506,9 +1534,10 @@ const USAGE = [
 	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
 	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger windows [--provider claude|codex] [--json|--summary]',
-	'  agent-ledger windows import-codexbar [--from <CodexBar history dir>]',
+	...(process.platform === 'darwin' ? ['  agent-ledger windows import-codexbar [--from <CodexBar history dir>]'] : []),
 	'  agent-ledger budget [--json|--summary]',
-	'  agent-ledger budget set <usd> | budget clear',
+	'  agent-ledger budget set <usd> | budget set <amount> [--tokens] [--reset-day <1-31>] | budget clear',
+	'    amount takes K, M or B: `budget set 600M --tokens --reset-day 15`',
 	'  agent-ledger claude-usage-api enable | disable | status',
 	'  agent-ledger statusline install [--dry-run] | statusline uninstall [--dry-run]',
 	'  agent-ledger statusline record   (reads the Claude Code statusline JSON on stdin; the installed statusline runs it)',
@@ -1943,8 +1972,9 @@ export async function runCli(
 			}
 		}
 		case 'budget-set': {
-			await writeMonthlyCap(resolveLedgerHome(syncOptions), command.capUsd)
-			io.stdout(command.capUsd === null ? 'budget: monthly cap cleared' : `budget: monthly cap set to ${command.capUsd} USD`)
+			await writeBudgetCap(resolveLedgerHome(syncOptions), command.cap)
+			const cap = command.cap
+			io.stdout(cap === null ? 'budget: cap cleared' : `budget: cap set to ${cap.amount} ${cap.unit === 'usd' ? 'USD' : 'tokens'}, the period resets on day ${cap.resetDay} of the month`)
 			return 0
 		}
 		case 'sessions': {

@@ -3,10 +3,11 @@ import { join } from 'node:path'
 import { readGitIdentity } from './adapters/git.ts'
 import { projectOf, repoKeyOfGit, resolveRepo, workspaceRepoDir, type RepoRef, type RepoRoot } from './engine/project.ts'
 
-/** Repo roots from `<orcaDir>/profiles/local-default/orca-data.json`. Returns none when the file is missing or malformed. */
-export function readRepoRoots(orcaDir: string): RepoRoot[] {
+const DEFAULT_PROFILE = 'local-default'
+
+function readProfileRoots(file: string): RepoRoot[] {
 	try {
-		const parsed: unknown = JSON.parse(readFileSync(join(orcaDir, 'profiles', 'local-default', 'orca-data.json'), 'utf8'))
+		const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
 		const repos = typeof parsed === 'object' && parsed !== null ? (parsed as { repos?: unknown }).repos : undefined
 		const roots: RepoRoot[] = []
 		for (const repo of Array.isArray(repos) ? repos : []) {
@@ -17,6 +18,36 @@ export function readRepoRoots(orcaDir: string): RepoRoot[] {
 	} catch {
 		return []
 	}
+}
+
+/**
+ * Repo roots from every `<orcaDir>/profiles/<profile>/orca-data.json`, `local-default` first and the others by name.
+ * A repo already listed by an earlier profile (same name or same path) is skipped, so the default profile wins and nothing
+ * counts twice. Within one profile every entry is kept as before, so a single profile resolves exactly as it always did.
+ * Returns none when no file is readable.
+ */
+export function readRepoRoots(orcaDir: string): RepoRoot[] {
+	let profiles: string[] = []
+	try {
+		profiles = readdirSync(join(orcaDir, 'profiles'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+	} catch {
+		// No profiles folder: no Orca, or one that has not been set up.
+	}
+	profiles.sort((a, b) => (a === DEFAULT_PROFILE ? -1 : b === DEFAULT_PROFILE ? 1 : a < b ? -1 : a > b ? 1 : 0))
+	const names = new Set<string>()
+	const paths = new Set<string>()
+	const roots: RepoRoot[] = []
+	for (const profile of profiles) {
+		const fresh = readProfileRoots(join(orcaDir, 'profiles', profile, 'orca-data.json')).filter(
+			(root) => !names.has(root.name) && !paths.has(root.path),
+		)
+		for (const root of fresh) {
+			names.add(root.name)
+			paths.add(root.path)
+			roots.push(root)
+		}
+	}
+	return roots
 }
 
 /** The key of the first live worktree under an Orca repo folder, so a deleted worktree joins the repo its siblings are in. */

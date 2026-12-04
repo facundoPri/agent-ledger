@@ -263,7 +263,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 										</Basis>
 									)}{' '}
 									(arguments) · out{' '}
-									<Basis kind="estimated" explain="From the characters of the call's result. The text is not kept.">
+									<Basis kind="estimated" explain="Estimated from the number of characters in the result. The text is not kept.">
 										{tok(c.resultTokens)}
 									</Basis>{' '}
 									(result)
@@ -299,7 +299,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose }: CallDrillProps)
 								['Carried by', `${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`],
 								c.carriedBy > 0 && [
 									'Carry cost',
-									<Basis kind="estimated" explain="The result's tokens read again by every later request of the thread, until a compaction drops them.">
+									<Basis kind="estimated" explain="What it cost to read this result again in every later request of the thread, until a compaction drops it.">
 										<Amount usd={c.carryUsd} tokens={c.carryTokens} unit={unit} />
 									</Basis>,
 								],

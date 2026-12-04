@@ -44,6 +44,10 @@ describe('shell', () => {
 		if (mark !== undefined) expect(html).toContain(mark)
 	})
 
+	test.each(['#plan', '#models', '#sessions', '#repos', '#settings'])('%s keeps its h1 for screen readers only, since the nav names the screen', (hash) => {
+		expect(/<h1([^>]*)>/.exec(render(hash))?.[1]).toContain('sr-only')
+	})
+
 	test('one navigation row with the five screens, the current one marked', () => {
 		const html = render('#tools')
 		const links = [...html.matchAll(/<a href="#\w+"([^>]*)>(\w+)<\/a>/g)].map((m) => [m[2], m[1]!.includes('aria-current="page"')])

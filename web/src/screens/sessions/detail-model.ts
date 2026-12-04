@@ -1,6 +1,7 @@
 import { ADDITION_KINDS, type AdditionKind } from '../../../../src/domain.ts'
 import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 import type { Unit } from '@/shell/filters'
+import { overlapsStretch, stretchMask, type Stretch } from './stretch'
 
 /** A thread's share of the detail: its request rows (in order), its tool marks and its activity, by index. */
 export interface ThreadView {
@@ -90,11 +91,13 @@ export interface ModelRoleRow {
 }
 
 /** Requests, dollars and tokens by model and role, sorted by the unit. A merged row counts all its requests under its largest model. */
-export function modelRoles(d: SessionDetail, unit: Unit = 'usd'): ModelRoleRow[] {
+export function modelRoles(d: SessionDetail, unit: Unit = 'usd', stretch: Stretch | null = null): ModelRoleRow[] {
 	const roleOf = new Map(d.threads.map((t) => [t.id, t.role === 'subagent' ? 'subagent' : 'main'] as const))
 	const acc = new Map<string, { model: string; role: 'main' | 'subagent'; requests: number; usd: number; priced: boolean; tokens: number; unpriced: number; unpricedTokens: number }>()
 	const r = d.requests.rows
+	const keep = stretchMask(d, stretch)
 	for (let i = 0; i < r.id.length; i += 1) {
+		if (keep !== null && !keep[i]) continue
 		const model = rowModel(d, i)
 		const role = roleOf.get(d.requests.dims.thread[r.thread[i]!]!) ?? 'main'
 		const key = `${model}|${role}`
@@ -115,10 +118,12 @@ export function modelRoles(d: SessionDetail, unit: Unit = 'usd'): ModelRoleRow[]
 }
 
 /** Share of requests per effort, largest first. */
-export function effortMix(d: SessionDetail): { effort: string; share: number }[] {
+export function effortMix(d: SessionDetail, stretch: Stretch | null = null): { effort: string; share: number }[] {
 	const acc = new Map<string, number>()
+	const keep = stretchMask(d, stretch)
 	let total = 0
 	d.requests.rows.n.forEach((n, i) => {
+		if (keep !== null && !keep[i]) return
 		acc.set(rowEffort(d, i), (acc.get(rowEffort(d, i)) ?? 0) + n)
 		total += n
 	})
@@ -197,10 +202,11 @@ export interface ToolTime {
 }
 
 /** Tool time by class over every thread, longest first. */
-export function toolsByTime(d: SessionDetail): ToolTime[] {
+export function toolsByTime(d: SessionDetail, stretch: Stretch | null = null): ToolTime[] {
 	const s = d.spans.rows
 	const acc = new Map<number, { ms: number; calls: number; errors: number; marks: number[] }>()
 	for (let i = 0; i < s.cls.length; i += 1) {
+		if (!overlapsStretch(stretch, s.start[i]!, s.end[i]!)) continue
 		const a = acc.get(s.cls[i]!) ?? { ms: 0, calls: 0, errors: 0, marks: [] }
 		a.ms += s.ms[i]!
 		a.calls += s.n[i]!
@@ -269,10 +275,12 @@ export const hitRate = (t: SessionDetail['totals']): number | null => {
  * The earliest rebuild that is not a compaction, over every thread, as the id of the request it happened on. Null
  * when none shows in the rows: a merged row keeps only its largest break, so a rebuild can hide behind a compaction.
  */
-export function firstRebuild(d: SessionDetail): string | null {
+export function firstRebuild(d: SessionDetail, stretch: Stretch | null = null): string | null {
 	const r = d.requests.rows
 	let best: number | null = null
+	const keep = stretchMask(d, stretch)
 	for (let i = 0; i < r.id.length; i += 1) {
+		if (keep !== null && !keep[i]) continue
 		const c = r.breakCause[i]!
 		if (c < 0 || d.requests.dims.cause[c] === 'compaction') continue
 		if (best === null || (r.at[i] ?? Infinity) < (r.at[best] ?? Infinity)) best = i

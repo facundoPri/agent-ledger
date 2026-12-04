@@ -17,6 +17,7 @@
 		"check": "npm run typecheck && npm test && npm run test:web && npm run check:panel && orca plugin validate src && orca plugin check src && orca plugin test src",
 		"dev": "vite --config web/vite.config.ts",
 		"dev:fixtures": "LEDGER_DATA=fixtures vite --config web/vite.config.ts --port 5198",
+		"dev:demo": "LEDGER_DATA=demo vite --config web/vite.config.ts",
 		"build:panel": "vite build --config web/vite.config.ts",
 		"check:panel": "npm run build:panel && git diff --exit-code -- src/plugin/app && test -z \"$(git status --porcelain -- src/plugin/app)\"",
 		"test:web": "vitest run --config web/vite.config.ts"

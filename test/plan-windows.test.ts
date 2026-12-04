@@ -332,7 +332,7 @@ test('plan data lists the subscriptions, with each harness\'s newest request as 
 		claudeSamples: null,
 		codexSamples: [{ provider: 'codex', account: 'codex', windowMinutes: 300, at: NOW - HOUR, usedPercent: 4, resetsAt: NOW + 4 * HOUR, source: 'codex_rollout', limitId: 'codex', planType: 'pro' }],
 		claudeRejections: [],
-		capUsd: 1500,
+		cap: { unit: 'usd', amount: 1500, resetDay: 1 },
 		subscriptionSources: { ...NO_SUBSCRIPTION_SOURCES, opencode: { lastActivityAt: NOW - 40 * DAY, costUsd: 18.3, requests: 2 } },
 		errors: { cap: null, subscriptions: null },
 	}
@@ -341,5 +341,5 @@ test('plan data lists the subscriptions, with each harness\'s newest request as 
 		data.subscriptions.map((s) => [s.harness, s.label, s.kind, s.inactive]),
 		[['claude', 'Claude', 'monthly', false], ['codex', 'Pro', 'windows', false], ['opencode', 'opencode', 'payg', true]],
 	)
-	assert.equal(data.subscriptions[0]?.capUsd, 1500)
+	assert.equal(data.subscriptions[0]?.cap?.amount, 1500)
 })

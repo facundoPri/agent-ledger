@@ -38,6 +38,9 @@ export type UsageTrust = 'exact' | 'partial'
 export type ClaudeThreadClass = 'main' | 'subagent' | 'workflow'
 export type WriteTier = '5m' | '1h'
 
+/** Review bots counted when `github.reviewBots` is not in config.json. Lowercase logins without `[bot]`. */
+export const DEFAULT_REVIEW_BOTS: readonly string[] = ['coderabbitai']
+
 export const TIME_RANGE_PRESETS = ['7d', '30d', 'all'] as const
 export type TimeRangePreset = (typeof TIME_RANGE_PRESETS)[number]
 export type BoundedTimeRangePreset = Exclude<TimeRangePreset, 'all'>

@@ -150,7 +150,7 @@ test('with Claude Code closed and no statusline, the windows come from the cache
 				sources.claudeSamples!.map((s) => s.source),
 				['claude_json', 'claude_json'],
 			)
-			const plans = detectSubscriptions({ nowMs: NOW, sources: sources.subscriptionSources, codexSamples: [], lastRequestAt: new Map(), capUsd: null })
+			const plans = detectSubscriptions({ nowMs: NOW, sources: sources.subscriptionSources, codexSamples: [], lastRequestAt: new Map(), cap: null })
 			assert.deepEqual(plans.map((plan) => [plan.harness, plan.kind, plan.windows]), [['claude', 'windows', [300, 10080]]])
 			const view = buildPlanView({ provider: 'claude', samples: sources.claudeSamples!, spend: indexSpend([]), rejections: [], nowMs: NOW })
 			const text = formatPlanView(view, 'claude', 'summary', claudeWindowsSource(sources.claudeSamples, NOW))

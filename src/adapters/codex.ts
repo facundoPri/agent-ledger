@@ -1,7 +1,8 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
+import { orcaUserDataDir } from './platform-paths.ts'
 import type {
 	Addition,
 	CodexThreadFacts,
@@ -76,15 +77,18 @@ export interface ParsedCodexFile {
 	readonly codex: CodexThreadFacts
 }
 
-export function defaultCodexRoots(homeDir: string = homedir()): readonly CodexRoot[] {
+export function defaultCodexRoots(
+	homeDir: string = homedir(),
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): readonly CodexRoot[] {
+	const override = env.AGENT_LEDGER_ORCA_DIR?.trim()
+	const orcaDir = override !== undefined && override !== '' ? resolve(override) : orcaUserDataDir({ platform, home: homeDir, env })
 	return [
 		{ label: 'sessions', dir: join(homeDir, '.codex', 'sessions') },
 		{ label: 'archived', dir: join(homeDir, '.codex', 'archived_sessions') },
 		{ label: 'multica', dir: join(homeDir, '.codex', 'multica-sessions') },
-		{
-			label: 'orca',
-			dir: join(homeDir, 'Library', 'Application Support', 'orca', 'codex-runtime-home', 'home', 'sessions'),
-		},
+		{ label: 'orca', dir: join(orcaDir, 'codex-runtime-home', 'home', 'sessions') },
 	]
 }
 
