@@ -307,7 +307,7 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 	)
 }
 
-type ToolsView = 'time' | 'tokens'
+export type ToolsView = 'time' | 'tokens'
 const TOOLS_VIEWS: readonly { value: ToolsView; label: string }[] = [
 	{ value: 'time', label: 'Time' },
 	{ value: 'tokens', label: 'Tokens' },
@@ -334,8 +334,8 @@ function TokensIn({ tokens, unknown }: { tokens: number | null; unknown: number 
 	)
 }
 
-function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail; openCall: (spanId: string) => void; stretch: Stretch | null }) {
-	const [view, setView] = useState<ToolsView>('time')
+export function ToolsSection({ detail: d, openCall, stretch, initialView = 'time' }: { detail: SessionDetail; openCall: (spanId: string) => void; stretch: Stretch | null; initialView?: ToolsView }) {
+	const [view, setView] = useState<ToolsView>(initialView)
 	const byTime = useMemo(() => toolsByTime(d, stretch), [d, stretch])
 	const byTokens = useMemo(() => toolsByTokens(d, stretch), [d, stretch])
 	const [all, setAll] = useState(false)
@@ -414,14 +414,17 @@ function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail;
 						const expanded = open === r.cls
 						return (
 							<li key={r.cls}>
-								<button
-									type="button"
-									aria-expanded={expanded}
-									className="grid w-full grid-cols-[0.75rem_minmax(0,7rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem_3.25rem] items-center gap-2 rounded-sm py-1 text-left text-xs hover:bg-muted/60 max-[520px]:grid-cols-[0.75rem_minmax(0,6rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem]"
-									onClick={() => toggle(r.cls)}
+								{/* The name button toggles the row; so does a click on the rest of the row, except on a figure's own mark. The marks are siblings of the button, never inside it. */}
+								<div
+									className="grid w-full cursor-pointer grid-cols-[0.75rem_minmax(0,7rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem_3.25rem] items-center gap-2 rounded-sm py-1 text-left text-xs hover:bg-muted/60 max-[520px]:grid-cols-[0.75rem_minmax(0,6rem)_minmax(0,1fr)_3.25rem_3rem_2.5rem]"
+									onClick={(e) => {
+										if ((e.target as Element).closest('[data-basis], [role=tooltip]') === null) toggle(r.cls)
+									}}
 								>
-									{marker(expanded)}
-									<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
+									<button type="button" aria-expanded={expanded} className="col-span-2 grid grid-cols-[0.75rem_minmax(0,1fr)] items-center gap-2 rounded-sm text-left">
+										{marker(expanded)}
+										<span className="truncate font-mono text-[11.5px]">{r.cls}</span>
+									</button>
 									<RowBar share={r.tokensOut / Math.max(...byTokens.map((x) => x.tokensOut), 1)} />
 									<span className="text-right tabular-nums">
 										<EstimatedTokens tokens={r.tokensOut} explain={OUT_EXPLAIN} />
@@ -429,7 +432,7 @@ function ToolsSection({ detail: d, openCall, stretch }: { detail: SessionDetail;
 									<span className="text-right tabular-nums"><TokensIn tokens={r.tokensIn} unknown={r.inputUnknown} /></span>
 									<span className="text-right text-muted-foreground tabular-nums">×{r.calls.toLocaleString('en-US')}</span>
 									<span className="text-right text-muted-foreground tabular-nums max-[520px]:hidden">~{tok(Math.round(r.tokensOut / r.calls))}</span>
-								</button>
+								</div>
 								{expanded && (
 									<ul className="mb-1 ml-5 flex flex-col border-l pl-2">
 										{r.largest.map((c) => (
