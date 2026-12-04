@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 import type { SpanDetail } from '../../../../src/engine/session-detail.ts'
 import { CallDrill } from '../sessions/drill'
-import { CallDrawer } from '../tools'
+import { CallDrawer, sessionLinkFor } from '../tools'
 
 // The drawer reads the host through `useSessionAnswer`; outside a browser its import would open an EventSource.
 vi.mock('@/orca', () => ({ host: {} }))
@@ -75,5 +75,22 @@ describe('the call drawer on Tools', () => {
 		const failed = text(renderToString(<CallDrill state={{ kind: 'error', errorName: 'Boom' }} unit="usd" hrefRequest={null} onClose={() => undefined} />))
 		expect(failed).toContain('role="alert"')
 		expect(failed).toContain('Could not read the tool call (Boom).')
+	})
+})
+
+describe('where Open session goes', () => {
+	const loading = { kind: 'loading' } as const
+	const gone = { kind: 'not_found' } as const
+	const ready = { kind: 'ready', answer: call, syncing: false } as const
+	test('to the call while it may exist', () => {
+		expect(sessionLinkFor(loading, loading, 's1', 'sp2')).toBe('#sessions/s1/call/sp2')
+		expect(sessionLinkFor(ready, loading, 's1', 'sp2')).toBe('#sessions/s1/call/sp2')
+	})
+	test('to the session when only the call is gone', () => {
+		expect(sessionLinkFor(gone, ready, 's1', 'sp2')).toBe('#sessions/s1')
+	})
+	test('nowhere when the session is gone or not known yet', () => {
+		expect(sessionLinkFor(gone, gone, 's1', 'sp2')).toBeNull()
+		expect(sessionLinkFor(gone, loading, 's1', 'sp2')).toBeNull()
 	})
 })

@@ -33,6 +33,23 @@ export function DrillDialog({ title, onClose, footer, children }: { title: React
 				e.preventDefault()
 				onClose()
 			}}
+			onKeyDown={(e) => {
+				if (e.key !== 'Tab') return
+				// A native modal lets Tab leave through the browser's own chrome and land on the page behind: keep it in the dialog.
+				const el = e.currentTarget
+				const items = [...el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
+				const first = items[0]
+				const last = items[items.length - 1]
+				if (first === undefined || last === undefined) return e.preventDefault()
+				const at = document.activeElement
+				if (e.shiftKey && (at === first || at === el)) {
+					e.preventDefault()
+					last.focus()
+				} else if (!e.shiftKey && at === last) {
+					e.preventDefault()
+					first.focus()
+				}
+			}}
 			onClick={(e) => {
 				if (e.target === e.currentTarget) onClose()
 			}}
