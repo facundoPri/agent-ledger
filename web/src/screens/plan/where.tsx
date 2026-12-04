@@ -5,6 +5,7 @@ import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens } from '@/shell/format'
 import type { SessionsPart } from '../../../../src/engine/snapshot.ts'
 import { addRow, aggBy, emptyAgg, hasUnpriced, matches, measure, type Agg, type UsageFilter, type UsageRow } from './model'
+import { sessionLabel } from '../sessions/list-model'
 import { SectionTitle, amount, modelLabel } from './ui'
 
 interface Item {
@@ -30,10 +31,9 @@ export function topSessions(part: SessionsPart, filter: UsageFilter, unit: Unit,
 		const tokens = s.uncached[i]! + s.output[i]! + s.cacheRead[i]! + s.cacheWrite[i]!
 		const row: UsageRow = { day: dayOf(s.start[i]!), harness: part.dims.harness[s.harness[i]!]!, subscription: null, model: '', repo, input: s.uncached[i]!, output: s.output[i]!, cacheRead: s.cacheRead[i]!, cacheWrite: s.cacheWrite[i]!, usd: s.usd[i] ?? null, unpriced: tokens > 0 ? s.unpricedTokens[i]! / tokens : 0 }
 		if (!matches(row, filter)) continue
-		const worktree = part.dims.worktree[s.worktree[i]!] ?? null
 		const id = s.id[i]!
 		const agg = addRow(emptyAgg(), row)
-		out.push({ key: id, label: [repo ?? 'Others', worktree !== null && worktree !== repo ? worktree : null].filter(Boolean).join(' · ') || id.slice(0, 8), agg, href: `#sessions/${encodeURIComponent(id)}` })
+		out.push({ key: id, label: sessionLabel({ repo, worktree: part.dims.worktree[s.worktree[i]!] ?? null, pr: part.dims.pr[s.pr[i]!] ?? null }), agg, href: `#sessions/${encodeURIComponent(id)}` })
 	}
 	return out
 		.filter((x) => measure(x.agg, unit) > 0)
