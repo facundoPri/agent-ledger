@@ -9,7 +9,7 @@ import type { PriceSnapshot } from '../engine/cost.ts'
 import { dedupeRequests } from '../engine/dedupe.ts'
 import { answerSession, buildSessionModel, type SessionAnswer, type SessionModel, type SessionQuery } from '../engine/session-detail.ts'
 import { pageSessions } from '../engine/sessions-pages.ts'
-import { buildSnapshot, dedupeFacts, requestSubscriptions, SNAPSHOT_PARTS, answerSize, PART_BUDGET_BYTES, type Snapshot, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
+import { buildSnapshot, dedupeFacts, requestSubscriptions, SNAPSHOT_PARTS, answerSize, PART_BUDGET_BYTES, type Snapshot, type SessionsPart, type SnapshotPart, type SnapshotPartName, type SnapshotSubscription } from '../engine/snapshot.ts'
 import type { PriceTable } from '../prices/load.ts'
 import type { CacheStore } from '../store.ts'
 import type { ClaudeSyncResult } from '../sync.ts'
@@ -53,9 +53,9 @@ export function prepareCorpus(store: CacheStore, loaded: ClaudeSyncResult): Clau
 }
 
 /** Parts at or over the part budget, with their size as Orca measures it (`sessions`: its largest page). Empty when every part fits. */
-export function oversizeParts(snapshot: Snapshot): string[] {
+export function oversizeParts(snapshot: Snapshot, sessionPages: readonly SessionsPart[] = pageSessions(snapshot.parts.sessions)): string[] {
 	return SNAPSHOT_PARTS.flatMap((name) => {
-		const size = name === 'sessions' ? Math.max(...pageSessions(snapshot.parts.sessions).map((page) => answerSize(page))) : answerSize(snapshot.parts[name])
+		const size = name === 'sessions' ? Math.max(...sessionPages.map((page) => answerSize(page))) : answerSize(snapshot.parts[name])
 		return size >= PART_BUDGET_BYTES ? [`${name} ${size} B`] : []
 	})
 }

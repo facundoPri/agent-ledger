@@ -137,7 +137,7 @@ interface ThreadState {
 	snapshot: ThreadSnapshot | null
 	/** Built on the first `session` job after a snapshot built, from that snapshot's corpus. */
 	sessions: SessionIndex | null
-	/** The `sessions` part in pages, built on the first request for one after a snapshot built. */
+	/** The `sessions` part in pages, built with each snapshot. */
 	sessionPages: SessionsPart[] | null
 	sessionModels: SessionModels
 	/** Differs per thread, so a respawned thread never repeats a version an older one handed out. */
@@ -400,9 +400,10 @@ function refreshSnapshot(state: ThreadState, identity: string | null, logs: stri
 	state.snapshotError = null
 	state.failedVersion = null
 	state.sessions = null
-	state.sessionPages = null
 	state.sessionModels.clear()
-	const oversize = oversizeParts(state.snapshot)
+	// Built here, once per snapshot, for the size check and for every page request that follows; the old snapshot's pages go.
+	state.sessionPages = pageSessions(state.snapshot.parts.sessions)
+	const oversize = oversizeParts(state.snapshot, state.sessionPages)
 	if (oversize.length > 0) logs.push(`snapshot parts over the part budget: ${oversize.join(', ')}`)
 	logs.push(`snapshot built: ${version} (${Date.now() - started}ms${prices.warnings.length > 0 ? `, price warnings: ${prices.warnings.map((w) => w.code).join(',')}` : ''})`)
 	return true

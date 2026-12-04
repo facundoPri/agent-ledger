@@ -112,3 +112,54 @@ test('pages run newest first, and a range needs only the pages that may overlap 
 	assert.deepEqual(neededSessionPages(bounds, { fromMs: bounds[0]!.startMin, toMs: Number.POSITIVE_INFINITY }), [0])
 	assert.deepEqual(neededSessionPages(bounds, { fromMs: null, toMs: bounds[3]!.startMin - 1 }), [])
 })
+
+/** A part with one session per given end time (start an hour before), for boundary cases. */
+function partEnding(ends: readonly number[]): SessionsPart {
+	const base = syntheticPart([ends.length])
+	const cols = base.sessions as unknown as Record<string, unknown[]>
+	cols.end = [...ends]
+	cols.start = ends.map((e) => e - 3_600_000)
+	return base
+}
+
+test('a session on a month boundary lands in exactly one page, whatever the time zone of the reader', () => {
+	const boundary = Date.UTC(2026, 10, 1)
+	const ends = [boundary - 1, boundary, boundary + 1, boundary, Date.UTC(2026, 10, 30, 23, 59, 59, 999), Date.UTC(2026, 11, 1, 0, 0, 0, 0)]
+	const part = partEnding(ends)
+	const pages = pageSessions(part)
+	assert.equal(pages.length, 3, 'October, November and December (UTC)')
+	const all = pages.flatMap((p) => p.sessions.id)
+	assert.equal(new Set(all).size, ends.length)
+	assert.deepEqual(resolved(joinSessionPages(pages)), resolved(part))
+	for (const tz of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+		const previous = process.env.TZ
+		process.env.TZ = tz
+		try {
+			assert.deepEqual(
+				pageSessions(part).map((p) => p.sessions.id),
+				pages.map((p) => p.sessions.id),
+			)
+		} finally {
+			if (previous === undefined) delete process.env.TZ
+			else process.env.TZ = previous
+		}
+	}
+})
+
+test('a single session over the budget stays on a page of its own and does not recurse', () => {
+	const part = syntheticPart([4])
+	const pages = pageSessions(part, 0)
+	assert.equal(pages.length, 4)
+	assert.ok(pages.every((p) => p.sessions.id.length === 1))
+	assert.deepEqual(resolved(joinSessionPages(pages)), resolved(part))
+})
+
+test('a range needs a page for a session that started before it and ended inside it, and the reverse', () => {
+	const part = partEnding([Date.UTC(2026, 10, 1, 1), Date.UTC(2026, 9, 15)])
+	const bounds = pageSessions(part)[0]!.page!.pages
+	assert.equal(bounds.length, 2)
+	// Started 31 October 00:00 UTC, ended 1 November 01:00: in the November page.
+	assert.deepEqual(neededSessionPages(bounds, { fromMs: Date.UTC(2026, 10, 1, 0, 30), toMs: Date.UTC(2026, 10, 2) }), [0], 'ended inside, started before')
+	assert.deepEqual(neededSessionPages(bounds, { fromMs: Date.UTC(2026, 9, 14, 23, 30), toMs: Date.UTC(2026, 9, 15, 0, 10) }), [1], 'started inside, ended after the range')
+	assert.deepEqual(neededSessionPages(bounds, { fromMs: Date.UTC(2026, 11, 5), toMs: Date.UTC(2026, 11, 6) }), [])
+})

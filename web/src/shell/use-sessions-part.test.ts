@@ -97,4 +97,87 @@ describe('watchSessionsPart', () => {
 		expect(states).toEqual([])
 		expect(host.pending[3]!.input).toEqual({ part: 'sessions', page: 0, version: null })
 	})
+
+	test('a page the host has not got yet while it syncs waits for ledger.changed: no error, no retry', async () => {
+		const host = fakeHost()
+		const v1 = pagesOf('v1')
+		const states: PartState<'sessions'>[] = []
+		const w = watchSessionsPart(host.source, (s) => states.push(s))
+		w.setRange({ fromMs: null, toMs: Number.POSITIVE_INFINITY })
+		host.answer(0, v1)
+		await flush()
+		host.pending[1]!.resolve({ status: 'syncing', version: null, unchanged: false, part: null })
+		host.answer(2, v1)
+		await flush()
+		expect(host.pending).toHaveLength(3)
+		expect(states).toEqual([])
+		host.changed()
+		await flush()
+		expect(host.pending[3]!.input).toEqual({ part: 'sessions', page: 0, version: null })
+	})
+
+	test('syncs that never stop cannot loop: three attempts, then an error, and nothing more until the next change', async () => {
+		const host = fakeHost()
+		const states: PartState<'sessions'>[] = []
+		const w = watchSessionsPart(host.source, (s) => states.push(s))
+		w.setRange({ fromMs: null, toMs: Number.POSITIVE_INFINITY })
+		for (const [k, v] of ['v1', 'v2', 'v3'].entries()) {
+			const pages = pagesOf(v)
+			const first = 3 * k
+			host.answer(first, pages)
+			await flush()
+			// Page 1 and 2 answer with the next version.
+			const next = pagesOf(`${v}-moved`)
+			host.answer(first + 1, next)
+			host.answer(first + 2, next)
+			await flush()
+		}
+		expect(states).toEqual([{ kind: 'error', errorName: 'SessionsPages' }])
+		const asked = host.pending.length
+		await flush()
+		expect(host.pending).toHaveLength(asked)
+		w.stop()
+	})
+
+	test('an answer from an older ask that lands after a newer one is dropped', async () => {
+		const host = fakeHost()
+		const v1 = pagesOf('v1')
+		const v2 = pagesOf('v2')
+		const states: PartState<'sessions'>[] = []
+		const w = watchSessionsPart(host.source, (s) => states.push(s))
+		w.setRange({ fromMs: fromMs(10), toMs: fromMs(11) })
+		host.changed()
+		host.answer(1, v2)
+		await flush()
+		host.answer(0, v1)
+		await flush()
+		expect(states).toHaveLength(1)
+		expect(states[0]).toMatchObject({ kind: 'ready', part: { version: 'v2' } })
+		w.stop()
+	})
+
+	test('a newer version keeps the part held on screen until all its pages landed', async () => {
+		const host = fakeHost()
+		const v1 = pagesOf('v1')
+		const v2 = pagesOf('v2')
+		const states: PartState<'sessions'>[] = []
+		const w = watchSessionsPart(host.source, (s) => states.push(s))
+		w.setRange({ fromMs: null, toMs: Number.POSITIVE_INFINITY })
+		host.answer(0, v1)
+		await flush()
+		host.answer(1, v1)
+		host.answer(2, v1)
+		await flush()
+		expect(states.map((s) => s.kind)).toEqual(['ready'])
+		host.changed()
+		host.answer(3, v2)
+		await flush()
+		expect(states).toHaveLength(1)
+		host.answer(4, v2)
+		host.answer(5, v2)
+		await flush()
+		expect(states.map((s) => s.kind)).toEqual(['ready', 'ready'])
+		expect((states[1] as { part: { version: string } }).part.version).toBe('v2')
+		w.stop()
+	})
 })

@@ -66,6 +66,8 @@ export function watchSessionsPart(source: Pick<PanelHost, 'request' | 'on'>, onS
 				const page = answer.part
 				// A newer snapshot landed between the pages: start over rather than join two versions.
 				if (page === null || answer.version !== base.version || page.part !== 'sessions' || page.page?.index !== missing[k]) {
+					// The sync is running: the host answers behind it and sends `ledger.changed` when the page lands, which loads again.
+					if (answer.status === 'syncing') return
 					if (attempt < 2) return load(attempt + 1)
 					if (held === null) onState({ kind: 'error', errorName: 'SessionsPages' })
 					return
