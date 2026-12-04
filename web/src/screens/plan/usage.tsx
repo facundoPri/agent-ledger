@@ -8,7 +8,7 @@ import { StackedColumns, type Bucket } from '@/charts/stacked-columns'
 import { Basis } from '@/shell/basis'
 import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens } from '@/shell/format'
-import { formatRate, rateChange, ratePer1M } from '@/shell/rate'
+import { formatRate, rateChange, rateExplain, ratePer1M } from '@/shell/rate'
 import { cn } from '@/lib/utils'
 import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced, isPartlyPriced } from './model'
 import { SectionTitle, Seg, amount, axisValue, harnessColor, harnessLabel, modelLabel } from './ui'
@@ -122,7 +122,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 				)}
 				{rate !== null && (
 					<span className="text-xs text-muted-foreground tabular-nums">
-						<Basis kind={totals.partial ? 'estimated' : 'exact'} explain={`Priced dollars ÷ (tokens of the priced rows ÷ 1M). Tokens are uncached input, cache read, cache write and output. Rows with no price are in neither. ${totals.partial ? 'Some rows are partly priced and count their unpriced requests at the row\'s average size, so this is an estimate.' : 'Every row is wholly priced or wholly unpriced, so this is exact.'} A low rate means most tokens are cache reads.`}>
+						<Basis kind={totals.partial ? 'estimated' : 'exact'} explain={rateExplain(totals.partial)}>
 							<b className="font-semibold text-foreground">{formatRate(rate)}</b> / 1M tokens
 						</Basis>
 						{change !== null && (

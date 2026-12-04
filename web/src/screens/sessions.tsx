@@ -3,7 +3,8 @@ import { XIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { modelPalette } from '@/charts/palette'
 import { BackLink, DetailTitle, ScreenTitle, type ScreenProps } from '@/shell/screen'
-import { routeHref } from '@/shell/route'
+import { routeHref, type Route } from '@/shell/route'
+import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
 import { seeRoute, sessionOf, type OriginMemory } from './sessions/drill-origin'
@@ -24,11 +25,12 @@ const useWide = (): boolean => useSyncExternalStore(subscribeWide, () => window.
 
 export function SessionsScreen({ route, filters, core }: ScreenProps) {
 	const wide = useWide()
-	const sessionsPart = useSnapshotPart('sessions')
 	const skillsPart = useSnapshotPart('skills')
 	// The PR filter lives on the list route; opening a session or a drill from it keeps the list filtered.
 	const [pr, setPr] = useState<string | undefined>(route.kind === 'screen' && 'pr' in route ? route.pr : undefined)
 	if (route.kind === 'screen' && ('pr' in route ? route.pr : undefined) !== pr) setPr('pr' in route ? route.pr : undefined)
+	// A PR filter lists its sessions from any range, so it needs every page.
+	const sessionsPart = useSessionsPart(pr === undefined ? filters.range : null)
 	const [process, setProcess] = useState<string | null>(null)
 	const [sort, setSort] = useState<SessionSort>('spend')
 

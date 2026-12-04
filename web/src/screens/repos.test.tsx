@@ -42,7 +42,10 @@ const sessionsPart = {
 const reposPart = { part: 'repos', version: 'v', builtAt: 0, dims: { day: [], repo: [], worktree: [], pr: [null, 'owner/agent-ledger#46'] }, prs: [null, { repo: 'owner/agent-ledger', number: 46, state: 'merged', createdAt: null, mergedAt: null, via: 'pr_link' }], prDaily: {} }
 
 vi.mock('@/shell/use-snapshot-part', () => ({
-	useSnapshotPart: (name: string) => ({ kind: 'ready', part: name === 'sessions' ? sessionsPart : reposPart }),
+	useSnapshotPart: () => ({ kind: 'ready', part: reposPart }),
+}))
+vi.mock('@/shell/use-sessions-part', () => ({
+	useSessionsPart: () => ({ kind: 'ready', part: sessionsPart }),
 }))
 
 const { ReposScreen, WorktreeList, FolderList } = await import('./repos')

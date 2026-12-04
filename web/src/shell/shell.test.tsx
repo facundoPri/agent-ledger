@@ -20,7 +20,7 @@ vi.mock('@/screens/tools', () => ({
 }))
 
 const snapshot = fixtureSnapshot(new Date(2026, 10, 27, 15).getTime())
-const columns = { day: [], harness: [], subscription: [], model: [], effort: [], role: [], repo: [], requests: [], uncached: [], cacheRead: [], cacheWrite: [], output: [], usd: [], unpriced: [] }
+const columns = { day: [], harness: [], subscription: [], model: [], effort: [], role: [], repo: [], requests: [], uncached: [], cacheRead: [], cacheWrite: [], output: [], usd: [], unpriced: [], usdUncached: [], usdCacheRead: [], usdCacheWrite: [] }
 const dims = { day: [], harness: [], subscription: [], model: [], effort: [], role: [], repo: [] }
 const core = { part: 'core', version: 'v', builtAt: snapshot.asOf, timeZone: 'UTC', dims, daily: columns, subscriptions: [], coverage: [], priceWarnings: [] } satisfies CorePart
 const render = (hash: string, filters: Filters = DEFAULT_FILTERS) => renderToString(<Shell route={parseHash(hash)} filters={filters} today={'2026-11-27' as IsoDay} snapshot={snapshot} core={core} onFilters={() => undefined} />).replaceAll('<!-- -->', '')

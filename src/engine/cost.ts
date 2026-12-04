@@ -37,10 +37,20 @@ export interface PriceSnapshot {
 
 export type UnpricedReason = 'no_snapshot' | 'unknown_model' | 'null_tier'
 
+/** `costUsd` split by token kind. Cache write is the 5 m and 1 h writes together. */
+export interface UsdByKind {
+	readonly uncached: number
+	readonly cacheRead: number
+	readonly cacheWrite: number
+	readonly output: number
+}
+
 export type RequestPriceResult =
 	| {
 			readonly kind: 'priced'
 			readonly costUsd: number
+			/** Summed in the same pass as `costUsd`, so the kinds add up to it. */
+			readonly byKind: UsdByKind
 			readonly snapshotId: string
 			readonly usedLargePrompt: boolean
 			readonly usedDerivedPrice: boolean
@@ -280,13 +290,14 @@ export function isPromoExpired(card: Pick<ModelPriceCard, 'promoUntil'>, atMs: n
 
 const TOKEN_TIER_BINDINGS: readonly {
 	readonly tier: PriceTier
+	readonly kind: keyof UsdByKind
 	readonly getTokens: (tokens: TokenCounts) => number
 }[] = [
-	{ tier: 'input', getTokens: (t) => t.uncached },
-	{ tier: 'output', getTokens: (t) => t.output },
-	{ tier: 'cacheRead', getTokens: (t) => t.cacheRead },
-	{ tier: 'cacheWrite5m', getTokens: (t) => t.cacheWrite5m },
-	{ tier: 'cacheWrite1h', getTokens: (t) => t.cacheWrite1h },
+	{ tier: 'input', kind: 'uncached', getTokens: (t) => t.uncached },
+	{ tier: 'output', kind: 'output', getTokens: (t) => t.output },
+	{ tier: 'cacheRead', kind: 'cacheRead', getTokens: (t) => t.cacheRead },
+	{ tier: 'cacheWrite5m', kind: 'cacheWrite', getTokens: (t) => t.cacheWrite5m },
+	{ tier: 'cacheWrite1h', kind: 'cacheWrite', getTokens: (t) => t.cacheWrite1h },
 ]
 
 interface SelectedModelCard {
@@ -331,6 +342,7 @@ export function priceTokens(
 	const derivedSet = card.derived.length > 0 ? new Set<PriceTier>(card.derived) : null
 
 	let totalUsd = 0
+	const kinds = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
 	let usedDerivedPrice = false
 
 	for (const binding of TOKEN_TIER_BINDINGS) {
@@ -352,12 +364,15 @@ export function priceTokens(
 		if (derivedSet?.has(binding.tier)) {
 			usedDerivedPrice = true
 		}
-		totalUsd += (count * rate) / TOKENS_PER_MILLION
+		const usd = (count * rate) / TOKENS_PER_MILLION
+		totalUsd += usd
+		kinds[binding.kind] += usd
 	}
 
 	return {
 		kind: 'priced',
 		costUsd: totalUsd,
+		byKind: kinds,
 		snapshotId: snapshot.asOf,
 		usedLargePrompt,
 		usedDerivedPrice,
