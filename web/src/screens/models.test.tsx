@@ -97,7 +97,7 @@ describe('Models screen', () => {
 		const html = render('usd')
 		expect(text(table(html))).toMatch(/sonnet-5-5 \$56\.00 58% .*opus-5-5 \$41\.00 42%/)
 		expect(text(html.slice(html.indexOf('min-[1100px]:hidden')))).toMatch(/sonnet-5-5 \$56\.00 58% of total/)
-		expect(text(table(html))).toContain('% total')
+		expect(text(table(html))).toContain('% of total')
 		expect(text(html)).toMatch(/1 model has no price \(30 tok\) shade/)
 	})
 
@@ -142,6 +142,10 @@ describe('Models screen', () => {
 			const html = text(renderMix('usd'))
 			expect(html).toContain('Cache read 80% of tokens · 20% of dollars')
 			expect(html).toContain('Uncached input 10% of tokens · 15% of dollars')
+		})
+
+		test('the Tokens bar says it leaves the unpriced tokens out, in either unit', () => {
+			for (const unit of ['usd', 'tokens'] as const) expect(renderMix(unit)).toMatch(/Priced tokens only: 500K tok of models with no price/)
 		})
 
 		test('a model with no price has no rate and no bars, and the shares leave it out; its cache read is still of its tokens', () => {

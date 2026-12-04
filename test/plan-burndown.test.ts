@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { readMonthlyCap, writeMonthlyCap } from '../src/budget-config.ts'
+import { readBudgetCap, writeBudgetCap } from '../src/budget-config.ts'
 import { readPlanSources } from '../src/plan-cli.ts'
 import { CacheStore } from '../src/store.ts'
 import { parseArgs, runCli } from '../src/cli.ts'
 import type { WindowSample } from '../src/domain.ts'
-import { applyCap, buildBudgetView, zonedMidnight } from '../src/engine/budget.ts'
+import { applyCap, buildBudgetView, periodBounds, zonedMidnight, type BudgetCap } from '../src/engine/budget.ts'
 import { buildPlanView, buildWindowBurndown as burndownOf, calibrate as calibrateOn, indexSpend, weeklyRunsOutOf, type SpendPoint, type WindowMinutes } from '../src/engine/plan.ts'
 
 const MIN = 60_000
@@ -298,6 +298,7 @@ test('the outside-use share counts only intervals that have a rate', () => {
 // ---------- monthly budget ----------
 
 const TZ = 'America/Buenos_Aires'
+const usd = (amount: number | null): BudgetCap | null => (amount === null ? null : { unit: 'usd', amount, resetDay: 1 })
 
 test('daily spend buckets follow the time zone; last month stays out of the spend but feeds the 7-day cadence', () => {
 	const now = Date.UTC(2026, 10, 3, 15)
@@ -306,36 +307,36 @@ test('daily spend buckets follow the time zone; last month stays out of the spen
 		{ at: Date.UTC(2026, 10, 1, 4), costUsd: 5 },
 		{ at: Date.UTC(2026, 10, 2, 12), costUsd: 3 },
 	]
-	const view = buildBudgetView({ spend, capUsd: null, nowMs: now, timeZone: TZ })
-	assert.equal(view.month, '2026-11')
-	assert.equal(view.monthStartsAt, Date.UTC(2026, 10, 1, 3))
-	assert.deepEqual(view.days.map((d) => [d.date, d.spentUsd, d.cumulativeUsd]), [['2026-11-01', 5, 5], ['2026-11-02', 3, 8], ['2026-11-03', 0, 8]])
+	const view = buildBudgetView({ spend, cap: usd(null), nowMs: now, timeZone: TZ })
+	assert.equal(view.periodStart, '2026-11-01')
+	assert.equal(view.periodStartsAt, Date.UTC(2026, 10, 1, 3))
+	assert.deepEqual(view.days.map((d) => [d.date, d.spent, d.cumulative]), [['2026-11-01', 5, 5], ['2026-11-02', 3, 8], ['2026-11-03', 0, 8]])
 	assert.equal(view.status, 'no_cap')
-	assert.equal(view.remainingUsd, null)
-	assert.equal(view.spentUsd, 8)
-	assert.ok(Math.abs(view.cadenceUsdPerDay! - 15 / ((now - Date.UTC(2026, 10, 1, 2)) / DAY)) < 1e-9, 'the history is shorter than 7 days')
+	assert.equal(view.remaining, null)
+	assert.equal(view.spent, 8)
+	assert.ok(Math.abs(view.cadencePerDay! - 15 / ((now - Date.UTC(2026, 10, 1, 2)) / DAY)) < 1e-9, 'the history is shorter than 7 days')
 })
 
 test('a cap already passed reports the moment spend crossed it', () => {
 	const now = Date.UTC(2026, 10, 10, 15)
 	const spend = spendEvery(Date.UTC(2026, 10, 1, 3), now, DAY, 20)
-	const view = buildBudgetView({ spend, capUsd: 50, nowMs: now, timeZone: TZ })
+	const view = buildBudgetView({ spend, cap: usd(50), nowMs: now, timeZone: TZ })
 	assert.equal(view.status, 'over')
 	assert.equal(view.capReachedAt, Date.UTC(2026, 10, 4, 3))
 	assert.equal(view.capReachedProjected, false)
-	assert.equal(view.remainingUsd, 50 - view.spentUsd)
-	assert.equal(view.sustainableUsdPerDay, 0)
+	assert.equal(view.remaining, 50 - view.spent)
+	assert.equal(view.sustainablePerDay, 0)
 })
 
 test('the trailing 7-day cadence projects the cap crossing', () => {
 	const now = Date.UTC(2026, 10, 15, 3)
 	const spend = [{ at: now - 10 * DAY, costUsd: 1000 }, ...spendEvery(now - 7 * DAY, now, DAY, 10)]
-	const view = buildBudgetView({ spend, capUsd: 1200, nowMs: now, timeZone: TZ })
-	assert.equal(view.cadenceUsdPerDay, 10)
+	const view = buildBudgetView({ spend, cap: usd(1200), nowMs: now, timeZone: TZ })
+	assert.equal(view.cadencePerDay, 10)
 	assert.equal(view.status, 'crosses')
 	assert.equal(view.capReachedAt, now + 13 * DAY)
 	assert.equal(view.capReachedProjected, true)
-	const under = buildBudgetView({ spend, capUsd: 2000, nowMs: now, timeZone: TZ })
+	const under = buildBudgetView({ spend, cap: usd(2000), nowMs: now, timeZone: TZ })
 	assert.equal(under.status, 'under')
 	assert.equal(under.capReachedAt, null)
 })
@@ -343,10 +344,10 @@ test('the trailing 7-day cadence projects the cap crossing', () => {
 test('applyCap matches a fresh build under the new cap, with a reached cap at day resolution', () => {
 	const now = Date.UTC(2026, 10, 10, 15)
 	const spend = spendEvery(Date.UTC(2026, 10, 1, 3), now, DAY, 20)
-	const base = buildBudgetView({ spend, capUsd: null, nowMs: now, timeZone: TZ })
+	const base = buildBudgetView({ spend, cap: usd(null), nowMs: now, timeZone: TZ })
 	for (const cap of [null, 50, 300, 100_000]) {
-		const fresh = buildBudgetView({ spend, capUsd: cap, nowMs: now, timeZone: TZ })
-		const applied = applyCap(base, cap)
+		const fresh = buildBudgetView({ spend, cap: usd(cap), nowMs: now, timeZone: TZ })
+		const applied = applyCap(base, usd(cap))
 		assert.equal(applied.status, fresh.status, `status under cap ${cap}`)
 		if (fresh.status === 'over') {
 			const day = base.days.find((d) => d.startsAt <= fresh.capReachedAt! && fresh.capReachedAt! < d.startsAt + DAY)
@@ -356,41 +357,92 @@ test('applyCap matches a fresh build under the new cap, with a reached cap at da
 			assert.deepEqual(applied, fresh)
 		}
 	}
-	assert.deepEqual(new Set([null, 50, 300, 100_000].map((cap) => applyCap(base, cap).status)), new Set(['no_cap', 'over', 'crosses', 'under']))
+	assert.deepEqual(new Set([null, 50, 300, 100_000].map((cap) => applyCap(base, usd(cap)).status)), new Set(['no_cap', 'over', 'crosses', 'under']))
 })
 
 test('a projected crossing that lands on or after the month end is under', () => {
 	const now = Date.UTC(2026, 10, 15, 3)
-	const view = buildBudgetView({ spend: [{ at: now - 20 * DAY, costUsd: 0.01 }, ...spendEvery(now - 7 * DAY, now, DAY, 1)], capUsd: 7 + 16, nowMs: now, timeZone: TZ })
+	const view = buildBudgetView({ spend: [{ at: now - 20 * DAY, costUsd: 0.01 }, ...spendEvery(now - 7 * DAY, now, DAY, 1)], cap: usd(7 + 16), nowMs: now, timeZone: TZ })
 	assert.equal(view.status, 'under')
 	assert.equal(view.capReachedAt, null)
 })
 
 test('spend at the very start of the month counts toward the cadence, and cents summing to the cap reach it', () => {
 	const start = Date.UTC(2026, 10, 1, 3)
-	const view = buildBudgetView({ spend: [{ at: start, costUsd: 10 }], capUsd: 50, nowMs: start + DAY, timeZone: TZ })
-	assert.equal(view.cadenceUsdPerDay, 10)
-	const cents = buildBudgetView({ spend: [{ at: start + HOUR, costUsd: 0.09 }, { at: start + 2 * HOUR, costUsd: 0.01 }], capUsd: 0.1, nowMs: start + 20 * DAY, timeZone: TZ })
+	const view = buildBudgetView({ spend: [{ at: start, costUsd: 10 }], cap: usd(50), nowMs: start + DAY, timeZone: TZ })
+	assert.equal(view.cadencePerDay, 10)
+	const cents = buildBudgetView({ spend: [{ at: start + HOUR, costUsd: 0.09 }, { at: start + 2 * HOUR, costUsd: 0.01 }], cap: usd(0.1), nowMs: start + 20 * DAY, timeZone: TZ })
 	assert.equal(cents.status, 'over')
 	assert.equal(cents.capReachedAt, start + 2 * HOUR)
 })
 
 test('a new month starts from zero spend; December rolls into January; the cadence carries over', () => {
 	const now = Date.UTC(2027, 0, 1, 3, 30)
-	const view = buildBudgetView({ spend: [{ at: Date.UTC(2026, 11, 31, 12), costUsd: 70 }], capUsd: 100, nowMs: now, timeZone: TZ })
-	assert.equal(view.month, '2027-01')
-	assert.equal(view.spentUsd, 0)
-	assert.equal(view.averageUsdPerDay, null, 'no month average in the first day')
-	assert.equal(view.cadenceUsdPerDay, 70, 'under a day of history divides by one day')
+	const view = buildBudgetView({ spend: [{ at: Date.UTC(2026, 11, 31, 12), costUsd: 70 }], cap: usd(100), nowMs: now, timeZone: TZ })
+	assert.equal(view.periodStart, '2027-01-01')
+	assert.equal(view.spent, 0)
+	assert.equal(view.averagePerDay, null, 'no month average in the first day')
+	assert.equal(view.cadencePerDay, 70, 'under a day of history divides by one day')
 	assert.equal(view.status, 'crosses')
 	assert.equal(view.capReachedAt, now + (100 / 70) * DAY)
-	const fresh = buildBudgetView({ spend: [{ at: now - 2 * DAY, costUsd: 20 }, { at: now - HOUR, costUsd: 20 }], capUsd: null, nowMs: now, timeZone: TZ })
-	assert.equal(fresh.cadenceUsdPerDay, 20, 'two days of history divide by two days, not seven')
-	const burst = buildBudgetView({ spend: [{ at: now - 3 * DAY, costUsd: 0.01 }, { at: now - 30 * MIN, costUsd: 20 }], capUsd: 400, nowMs: now, timeZone: TZ })
+	const fresh = buildBudgetView({ spend: [{ at: now - 2 * DAY, costUsd: 20 }, { at: now - HOUR, costUsd: 20 }], cap: usd(null), nowMs: now, timeZone: TZ })
+	assert.equal(fresh.cadencePerDay, 20, 'two days of history divide by two days, not seven')
+	const burst = buildBudgetView({ spend: [{ at: now - 3 * DAY, costUsd: 0.01 }, { at: now - 30 * MIN, costUsd: 20 }], cap: usd(400), nowMs: now, timeZone: TZ })
 	assert.equal(burst.status, 'under', 'one burst after midnight on the 1st does not project a blown cap')
-	const dec = buildBudgetView({ spend: [], capUsd: 100, nowMs: Date.UTC(2026, 11, 20), timeZone: TZ })
-	assert.equal(dec.monthEndsAt, Date.UTC(2027, 0, 1, 3))
-	assert.equal(dec.daysInMonth, 31)
+	const dec = buildBudgetView({ spend: [], cap: usd(100), nowMs: Date.UTC(2026, 11, 20), timeZone: TZ })
+	assert.equal(dec.periodEndsAt, Date.UTC(2027, 0, 1, 3))
+	assert.equal(dec.daysInPeriod, 31)
+})
+
+test('the period opens on the reset day, clamped to the month, and closes on the next one', () => {
+	const day = (year: number, month: number, d: number) => ({ year, month, day: d })
+	const span = (today: ReturnType<typeof day>, resetDay: number) => {
+		const { start, end } = periodBounds(today, resetDay)
+		return [`${start.year}-${start.month}-${start.day}`, `${end.year}-${end.month}-${end.day}`]
+	}
+	assert.deepEqual(span(day(2026, 11, 20), 1), ['2026-11-1', '2026-12-1'])
+	assert.deepEqual(span(day(2026, 12, 3), 15), ['2026-11-15', '2026-12-15'], 'before the reset day, the period began last month')
+	assert.deepEqual(span(day(2026, 12, 15), 15), ['2026-12-15', '2027-1-15'], 'on the reset day a new period opens')
+	assert.deepEqual(span(day(2026, 12, 20), 31), ['2026-11-30', '2026-12-31'], 'day 31 in a 30-day month is the 30th')
+	assert.deepEqual(span(day(2027, 1, 10), 15), ['2026-12-15', '2027-1-15'], 'across a year end')
+	assert.deepEqual(span(day(2027, 1, 31), 31), ['2027-1-31', '2027-2-28'], 'February has no 31st')
+	assert.deepEqual(span(day(2027, 3, 1), 31), ['2027-2-28', '2027-3-31'])
+	assert.deepEqual(span(day(2028, 2, 29), 30), ['2028-2-29', '2028-3-30'], 'a leap February ends on the 29th')
+})
+
+test('a cap with a reset day counts from the reset, in the zone, and reports where it resets', () => {
+	const now = Date.UTC(2026, 11, 3, 15)
+	const spend = [
+		{ at: Date.UTC(2026, 10, 14, 12), costUsd: 100 },
+		{ at: Date.UTC(2026, 10, 15, 12), costUsd: 40 },
+		{ at: Date.UTC(2026, 11, 2, 12), costUsd: 60 },
+	]
+	const view = buildBudgetView({ spend, cap: { unit: 'usd', amount: 600, resetDay: 15 }, nowMs: now, timeZone: TZ })
+	assert.deepEqual([view.periodStart, view.periodEnd, view.resetDay, view.daysInPeriod], ['2026-11-15', '2026-12-15', 15, 30])
+	assert.equal(view.periodStartsAt, Date.UTC(2026, 10, 15, 3))
+	assert.equal(view.periodEndsAt, Date.UTC(2026, 11, 15, 3))
+	assert.equal(view.days.length, 19)
+	assert.equal(view.spent, 100, 'the 14th is the last period; the 15th at noon UTC and the 2nd are in this one')
+	assert.equal(view.remaining, 500)
+})
+
+test('a cap in tokens counts every token of every request, priced or not, and projects the crossing in tokens', () => {
+	const now = Date.UTC(2026, 10, 15, 3)
+	const spend = [
+		{ at: now - 10 * DAY, costUsd: 0, tokens: 500 },
+		...spendEvery(now - 7 * DAY, now, DAY, 1).map((p) => ({ ...p, costUsd: 0, tokens: 10 })),
+	]
+	const view = buildBudgetView({ spend, cap: { unit: 'tokens', amount: 700, resetDay: 1 }, nowMs: now, timeZone: TZ })
+	assert.equal(view.unit, 'tokens')
+	assert.equal(view.spent, 570)
+	assert.equal(view.cadencePerDay, 10)
+	assert.equal(view.projectedAtEnd, 570 + 10 * (view.periodEndsAt - now) / DAY)
+	assert.equal(view.status, 'crosses')
+	assert.equal(view.capReachedAt, now + 13 * DAY)
+	assert.equal(view.capReachedProjected, true)
+	const dollars = buildBudgetView({ spend, cap: null, nowMs: now, timeZone: TZ })
+	assert.equal(dollars.spent, 0, 'the same points hold no dollars')
+	assert.equal(applyCap(view, usd(100)), view, 'a cap in another unit needs the points, so the view stays')
 })
 
 test('local midnight survives a DST change', () => {
@@ -413,7 +465,7 @@ test('a bad cap fails only the budget, and Claude windows with no reading are nu
 		const options = { claudeDir: join(root, 'claude'), ledgerHome: join(root, 'home') }
 		const sources = readPlanSources(store, options)
 		assert.equal(sources.claudeSamples, null)
-		assert.equal(sources.capUsd, 250)
+		assert.deepEqual(sources.cap, { unit: 'usd', amount: 250, resetDay: 1 })
 		assert.deepEqual(sources.errors, { cap: null, subscriptions: null })
 		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: -1 } }))
 		const badCap = readPlanSources(store, options)
@@ -435,7 +487,7 @@ test('windows with no Claude reading says how to install the statusline, and bud
 		assert.equal(await runCli(['windows'], io, options), 0)
 		assert.match(out.join('\n'), /no statusline reading and no cached usage .*agent-ledger statusline install/)
 		assert.equal(await runCli(['budget', '--summary'], io, options), 0)
-		assert.match(out.join('\n'), /budget month=2026-11 /)
+		assert.match(out.join('\n'), /budget period=2026-11-01\.\.2026-12-01 reset_day=1 unit=usd /)
 		writeFileSync(join(root, 'home', 'config.json'), JSON.stringify({ budget: { monthlyUsd: 0 } }))
 		err.length = 0
 		assert.equal(await runCli(['budget'], io, options), 1)
@@ -449,17 +501,40 @@ test('budget set keeps other config keys, writes 0600, and clear removes the cap
 	const home = mkdtempSync(join(tmpdir(), 'agent-ledger-budget-'))
 	try {
 		writeFileSync(join(home, 'config.json'), JSON.stringify({ github: { repos: ['o/r'] } }))
-		await writeMonthlyCap(home, 400)
-		assert.equal(readMonthlyCap(home), 400)
+		await writeBudgetCap(home, usd(400))
+		assert.deepEqual(readBudgetCap(home), usd(400))
 		const written = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))
 		assert.deepEqual(written, { github: { repos: ['o/r'] }, budget: { monthlyUsd: 400 } })
 		assert.equal(statSync(join(home, 'config.json')).mode & 0o777, 0o600)
-		await writeMonthlyCap(home, null)
-		assert.equal(readMonthlyCap(home), null)
+		await writeBudgetCap(home, null)
+		assert.equal(readBudgetCap(home), null)
 		assert.deepEqual(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')), { github: { repos: ['o/r'] } })
-		await assert.rejects(writeMonthlyCap(home, -1), /positive/)
+		await assert.rejects(writeBudgetCap(home, usd(-1)), /positive/)
 		writeFileSync(join(home, 'config.json'), JSON.stringify({ budget: { monthlyUsd: 'lots' } }))
-		assert.throws(() => readMonthlyCap(home), /positive number/)
+		assert.throws(() => readBudgetCap(home), /positive number/)
+	} finally {
+		rmSync(home, { recursive: true, force: true })
+	}
+})
+
+test('a cap in tokens or with a reset day is written as budget.cap, read back, and replaces the monthly form', async () => {
+	const home = mkdtempSync(join(tmpdir(), 'agent-ledger-budget-'))
+	try {
+		writeFileSync(join(home, 'config.json'), JSON.stringify({ budget: { monthlyUsd: 400 } }))
+		const tokens: BudgetCap = { unit: 'tokens', amount: 600_000_000, resetDay: 15 }
+		await writeBudgetCap(home, tokens)
+		assert.deepEqual(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')), { budget: { cap: tokens } })
+		assert.deepEqual(readBudgetCap(home), tokens)
+		await writeBudgetCap(home, { unit: 'usd', amount: 900, resetDay: 31 })
+		assert.deepEqual(readBudgetCap(home), { unit: 'usd', amount: 900, resetDay: 31 })
+		await writeBudgetCap(home, usd(300))
+		assert.deepEqual(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')), { budget: { monthlyUsd: 300 } })
+		writeFileSync(join(home, 'config.json'), JSON.stringify({ budget: { monthlyUsd: 300, cap: tokens } }))
+		assert.deepEqual(readBudgetCap(home), tokens, 'budget.cap wins over the older monthlyUsd')
+		for (const bad of [{ unit: 'credits', amount: 5, resetDay: 1 }, { unit: 'usd', amount: 0, resetDay: 1 }, { unit: 'usd', amount: 5, resetDay: 32 }, { unit: 'usd', amount: 5, resetDay: 1.5 }, 'lots']) {
+			writeFileSync(join(home, 'config.json'), JSON.stringify({ budget: { cap: bad } }))
+			assert.throws(() => readBudgetCap(home), /budget\.cap/)
+		}
 	} finally {
 		rmSync(home, { recursive: true, force: true })
 	}
@@ -467,9 +542,11 @@ test('budget set keeps other config keys, writes 0600, and clear removes the cap
 
 test('the CLI parses windows and budget commands and refuses a bad cap', () => {
 	assert.deepEqual(parseArgs(['windows', '--provider', 'codex', '--json'], T0), { kind: 'windows', provider: 'codex', format: 'json' })
-	assert.deepEqual(parseArgs(['budget', 'set', '250'], T0), { kind: 'budget-set', capUsd: 250 })
-	assert.deepEqual(parseArgs(['budget', 'clear'], T0), { kind: 'budget-set', capUsd: null })
-	assert.equal(parseArgs(['budget', 'set', '0'], T0).kind, 'error')
-	assert.equal(parseArgs(['budget', 'set', 'abc'], T0).kind, 'error')
+	assert.deepEqual(parseArgs(['budget', 'set', '250'], T0), { kind: 'budget-set', cap: usd(250) })
+	assert.deepEqual(parseArgs(['budget', 'clear'], T0), { kind: 'budget-set', cap: null })
+	assert.deepEqual(parseArgs(['budget', 'set', '600M', '--tokens', '--reset-day', '15'], T0), { kind: 'budget-set', cap: { unit: 'tokens', amount: 600_000_000, resetDay: 15 } })
+	assert.deepEqual(parseArgs(['budget', 'set', '--reset-day=31', '1.5B', '--tokens'], T0), { kind: 'budget-set', cap: { unit: 'tokens', amount: 1_500_000_000, resetDay: 31 } })
+	assert.deepEqual(parseArgs(['budget', 'set', '500', '--reset-day', '10'], T0), { kind: 'budget-set', cap: { unit: 'usd', amount: 500, resetDay: 10 } })
+	for (const bad of [['0'], ['abc'], [], ['5', '6'], ['5', '--reset-day', '0'], ['5', '--reset-day', '32'], ['5', '--reset-day'], ['5', '--months']]) assert.equal(parseArgs(['budget', 'set', ...bad], T0).kind, 'error', bad.join(' '))
 	assert.equal(parseArgs(['windows', '--provider', 'gemini'], T0).kind, 'error')
 })

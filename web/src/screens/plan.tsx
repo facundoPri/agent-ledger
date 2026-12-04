@@ -82,7 +82,7 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 		const data = planData ?? {
 			claude: null,
 			codex: null,
-			budget: { capUsd: null } as never,
+			budget: { cap: null } as never,
 			windowsSource: { claude: { fiveHour: 'estimated' as const, weekly: 'estimated' as const, fiveHourAt: null, weeklyAt: null } },
 			subscriptions: subscriptionsFromCore(core.subscriptions),
 			errors: { cap: null, subscriptions: null },

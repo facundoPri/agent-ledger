@@ -61,7 +61,7 @@ try {
 	const prices = loadPriceTable()
 	const sources = readPlanSources(store, undefined)
 	const spend = planSpend(full.threads, full.requests, prices.snapshots)
-	const subscriptions = detectSubscriptions({ nowMs: Date.now(), sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, capUsd: sources.capUsd })
+	const subscriptions = detectSubscriptions({ nowMs: Date.now(), sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, cap: sources.cap })
 	const snapshot = buildPanelSnapshot(store, full, { version: `summary|${prices.version}`, prices, subscriptions, builtAt: Date.now(), timeZone: localTimeZone() })
 	print(`snapshot build: ${ms(t)} ms (${full.requests.length} requests, ${full.timeline.toolSpans.length} tool calls, ${full.threads.length} threads)`)
 

@@ -34,7 +34,7 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 					</div>
 				)}
 			</header>
-			{pricedTokensOf(view.total) > 0 && view.total.rateUsd > 0 && <KindBars total={view.total} />}
+			{pricedTokensOf(view.total) > 0 && view.total.usd > 0 && <KindBars total={view.total} />}
 			{view.rows.length === 0 ? (
 				<p className="text-sm text-muted-foreground">Nothing in this filter.</p>
 			) : (
@@ -93,15 +93,15 @@ function cellMax(rows: readonly ModelRow[], unit: Unit): number {
 const NAME_PX = 140
 const AMOUNT_PX = 84
 /** "<1%" and "100%" in the column of a model's share of the total. */
-const SHARE_PX = 60
+const SHARE_PX = 72
 /** "$1,234.56" at its widest, as "$ / 1M". */
 const RATE_PX = 66
 /** "tok" and "$" labels, a bar, and "100%". */
-const PAIR_PX = 140
+const PAIR_PX = 134
 /** "88% tok" over "31% $". */
 const CACHE_PX = 74
 /** "main 89% other <1% subagents 11%" wraps to two lines under the bar. */
-const BAR_PX = 170
+const BAR_PX = 164
 const TABLE_FIXED_PX = NAME_PX + AMOUNT_PX + SHARE_PX + RATE_PX + PAIR_PX + CACHE_PX + BAR_PX
 const EFFORT_MAX_PX = 150
 
@@ -131,7 +131,7 @@ function ModelTable({ rows, efforts, unit, palette, total, flat = false }: Table
 					<tr className="text-xs text-muted-foreground [&>th]:border-b">
 						<th scope="col" className="pb-1.5 text-left font-normal">Model</th>
 						<th scope="col" className="pb-1.5 text-right font-normal">{unit === 'usd' ? 'Dollars' : 'Tokens'}</th>
-						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '% total'}</th>
+						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '% of total'}</th>
 						<th scope="col" className="pb-1.5 pl-2 text-right font-normal whitespace-nowrap">{total !== null && '$ / 1M'}</th>
 						<th scope="col" className="pb-1.5 pl-3 text-left font-normal whitespace-nowrap">
 							{total !== null && (
@@ -399,7 +399,15 @@ function KindBars({ total }: { total: Amount }) {
 	return (
 		<section aria-label="Tokens and dollars by kind" className="space-y-2">
 			<div className="grid grid-cols-[3.25rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
-				<span className="text-xs text-muted-foreground">Tokens</span>
+				<span className="text-xs text-muted-foreground">
+					{total.unpricedTokens > 0 ? (
+						<Basis kind="estimated" explain={`Priced tokens only: ${formatTokens(total.unpricedTokens)} of models with no price are left out, as they are from the rate.`}>
+							Tokens
+						</Basis>
+					) : (
+						'Tokens'
+					)}
+				</span>
 				<SegmentedBar label="Priced tokens by kind" height={24} parts={parts(total.pricedByKind, formatTokens)} />
 				<span className="text-xs text-muted-foreground">Dollars</span>
 				<SegmentedBar label="Dollars by kind" height={24} parts={parts(total.usdByKind, formatUsd)} />
@@ -426,9 +434,9 @@ function mixOf(a: Amount, whole: Amount): Mix {
 		rate: rateOf(a),
 		partial: a.partial,
 		tokens: wholePriced > 0 ? pricedTokensOf(a) / wholePriced : 0,
-		dollars: whole.rateUsd > 0 ? a.rateUsd / whole.rateUsd : 0,
+		dollars: whole.usd > 0 ? a.usd / whole.usd : 0,
 		cacheTokens: a.tokens > 0 ? a.byKind.cacheRead / a.tokens : null,
-		cacheDollars: a.rateUsd > 0 ? a.usdByKind.cacheRead / a.rateUsd : null,
+		cacheDollars: a.usd > 0 ? a.usdByKind.cacheRead / a.usd : null,
 	}
 }
 

@@ -3,7 +3,7 @@ import type { IsoDay } from '@/shell/filters'
 import { coreRows, usageTotals } from '@/screens/plan/model'
 import { ratePer1M } from '@/shell/rate'
 import { coreOf, type Row } from './fixture'
-import { effortColumns, modelsView, rateOf, showsSplit, type Amount, type ModelsFilter } from './view'
+import { effortColumns, modelsView, pricedTokensOf, rateOf, showsSplit, type Amount, type ModelsFilter } from './view'
 
 const november: ModelsFilter = { range: { from: '2026-11-01' as IsoDay, to: '2026-11-30' as IsoDay }, harnesses: new Set(['claude', 'codex']), repo: { kind: 'all' } }
 
@@ -73,6 +73,25 @@ describe('modelsView', () => {
 		expect(view.total.partial).toBe(plan.partial)
 		expect(plan.partial).toBe(true)
 		expect(rateOf(view.total)).toBeCloseTo(44 / ((2_000_000 + 300_000 + 1_000_000) / 1e6), 9)
+	})
+
+	test("a partly priced row keeps its dollars everywhere, and each model's share of the rate adds up to the blended rate", () => {
+		const core = coreOf([
+			{ model: 'opus', effort: 'high', tokens: 1_000_000, usd: 20, requests: 4, unpriced: 1 },
+			{ model: 'sonnet', effort: 'high', tokens: 3_000_000, usd: 6 },
+			{ model: 'gpt-6.2-sol', effort: 'max', tokens: 1_000_000, usd: null },
+		])
+		const view = modelsView(core, november, 'usd')
+		expect(view.total.usd).toBe(26)
+		const opus = view.rows.find((r) => r.model === 'opus')!
+		expect(opus.priced).toBe(true)
+		expect(opus.all.total.usd).toBe(20)
+		expect(opus.all.total.partial).toBe(true)
+		expect(view.rows.find((r) => r.model === 'gpt-6.2-sol')!.priced).toBe(false)
+		const priced = view.rows.filter((r) => r.priced)
+		const sum = priced.reduce((s, r) => s + rateOf(r.all.total)! * (pricedTokensOf(r.all.total) / pricedTokensOf(view.total)), 0)
+		expect(sum).toBeCloseTo(rateOf(view.total)!, 9)
+		expect(priced.reduce((s, r) => s + r.all.total.usd, 0)).toBe(view.total.usd)
 	})
 
 	test('dollars by kind follow the row: output is the rest, and the priced tokens leave the unpriced out', () => {

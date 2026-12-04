@@ -1,6 +1,7 @@
 // What Plan shows, derived from its three inputs: the snapshot's `core` and `hourly` parts and the `plan` answer.
 // Pure functions only; the components in this folder draw what these return.
 import type { CorePart, HourlyPart, SnapshotSubscription } from '../../../../src/engine/snapshot.ts'
+import { periodBounds, type BudgetCap } from '../../../../src/engine/budget.ts'
 import type { FiveHourWindow, PlanView, WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { PlanData } from '../../../../src/plan-cli.ts'
 import type { DayRange, IsoDay, RepoFilter, Unit } from '@/shell/filters'
@@ -194,24 +195,35 @@ export type ReadingGauge = Extract<Gauge, { kind: 'reading' }>
 
 export type Subscription = PlanData['subscriptions'][number]
 
-export interface MonthState {
+/** The open period of a capped plan, in the cap's own unit. */
+export interface PeriodState {
+	readonly unit: Unit
+	readonly resetDay: number
+	/** First day of the open period. */
+	readonly start: IsoDay
+	/** The day it resets: the first day of the next period. */
+	readonly resetsOn: IsoDay
+	/** Day of the period today is, from 1. */
 	readonly day: number
-	readonly daysInMonth: number
+	readonly daysInPeriod: number
 	readonly spent: Agg
-	readonly capUsd: number | null
-	/** Last 7 days' dollars per day. */
-	readonly cadenceUsd: number
-	readonly projectedUsd: number
-	/** Day of the month the cap runs out at that pace, when before the month ends. */
-	readonly outDay: number | null
-	/** Cumulative dollars at the end of each day so far, day 1 first. */
+	/** What the cap counts so far: dollars or tokens. */
+	readonly used: number
+	/** The cap in `unit`, or null. */
+	readonly cap: number | null
+	/** Last 7 days' consumption per day, in `unit`. */
+	readonly perDay: number
+	/** Consumption at the reset at that pace. */
+	readonly projected: number
+	/** The day the cap runs out at that pace, when before the period resets. */
+	readonly outOn: IsoDay | null
+	/** Cumulative consumption at the end of each day so far, the period's first day first. */
 	readonly cumulative: readonly number[]
-	readonly monthStart: IsoDay
 }
 
 export type LimitRow =
 	| { readonly kind: 'windows'; readonly sub: Subscription; readonly gauges: readonly Gauge[]; readonly reading: Reading; readonly view: PlanView | null }
-	| { readonly kind: 'monthly'; readonly sub: Subscription; readonly month: MonthState }
+	| { readonly kind: 'monthly'; readonly sub: Subscription; readonly month: PeriodState }
 	| { readonly kind: 'payg'; readonly sub: Subscription; readonly month: Agg }
 
 export interface Limits {
@@ -261,35 +273,45 @@ function viewOf(sub: Subscription, plan: PlanData, spending: ReadonlySet<string>
 	return sub.harness === 'claude' ? plan.claude : sub.harness === 'codex' ? plan.codex : null
 }
 
-export function monthOf(rows: readonly UsageRow[], subId: string, capUsd: number | null, today: IsoDay): MonthState {
+export function periodOf(rows: readonly UsageRow[], subId: string, cap: BudgetCap | null, today: IsoDay): PeriodState {
+	const unit: Unit = cap?.unit ?? 'usd'
+	const resetDay = cap?.resetDay ?? 1
 	const t = parseDay(today)
-	const monthStart = localDay(new Date(t.getFullYear(), t.getMonth(), 1).getTime())
-	const daysInMonth = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate()
-	const day = t.getDate()
+	const bounds = periodBounds({ year: t.getFullYear(), month: t.getMonth() + 1, day: t.getDate() }, resetDay)
+	const isoOf = (d: { year: number; month: number; day: number }) => localDay(new Date(d.year, d.month - 1, d.day).getTime())
+	const start = isoOf(bounds.start)
+	const resetsOn = isoOf(bounds.end)
+	const daysInPeriod = daysBetween(start, resetsOn) - 1
+	const day = daysBetween(start, today)
 	const own = rows.filter((r) => r.subscription === subId)
-	const spent = aggOf(own.filter((r) => r.day >= monthStart && r.day <= today))
+	const inPeriod = own.filter((r) => r.day >= start && r.day <= today)
+	const spent = aggOf(inPeriod)
+	const used = measure(spent, unit)
 	const weekFrom = addDays(today, -6)
-	const week = aggOf(own.filter((r) => r.day >= weekFrom && r.day <= today))
-	const cadenceUsd = week.usd / 7
-	const projectedUsd = spent.usd + cadenceUsd * (daysInMonth - day)
-	const outDay = capUsd !== null && cadenceUsd > 0 && spent.usd < capUsd && projectedUsd > capUsd ? Math.min(daysInMonth, day + Math.ceil((capUsd - spent.usd) / cadenceUsd)) : null
-	const byDay = aggBy(
-		own.filter((r) => r.day >= monthStart && r.day <= today),
-		(r) => r.day,
-	)
+	const perDay = measure(aggOf(own.filter((r) => r.day >= weekFrom && r.day <= today)), unit) / 7
+	const projected = used + perDay * (daysInPeriod - day)
+	const amount = cap?.amount ?? null
+	const outOn = amount !== null && perDay > 0 && used < amount && projected > amount ? minDay(addDays(today, Math.ceil((amount - used) / perDay)), addDays(resetsOn, -1)) : null
+	const byDay = aggBy(inPeriod, (r) => r.day)
 	const cumulative: number[] = []
 	let run = 0
-	for (let d = 1; d <= day; d += 1) {
-		run += byDay.get(`${today.slice(0, 8)}${pad(d)}` as IsoDay)?.usd ?? 0
+	for (let i = 0; i < day; i += 1) {
+		const a = byDay.get(addDays(start, i))
+		run += a === undefined ? 0 : measure(a, unit)
 		cumulative.push(run)
 	}
-	return { day, daysInMonth, spent, capUsd, cadenceUsd, projectedUsd, outDay, cumulative, monthStart }
+	return { unit, resetDay, start, resetsOn, day, daysInPeriod, spent, used, cap: amount, perDay, projected, outOn, cumulative }
 }
+
+const minDay = (a: IsoDay, b: IsoDay): IsoDay => (a < b ? a : b)
 
 /**
  * One row per active subscription of the chosen harnesses: windows first by how close they run to the limit, then
  * monthly, then pay per token. `spending` is the subscriptions requests are booked to (from `core`).
  */
+/** The cap the plan's budget view was built under, for a period row whose subscription holds none. */
+const budgetCap = (budget: PlanData['budget']): BudgetCap | null => (budget.cap === null ? null : { unit: budget.unit, amount: budget.cap, resetDay: budget.resetDay })
+
 export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: ReadonlySet<string>, spending: ReadonlySet<string>, today: IsoDay, now: number): Limits {
 	const mine = plan.subscriptions.filter((s) => harnesses.has(s.harness))
 	const out: LimitRow[] = []
@@ -299,22 +321,22 @@ export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: R
 			const reading = readingOf(sub, plan, view)
 			const gauges = view === null ? [] : [gaugeOf(view.fiveHour, now), gaugeOf(view.weekly, now)]
 			out.push({ kind: 'windows', sub, gauges, reading, view })
-		} else if (sub.kind === 'monthly') out.push({ kind: 'monthly', sub, month: monthOf(rows, sub.id, sub.capUsd ?? plan.budget.capUsd, today) })
-		else out.push({ kind: 'payg', sub, month: monthOf(rows, sub.id, null, today).spent })
+		} else if (sub.kind === 'monthly') out.push({ kind: 'monthly', sub, month: periodOf(rows, sub.id, sub.cap ?? budgetCap(plan.budget), today) })
+		else out.push({ kind: 'payg', sub, month: periodOf(rows, sub.id, null, today).spent })
 	}
 	const rank = (r: LimitRow) => (r.kind === 'windows' ? 0 : r.kind === 'monthly' ? 1 : 2)
 	out.sort((a, b) => rank(a) - rank(b) || urgency(b) - urgency(a))
 	return { rows: out, idle: mine.filter((s) => s.inactive) }
 }
 
-/** How close a row runs to its limit: the highest projected percent at reset or month end. */
+/** How close a row runs to its limit: the highest projected percent at reset or period end. */
 export function urgency(row: LimitRow): number {
 	if (row.kind === 'windows')
 		return Math.max(
 			-1,
 			...row.gauges.map((g) => (g.kind !== 'reading' ? -1 : g.outcome.kind === 'used-up' || g.outcome.kind === 'runs-out' ? 100 + g.used : g.outcome.kind === 'at-reset' ? g.outcome.percent : g.used)),
 		)
-	if (row.kind === 'monthly' && row.month.capUsd !== null && row.month.capUsd > 0) return (row.month.projectedUsd / row.month.capUsd) * 100
+	if (row.kind === 'monthly' && row.month.cap !== null && row.month.cap > 0) return (row.month.projected / row.month.cap) * 100
 	return -1
 }
 
@@ -323,7 +345,7 @@ export const spendingSubscriptions = (core: CorePart): ReadonlySet<string> => ne
 
 /** `core.subscriptions` as Plan's rows before the `plan` answer lands: no windows yet, no cap. */
 export function subscriptionsFromCore(subs: readonly SnapshotSubscription[]): Subscription[] {
-	return subs.map((s) => ({ ...s, account: '', planType: null, windows: [], lastWindowAt: null, capUsd: null, ownCostUsd: null }) as Subscription)
+	return subs.map((s) => ({ ...s, account: '', planType: null, windows: [], lastWindowAt: null, cap: null, ownCostUsd: null }) as Subscription)
 }
 
 // ---------- burndown ----------
