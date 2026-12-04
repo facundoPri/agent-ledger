@@ -183,6 +183,8 @@ npm run dev:demo       # http://127.0.0.1:5199 (the next free port), 30 syntheti
 
 `dev:demo` seeds a temporary home with 30 days ending today: three repos (`acme/web`, `acme/api`, `acme/infra`) with worktrees and PRs, sessions in folders outside any repo, Claude and Codex, subagents, many tool classes, cache rebuilds and compactions. The same day gives the same data. Pick the plan with `LEDGER_PLAN=max|pro|enterprise-usd|payg|team|codex-only|empty` (default `max`) and the port with `npm run dev:demo -- --port 5300`. The generator is `test/fixtures/demo.ts`.
 
+`LEDGER_DATA` (`real`, `fixtures` or `demo`) is required: the dev server refuses to start without it, so a bare `vite` in a worktree never reads your real ledger. In real mode it also refuses to start when this checkout's cache schema differs from the one in `~/.agent-ledger/cache.db`, because the worker would rebuild the cache under the running Orca plugin. Set `LEDGER_ALLOW_REBUILD=1` to allow that.
+
 The dev server runs the plugin worker (`src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. In real mode it writes what Orca's worker writes: the ledger cache in `~/.agent-ledger`, and the monthly cap when you save one in the form. It answers only same-origin JSON requests. Outside Orca, `web/src/orca.ts` stands in for the frame API. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
 
 ### Project process

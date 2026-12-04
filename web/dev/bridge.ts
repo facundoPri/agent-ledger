@@ -3,9 +3,11 @@
 // form, the monthly cap in ~/.agent-ledger. Mode `fixtures` points every source at a temporary directory seeded with
 // the synthetic test fixtures. Mode `demo` seeds the same directories with a 30-day synthetic dataset instead, and
 // `LEDGER_PLAN` (max, pro, enterprise-usd, payg, team, codex-only or empty) picks the plan the demo account is on.
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export type BridgeMode = 'real' | 'fixtures' | 'demo'
@@ -54,8 +56,39 @@ async function seedFixtures(mode: 'fixtures' | 'demo'): Promise<void> {
 	fixtures.createOrcaFixture(dirs.AGENT_LEDGER_ORCA_DIR)
 }
 
+/**
+ * Real mode runs this checkout's worker on the owner's ledger. A worker whose CACHE_SCHEMA_VERSION differs from the
+ * cache on disk would rebuild that cache under the running Orca plugin, so it is refused unless LEDGER_ALLOW_REBUILD=1.
+ */
+export async function assertRealCacheSchema(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+	if (env.LEDGER_ALLOW_REBUILD === '1') return
+	const store = await import(new URL('../../src/store.ts', import.meta.url).href)
+	const dbPath: string = store.resolveCacheDbPath(undefined, env)
+	if (!existsSync(dbPath)) return
+	let found: unknown = null
+	let unreadable = 'unreadable'
+	// A closed WAL cache has no -wal or -shm file, and a read-only connection would create both: read it immutable then.
+	const idle = !existsSync(`${dbPath}-wal`) && !existsSync(`${dbPath}-shm`)
+	let db: DatabaseSync | undefined
+	try {
+		db = new DatabaseSync(idle ? `${pathToFileURL(dbPath).href}?immutable=1` : dbPath, { readOnly: true })
+		found = (db.prepare('SELECT version FROM schema_version WHERE id = 1').get() as { version?: unknown } | undefined)?.version ?? null
+	} catch (error) {
+		// A locked cache or one mid-rebuild has no readable version, and the worker would rebuild it too.
+		unreadable = `unreadable (${error instanceof Error ? error.message : String(error)})`
+	} finally {
+		db?.close()
+	}
+	if (found !== store.CACHE_SCHEMA_VERSION) {
+		throw new Error(
+			`Refusing to start in real mode: the ledger cache at ${dbPath} is schema ${found ?? unreadable} and this checkout's worker expects ${store.CACHE_SCHEMA_VERSION}, so it would rebuild the cache. Set LEDGER_ALLOW_REBUILD=1 to allow it.`,
+		)
+	}
+}
+
 export async function startBridge(mode: BridgeMode): Promise<Bridge> {
-	if (mode !== 'real') await seedFixtures(mode)
+	if (mode === 'real') await assertRealCacheSchema()
+	else await seedFixtures(mode)
 	const handlers = new Map<string, Handler>()
 	const listeners = new Set<Listener>()
 	const disposable = { dispose() {} }
