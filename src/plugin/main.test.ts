@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
 import { afterEach, assert, beforeEach, mountWorker, test, type TestWorker } from 'orca/testing'
+import { unsupportedRuntimeMessage } from '../runtime-floor.ts'
 import * as entry from './main.ts'
 import { LEDGER_SUMMARY_COMMAND, STATUS_BAR_ITEM_ID } from './protocol.ts'
 
@@ -67,7 +68,7 @@ test('without node:sqlite the entry answers unsupported_runtime, sets the status
 	assert.equal(bar.id, STATUS_BAR_ITEM_ID)
 	assert.equal(bar.text, 'ledger: update Orca')
 	assert.equal(bar.tone, 'warning')
-	assert.match(bar.tooltip, /lacks node:sqlite\. Update Orca/)
+	assert.equal(bar.tooltip, unsupportedRuntimeMessage(process.versions.node, ['sqlite']))
 	assert.equal(await worker.command(LEDGER_SUMMARY_COMMAND), bar.tooltip)
 	await assert.rejects(worker.request('view', { name: 'summary' }))
 })
@@ -78,3 +79,23 @@ test('on a supported Node the entry answers supported and loads the ledger behin
 	const view = await worker.request('view', { name: 'summary' })
 	assert.ok(view.status === 'syncing' || view.status === 'ready')
 })
+
+test('a deactivate while the ledger is still importing starts no ledger', async () => {
+	const pending = entry.default(mockOrca())
+	await entry.deactivate()
+	await pending
+	assert.equal(handled.has('view'), false)
+})
+
+const handled = new Map<string, unknown>()
+function mockOrca(): Parameters<typeof entry.default>[0] {
+	handled.clear()
+	const noop = { dispose() {} }
+	return {
+		panels: { handle: (name: string, handler: unknown) => (handled.set(name, handler), { dispose: () => handled.delete(name) }) },
+		commands: { register: () => noop },
+		events: { on: () => noop },
+		host: { has: () => false },
+		log() {},
+	} as never
+}

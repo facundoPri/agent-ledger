@@ -7,14 +7,19 @@ import { LEDGER_SUMMARY_COMMAND, STATUS_BAR_ITEM_ID, type RuntimeResponse } from
 
 let ledger: { deactivate(): Promise<void> } | null = null
 let disposables: Disposable[] = []
+/** Bumped by every activate and deactivate, so an import that resolves after either starts no ledger. */
+let generation = 0
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
-	await deactivate()
+	const current = ++generation
+	await stop()
+	if (current !== generation) return
 	const missing = runtimeGaps()
 	const answer: RuntimeResponse = missing.length === 0 ? { status: 'supported' } : { status: 'unsupported_runtime', nodeVersion: process.versions.node, missing }
 	disposables = [orca.panels.handle('runtime', () => answer)]
 	if (answer.status === 'supported') {
 		const worker = await import('./worker.ts')
+		if (current !== generation) return
 		worker.default(orca)
 		ledger = worker
 		return
@@ -31,6 +36,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 }
 
 export async function deactivate(): Promise<void> {
+	generation++
+	await stop()
+}
+
+async function stop(): Promise<void> {
 	for (const disposable of disposables) disposable.dispose()
 	disposables = []
 	const running = ledger

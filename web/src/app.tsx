@@ -19,17 +19,17 @@ export function App() {
 			(raw) => live && setFilters(parseFilters(raw)),
 			() => live && setFilters(parseFilters(null)),
 		)
-		// A failed answer is not a verdict on the runtime: the ledger's own requests then show what went wrong.
+		// Only an unsupported answer replaces the ledger; a failed one is no verdict, and the ledger's own requests show what went wrong.
 		host.request('runtime', undefined).then(
 			(answer) => live && setRuntime(answer),
-			() => live && setRuntime({ status: 'supported' }),
+			() => undefined,
 		)
 		return () => {
 			live = false
 		}
 	}, [])
 	if (runtime?.status === 'unsupported_runtime') return <UnsupportedRuntime nodeVersion={runtime.nodeVersion} missing={runtime.missing} />
-	if (filters === null || runtime === null) return null
+	if (filters === null) return null
 	return <Ledger initial={filters} />
 }
 
