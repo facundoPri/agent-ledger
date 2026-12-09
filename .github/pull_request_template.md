@@ -1,7 +1,7 @@
-<!-- Un PR por issue. Último (o único) PR del issue: "Fixes #N". Pasos intermedios: "Part of #N". -->
+<!-- One PR per issue. Last (or only) PR of the issue: "Fixes #N". Earlier steps: "Part of #N". -->
 
 Fixes #
 
-## Qué cambia
+## What changes
 
-## Chequeo real
+## How it was checked

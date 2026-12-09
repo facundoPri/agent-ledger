@@ -1,21 +1,21 @@
 ---
 name: Bug
-about: Algo anda mal o da un número distinto del esperado
+about: Something is broken or shows a different number than expected
 labels: bug, status:backlog
 ---
 
-## Qué pasa
+## What happens
 
-Qué se ve y qué se esperaba. Si es un número, de qué vista o comando sale y con qué `basis`.
+What you see and what you expected. For a number, which view or command shows it, and with which `basis`.
 
-## Cómo reproducirlo
+## How to reproduce
 
-Comando o pantalla, filtros y rango. Datos sintéticos o sanitizados, nunca transcripts ni rutas privadas.
+Command or screen, filters and range. Use synthetic or sanitized data: never paste transcripts, prompts or private paths.
 
-## Dónde se vio
+## Where it showed up
 
-PR, commit o issue donde apareció (`#N`).
+Version, commit, PR or issue where you saw it (`#N`).
 
-## Criterio de cierre
+## Done when
 
-Qué tiene que ser verdad para cerrarlo, y el chequeo real que lo prueba.
+What must be true to close it, and the check that proves it.

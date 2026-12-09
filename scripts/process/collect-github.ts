@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { argValue, isMainModule, listOrcaRepos, parseSince, writeProcessFile } from './shared.ts'
+import { argValue, isMainModule, KNOWN_PROJECTS, listOrcaRepos, parseSince, writeProcessFile } from './shared.ts'
 import type {
 	EpochMs,
 	GithubFile,
@@ -13,7 +13,7 @@ import type {
 
 const execFileAsync = promisify(execFile)
 
-const DEFAULT_REPO_NAMES = ['account-entry-manager', 'agent-ledger', 'link-log'] as const
+const DEFAULT_REPO_NAMES = KNOWN_PROJECTS
 const REVIEW_BOT_LOGIN = 'coderabbitai'
 const REVIEW_BOT_APPS: ReadonlySet<string> = new Set(['coderabbitai'])
 const REVIEW_BOT_CHECK_NAME = /coderabbit/i

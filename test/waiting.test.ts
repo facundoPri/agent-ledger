@@ -290,7 +290,7 @@ test('the dispatch may name the session id while the thread id carries a project
 
 test('projectOfCwd names the Orca project, falls back to the folder, and never returns a path', () => {
 	assert.equal(projectOfCwd('/Users/x/orca/workspaces/agent-ledger/p5-waiting'), 'agent-ledger')
-	assert.equal(projectOfCwd('/Users/x/code/link-log/'), 'link-log')
+	assert.equal(projectOfCwd('/Users/x/code/my-app/'), 'my-app')
 	assert.equal(projectOfCwd(null), null)
 })
 

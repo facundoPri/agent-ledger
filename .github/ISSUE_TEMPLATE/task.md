@@ -1,20 +1,20 @@
 ---
-name: Tarea
-about: Un cambio acotado, un PR
+name: Task
+about: One scoped change, one PR
 labels: status:backlog
 ---
 
-Resumen en una o dos frases: qué cambia y para quién.
+Summary in one or two sentences: what changes and for whom.
 
-## Alcance
+## Scope
 
-Archivos o áreas que toca y spec que lo define (sección de `docs/...`).
+Files or areas it touches, and the spec that defines it (a section of `docs/...`).
 
-## Criterio de aceptación
+## Acceptance criteria
 
-* [ ] Lo observable que tiene que pasar.
-* [ ] Chequeo real contra datos reales, si aplica.
+* [ ] The observable behavior that must happen.
+* [ ] A check against real data, when it applies.
 
-## Dependencias
+## Dependencies
 
-Bloqueado por `#N` (usar "Blocked by" de GitHub si existe la relación). Issue padre: `#N` (agregar como sub-issue).
+Blocked by `#N` (use GitHub's "Blocked by" relation when it exists). Parent issue: `#N` (add this as a sub-issue).

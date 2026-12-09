@@ -5,7 +5,7 @@ import { contrast, cvdDeltaE, type Hex } from './color-math'
 // amber) appears only on meters; neutral steps carry everything that is not an identity. The hexes here and in
 // charts.css are the same values, and palette.test.ts fails when they drift or when a pair drops under its floor.
 
-/** Five model slots, one hex in both themes (round 3b retuned opus to #8146fc and fable to #c223c6). */
+/** Five model slots, one hex in both themes (opus is #8146fc and fable is #c223c6). */
 export const MODEL_HEX = ['#8146fc', '#a59006', '#c223c6', '#fc238a', '#ac7bb5'] as const satisfies readonly Hex[]
 export type ModelSlot = 1 | 2 | 3 | 4 | 5
 const SLOTS: readonly ModelSlot[] = [1, 2, 3, 4, 5]

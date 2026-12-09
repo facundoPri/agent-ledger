@@ -1514,7 +1514,7 @@ export function buildFlowReport(data: ProcessData): FlowReport {
 	const codexExec = data.sessions.filter((s) => s.fact.codex?.oneShot === true)
 	const windowDispatches = data.dispatches
 	const dispatchLinked = windowDispatches.filter((d) => data.sessions.some((s) => s.dispatches.includes(d)))
-	const projectSessions = data.sessions.filter((s) => (KNOWN_PROJECTS as readonly string[]).includes(s.project))
+	const projectSessions = data.sessions.filter((s) => KNOWN_PROJECTS.includes(s.project))
 	out.push(
 		table(
 			'Linkage coverage. Basis: exact counts.',

@@ -1,7 +1,7 @@
 import type { ModelId } from '../../src/domain.ts'
 import { selectModelSnapshot } from '../../src/engine/cost.ts'
 import { loadPriceSnapshots } from '../../src/prices/load.ts'
-import { argValue, coverageNote, DEFAULT_REPORT_SINCE, isMainModule, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
+import { argValue, coverageNote, DEFAULT_REPORT_SINCE, isMainModule, KNOWN_PROJECTS, parseSince, readProcessFile, writeProcessFile } from './shared.ts'
 import type {
 	CacheBreakPoint,
 	CompactionEvent,
@@ -26,8 +26,8 @@ const MINUTE_MS = 60_000
 const BUCKET_MS = 5 * MINUTE_MS
 const BUCKETS_PER_HALF_HOUR = 6
 
-const PROJECT_GROUPS = ['account-entry-manager', 'agent-ledger', 'link-log', 'bots', 'other']
-const NAMED_PROJECTS = new Set(PROJECT_GROUPS.slice(0, 3))
+const PROJECT_GROUPS = [...KNOWN_PROJECTS, 'bots', 'other']
+const NAMED_PROJECTS = new Set(KNOWN_PROJECTS)
 
 /** First marker contained in the model name wins. */
 const FAMILY_MARKERS: readonly (readonly [string, string])[] = [

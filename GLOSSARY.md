@@ -1,6 +1,6 @@
 # agent-ledger
 
-> **Accepted (2026-11-25).** These terms come from the architecture arena ([docs/architecture/001-design.md](docs/architecture/001-design.md)).
+> Exact domain terms. Architecture and metric definitions are in [docs/architecture/001-design.md](docs/architecture/001-design.md).
 
 agent-ledger measures what local coding-agent sessions spend in tokens, API-equivalent dollars, and plan-window percentage, and says what to change to spend less.
 
@@ -133,7 +133,7 @@ The prompt-cache lifetime a cache write paid for: 5 minutes or 1 hour.
 _Avoid_: TTL mode, cache type
 
 **API-equivalent cost**:
-What a request would cost at list prices from a price snapshot. The owner pays for plans, so it is a unit for comparison, not a bill.
+What a request would cost at list prices from a price snapshot. Plans are usually a subscription, so it is a unit for comparison, not a bill.
 _Avoid_: Spend, bill, actual cost
 
 **Price snapshot**:
@@ -153,7 +153,7 @@ The share of input-side cost that band pricing assigns to an addition. It must s
 _Avoid_: Coverage
 
 **Chars per token ratio**:
-The measured number of characters per token for one kind of addition and one model family, refit from the owner's own data.
+The measured number of characters per token for one kind of addition and one model family, refit from the user's own data.
 _Avoid_: chars/4, token estimate
 
 ## Waste

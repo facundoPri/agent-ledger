@@ -1,26 +1,26 @@
 ---
-name: Grilling o decisión
-about: Una decisión de diseño o de proceso que hay que cerrar antes de implementar
+name: Decision
+about: A design or process decision to settle before implementing
 labels: decision, status:backlog
 ---
 
-## Pregunta
+## Question
 
-La decisión a tomar, en una frase.
+The decision to make, in one sentence.
 
-## Contexto
+## Context
 
-Qué se sabe, qué se midió y qué documento la origina (`docs/...`, `#N`).
+What is known, what was measured, and which doc or issue it comes from (`docs/...`, `#N`).
 
-## Opciones
+## Options
 
-1. Opción A: qué cambia y qué cuesta.
-2. Opción B: qué cambia y qué cuesta.
+1. Option A: what changes and what it costs.
+2. Option B: what changes and what it costs.
 
-## Recomendación
+## Recommendation
 
-La opción que se propone y por qué. Qué dato la cambiaría.
+The proposed option and why. What data would change it.
 
-## Cierre
+## Closing
 
-Quién decide (el dueño u otro) y dónde queda registrada la respuesta: comentario en este issue y, si cambia el diseño, el doc.
+Who decides, and where the answer is recorded: a comment on this issue and, if the design changes, the doc.
