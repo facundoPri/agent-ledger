@@ -110,7 +110,6 @@ What the ledger reads, and never writes:
 | Orca data (worktrees, dispatches, mail) | `~/Library/Application Support/orca` |
 | Antigravity (`agy`) transcripts and quota logs | `~/.gemini` |
 | opencode sessions | `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode` |
-| CodexBar history, only for `windows import-codexbar` | `~/Library/Application Support/com.steipete.codexbar/history` |
 
 A source that is missing is skipped.
 
@@ -158,7 +157,7 @@ MIT. See `LICENSE`.
 
 ## Platforms
 
-Checked on macOS only. Two default paths are macOS paths (Orca's data folder and the CodexBar history), so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder and expect the Orca and CodexBar sources to be missing otherwise. Linux and Windows are not tested.
+Checked on macOS only. One default path is a macOS path (Orca's data folder), so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder or expect the Orca source to be missing. Linux and Windows are not tested.
 
 ## Development
 

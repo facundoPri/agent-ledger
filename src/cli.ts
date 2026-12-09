@@ -32,7 +32,6 @@ import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } f
 import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
 import { runStatuslineRecord } from './statusline-record.ts'
-import { importCodexbarHistory } from './adapters/codexbar-import.ts'
 import { formatUsageApiStatus, KEYCHAIN_FOREGROUND_TIMEOUT_MS, readUsageApiState, refreshClaudeUsageApi, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
@@ -146,7 +145,6 @@ export type CliCommand =
 	| Exclude<GithubCliCommand, { readonly kind: 'error' }>
 	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
 	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
-	| { readonly kind: 'windows-import-codexbar'; readonly from: string | null }
 	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget-set'; readonly cap: BudgetCap | null }
 	| { readonly kind: 'claude-usage-api'; readonly action: 'enable' | 'disable' | 'status' }
@@ -386,12 +384,6 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'codex', nowMs })
 		if (!parsed.ok) return { kind: 'error', message: parsed.message }
 		return { kind: 'codex', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
-	}
-
-	if (command === 'windows' && rest[0] === 'import-codexbar') {
-		if (rest.length === 1) return { kind: 'windows-import-codexbar', from: null }
-		if (rest.length === 3 && rest[1] === '--from' && rest[2] !== '') return { kind: 'windows-import-codexbar', from: rest[2]! }
-		return { kind: 'error', message: 'Expected: windows import-codexbar [--from <CodexBar history dir>]' }
 	}
 
 	if (command === 'windows') {
@@ -1526,7 +1518,6 @@ const USAGE = [
 	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
 	'  agent-ledger prs [--repo owner/name] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 	'  agent-ledger windows [--provider claude|codex] [--json|--summary]',
-	...(process.platform === 'darwin' ? ['  agent-ledger windows import-codexbar [--from <CodexBar history dir>]'] : []),
 	'  agent-ledger budget [--json|--summary]',
 	'  agent-ledger budget set <usd> | budget set <amount> [--tokens] [--reset-day <1-31>] | budget clear',
 	'    amount takes K, M or B: `budget set 600M --tokens --reset-day 15`',
@@ -1903,17 +1894,6 @@ export async function runCli(
 				),
 			)
 			return 0
-		}
-		case 'windows-import-codexbar': {
-			try {
-				const r = importCodexbarHistory(resolveLedgerHome(syncOptions), command.from ?? undefined)
-				const span = r.from === null ? '' : ` from ${new Date(r.from).toISOString()} to ${new Date(r.to!).toISOString()}`
-				io.stdout(`codexbar import: ${r.added} new of ${r.read} Claude readings; ${r.total} kept${span}. CodexBar is not read again unless you rerun this.`)
-				return 0
-			} catch (error) {
-				io.stderr(error instanceof Error ? error.message : String(error))
-				return 1
-			}
 		}
 		case 'budget': {
 			const data = await loadPlanData(syncOptions, nowMs)

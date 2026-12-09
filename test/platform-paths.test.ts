@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { defaultCodexRoots } from '../src/adapters/codex.ts'
 import { resolveOrcaDir } from '../src/adapters/orca.ts'
-import { codexbarHistoryDir, orcaUserDataDir } from '../src/adapters/platform-paths.ts'
+import { orcaUserDataDir } from '../src/adapters/platform-paths.ts'
 import { readRepoRoots } from '../src/repo-roots.ts'
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
@@ -17,7 +17,6 @@ test('macOS paths are the ones the code used before the platform split', () => {
 	const env = {}
 	assert.equal(orcaUserDataDir({ platform: 'darwin', home, env }), '/Users/someone/Library/Application Support/orca')
 	assert.equal(resolveOrcaDir(undefined, env, 'darwin', home), '/Users/someone/Library/Application Support/orca')
-	assert.equal(codexbarHistoryDir({ platform: 'darwin', home, env }), '/Users/someone/Library/Application Support/com.steipete.codexbar/history')
 	assert.deepEqual(
 		defaultCodexRoots(home, env, 'darwin').map((r) => r.dir),
 		[
@@ -48,11 +47,6 @@ test("AGENT_LEDGER_ORCA_DIR wins on every platform and Orca's Codex home derives
 		assert.equal(orca?.dir, join('/custom/orca', 'codex-runtime-home', 'home', 'sessions'))
 	}
 	assert.equal(defaultCodexRoots('/home/u', {}, 'linux').find((r) => r.label === 'orca')?.dir, '/home/u/.config/orca/codex-runtime-home/home/sessions')
-})
-
-test('there is no CodexBar history folder off macOS', () => {
-	assert.equal(codexbarHistoryDir({ platform: 'linux', home: '/home/u', env: {} }), null)
-	assert.equal(codexbarHistoryDir({ platform: 'win32', home: 'C:\\Users\\u', env: {} }), null)
 })
 
 test('every Orca profile is read, the default first, and a repo listed twice counts once', () => {

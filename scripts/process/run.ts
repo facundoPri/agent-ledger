@@ -1,5 +1,5 @@
 /**
- * Runs the collectors, then the three reports, over one range. Two runs at the same time share one
+ * Runs the collectors, then the two reports, over one range. Two runs at the same time share one
  * output folder, so their files can mix. Give each run its own `AGENT_LEDGER_PROCESS_HOME`.
  *
  * Without `--since`, the reports start at `DEFAULT_REPORT_SINCE`, passed to them explicitly. The
@@ -21,8 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const COLLECT_SINCE = '14d'
 
 const COLLECTORS = ['collect-claude.ts', 'collect-codex.ts', 'collect-gemini.ts', 'collect-orca.ts', 'collect-github.ts']
-/** `collect-windows.ts` prints its own summary, so it runs with the reports and takes their range. */
-const REPORTS = ['report-flow.ts', 'report-sessions.ts', 'collect-windows.ts']
+const REPORTS = ['report-flow.ts', 'report-sessions.ts']
 
 function run(script: string, args: readonly string[], quiet: boolean): void {
 	const result = spawnSync(process.execPath, [join(here, script), ...args], {
@@ -36,7 +35,7 @@ function run(script: string, args: readonly string[], quiet: boolean): void {
 export interface RunPlan {
 	/** ISO start for the collectors, or null with `--no-collect`. */
 	collectSince: string | null
-	/** Arguments for the three reports. Lacks `--until` when `endsAtCollection` is true or collection is skipped. */
+	/** Arguments for the two reports. Lacks `--until` when `endsAtCollection` is true or collection is skipped. */
 	reportArgs: string[]
 	/** True when the reports should end at the time the collection finished. */
 	endsAtCollection: boolean

@@ -21,8 +21,3 @@ export function orcaUserDataDir({ platform, home, env }: PlatformEnv): string {
 	const xdg = env.XDG_CONFIG_HOME
 	return posix.join(xdg !== undefined && posix.isAbsolute(xdg) ? xdg : posix.join(home, '.config'), 'orca')
 }
-
-/** CodexBar is a macOS app: its history folder exists only there. */
-export function codexbarHistoryDir({ platform, home }: PlatformEnv): string | null {
-	return platform === 'darwin' ? posix.join(home, 'Library', 'Application Support', 'com.steipete.codexbar', 'history') : null
-}
