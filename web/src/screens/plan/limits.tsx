@@ -31,10 +31,12 @@ export interface LimitsProps {
 
 const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', usage_api: 'usage API', claude_json: 'Claude app', codex: 'Codex', estimated: 'no reading' }
 
-/** How each harness gets a reading of its windows: the hint ends the explanation of a missing one. */
+/**
+ * How each harness gets a reading of its windows: the hint ends the explanation of a missing one. A person may have
+ * only the Orca plugin, so a hint never names a CLI command.
+ */
 const READING_HINT: Readonly<Record<string, string>> = {
-	claude:
-		' Claude Code reports the limits only to the statusline of an interactive claude session, not to Orca or SDK sessions. Run agent-ledger statusline install once, then open claude in a terminal, or turn on the usage API with agent-ledger claude-usage-api enable.',
+	claude: ' Claude Code reports its limits only to an interactive claude session, not to Orca or SDK sessions, so the ledger shows the last limits Claude Code saved on this machine.',
 	codex: ' Codex reports them with each request.',
 }
 

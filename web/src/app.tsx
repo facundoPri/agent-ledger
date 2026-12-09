@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { unsupportedRuntimeMessage } from '../../src/runtime-floor.ts'
+import type { RuntimeResponse } from '../../src/plugin/protocol.ts'
 import { host } from '@/orca'
 import { isoDay, parseFilters, type Filters } from '@/shell/filters'
 import { useRoute } from '@/shell/route'
@@ -10,18 +12,36 @@ const FILTERS_KEY = 'ui:filters'
 
 export function App() {
 	const [filters, setFilters] = useState<Filters | null>(null)
+	const [runtime, setRuntime] = useState<RuntimeResponse | null>(null)
 	useEffect(() => {
 		let live = true
 		host.storage.get(FILTERS_KEY).then(
 			(raw) => live && setFilters(parseFilters(raw)),
 			() => live && setFilters(parseFilters(null)),
 		)
+		// A failed answer is not a verdict on the runtime: the ledger's own requests then show what went wrong.
+		host.request('runtime', undefined).then(
+			(answer) => live && setRuntime(answer),
+			() => live && setRuntime({ status: 'supported' }),
+		)
 		return () => {
 			live = false
 		}
 	}, [])
-	if (filters === null) return null
+	if (runtime?.status === 'unsupported_runtime') return <UnsupportedRuntime nodeVersion={runtime.nodeVersion} missing={runtime.missing} />
+	if (filters === null || runtime === null) return null
 	return <Ledger initial={filters} />
+}
+
+export function UnsupportedRuntime({ nodeVersion, missing }: Omit<Extract<RuntimeResponse, { status: 'unsupported_runtime' }>, 'status'>) {
+	return (
+		<main className="flex min-h-screen items-center justify-center p-6">
+			<div className="max-w-md space-y-2">
+				<h1 className="text-base font-semibold">Update Orca to use Agent Ledger</h1>
+				<p className="text-sm text-muted-foreground">{unsupportedRuntimeMessage(nodeVersion, missing)}</p>
+			</div>
+		</main>
+	)
 }
 
 function Ledger({ initial }: { initial: Filters }) {

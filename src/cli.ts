@@ -35,7 +35,8 @@ import { runStatuslineRecord } from './statusline-record.ts'
 import { formatUsageApiStatus, KEYCHAIN_FOREGROUND_TIMEOUT_MS, readUsageApiState, refreshClaudeUsageApi, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
 import { CacheStore, resolveLedgerHome } from './store.ts'
 import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
-import { MIN_NODE_MAJOR, probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
+import { probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
+import { MIN_NODE_MAJOR } from './runtime-floor.ts'
 import {
 	loadClaudeFromCache,
 	syncAll,

@@ -10,7 +10,6 @@ import {
 import {
 	formatStatusBarPresentation,
 	pickUrgentWindow,
-	STATUS_BAR_ITEM_ID,
 	type StatusBarPresentation,
 	type TodaySpendSummary,
 	type WaitingSummary,
@@ -35,6 +34,7 @@ import {
 import {
 	ALL_WORKSPACES_ID,
 	LEDGER_SUMMARY_COMMAND,
+	STATUS_BAR_ITEM_ID,
 	type LedgerView,
 	type ViewName,
 	type ViewRequestInput,
