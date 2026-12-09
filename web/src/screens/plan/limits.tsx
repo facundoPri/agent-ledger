@@ -29,7 +29,7 @@ export interface LimitsProps {
 	readonly held: boolean
 }
 
-const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', usage_api: 'usage API', claude_json: 'Claude app', imported: 'CodexBar import', codex: 'Codex', estimated: 'no reading' }
+const SOURCE: Readonly<Record<Reading['source'], string>> = { statusline: 'statusline', usage_api: 'usage API', claude_json: 'Claude app', codex: 'Codex', estimated: 'no reading' }
 
 /** How each harness gets a reading of its windows: the hint ends the explanation of a missing one. */
 const READING_HINT: Readonly<Record<string, string>> = {

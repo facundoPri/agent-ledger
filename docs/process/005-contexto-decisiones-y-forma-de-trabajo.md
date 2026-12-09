@@ -45,7 +45,7 @@ Y, desde el diagnóstico del 25/11, también preguntas sobre el proceso: dónde 
 
 **Pestaña Plan** (#29): burndown de la ventana de 5 h y de la semanal de Claude. La semanal tiene dos proyecciones, una con el ritmo de las últimas 24 h y otra con el promedio de la ventana, y muestra las ventanas de 5 h como bandas. Hay un burndown de costo contra un tope mensual. Todos los gráficos tienen tooltip con mouse y teclado.
 
-**Fuentes de datos:** los transcripts de Claude Code, Codex y Gemini, el journal propio (append-only) con datos de Orca, la API de GitHub para los repos de `~/.agent-ledger/config.json` y el historial de CodexBar (`history/claude.json`: `usedPercent` y `resetsAt`, con una muestra por hora). Entre una muestra de CodexBar y la siguiente, el % se estima con el costo local y una tasa que se calibra sola, y se marca como estimado.
+**Fuentes de datos:** los transcripts de Claude Code, Codex y Gemini, el journal propio (append-only) con datos de Orca, la API de GitHub para los repos de `~/.agent-ledger/config.json` y, para las ventanas de Claude, el statusline, `cachedUsageUtilization` de `~/.claude.json` y la API OAuth de uso (opcional). Entre una lectura y la siguiente, el % se estima con el costo local y una tasa que se calibra sola, y se marca como estimado. CodexBar dejó de leerse (#146) y su import se quitó el 2026-12-09.
 
 ## Documentación en el repo
 

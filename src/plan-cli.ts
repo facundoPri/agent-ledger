@@ -85,7 +85,7 @@ export function readPlanSources(store: CacheStore, options: PlanCliOptions | und
 	const cap = attempt(() => readBudgetCap(resolveLedgerHome(options)))
 	const subscriptions = readSubscriptionSources(options)
 	return {
-		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageApiSamples, subscriptions.sources.usageCacheSamples, subscriptions.sources.importedSamples),
+		claudeSamples: mergeClaudeSamples(subscriptions.sources.statuslineSamples, subscriptions.sources.usageApiSamples, subscriptions.sources.usageCacheSamples),
 		codexSamples: store.loadWindowSamples().filter((s) => s.provider === 'codex'),
 		claudeRejections: store.loadQuotaRejections('claude'),
 		cap: cap.value,

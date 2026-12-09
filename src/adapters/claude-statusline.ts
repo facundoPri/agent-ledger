@@ -19,7 +19,7 @@ export const STATUSLINE_RETENTION_MS = 30 * DAY
 /** A statusline reading younger than this counts as fresh in `doctor`. */
 export const STATUSLINE_FRESH_MS = 15 * MINUTE
 
-export type ClaudeWindowsSource = 'statusline' | 'usage_api' | 'claude_json' | 'imported' | 'estimated'
+export type ClaudeWindowsSource = 'statusline' | 'usage_api' | 'claude_json' | 'estimated'
 
 export interface StatuslineWindowReading {
 	/** 0 to 100, as the statusline wrote it. */
@@ -280,7 +280,7 @@ export function claudeWindowsSource(samples: readonly WindowSample[] | null, now
 			if (newest === null || sample.at > newest.at || (sample.at === newest.at && rank(sample) >= rank(newest))) newest = sample
 		}
 		if (newest === null) return { source: 'estimated', at: null }
-		return { source: newest.source === 'statusline' || newest.source === 'usage_api' || newest.source === 'imported' ? newest.source : 'claude_json', at: newest.at }
+		return { source: newest.source === 'statusline' || newest.source === 'usage_api' ? newest.source : 'claude_json', at: newest.at }
 	}
 	const fiveHour = of(300)
 	const weekly = of(10080)
