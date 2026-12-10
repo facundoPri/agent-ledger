@@ -1642,7 +1642,7 @@ function renderModel(r: Report): string {
 	const models = m.models.map((x) => x.model)
 	out.push(
 		table(
-			'1b. Model by project: USD (requests). Basis: exact; n/a = unpriced model. Projects not among the three named are grouped: bots = Orca bot homes, other = everything else.',
+			'1b. Model by project: USD (requests). Basis: exact; n/a = unpriced model. Projects not named in AGENT_LEDGER_PROCESS_PROJECTS are grouped: bots = Orca bot homes, other = everything else.',
 			['model', ...PROJECT_GROUPS, 'total'],
 			models.map((model) => {
 				const cellFor = (project: string): string => {

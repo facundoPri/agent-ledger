@@ -22,7 +22,7 @@ export function privatePathsIn(paths: readonly string[]): string[] {
 /** Credentials and private links that must never be committed, whoever commits them. */
 const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
 	{ name: 'Anthropic key or OAuth token', pattern: /sk-ant-[a-z]+\d{2}-[A-Za-z0-9_-]{60,}/ },
-	{ name: 'OpenAI key', pattern: /\bsk-(?:proj-[A-Za-z0-9_-]{40,}|[A-Za-z0-9]{48})/ },
+	{ name: 'OpenAI key', pattern: /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|[A-Za-z0-9]{48})/ },
 	{ name: 'GitHub token', pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})/ },
 	{ name: 'Slack token', pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
 	{ name: 'AWS access key', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
@@ -95,7 +95,7 @@ if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLTo
 		for (const path of offenders) console.error(`  ${path}`)
 	}
 	const identity = localIdentity()
-	const patch = git(['diff', '-U0', '--no-color', '--no-ext-diff', '--diff-filter=ACMR', ...diffArgs(range)])
+	const patch = git(['diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '--diff-filter=ACMR', ...diffArgs(range)])
 	const leaks = addedLines(patch).flatMap(({ path, line }) => {
 		const why = privateContentIn(line, identity)
 		return why === null ? [] : [`  ${path}: ${why}`]

@@ -41,7 +41,11 @@ The ledger reads private data: transcripts, prompts, paths and account files. No
 
 - Tests use synthetic fixtures (`test/fixtures/`), with placeholder paths such as `/Users/someone`.
 - Never commit session logs, transcripts, prompts, tokens or credentials, or files from `~/.claude`, `~/.codex`, `~/.gemini` or Orca's data folder.
-- `scripts/check-private-paths.ts` runs as the pre-commit hook and in CI. It rejects files under `local/`, `fixtures/private/`, `.scratch/` and `.orca/`, and added lines that contain your home folder, your user name in a path, your git email, or a credential (API keys, GitHub and Slack tokens, private keys). Do not bypass it with `--no-verify`.
+- `scripts/check-private-paths.ts` runs as the pre-commit hook and in CI. It rejects files under `local/`, `fixtures/private/`, `.scratch/` and `.orca/`, and added lines that contain your home folder, your user name in a path, your git email, or a credential (API keys, GitHub and Slack tokens, private keys). The identity checks use whoever runs the hook, so they only work locally; CI repeats the folder, credential and link checks. Do not bypass the hook with `--no-verify`.
+
+## Process scripts
+
+`scripts/process/` holds diagnostics that read your local sessions, phases and waits. They write under `~/.agent-ledger/process/` and never into the repo. The reports name the repos in `AGENT_LEDGER_PROCESS_PROJECTS` (comma-separated, default `agent-ledger`) and group the rest.
 
 ## Code and docs
 
