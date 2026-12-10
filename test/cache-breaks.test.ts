@@ -24,12 +24,7 @@ import {
 import { parsePriceSnapshot } from '../src/engine/cost.ts'
 import { loadPriceSnapshots } from '../src/prices/load.ts'
 import { syncClaude } from '../src/sync.ts'
-import {
-	buildCacheView,
-	buildExplainBreakView,
-	type CacheView,
-	type ExplainBreakView,
-} from '../src/views.ts'
+import { buildExplainBreakView, type ExplainBreakView } from '../src/views.ts'
 import { createCacheBreakFixture, SENTINEL_PRIVATE } from './fixtures/make.ts'
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
@@ -722,7 +717,7 @@ test('counterfactual withholds TTL advice when incomplete, accounts writes after
 	assert.equal(unpricedExplainView.latestAvailableSnapshotId, '2026-12-01')
 })
 
-test('CLI cache and explain break work across text, json, and summary without leaking private data or SENTINEL-PRIVATE', async () => {
+test('CLI explain break works across text, json, and summary without leaking private data or SENTINEL-PRIVATE', async () => {
 	await withTempDir(async (root) => {
 		const claudeDir = join(root, 'claude')
 		const ledgerHome = join(root, 'ledger')
@@ -739,28 +734,16 @@ test('CLI cache and explain break work across text, json, and summary without le
 			return { code, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
 		}
 
-		// cache --summary: aggregate numbers only, ZERO thread/session/request IDs or SENTINEL-PRIVATE
-		const cacheSummary = await runCapture(['cache', '--summary'])
-		assert.equal(cacheSummary.code, 0)
-		assert.equal(cacheSummary.stderr, '')
-		assert.match(cacheSummary.stdout, /^breaks: 8 /m)
-		assert.match(cacheSummary.stdout, /^by_cause:$/m)
-		assert.match(cacheSummary.stdout, /^ttl_counterfactual:$/m)
-		assert.ok(!cacheSummary.stdout.includes('$-'), 'negative dollars must format as -$X.XX')
-		assert.match(cacheSummary.stdout, /subagent \(5m->1h\):.*net=-\$\d+\.\d{2} recommend=no/)
-		assert.ok(!cacheSummary.stdout.includes(SENTINEL_PRIVATE))
-		assert.ok(!cacheSummary.stdout.includes('sess-cache-main'))
-		assert.ok(!cacheSummary.stdout.includes('proj-cache'))
-		assert.ok(!cacheSummary.stdout.includes(fixture.ids.ttl1hIdleResumeRequestId))
-		assert.ok(!cacheSummary.stdout.includes(claudeDir))
-
-		// cache --json: matches buildCacheView
-		const cacheJson = await runCapture(['cache', '--json'])
-		assert.equal(cacheJson.code, 0)
-		const parsedCache = JSON.parse(cacheJson.stdout) as CacheView
-		assert.equal(parsedCache.view, 'cache')
-		assert.equal(parsedCache.totals.breaks, 8)
-		assert.ok(!cacheJson.stdout.includes(SENTINEL_PRIVATE))
+		// explain break <id> in text mode
+		const explainText = await runCapture([
+			'explain',
+			'break',
+			fixture.ids.prefixMutationRequestId,
+		])
+		assert.equal(explainText.code, 0)
+		assert.equal(explainText.stderr, '')
+		assert.match(explainText.stdout, /prefix_mutation/)
+		assert.ok(!explainText.stdout.includes(SENTINEL_PRIVATE))
 
 		// explain break <id> --json for a break
 		const explainJson = await runCapture([
@@ -819,16 +802,15 @@ test('CLI cache and explain break work across text, json, and summary without le
 		const badExplain = await runCapture(['explain', 'unknown', 'id'])
 		assert.equal(badExplain.code, 2)
 
-		// Direct buildCacheView & buildExplainBreakView match CLI JSON
+		// Direct analyzeCacheBreaks and buildExplainBreakView match the fixture
 		const synced = await syncClaude({ claudeDir })
-		const directCache = buildCacheView({
+		const directAnalysis = analyzeCacheBreaks({
 			threads: synced.threads,
 			requests: synced.requests,
 			prefixMutations: synced.prefixMutations,
 			snapshots: synced.snapshots,
 		})
-		assert.equal(directCache.totals.breaks, parsedCache.totals.breaks)
-		assert.equal(directCache.totals.wasteUsd, parsedCache.totals.wasteUsd)
+		assert.equal(directAnalysis.totals.breaks, 8)
 
 		const directExplain = buildExplainBreakView({
 			threads: synced.threads,

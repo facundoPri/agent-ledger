@@ -127,7 +127,7 @@ agent-ledger/
 		adapters/orca.ts      Orca SQLite -> Dispatch journal rows, Evidence
 		store.ts              node:sqlite cache, source-file table, journal reader and writer
 		sync.ts               file discovery and whole-file reingest
-		engine/               pure functions: cost, dedupe, ledger, breaks, tools, skills, work, orca, windows, waste
+		engine/               pure functions: cost, dedupe, ledger, breaks, tools, skills, work (ref normalizers), orca, windows
 		views.ts              engine results -> view models shared by CLI and panel
 		cli.ts                argv -> views -> text or --json
 		plugin/protocol.ts    PluginRequests and PluginPanelEvents declarations
@@ -431,7 +431,7 @@ Each request resolves to the highest-ranked `Evidence` whose `fromSeq <= seq` in
 | 5 | `branch` (`/\b([a-z]{2,6})-(\d+)\b/i` on `Request.branch`, upper-cased) | inferred |
 | 6 | `commit_trailer` (a commit in the thread's cwd and time range names the key) | inferred, weak |
 
-The result per ref is total $, exact $, inferred $, threads, subagent share, coordination share, and cache waste. Spend with no evidence is always a visible "unattributed" row. When two exact sources disagree, the higher rank wins and the view shows a conflict badge.
+The Repos screen links sessions to PRs from this evidence (`pr_link` first, else the branch). The per-ref cost view (`work`, `explain ref`) and its unattributed row left the CLI with #95.
 
 ### 5.8 Orca orchestration
 
@@ -458,34 +458,31 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 
 | Command | Output |
 |---|---|
-| `agent-ledger` | Top Waste Drivers |
+| `agent-ledger`, `summary [--harness claude\|codex]` | Spend and tokens by model and thread class |
 | `sync [--rebuild]` | Reingest changed files, append the Orca journal, print counts |
 | `doctor` | Coverage and trust: unpriced and derived prices, price check against `cost-state`, ledger closure, ratio fits, name match, unlinked subagents, journal age, age of the last statusline reading and of Claude Code's cached usage, parse errors (file and line only) |
 | `statusline install \| uninstall [--dry-run]` | Wrap or restore the user's `statusLine` command in `~/.claude/settings.json` so each reading is recorded. `statusline record` is what the wrapped command runs |
-| `cache` | Break table by cause and thread class, write split, TTL counterfactual, idle-resume list |
-| `tools [--by tool\|program\|mcp]` | Calls, own tokens, carried tokens, amplification, $ |
-| `skills [--unused]` | Work $, body carry $, tax $, dead weight |
-| `work [REF]` | Cost per ticket, PR, or item with the evidence chain |
+| `tools [--by tool\|mcp]` | Calls, own tokens, carried tokens, amplification, $ |
+| `skills` | Catalogs, listed and invoked skills, invocations (counts only) |
 | `orca [--run ID]` | Orchestration tax per run and per bot |
 | `windows [--provider claude\|codex]` | Burndown of the 5 h and weekly windows: used %, basis, current and average pace, sustainable pace, exhaustion time and used % at reset at each pace, the 5 h windows inside the weekly window, 5 h windows left before the weekly reset, window rate, outside-use share |
 | `budget`, `budget set <usd>`, `budget set <amount> [--tokens] [--reset-day <1-31>]`, `budget clear` | Consumption of the open period against the cap (`budget.cap`, or `budget.monthlyUsd` as a dollar cap that resets on the 1st) in `config.json`: daily figures, average and 7-day cadence, projection at the reset, when consumption reaches the cap. Amounts take K, M or B (`600M --tokens --reset-day 15`) |
-| `explain <break\|ref\|thread> <id>` | The evidence behind one number |
+| `explain break <requestId>` | The evidence behind one cache break |
+
+`waste`, `cache`, `work`, `explain ref`, `codex`, `skills --unused` and `tools --by program` left the CLI with the screens that used them (#95). Each prints its replacement and exits 2.
 
 `--json` prints the view model the panel renders. Every number in JSON carries its `basis`. View models contain local paths, branch names, refs, and program names, so they stay on the user's machine. `--summary` prints aggregate numbers only, with no names, paths, or ids, and is the only output meant for pasting into PRs or issues.
 
 ### 6.2 Orca panel
 
-One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/`. Its screens (Plan, Models, Sessions, Tools, Repos, Settings), filters, colors and basis marks are in [v2-screens.md](../design/v2-screens.md). The panel reads the snapshot parts and the `plan` request; the older `view` request serves the ledger views below. `files.saveAs` exports a view's JSON.
+One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/`. Its screens (Plan, Models, Sessions, Tools, Repos, Settings), filters, colors and basis marks are in [v2-screens.md](../design/v2-screens.md). The panel reads the snapshot parts and the `plan` request; the older `view` request answers only the summary, tools and skills views now (#95). The table keeps the views that remain in some form. `files.saveAs` exports a view's JSON.
 
 The ledger views, as the CLI and the `view` request answer them:
 
 | View | Question | Data |
 |---|---|---|
-| Top Waste Drivers | What should I change first? | The top recommendation of every other view, ranked by net $ per week, with basis badge |
-| Cache Break Autopsy | How often do I lose cache, why, and what does each loss cost? | Breaks by cause and thread class, write split, TTL counterfactual (gross, premium, net), worst 20 breaks |
 | Context Amplification | Which tool results am I paying for again and again? | Per tool and Bash program: calls, own tokens p50 and p90, amplification, carry $. Top 20 single results by carry $ |
 | Skill ROI and Dead Weight | Which skills earn their context? | Per skill: listed threads (main, subagent), invocations, work $, body carry $, tax $ |
-| Ticket Unit Economics | What did each ticket cost, and how sure is that? | Per ref: total $, exact $, inferred $, threads, coordination share, evidence badges, and the unattributed row |
 | Orchestration Tax | What does coordination cost compared with the work? | Per run and per bot: coordination $, worker $, ratio, retry $, idle-break $ |
 | Window Burn Forecast | Will I hit the 5h or weekly limit, and who is burning it? | Per provider and window: used %, reset time, burn rate, time to 100%, top threads by share, basis |
 

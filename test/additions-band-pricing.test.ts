@@ -721,11 +721,6 @@ test('Claude adapter extracts all addition kinds, groups tools/programs/mcp, pas
 		assert.ok(!summaryOut.stdout.includes('linear'), '--summary must not leak MCP server names')
 		assert.ok(!summaryOut.stdout.includes('sess-add-001'), '--summary must not leak session IDs')
 
-		const programSummaryOut = await runCapture(['tools', '--by', 'program', '--summary'])
-		assert.equal(programSummaryOut.code, 0)
-		assert.ok(!programSummaryOut.stdout.includes('my-runner'))
-		assert.ok(!programSummaryOut.stdout.includes(SENTINEL_PRIVATE))
-
 		const mcpJsonOut = await runCapture(['tools', '--by=mcp', '--json'])
 		assert.equal(mcpJsonOut.code, 0)
 		const parsedMcp = JSON.parse(mcpJsonOut.stdout) as ToolsView

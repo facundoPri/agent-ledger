@@ -6,72 +6,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { runCli } from '../src/cli.ts'
-import type {
-	Addition,
-	Dispatch,
-	Evidence,
-	ModelId,
-	Request,
-	RequestId,
-	Thread,
-	ThreadId,
-} from '../src/domain.ts'
+import type { Evidence } from '../src/domain.ts'
 import { readClaudeCorpus } from '../src/adapters/claude.ts'
-import { analyzeWork, EVIDENCE_RANK, explainRef } from '../src/engine/work.ts'
-import { loadPriceSnapshots } from '../src/prices/load.ts'
 import { resolveCacheDbPath } from '../src/store.ts'
 import { loadClaudeFromCache, syncCache, syncOrca } from '../src/sync.ts'
-import type { ExplainRefView, WorkView } from '../src/views.ts'
 import { createOrcaFixture, SENTINEL_PRIVATE } from './fixtures/make.ts'
-
-const SNAPSHOTS = loadPriceSnapshots()
-
-function makeThread(
-	id: string,
-	overrides?: Partial<Thread>,
-): Thread {
-	return {
-		id: id as ThreadId,
-		provider: 'claude',
-		sessionId: overrides?.sessionId ?? id.split('/').at(-1) ?? id,
-		parent: overrides?.parent ?? null,
-		agentType: overrides?.agentType ?? null,
-		source: overrides?.source ?? 'main',
-		startedAt: overrides?.startedAt ?? Date.UTC(2026, 10, 24, 10, 0, 0),
-		file: overrides?.file ?? `${id}.jsonl`,
-	}
-}
-
-function makeRequest(
-	thread: string,
-	seq: number,
-	id: string,
-	overrides?: Partial<Request>,
-): Request {
-	// Opus 5.5 default: 100k cacheRead ($0.02) + 20k cacheWrite5m ($0.10) + 1k output ($0.02) = $0.14
-	return {
-		id: id as RequestId,
-		thread: thread as ThreadId,
-		seq,
-		segment: overrides?.segment ?? 0,
-		at: overrides?.at ?? Date.UTC(2026, 10, 24, 10, seq, 0),
-		model: (overrides?.model ?? 'claude-opus-5-5') as ModelId,
-		tokens: overrides?.tokens ?? {
-			uncached: 0,
-			cacheRead: 100_000,
-			cacheWrite5m: 20_000,
-			cacheWrite1h: 0,
-			output: 1_000,
-			reasoning: 0,
-		},
-		usageTrust: overrides?.usageTrust ?? 'exact',
-		skill: overrides?.skill ?? null,
-		branch: overrides?.branch ?? null,
-		cwd: overrides?.cwd ?? '/tmp/synth-work',
-		replayOf: overrides?.replayOf ?? null,
-		window: overrides?.window ?? null,
-	}
-}
 
 async function captureCli(
 	argv: readonly string[],
@@ -94,217 +33,15 @@ async function captureCli(
 	return { code, stdout: out.join('\n'), stderr: err.join('\n') }
 }
 
-test('mid-thread branch switch moves later requests to the new ref and conserves total spend', () => {
-	const tMain = makeThread('proj/sess-switch')
-	const tUnattr = makeThread('proj/sess-unattr')
-
-	const requests: Request[] = [
-		makeRequest('proj/sess-switch', 0, 'msg_sw_0'),
-		makeRequest('proj/sess-switch', 1, 'msg_sw_1'),
-		makeRequest('proj/sess-switch', 2, 'msg_sw_2'),
-		makeRequest('proj/sess-unattr', 0, 'msg_un_0'),
-	]
-
-	const evidence: Evidence[] = [
-		{ thread: 'proj/sess-switch' as ThreadId, fromSeq: 0, ref: 'ticket:SYN-100', source: 'branch' },
-		{ thread: 'proj/sess-switch' as ThreadId, fromSeq: 2, ref: 'ticket:SYN-200', source: 'branch' },
-	]
-
-	const analysis = analyzeWork({
-		threads: [tMain, tUnattr],
-		requests,
-		evidence,
-		snapshots: SNAPSHOTS,
-	})
-
-	const syn100 = analysis.rows.find((r) => r.ref === 'ticket:SYN-100')
-	const syn200 = analysis.rows.find((r) => r.ref === 'ticket:SYN-200')
-	const unattr = analysis.rows.find((r) => r.ref === 'unattributed')
-	assert.ok(syn100 && syn200 && unattr)
-
-	// Each request costs exactly $0.14.
-	assert.equal(syn100.requests, 2)
-	assert.ok(Math.abs((syn100.totalCostUsd ?? 0) - 0.28) < 1e-9)
-	assert.equal(syn100.exactCostUsd, 0)
-	assert.ok(Math.abs(syn100.inferredCostUsd - 0.28) < 1e-9)
-	assert.equal(syn100.basis, 'estimated')
-
-	assert.equal(syn200.requests, 1)
-	assert.ok(Math.abs((syn200.totalCostUsd ?? 0) - 0.14) < 1e-9)
-	assert.equal(syn200.basis, 'estimated')
-
-	assert.equal(unattr.requests, 1)
-	assert.equal(unattr.isUnattributed, true)
-	assert.ok(Math.abs((unattr.totalCostUsd ?? 0) - 0.14) < 1e-9)
-
-	// Conservation: sum of all rows equals grand total, and exact + inferred + unattributed equals grand total.
-	const sumRows = analysis.rows.reduce((sum, r) => sum + (r.totalCostUsd ?? 0), 0)
-	assert.ok(Math.abs(sumRows - (analysis.totals.totalCostUsd ?? 0)) < 1e-9)
-	assert.ok(
-		Math.abs(
-			analysis.totals.exactCostUsd +
-				analysis.totals.inferredCostUsd +
-				analysis.totals.unattributedCostUsd -
-				(analysis.totals.totalCostUsd ?? 0),
-		) < 1e-9,
-	)
-})
-
-test('subagent inherits parent ref at the spawning request (before a later parent branch switch)', () => {
-	const tParent = makeThread('proj/sess-parent', { startedAt: Date.UTC(2026, 10, 24, 10, 0, 0) })
-	const tSub = makeThread('proj/sess-parent/subagents/agent-a1', {
-		sessionId: 'sess-parent',
-		source: 'subagent',
-		parent: { thread: 'proj/sess-parent' as ThreadId, toolUseId: 'toolu_spawn_1' },
-		startedAt: Date.UTC(2026, 10, 24, 10, 1, 30),
-	})
-
-	const requests: Request[] = [
-		// seq 0: on ticket:SYN-10; spawns subagent here
-		makeRequest('proj/sess-parent', 0, 'msg_p0', { at: Date.UTC(2026, 10, 24, 10, 0, 0) }),
-		// seq 1: receives tool_result for toolu_spawn_1
-		makeRequest('proj/sess-parent', 1, 'msg_p1', { at: Date.UTC(2026, 10, 24, 10, 2, 0) }),
-		// seq 2: parent switches branch to ticket:SYN-20 AFTER subagent ran
-		makeRequest('proj/sess-parent', 2, 'msg_p2', { at: Date.UTC(2026, 10, 24, 10, 5, 0) }),
-		// subagent has NO direct evidence of its own
-		makeRequest('proj/sess-parent/subagents/agent-a1', 0, 'msg_s0', {
-			at: Date.UTC(2026, 10, 24, 10, 1, 30),
-		}),
-	]
-	const additions: Addition[] = [
-		{
-			thread: 'proj/sess-parent' as ThreadId,
-			seq: 1,
-			kind: 'tool_result',
-			name: 'Agent',
-			key: null,
-			toolUseId: 'toolu_spawn_1',
-			chars: 100,
-			callChars: 50,
-			image: false,
-			persisted: false,
-		},
-	]
-	const evidence: Evidence[] = [
-		{ thread: 'proj/sess-parent' as ThreadId, fromSeq: 0, ref: 'ticket:SYN-10', source: 'branch' },
-		{ thread: 'proj/sess-parent' as ThreadId, fromSeq: 2, ref: 'ticket:SYN-20', source: 'branch' },
-	]
-
-	const analysis = analyzeWork({
-		threads: [tParent, tSub],
-		requests,
-		additions,
-		evidence,
-		snapshots: SNAPSHOTS,
-	})
-
-	const syn10 = analysis.rows.find((r) => r.ref === 'ticket:SYN-10')
-	const syn20 = analysis.rows.find((r) => r.ref === 'ticket:SYN-20')
-	assert.ok(syn10 && syn20)
-
-	// Subagent cost ($0.14) must land on SYN-10 (parent's ref at seq 0), NOT SYN-20!
-	assert.equal(syn10.requests, 3)
-	assert.equal(syn10.threads, 2)
-	assert.equal(syn10.subagentThreads, 1)
-	assert.ok(Math.abs(syn10.subagentShare - 1 / 3) < 1e-9)
-
-	assert.equal(syn20.requests, 1)
-	assert.equal(syn20.subagentThreads, 0)
-
-	const explained = explainRef(
-		{ threads: [tParent, tSub], requests, additions, evidence, snapshots: SNAPSHOTS },
-		'ticket:SYN-10',
-	)
-	assert.equal(explained.status, 'found')
-	if (explained.status !== 'found') throw new Error('expected found')
-	const inherited = explained.evidenceChain.find((item) => item.thread === tSub.id)
-	assert.ok(inherited)
-	assert.equal(inherited.inheritedFrom, tParent.id)
-	assert.equal(inherited.spawnSeq, 0)
-})
-
-test('conflicting exact sources pick highest rank, set conflict flag, and compute coordination share and cache waste', () => {
-	assert.equal(EVIDENCE_RANK.orca_item_link.rank, 1)
-	assert.equal(EVIDENCE_RANK.dispatch_origin.rank, 2)
-	assert.equal(EVIDENCE_RANK.worktree_meta.rank, 3)
-	assert.equal(EVIDENCE_RANK.pr_link.rank, 4)
-	assert.equal(EVIDENCE_RANK.branch.rank, 5)
-	assert.equal(EVIDENCE_RANK.commit_trailer.rank, 6)
-
-	const tWorker = makeThread('proj/sess-worker', { sessionId: 'sess-worker' })
-	const tCoord = makeThread('proj/sess-coord', { sessionId: 'sess-coord' })
-
-	const requests: Request[] = [
-		// Worker cold start
-		makeRequest('proj/sess-worker', 0, 'msg_w0', {
-			at: Date.UTC(2026, 10, 24, 10, 0, 0),
-			tokens: { uncached: 0, cacheRead: 0, cacheWrite5m: 60_000, cacheWrite1h: 0, output: 1_000, reasoning: 0 },
-		}),
-		// Worker TTL cache break after 20 min (rewrite = 40k, waste = 40k * (5 - 0.2) / 1e6 = $0.192)
-		makeRequest('proj/sess-worker', 1, 'msg_w1', {
-			at: Date.UTC(2026, 10, 24, 10, 20, 0),
-			tokens: { uncached: 0, cacheRead: 20_000, cacheWrite5m: 45_000, cacheWrite1h: 0, output: 1_000, reasoning: 0 },
-		}),
-		// Coordinator thread attributed to the same ref
-		makeRequest('proj/sess-coord', 0, 'msg_c0', {
-			at: Date.UTC(2026, 10, 24, 10, 1, 0),
-		}),
-	]
-
-	const dispatches: Dispatch[] = [
-		{
-			id: 'ctx_111111111111',
-			task: 'task_111111111111',
-			run: 'run_1',
-			status: 'completed',
-			failures: 0,
-			retryOf: null,
-			originRef: 'bot-item:item_top',
-			worker: 'sess-worker' as ThreadId,
-			coordinator: 'sess-coord' as ThreadId,
-			join: 'exact',
-			firstSeen: Date.UTC(2026, 10, 24, 10, 0, 0),
-			lastSeen: Date.UTC(2026, 10, 24, 10, 20, 0),
-		},
-	]
-
-	// Worker has rank 1 (item:item_top) AND rank 3 (ticket:SYN-999) -> rank 1 wins + conflict: true.
-	const evidence: Evidence[] = [
-		{ thread: 'proj/sess-worker' as ThreadId, fromSeq: 0, ref: 'item:item_top', source: 'orca_item_link' },
-		{ thread: 'proj/sess-worker' as ThreadId, fromSeq: 0, ref: 'ticket:SYN-999', source: 'worktree_meta' },
-		{ thread: 'proj/sess-coord' as ThreadId, fromSeq: 0, ref: 'item:item_top', source: 'worktree_meta' },
-	]
-
-	const analysis = analyzeWork({
-		threads: [tWorker, tCoord],
-		requests,
-		evidence,
-		dispatches,
-		snapshots: SNAPSHOTS,
-	})
-
-	const row = analysis.rows.find((r) => r.ref === 'item:item_top')
-	assert.ok(row)
-	assert.equal(row.basis, 'exact')
-	assert.equal(row.conflict, true)
-	assert.deepEqual(row.conflictingRefs, ['ticket:SYN-999'])
-	assert.equal(row.coordinationThreads, 1)
-	assert.ok(row.coordinationShare > 0 && row.coordinationShare < 1)
-	assert.equal(row.cacheBreaks, 1)
-	assert.ok(Math.abs((row.cacheWasteUsd ?? 0) - 0.192) < 1e-9)
-	assert.equal(analysis.totals.conflictRefs, 1)
-
-	const explained = explainRef(
-		{ threads: [tWorker, tCoord], requests, evidence, dispatches, snapshots: SNAPSHOTS },
-		'item:item_top',
-	)
-	assert.equal(explained.status, 'found')
-	if (explained.status !== 'found') throw new Error('expected found')
-	assert.equal(explained.conflicts.length, 1)
-	assert.equal(explained.conflicts[0]!.winnerSource, 'orca_item_link')
-	assert.equal(explained.conflicts[0]!.otherSource, 'worktree_meta')
-	assert.equal(explained.conflicts[0]!.otherRef, 'ticket:SYN-999')
-})
+/** Stable, comparable one-line description of each evidence row (thread id shortened to its last segment). */
+function describeEvidence(evidence: readonly Evidence[]): string[] {
+	return evidence
+		.map(
+			(e) =>
+				`${e.thread.split('/').at(-1)}|${e.fromSeq}|${e.untilSeq ?? ''}|${e.ref}|${e.source}`,
+		)
+		.sort()
+}
 
 test('all 6 evidence sources work end-to-end with cache.db vs --no-cache parity and zero SENTINEL-PRIVATE leakage', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-pr10-'))
@@ -526,87 +263,60 @@ test('all 6 evidence sources work end-to-end with cache.db vs --no-cache parity 
 		assert.equal(syncRes.code, 0, syncRes.stderr)
 		assert.ok(!syncRes.stdout.includes(SENTINEL_PRIVATE))
 
-		// Cached vs --no-cache parity for work --json
-		const cachedWorkRes = await captureCli(['work', '--json'], envOpts)
-		const noCacheWorkRes = await captureCli(['work', '--json', '--no-cache'], envOpts)
-		assert.equal(cachedWorkRes.code, 0, cachedWorkRes.stderr)
-		assert.equal(noCacheWorkRes.code, 0, noCacheWorkRes.stderr)
-
-		const cachedWork = JSON.parse(cachedWorkRes.stdout) as WorkView
-		const noCacheWork = JSON.parse(noCacheWorkRes.stdout) as WorkView
+		// Cached vs --no-cache parity for the loaded evidence and requests
+		const cachedLoad = await loadClaudeFromCache({ ...envOpts, includeEvidence: true })
+		const noCacheLoad = await loadClaudeFromCache({ ...envOpts, noCache: true, includeEvidence: true })
 		assert.deepEqual(
-			{ ...cachedWork, generatedAt: 0 },
-			{ ...noCacheWork, generatedAt: 0 },
-			'cache.db and --no-cache must produce identical work view JSON',
+			describeEvidence(cachedLoad.evidence),
+			describeEvidence(noCacheLoad.evidence),
+			'cache.db and --no-cache must load identical evidence',
 		)
+		assert.equal(cachedLoad.requests.length, 7)
+		assert.equal(noCacheLoad.requests.length, 7)
 
-		// Verify all expected refs and their attribution sources/basis
-		const byRef = new Map(cachedWork.rows.map((r) => [r.ref, r]))
-		assert.equal(byRef.get('item:item_001')?.basis, 'exact')
-		assert.equal(byRef.get('item:item_001')?.conflict, true)
-		assert.deepEqual(byRef.get('item:item_001')?.conflictingRefs, ['pr:acme/demo-repo#88'])
-		assert.deepEqual(byRef.get('item:item_001')?.sources, ['orca_item_link'])
+		// Verify all expected refs and the source that produced each one
+		assert.deepEqual(describeEvidence(cachedLoad.evidence), [
+			'22222222-2222-4222-8222-222222222222|0||item:item_001|dispatch_origin',
+			'22222222-2222-4222-8222-222222222222|0||item:item_001|orca_item_link',
+			'22222222-2222-4222-8222-222222222222|0||pr:acme/demo-repo#88|pr_link',
+			'sess-branch|0|0|ticket:BRN-401|branch',
+			'sess-branch|1||ticket:BRN-402|branch',
+			'sess-git|0||ticket:TRL-505|commit_trailer',
+			'sess-prlink|0||pr:acme/demo-repo#99|pr_link',
+			'sess-worktree|0||ticket:SYN-303|worktree_meta',
+		])
 
-		assert.equal(byRef.get('ticket:SYN-303')?.basis, 'exact')
-		assert.deepEqual(byRef.get('ticket:SYN-303')?.sources, ['worktree_meta'])
-
-		assert.equal(byRef.get('pr:acme/demo-repo#99')?.basis, 'exact')
-		assert.deepEqual(byRef.get('pr:acme/demo-repo#99')?.sources, ['pr_link'])
-
-		assert.equal(byRef.get('ticket:BRN-401')?.basis, 'estimated')
-		assert.deepEqual(byRef.get('ticket:BRN-401')?.sources, ['branch'])
-
-		assert.equal(byRef.get('ticket:BRN-402')?.basis, 'estimated')
-		assert.deepEqual(byRef.get('ticket:BRN-402')?.sources, ['branch'])
-
-		assert.equal(byRef.get('ticket:TRL-505')?.basis, 'estimated')
-		assert.deepEqual(byRef.get('ticket:TRL-505')?.sources, ['commit_trailer'])
-
-		assert.equal(byRef.get('unattributed')?.requests, 1)
-		assert.equal(cachedWork.totals.requests, 7)
-
-		// Verify explain ref parity (cache vs --no-cache)
-		const cachedExplain = await captureCli(['explain', 'ref', 'item:item_001', '--json'], envOpts)
-		const noCacheExplain = await captureCli(
-			['explain', 'ref', 'item:item_001', '--json', '--no-cache'],
-			envOpts,
-		)
-		assert.equal(cachedExplain.code, 0, cachedExplain.stderr)
-		assert.equal(noCacheExplain.code, 0, noCacheExplain.stderr)
-		const expCached = JSON.parse(cachedExplain.stdout) as ExplainRefView
-		const expNoCache = JSON.parse(noCacheExplain.stdout) as ExplainRefView
-		assert.deepEqual({ ...expCached, generatedAt: 0 }, { ...expNoCache, generatedAt: 0 })
-		assert.equal(expCached.result.status, 'found')
-
-		// Verify work --summary and explain ref --summary NEVER print ticket keys, PRs, items, paths, or SENTINEL-PRIVATE!
-		const workSummary = await captureCli(['work', '--summary'], envOpts)
-		const explainSummary = await captureCli(['explain', 'ref', 'ticket:SYN-303', '--summary'], envOpts)
-		assert.equal(workSummary.code, 0)
-		assert.equal(explainSummary.code, 0)
-		for (const out of [workSummary.stdout, explainSummary.stdout]) {
-			for (const forbidden of [
-				SENTINEL_PRIVATE,
-				'SYN-303',
-				'BRN-401',
-				'BRN-402',
-				'TRL-505',
-				'item_001',
-				'acme/demo-repo',
-				gitRepoDir,
-				worktreeDir,
-				claudeDir,
-			]) {
-				assert.ok(!out.includes(forbidden), `--summary leaked "${forbidden}":\n${out}`)
-			}
+		// summary parity and zero leakage in every output mode
+		const cachedSummaryRes = await captureCli(['summary', '--json'], envOpts)
+		const noCacheSummaryRes = await captureCli(['summary', '--json', '--no-cache'], envOpts)
+		assert.equal(cachedSummaryRes.code, 0, cachedSummaryRes.stderr)
+		assert.equal(noCacheSummaryRes.code, 0, noCacheSummaryRes.stderr)
+		const stripGenerated = (raw: string) => {
+			const { generatedAt: _g, ...rest } = JSON.parse(raw) as Record<string, unknown>
+			return rest
 		}
+		assert.deepEqual(stripGenerated(cachedSummaryRes.stdout), stripGenerated(noCacheSummaryRes.stdout))
+		assert.equal((JSON.parse(cachedSummaryRes.stdout) as { totals: { requests: number } }).totals.requests, 7)
 
-		// Verify SENTINEL-PRIVATE never appears in work --json, work text, explain text, cache.db, or journal!
-		const workText = await captureCli(['work'], envOpts)
-		const explainText = await captureCli(['explain', 'ref', 'ticket:TRL-505'], envOpts)
-		assert.equal(workText.code, 0)
-		assert.equal(explainText.code, 0)
-		for (const out of [cachedWorkRes.stdout, workText.stdout, explainText.stdout, cachedExplain.stdout]) {
+		const summaryText = await captureCli(['summary'], envOpts)
+		const summaryShort = await captureCli(['summary', '--summary'], envOpts)
+		assert.equal(summaryText.code, 0)
+		assert.equal(summaryShort.code, 0)
+		for (const out of [cachedSummaryRes.stdout, summaryText.stdout, summaryShort.stdout]) {
 			assert.ok(!out.includes(SENTINEL_PRIVATE), 'SENTINEL-PRIVATE leaked into CLI output')
+		}
+		for (const forbidden of [
+			'SYN-303',
+			'BRN-401',
+			'BRN-402',
+			'TRL-505',
+			'item_001',
+			'acme/demo-repo',
+			gitRepoDir,
+			worktreeDir,
+			claudeDir,
+		]) {
+			assert.ok(!summaryShort.stdout.includes(forbidden), `--summary leaked "${forbidden}"`)
 		}
 
 		const dbPath = resolveCacheDbPath({ ledgerHome })
@@ -631,87 +341,6 @@ test('all 6 evidence sources work end-to-end with cache.db vs --no-cache parity 
 	} finally {
 		rmSync(root, { recursive: true, force: true })
 	}
-})
-
-test('background subagent inherits spawning request before later parent branch switch and unpriced spend avoids false exact recommendation', () => {
-	const tParent = makeThread('proj/sess-bg-parent', {
-		startedAt: Date.UTC(2026, 10, 24, 10, 0, 0),
-	})
-	const tChild = makeThread('proj/sess-bg-parent/subagents/agent-bg1', {
-		sessionId: 'sess-bg-parent',
-		parent: { thread: 'proj/sess-bg-parent' as ThreadId, toolUseId: 'toolu_bg_1' },
-		agentType: 'Explore',
-		source: 'subagent',
-		startedAt: Date.UTC(2026, 10, 24, 10, 0, 15),
-	})
-
-	const requests: Request[] = [
-		makeRequest('proj/sess-bg-parent', 0, 'msg_bg_p0', {
-			at: Date.UTC(2026, 10, 24, 10, 0, 0),
-		}),
-		makeRequest('proj/sess-bg-parent', 1, 'msg_bg_p1', {
-			at: Date.UTC(2026, 10, 24, 10, 1, 0),
-		}),
-		makeRequest('proj/sess-bg-parent', 2, 'msg_bg_p2', {
-			at: Date.UTC(2026, 10, 24, 10, 2, 0),
-		}),
-		makeRequest('proj/sess-bg-parent/subagents/agent-bg1', 0, 'msg_bg_c0', {
-			at: Date.UTC(2026, 10, 24, 10, 0, 20),
-		}),
-	]
-	const additions: Addition[] = [
-		{
-			thread: 'proj/sess-bg-parent' as ThreadId,
-			seq: 2,
-			kind: 'tool_result',
-			name: 'Agent',
-			key: null,
-			toolUseId: 'toolu_bg_1',
-			chars: 100,
-			callChars: 50,
-			image: false,
-			persisted: false,
-		},
-	]
-	const evidence: Evidence[] = [
-		{ thread: 'proj/sess-bg-parent' as ThreadId, fromSeq: 0, untilSeq: 0, ref: 'ticket:SYN-10', source: 'branch' },
-		{ thread: 'proj/sess-bg-parent' as ThreadId, fromSeq: 1, ref: 'ticket:SYN-20', source: 'branch' },
-	]
-
-	const analysis = analyzeWork({
-		threads: [tParent, tChild],
-		requests,
-		additions,
-		evidence,
-		snapshots: SNAPSHOTS,
-	})
-
-	const syn10 = analysis.rows.find((r) => r.ref === 'ticket:SYN-10')
-	const syn20 = analysis.rows.find((r) => r.ref === 'ticket:SYN-20')
-	assert.ok(syn10 && syn20)
-	// Parent seq 0 + background child seq 0 -> 2 requests on SYN-10; parent seq 1 + seq 2 -> 2 requests on SYN-20.
-	assert.equal(syn10.requests, 2)
-	assert.equal(syn10.subagentThreads, 1)
-	assert.equal(syn20.requests, 2)
-	assert.equal(syn20.subagentThreads, 0)
-
-	// Unpriced-only corpus must not claim 100% exact attribution.
-	const unpriced = analyzeWork({
-		threads: [makeThread('proj/sess-unpriced')],
-		requests: [
-			makeRequest('proj/sess-unpriced', 0, 'msg_unpriced_0', {
-				model: 'unknown-future-model' as ModelId,
-			}),
-		],
-		evidence: [],
-		snapshots: SNAPSHOTS,
-	})
-	assert.equal(unpriced.totals.totalCostUsd, null)
-	assert.equal(unpriced.recommendation.kind, 'none')
-	assert.equal(
-		unpriced.recommendation.action,
-		'No priced spend in range to evaluate exact versus inferred attribution.',
-	)
 })
 
 test('PR URL fallback, branch transitions, worktree bounds, git refresh, corrupt worktree retry, and flag parity', async () => {
@@ -901,20 +530,19 @@ test('PR URL fallback, branch transitions, worktree bounds, git refresh, corrupt
 		await syncOrca(envOpts)
 		await syncCache(envOpts)
 
-		const initialWorkRes = await captureCli(['work', '--json'], envOpts)
-		assert.equal(initialWorkRes.code, 0, initialWorkRes.stderr)
-		const initialWork = JSON.parse(initialWorkRes.stdout) as WorkView
-		const byRef1 = new Map(initialWork.rows.map((r) => [r.ref, r]))
-
-		// PR URL qualified refs + seq 1 attributed to PR 43 (not PR 42)
-		assert.equal(byRef1.get('pr:acme/api#42')?.requests, 1)
-		assert.equal(byRef1.get('pr:acme/api#43')?.requests, 1)
-		// Branch ended on 'main' at seq 2, kept across missing metadata at seq 1
-		assert.equal(byRef1.get('ticket:END-10')?.requests, 2)
-		// Worktree meta only attributed seq 1 (not seq 0 or seq 2)
-		assert.equal(byRef1.get('ticket:SYN-20')?.requests, 1)
-		// Unattributed = seq 2 of sess-branch-end + seq 0 & seq 2 of sess-wt-bounds + seq 0 of sess-git-late = 4
-		assert.equal(byRef1.get('unattributed')?.requests, 4)
+		const initial = await loadClaudeFromCache({ ...envOpts, includeEvidence: true })
+		const initialEvidence = describeEvidence(initial.evidence)
+		assert.deepEqual(initialEvidence, [
+			// PR URL qualified refs; the second PR applies from seq 1 (the first request on the new branch).
+			'sess-pr-branch|0|0|pr:acme/api#42|pr_link',
+			'sess-pr-branch|0|0|ticket:SYN-10|branch',
+			'sess-pr-branch|1||pr:acme/api#43|pr_link',
+			'sess-pr-branch|1||ticket:SYN-11|branch',
+			// Branch ends on 'main' at seq 2 and is kept across missing metadata at seq 1.
+			'sess-branch-end|0|1|ticket:END-10|branch',
+			// Worktree meta covers only seq 1 (not backdated to seq 0, ended when leaving the worktree).
+			'sess-wt-bounds|1|1|ticket:SYN-20|worktree_meta',
+		].sort())
 
 		// Flag parity: verify seeded dispatches appear when enabled and are suppressed when disabled in both modes.
 		const cachedWithDisp = await loadClaudeFromCache({
@@ -981,12 +609,11 @@ test('PR URL fallback, branch transitions, worktree bounds, git refresh, corrupt
 			},
 		)
 
-		const afterGitWorkRes = await captureCli(['work', '--json'], envOpts)
-		assert.equal(afterGitWorkRes.code, 0, afterGitWorkRes.stderr)
-		const afterGitWork = JSON.parse(afterGitWorkRes.stdout) as WorkView
-		const byRef2 = new Map(afterGitWork.rows.map((r) => [r.ref, r]))
-		assert.equal(byRef2.get('ticket:LATE-99')?.requests, 1)
-		assert.equal(byRef2.get('unattributed')?.requests, 3)
+		const afterGit = await loadClaudeFromCache({ ...envOpts, includeEvidence: true })
+		assert.deepEqual(
+			describeEvidence(afterGit.evidence).filter((e) => e.includes('LATE-99')),
+			['sess-git-late|0||ticket:LATE-99|commit_trailer'],
+		)
 
 		// Corrupt orca-data.json preserves prior worktree evidence, exposes parse error (even with dispatches=true, evidence=false), and retries when fixed!
 		writeFileSync(orcaDataPath, '{corrupt json', 'utf8')
@@ -1067,12 +694,10 @@ test('PR URL fallback, branch transitions, worktree bounds, git refresh, corrupt
 		} finally {
 			mutateDb.close()
 		}
-		const repairedWorkRes = await captureCli(['work', '--json'], envOpts)
-		assert.equal(repairedWorkRes.code, 0, repairedWorkRes.stderr)
-		const repairedWork = JSON.parse(repairedWorkRes.stdout) as WorkView
-		assert.equal(
-			repairedWork.rows.find((r) => r.ref === 'ticket:LATE-99')?.requests,
-			1,
+		const repaired = await loadClaudeFromCache({ ...envOpts, includeEvidence: true })
+		assert.deepEqual(
+			describeEvidence(repaired.evidence).filter((e) => e.includes('LATE-99')),
+			['sess-git-late|0||ticket:LATE-99|commit_trailer'],
 			'interrupted derived git_trailer state must be detected and repaired on next incremental sync',
 		)
 	} finally {
@@ -1131,16 +756,11 @@ test('a pr-link does not pin requests after the thread switches to another ticke
 			'utf8',
 		)
 		const corpus = await readClaudeCorpus({ claudeDir })
-		const analysis = analyzeWork({
-			threads: corpus.threads,
-			requests: corpus.requests,
-			evidence: corpus.evidence,
-			snapshots: SNAPSHOTS,
-		})
-		const byRef = new Map(analysis.rows.map((r) => [r.ref, r.requests]))
-		assert.equal(byRef.get('pr:acme/demo-repo#5'), 2)
-		assert.equal(byRef.get('ticket:ABC-2'), 2)
-		assert.equal(byRef.has('pr:acme/demo-repo#6'), false)
+		assert.deepEqual(describeEvidence(corpus.evidence), [
+			'33333333-3333-4333-8333-333333333333|0|1|pr:acme/demo-repo#5|pr_link',
+			'33333333-3333-4333-8333-333333333333|0|1|ticket:ABC-1|branch',
+			'33333333-3333-4333-8333-333333333333|2||ticket:ABC-2|branch',
+		])
 	} finally {
 		rmSync(root, { recursive: true, force: true })
 	}

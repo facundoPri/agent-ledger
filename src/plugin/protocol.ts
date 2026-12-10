@@ -9,18 +9,18 @@ import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { RuntimeProbe } from '../runtime.ts'
 import type { RuntimeGap } from '../runtime-floor.ts'
 import type { PlanData } from '../plan-cli.ts'
-import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView, WorkView } from '../views.ts'
+import type { SkillsView, SummaryView, ToolsView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
 /** The manifest's `statusBarItems` id. */
 export const STATUS_BAR_ITEM_ID = 'burn'
 export const ALL_WORKSPACES_ID = 'all'
 
-export type ViewName = 'waste' | 'summary' | 'cache' | 'tools' | 'skills' | 'work'
+export type ViewName = 'summary' | 'tools' | 'skills'
 
 export type ViewRangeParam = TimeRangePreset | TimeRangeInput
 
-export type LedgerView = WasteView | SummaryView | CacheView | ToolsView | SkillsView | WorkView
+export type LedgerView = SummaryView | ToolsView | SkillsView
 
 export interface ViewPageInfo {
 	readonly offset: number
@@ -40,9 +40,7 @@ interface ViewRequestBase {
 }
 
 export type ViewRequestInput =
-	| (ViewRequestBase & { readonly name: 'waste' })
 	| (ViewRequestBase & { readonly name: 'summary' })
-	| (ViewRequestBase & { readonly name: 'cache' })
 	| (ViewRequestBase & {
 			readonly name: 'tools'
 			readonly by?: ToolsGroupBy
@@ -50,9 +48,6 @@ export type ViewRequestInput =
 	| (ViewRequestBase & {
 			readonly name: 'skills'
 			readonly unusedOnly?: boolean
-	  })
-	| (ViewRequestBase & {
-			readonly name: 'work'
 	  })
 
 interface ViewResponseMeta {

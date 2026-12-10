@@ -14,17 +14,11 @@ export function measureJsonBytes(value: unknown): number {
 
 function totalRowsOfView(view: LedgerView): number {
 	switch (view.view) {
-		case 'waste':
-			return view.drivers.length
 		case 'summary':
 			return view.byModel.length
-		case 'cache':
-			return view.worstBreaks.length
 		case 'tools':
 			return view.rows.length
 		case 'skills':
-			return view.rows.length
-		case 'work':
 			return view.rows.length
 	}
 }
@@ -32,28 +26,16 @@ function totalRowsOfView(view: LedgerView): number {
 function slicePrimaryRows(view: LedgerView, offset: number, count: number): LedgerView {
 	const end = offset + count
 	switch (view.view) {
-		case 'waste':
-			return { ...view, drivers: view.drivers.slice(offset, end) }
 		case 'summary':
 			return { ...view, byModel: view.byModel.slice(offset, end) }
-		case 'cache':
-			return { ...view, worstBreaks: view.worstBreaks.slice(offset, end) }
 		case 'tools':
 			return { ...view, rows: view.rows.slice(offset, end) }
 		case 'skills':
-			return { ...view, rows: view.rows.slice(offset, end) }
-		case 'work':
 			return { ...view, rows: view.rows.slice(offset, end) }
 	}
 }
 
 function trimSecondaryLists(view: LedgerView): LedgerView {
-	if (view.view === 'cache') {
-		return {
-			...view,
-			idleResume: { ...view.idleResume, threads: [] },
-		}
-	}
 	if (view.view === 'tools') {
 		return {
 			...view,

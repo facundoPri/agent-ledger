@@ -240,14 +240,10 @@ function stripHomeState(rawJson: string): unknown {
 
 const VIEW_COMMANDS: readonly (readonly string[])[] = [
 	['--json'],
-	['waste', '--json'],
 	['summary', '--json'],
-	['cache', '--json'],
 	['tools', '--by', 'tool', '--json'],
-	['tools', '--by', 'program', '--json'],
 	['tools', '--by', 'mcp', '--json'],
 	['skills', '--json'],
-	['skills', '--unused', '--json'],
 	['doctor', '--json'],
 ]
 

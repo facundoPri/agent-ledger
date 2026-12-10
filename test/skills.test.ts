@@ -774,16 +774,15 @@ test('deduplicates shared skill_listing by hash, parses qualifiers/multiline ent
 		assert.ok(!summaryOut.stdout.includes('ghost-skill'))
 		assert.ok(!summaryOut.stdout.includes('sess-one'))
 		assert.ok(summaryOut.stdout.includes('distinct_catalogs: 1'))
-		assert.ok(summaryOut.stdout.includes('unused_skill_context_tax:'))
+		assert.ok(!summaryOut.stdout.includes('usd'), 'skills shows counts, no cost')
 
-		const unusedJson = await run(['skills', '--unused', '--json'])
-		assert.equal(unusedJson.code, 0)
-		assert.ok(!unusedJson.stdout.includes(SENTINEL_PRIVATE))
-		const parsedUnused = JSON.parse(unusedJson.stdout) as SkillsView
-		assert.equal(parsedUnused.unusedOnly, true)
-		assert.ok(parsedUnused.rows.every((r) => r.invocations === 0))
-		assert.ok(!parsedUnused.rows.some((r) => r.name === 'alpha-skill'))
-		assert.ok(parsedUnused.rows.some((r) => r.name === 'plugin:sub-skill'))
+		const countsJson = await run(['skills', '--json'])
+		assert.equal(countsJson.code, 0)
+		assert.ok(!countsJson.stdout.includes(SENTINEL_PRIVATE))
+		const counts = JSON.parse(countsJson.stdout) as { rows: { name: string; invocations: number }[] }
+		assert.ok(counts.rows.find((r) => r.name === 'alpha-skill')!.invocations > 0)
+		assert.equal(counts.rows.find((r) => r.name === 'plugin:sub-skill')!.invocations, 0)
+		assert.ok(!countsJson.stdout.includes('Usd'), 'no cost fields in --json')
 
 		const doctorSummary = await run(['doctor', '--summary'])
 		assert.equal(doctorSummary.code, 0)

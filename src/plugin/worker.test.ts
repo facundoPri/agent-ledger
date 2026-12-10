@@ -352,18 +352,6 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	assert.ok(Math.abs(ready.view.totals.claudeFamilyCostUsd - 0.3302) < 1e-9)
 	assert.ok(!JSON.stringify(ready).includes(SENTINEL))
 
-	const cacheReady = await worker.request('view', { name: 'cache' })
-	assert.equal(cacheReady.status, 'ready')
-	assert.equal(cacheReady.view.view, 'cache')
-	if (cacheReady.view.view !== 'cache') throw new Error('Expected cache view')
-	assert.equal(cacheReady.view.totals.breaks, 1)
-	assert.equal(cacheReady.view.totals.partialBreaks, 1)
-	// P(0)=61,000, R(1)=11,000 -> L=50,000, rewrite=50,000 -> waste = 50,000 * (5 - 0.2) / 1e6 = 0.24
-	assert.ok(cacheReady.view.totals.wasteUsd !== null)
-	assert.ok(Math.abs(cacheReady.view.totals.wasteUsd - 0.24) < 1e-9)
-	assert.equal(cacheReady.view.worstBreaks[0]?.cause, 'ttl_expiry')
-	assert.ok(!JSON.stringify(cacheReady).includes(SENTINEL))
-
 	const toolsReady = await worker.request('view', { name: 'tools', by: 'program' })
 	assert.equal(toolsReady.status, 'ready')
 	assert.equal(toolsReady.view.view, 'tools')
@@ -404,32 +392,19 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	)
 	assert.ok(!JSON.stringify(skillsUnused).includes(SENTINEL))
 
-	const wasteReady = await worker.request('view', { name: 'waste' })
-	assert.equal(wasteReady.status, 'ready')
-	assert.equal(wasteReady.view.view, 'waste')
-	if (wasteReady.view.view !== 'waste') throw new Error('Expected waste view')
-	assert.equal(wasteReady.view.totals.requestsInRange, 2)
-	// Fixture has a 20m 5m-TTL break rewriting 50k tokens vs 10k cold write -> 5m->1h net = +$0.21 > 0.
-	assert.equal(wasteReady.view.totals.ttlSwitchesRecommended, 1)
-	const ttlDriver = wasteReady.view.drivers.find((d) => d.kind === 'ttl_change')
-	assert.ok(ttlDriver && ttlDriver.netUsd > 0)
-	assert.ok(wasteReady.view.drivers.some((d) => d.sourceView === 'skills'))
-	assert.ok(JSON.stringify(wasteReady).length < 1_048_576)
-	assert.ok(!JSON.stringify(wasteReady).includes(SENTINEL))
-
 	// Optional range filtering works purely in-memory off the sync path.
 	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
-	const wasteScoped = await worker.request('view', {
-		name: 'waste',
+	const summaryScoped = await worker.request('view', {
+		name: 'summary',
 		range: {
 			since: new Date(baseAtMs + 10 * 60_000).toISOString(),
 			until: new Date(baseAtMs + 60 * 60_000).toISOString(),
 		},
 	})
-	assert.equal(wasteScoped.status, 'ready')
-	assert.equal(wasteScoped.view.view, 'waste')
-	if (wasteScoped.view.view !== 'waste') throw new Error('Expected waste view')
-	assert.equal(wasteScoped.view.totals.requestsInRange, 1)
+	assert.equal(summaryScoped.status, 'ready')
+	assert.equal(summaryScoped.view.view, 'summary')
+	if (summaryScoped.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(summaryScoped.view.totals.requests, 1)
 
 	const summaryEmptyRange = await worker.request('view', {
 		name: 'summary',
@@ -440,13 +415,13 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 	if (summaryEmptyRange.view.view !== 'summary') throw new Error('Expected summary view')
 	assert.equal(summaryEmptyRange.view.totals.requests, 0)
 
-	const waste7d = await worker.request('view', { name: 'waste', range: '7d' })
-	assert.equal(waste7d.status, 'ready')
-	assert.equal(waste7d.view.view, 'waste')
-	if (waste7d.view.view !== 'waste') throw new Error('Expected waste view')
-	assert.equal(waste7d.view.range.preset, '7d')
-	assert.equal(waste7d.view.spanDays, 7)
-	assert.equal(waste7d.view.spanWeeks, 1)
+	const tools7d = await worker.request('view', { name: 'tools', range: '7d' })
+	assert.equal(tools7d.status, 'ready')
+	assert.equal(tools7d.view.view, 'tools')
+	if (tools7d.view.view !== 'tools') throw new Error('Expected tools view')
+	assert.equal(tools7d.view.range?.preset, '7d')
+	assert.equal(tools7d.view.spanDays, 7)
+	assert.equal(tools7d.view.spanWeeks, 1)
 
 	const statusBarCalls = worker.host.callsOf('statusBar.update') as {
 		id: string
@@ -478,6 +453,12 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 
 test('rejects unsupported view names and tools groupings with invalid_params', async () => {
 	worker = await mountWorker(workerModule)
+	for (const removed of ['waste', 'cache', 'work']) {
+		await assert.rejects(
+			() => worker!.request('view', { name: removed as 'summary' }),
+			(error: unknown) => (error as { code?: unknown }).code === 'invalid_params',
+		)
+	}
 	await assert.rejects(
 		() => worker!.request('view', { name: 'unknown' as 'summary' }),
 		(error: unknown) =>
@@ -517,7 +498,7 @@ test('rejects unsupported view names and tools groupings with invalid_params', a
 	await assert.rejects(
 		() =>
 			worker!.request('view', {
-				name: 'waste',
+				name: 'tools',
 				range: '99d' as unknown as '7d',
 			}),
 		(error: unknown) =>
@@ -528,7 +509,7 @@ test('rejects unsupported view names and tools groupings with invalid_params', a
 	await assert.rejects(
 		() =>
 			worker!.request('view', {
-				name: 'waste',
+				name: 'tools',
 				range: { since: '2026-11-25', until: '2026-11-20' },
 			}),
 		(error: unknown) =>
@@ -563,11 +544,11 @@ test('notifies open panels with ledger.changed when initial Claude scan fails an
 	if (recovered.view.view !== 'summary') throw new Error('Expected summary view')
 	assert.equal(recovered.view.totals.requests, 2)
 
-	const recoveredCache = await worker.request('view', { name: 'cache' })
-	assert.equal(recoveredCache.status, 'ready')
-	assert.equal(recoveredCache.view.view, 'cache')
-	if (recoveredCache.view.view !== 'cache') throw new Error('Expected cache view')
-	assert.equal(recoveredCache.view.totals.breaks, 1)
+	const recoveredTools = await worker.request('view', { name: 'tools', by: 'program' })
+	assert.equal(recoveredTools.status, 'ready')
+	assert.equal(recoveredTools.view.view, 'tools')
+	if (recoveredTools.view.view !== 'tools') throw new Error('Expected tools view')
+	assert.equal(recoveredTools.view.totals.calls, 1)
 })
 
 test('worker uses cache.db and cleanly reopens after an external sync --rebuild', async () => {
@@ -897,7 +878,7 @@ test('answers ping, views and plan at once while a sync waits, and builds a miss
 	createMinimalClaudeFixture(claudeDir)
 	worker = await mountWorker(workerModule)
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
-	const built = await worker.request('view', { name: 'waste', range: '7d' })
+	const built = await worker.request('view', { name: 'tools', range: '7d' })
 	assert.equal(built.status, 'ready')
 
 	const release = holdCacheLock()
@@ -910,11 +891,11 @@ test('answers ping, views and plan at once while a sync waits, and builds a miss
 		const startedAt = Date.now()
 		const ping = await worker.request('ledger.ping')
 		assert.equal(ping.ok, true)
-		const cached = await worker.request('view', { name: 'waste', range: '7d' })
+		const cached = await worker.request('view', { name: 'tools', range: '7d' })
 		assert.equal(cached.status, 'ready', 'a view built before the sync answers from the cache')
 		assert.deepEqual(cached.view, built.view)
-		// The worker no longer precomputes Cache, so it is built on demand, behind the sync.
-		const missed = await worker.request('view', { name: 'cache' })
+		// A ranged view is built on demand, so one never asked for waits behind the sync.
+		const missed = await worker.request('view', { name: 'skills', range: '7d' })
 		assert.equal(missed.status, 'syncing')
 		assert.equal(missed.view, null)
 		const plan = await worker.request('plan', {})
@@ -930,9 +911,9 @@ test('answers ping, views and plan at once while a sync waits, and builds a miss
 	assert.equal(summary.status, 'ready')
 	if (summary.view.view !== 'summary') throw new Error('Expected summary view')
 	assert.equal(summary.view.totals.requests, 3)
-	const cache = await worker.request('view', { name: 'cache' })
-	assert.equal(cache.status, 'ready')
-	assert.equal(cache.view.view, 'cache')
+	const skills = await worker.request('view', { name: 'skills', range: '7d' })
+	assert.equal(skills.status, 'ready')
+	assert.equal(skills.view.view, 'skills')
 	assert.deepEqual(worker.refusals, [])
 })
 
@@ -970,7 +951,7 @@ test('deactivate aborts a sync waiting on the cache lock and the work queued beh
 	try {
 		appendThirdRequest(claudeDir)
 		await worker.request('view', { name: 'summary', refresh: true })
-		assert.equal((await worker.request('view', { name: 'work' })).status, 'syncing', 'the Work build queues behind the sync')
+		assert.equal((await worker.request('view', { name: 'tools', range: '7d' })).status, 'syncing', 'the Tools build queues behind the sync')
 		await new Promise((resolve) => setTimeout(resolve, 150))
 		const target = worker
 		worker = undefined
@@ -1012,7 +993,7 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 			// Let tick 2 reach the lock wait; the rest queue behind it, then the abort.
 			await new Promise((resolve) => setTimeout(resolve, 150))
 			thread.postMessage({ id: 3, type: 'tick', force: true })
-			thread.postMessage({ id: 4, type: 'view', query: { name: 'work', by: 'tool', unusedOnly: false, range: ALL_TIME_RANGE, workspacePath: null, nowMs: Date.now() } })
+			thread.postMessage({ id: 4, type: 'view', query: { name: 'tools', by: 'tool', unusedOnly: false, range: ALL_TIME_RANGE, workspacePath: null, nowMs: Date.now() } })
 			thread.postMessage({ id: 5, type: 'plan' })
 			thread.postMessage({ type: 'abort' })
 			thread.postMessage({ id: 6, type: 'close' })
@@ -1130,10 +1111,10 @@ test('a sync whose cache.db did not change keeps every cached view', async () =>
 	createMinimalClaudeFixture(claudeDir)
 	worker = await mountWorker(workerModule)
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
-	const waste = await worker.request('view', { name: 'waste', range: '7d' })
-	const cache = await worker.request('view', { name: 'cache' })
-	assert.equal(waste.status, 'ready')
-	assert.equal(cache.status, 'ready')
+	const tools7d = await worker.request('view', { name: 'tools', range: '7d' })
+	const skills = await worker.request('view', { name: 'skills', range: '7d' })
+	assert.equal(tools7d.status, 'ready')
+	assert.equal(skills.status, 'ready')
 
 	const postsBefore = worker.posts.filter((p) => p.event === 'ledger.changed').length
 	mock.timers.enable({ apis: ['setTimeout'] })
@@ -1151,12 +1132,12 @@ test('a sync whose cache.db did not change keeps every cached view', async () =>
 	try {
 		appendThirdRequest(claudeDir)
 		await worker.request('view', { name: 'summary', refresh: true })
-		const wasteAfter = await worker.request('view', { name: 'waste', range: '7d' })
-		const cacheAfter = await worker.request('view', { name: 'cache' })
-		assert.equal(wasteAfter.status, 'ready')
-		assert.equal(cacheAfter.status, 'ready')
-		assert.deepEqual(wasteAfter.view, waste.view, 'the 7d window kept its anchor and its view')
-		assert.deepEqual(cacheAfter.view, cache.view)
+		const tools7dAfter = await worker.request('view', { name: 'tools', range: '7d' })
+		const skillsAfter = await worker.request('view', { name: 'skills', range: '7d' })
+		assert.equal(tools7dAfter.status, 'ready')
+		assert.equal(skillsAfter.status, 'ready')
+		assert.deepEqual(tools7dAfter.view, tools7d.view, 'the 7d window kept its anchor and its view')
+		assert.deepEqual(skillsAfter.view, skills.view)
 	} finally {
 		release()
 	}
@@ -1455,7 +1436,7 @@ test('P5: a session whose item is in Needs you shows in the status bar count and
 	assert.deepEqual(worker.refusals, [])
 })
 
-test('answers view name work with exact/inferred/unattributed rows, workspace filtering, and paging under 1 MiB', async () => {
+test('answers the summary view across workspaces, scopes it to one workspace, and stays under the response size limit', async () => {
 	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
 	const orcaDir = process.env.AGENT_LEDGER_ORCA_DIR!
 	const baseAtMs = getLocalDayBounds(Date.now()).startMs + 60_000
@@ -1553,28 +1534,26 @@ test('answers view name work with exact/inferred/unattributed rows, workspace fi
 	worker = await mountWorker(workerModule, { host })
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
 
-	const res = await worker.request('view', { name: 'work', limit: 10 })
+	const res = await worker.request('view', { name: 'summary', limit: 10 })
 	assert.equal(res.status, 'ready')
-	assert.equal(res.view.view, 'work')
-	if (res.view.view !== 'work') throw new Error('Expected work view')
-	assert.equal(res.view.totals.totalRefs, 1)
-	assert.equal(res.view.totals.exactRequests, 1)
-	assert.equal(res.view.totals.unattributedRequests, 1)
-	assert.ok(res.view.rows.some((r) => r.ref === 'ticket:SYN-777' && r.basis === 'exact'))
-	assert.ok(res.view.rows.some((r) => r.ref === 'unattributed' && r.requests === 1))
+	assert.equal(res.view.view, 'summary')
+	if (res.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(res.view.totals.requests, 2)
+	assert.equal(res.view.totals.threads, 2)
 	assert.ok(Buffer.byteLength(JSON.stringify(res), 'utf8') < MAX_VIEW_RESPONSE_BYTES)
 	assert.ok(!JSON.stringify(res).includes(SENTINEL))
 
-	const scoped = await worker.request('view', { name: 'work', workspaceId: 'ws-exact' })
+	const scoped = await worker.request('view', { name: 'summary', workspaceId: 'ws-exact' })
 	assert.equal(scoped.status, 'ready')
-	assert.equal(scoped.view.view, 'work')
-	if (scoped.view.view !== 'work') throw new Error('Expected work view')
-	assert.equal(scoped.view.totals.exactRequests, 1)
-	assert.equal(scoped.view.totals.unattributedRequests, 0)
+	assert.equal(scoped.view.view, 'summary')
+	if (scoped.view.view !== 'summary') throw new Error('Expected summary view')
+	assert.equal(scoped.view.totals.requests, 1)
+	assert.equal(scoped.view.totals.threads, 1)
+	assert.ok(!JSON.stringify(scoped).includes(SENTINEL))
 	assert.deepEqual(worker.refusals, [])
 })
 
-test('workspace-scoped work view preserves inherited parent ticket attribution for child thread in its own workspace', async () => {
+test('workspace-scoped summary counts a child thread in its own workspace only', async () => {
 	const claudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR!
 	const orcaDir = process.env.AGENT_LEDGER_ORCA_DIR!
 	const baseAtMs = Date.now() - 60_000
@@ -1709,14 +1688,11 @@ test('workspace-scoped work view preserves inherited parent ticket attribution f
 	worker = await mountWorker(workerModule, { host })
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
 
-	const scoped = await worker.request('view', { name: 'work', workspaceId: 'ws-child' })
+	const scoped = await worker.request('view', { name: 'summary', workspaceId: 'ws-child' })
 	assert.equal(scoped.status, 'ready')
-	assert.equal(scoped.view.view, 'work')
-	if (scoped.view.view !== 'work') throw new Error('Expected work view')
+	assert.equal(scoped.view.view, 'summary')
+	if (scoped.view.view !== 'summary') throw new Error('Expected summary view')
 	assert.equal(scoped.view.totals.requests, 1)
-	assert.equal(scoped.view.totals.exactRequests, 1)
-	assert.equal(scoped.view.totals.unattributedRequests, 0)
-	assert.ok(scoped.view.rows.some((r) => r.ref === 'ticket:SYN-888' && r.basis === 'exact'))
 	assert.deepEqual(worker.refusals, [])
 })
 

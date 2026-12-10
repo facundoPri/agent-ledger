@@ -706,14 +706,7 @@ function runBackgroundClaudeSync(
 }
 
 function isSupportedViewName(value: unknown): value is ViewName {
-	return (
-		value === 'waste' ||
-		value === 'summary' ||
-		value === 'cache' ||
-		value === 'tools' ||
-		value === 'skills' ||
-		value === 'work'
-	)
+	return value === 'summary' || value === 'tools' || value === 'skills'
 }
 
 function isSupportedToolsGroupBy(value: unknown): value is ToolsGroupBy {

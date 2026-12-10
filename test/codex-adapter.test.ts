@@ -5,11 +5,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { discoverCodexFiles, foldCodexRollout, parseCodexFile } from '../src/adapters/codex.ts'
 import { syncCodexCache } from '../src/codex-sync.ts'
-import type { ErrorEvent, Request, Thread, ThreadId, ToolSpan } from '../src/domain.ts'
-import { buildCodexView } from '../src/engine/codex-runs.ts'
+import type { ThreadId, ToolSpan } from '../src/domain.ts'
 import { linkCodexLauncher, type LaunchCandidate } from '../src/engine/join.ts'
 import { branchKey } from '../src/engine/project.ts'
-import { resolveTimeRange } from '../src/engine/range.ts'
 import { CacheStore } from '../src/store.ts'
 import { syncCache } from '../src/sync.ts'
 import { CODEX_BASE, RolloutBuilder, UUID_A, UUID_B, UUID_C, UUID_D, writeRollout } from './fixtures/codex.ts'
@@ -424,52 +422,6 @@ test('a background launcher started within 30 s of the run counts; an older one 
 	assert.equal(linkCodexLauncher(RUN, [near])?.via, 'same_cwd')
 	const old: LaunchCandidate = { ...near, spans: [span('Bash', 10_000, null, { program: 'git', background: true })] }
 	assert.equal(linkCodexLauncher(RUN, [old]), null)
-})
-
-// ---------- view ----------
-
-function allTime() {
-	const resolved = resolveTimeRange({ since: 'all' }, CODEX_BASE)
-	assert.ok(resolved.ok)
-	return resolved.range
-}
-
-test('the view counts exec runs that hit the limit before their first request, and excludes replays from totals', () => {
-	const thread = (id: string, startedAt: number): Thread => ({ id: id as ThreadId, provider: 'codex', sessionId: id, parent: null, agentType: null, source: 'exec', startedAt, file: id })
-	const request = (id: string, thread: string, at: number, replay: boolean): Request => ({
-		id: id as never,
-		thread: thread as ThreadId,
-		seq: 0,
-		segment: 0,
-		at,
-		model: 'gpt-synthetic-1' as never,
-		tokens: { uncached: 10, cacheRead: 90, cacheWrite5m: 0, cacheWrite1h: 0, output: 5, reasoning: 0 },
-		usageTrust: 'exact',
-		skill: null,
-		branch: null,
-		cwd: '/tmp/work',
-		replayOf: replay ? ('p:history' as never) : null,
-		window: null,
-	})
-	const quota = (thread: string, at: number): ErrorEvent => ({ thread: thread as ThreadId, at, kind: 'quota_rejected', resetsAtMs: null })
-	const facts = (id: string) => ({ thread: id as ThreadId, originator: null, source: 'exec', threadSource: null, parentSessionId: null, oneShot: true, planType: null, cwd: '/tmp/work', branch: null, endedAt: 1000, firstUserChars: 0, firstUserClass: null, orcaSessionId: null, taskIds: [], dispatchIds: [] })
-	const view = buildCodexView({
-		threads: [thread('early', 100), thread('late', 100), thread('clean', 100)],
-		requests: [request('r1', 'late', 500, false), request('r2', 'late', 400, true), request('r3', 'clean', 300, false)],
-		codex: [facts('early'), facts('late'), facts('clean')],
-		toolSpans: [],
-		wakes: [],
-		errors: [quota('early', 200), quota('late', 900)],
-		windowSamples: [],
-		range: allTime(),
-	})
-	assert.equal(view.sessions, 3)
-	assert.equal(view.sessionsWithRequests, 2)
-	assert.equal(view.requests, 2)
-	assert.equal(view.replays, 1)
-	assert.equal(view.inputTokens, 200)
-	assert.equal(view.cachedShare, 0.9)
-	assert.deepEqual(view.exec, { runs: 3, hitLimit: 2, hitBeforeFirstRequest: 1, launched: 0 })
 })
 
 test('a session that moves between roots keeps its thread across the sync', async () => {
