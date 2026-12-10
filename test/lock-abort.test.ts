@@ -32,8 +32,19 @@ async function assertAbortsWithin(lockPath: string, run: (signal: AbortSignal) =
 	})
 	const controller = new AbortController()
 	const pending = run(controller.signal)
+	let settled = false
+	pending.then(
+		() => (settled = true),
+		() => (settled = true),
+	)
+	const deadline = Date.now() + 5_000
 	try {
-		while (tries < 2) await new Promise((resolve) => setTimeout(resolve, 5))
+		while (tries < 2) {
+			// A run that settles or never reaches the lock fails the test instead of hanging it.
+			if (settled) await pending
+			assert.ok(!settled && Date.now() < deadline, `never waited on ${lockPath}`)
+			await new Promise((resolve) => setTimeout(resolve, 5))
+		}
 	} finally {
 		watchLocks(null)
 	}
