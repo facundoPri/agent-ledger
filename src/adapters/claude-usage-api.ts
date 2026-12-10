@@ -205,7 +205,7 @@ async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 		if (state.stopped !== null || nowMs < state.nextAt) return { taken: false as const, state }
 		writeState(home, { ...state, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, slot: id })
 		return { taken: true as const, state }
-	})
+	}, { signal: options.signal })
 	if (!slot.taken) return slot.state.stopped !== null ? { kind: 'stopped', code: slot.state.stopped } : { kind: 'throttled', nextAt: slot.state.nextAt }
 	/** Writes the outcome only while this request still holds the slot: `enable` or `disable` in the meantime wins. */
 	const settle = (next: (state: UsageApiState) => UsageApiState) =>

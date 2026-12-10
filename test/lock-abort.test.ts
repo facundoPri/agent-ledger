@@ -21,10 +21,22 @@ function holdLock(lockPath: string): void {
 	writeFileSync(lockPath, `${process.pid}:0:held`)
 }
 
-async function assertAbortsWithin(run: (signal: AbortSignal) => Promise<unknown>, withinMs: number): Promise<void> {
+/** Aborts once `run` has tried `lockPath` and is waiting on it, then expects an AbortError within `withinMs`. */
+async function assertAbortsWithin(lockPath: string, run: (signal: AbortSignal) => Promise<unknown>, withinMs: number): Promise<void> {
+	let tries = 0
+	watchLocks({
+		held: (path) => {
+			if (path === lockPath) tries += 1
+		},
+		freed: () => {},
+	})
 	const controller = new AbortController()
 	const pending = run(controller.signal)
-	await new Promise((resolve) => setTimeout(resolve, 100))
+	try {
+		while (tries < 2) await new Promise((resolve) => setTimeout(resolve, 5))
+	} finally {
+		watchLocks(null)
+	}
 	const abortedAt = Date.now()
 	controller.abort()
 	await assert.rejects(pending, { name: 'AbortError' })
@@ -39,8 +51,9 @@ test('an abort stops a cache sync waiting on the cache lock', async () => {
 		createClaudeFixture(claudeDir)
 		mkdirSync(ledgerHome, { recursive: true })
 		// The first sync builds the cache aside, then waits on the lock to publish it.
-		holdLock(join(ledgerHome, '.cache.lock'))
-		await assertAbortsWithin((signal) => syncCache({ ledgerHome, claudeDir, includeJournal: false, signal }), 200)
+		const lockPath = join(ledgerHome, '.cache.lock')
+		holdLock(lockPath)
+		await assertAbortsWithin(lockPath, (signal) => syncCache({ ledgerHome, claudeDir, includeJournal: false, signal }), 200)
 		assert.equal(existsSync(join(ledgerHome, 'cache.db')), false, 'the aborted sync published nothing')
 	})
 })
@@ -51,8 +64,9 @@ test('an abort stops a journal sync waiting on the journal lock', async () => {
 		const orcaDir = join(root, 'orca')
 		createOrcaFixture(orcaDir)
 		mkdirSync(join(ledgerHome, 'journal'), { recursive: true })
-		holdLock(join(ledgerHome, 'journal', '.orca.lock'))
-		await assertAbortsWithin((signal) => syncOrca({ orcaDir, ledgerHome, signal }), 200)
+		const lockPath = join(ledgerHome, 'journal', '.orca.lock')
+		holdLock(lockPath)
+		await assertAbortsWithin(lockPath, (signal) => syncOrca({ orcaDir, ledgerHome, signal }), 200)
 	})
 })
 

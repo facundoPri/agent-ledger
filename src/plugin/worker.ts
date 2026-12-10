@@ -81,8 +81,6 @@ interface SyncThread {
 	nextId: number
 	/** Whether this thread answered a job: only a thread that worked once is replaced with a tick when it dies. */
 	answered: boolean
-	/** Set when the thread exits: the release of the lock files it left. */
-	released: Promise<number> | null
 }
 
 interface CachedView {
@@ -99,6 +97,8 @@ interface CachedView {
 interface WorkerRuntime {
 	disposed: boolean
 	thread: SyncThread | null
+	/** Lock releases of threads that exited, so `deactivate()` waits for them. */
+	lockReleases: Set<Promise<number>>
 	/** Tick and Orca jobs in flight. While above zero, a job sent now would queue behind a sync. */
 	threadBusy: number
 	/** Highest `seq` seen, so a respawned thread keeps counting up. */
@@ -199,7 +199,7 @@ function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
 	const worker = new Worker(new URL('./sync-thread.ts', import.meta.url), {
 		workerData: { role: SYNC_THREAD_ROLE, generation: runtime.generation, seq: runtime.lastSeq } satisfies SyncThreadData,
 	})
-	const thread: SyncThread = { worker, calls: new Map(), nextId: 1, answered: false, released: null }
+	const thread: SyncThread = { worker, calls: new Map(), nextId: 1, answered: false }
 	const locks = watchThreadLocks(worker)
 	worker.on('message', (response: ThreadOutbound) => {
 		if ('type' in response) return
@@ -219,10 +219,12 @@ function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
 		if (runtime.thread === thread) runtime.thread = null
 		for (const call of thread.calls.values()) call.reject(namedError('SyncThreadExit'))
 		thread.calls.clear()
-		thread.released = locks.release().then((released) => {
+		const releasing = locks.release().then((released) => {
 			if (released > 0 && !runtime.disposed) orca.log(`released ${released} lock file(s) the sync thread left`)
 			return released
 		})
+		runtime.lockReleases.add(releasing)
+		void releasing.finally(() => runtime.lockReleases.delete(releasing))
 		// A thread that worked and then died (out of memory, say) is replaced now, not on the next interval.
 		if (!runtime.disposed && thread.answered) runBackgroundClaudeSync(runtime, orca, 'interval')
 	})
@@ -884,6 +886,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 	const runtime: WorkerRuntime = {
 		disposed: false,
 		thread: null,
+		lockReleases: new Set(),
 		threadBusy: 0,
 		lastSeq: 0,
 		generation: 0,
@@ -1014,9 +1017,10 @@ export async function deactivate(): Promise<void> {
 	if (thread !== null) {
 		await sendJob(thread, { type: 'close' }).catch(() => undefined)
 		await thread.worker.terminate()
-		await thread.released
 		runtime.thread = null
 	}
+	// Also the threads that died earlier: their lock files are gone before the plugin stops.
+	await Promise.allSettled([...runtime.lockReleases])
 	runtime.defaults = null
 	runtime.viewCache.clear()
 	runtime.workspacesById.clear()
