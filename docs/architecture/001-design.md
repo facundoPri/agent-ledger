@@ -127,7 +127,7 @@ agent-ledger/
 		adapters/orca.ts      Orca SQLite -> Dispatch journal rows, Evidence
 		store.ts              node:sqlite cache, source-file table, journal reader and writer
 		sync.ts               file discovery and whole-file reingest
-		engine/               pure functions: cost, dedupe, ledger, breaks, tools, skills, work, orca, windows, waste
+		engine/               pure functions: cost, dedupe, ledger, breaks, tools, skills, work (ref normalizers), orca, windows
 		views.ts              engine results -> view models shared by CLI and panel
 		cli.ts                argv -> views -> text or --json
 		plugin/protocol.ts    PluginRequests and PluginPanelEvents declarations
@@ -431,7 +431,7 @@ Each request resolves to the highest-ranked `Evidence` whose `fromSeq <= seq` in
 | 5 | `branch` (`/\b([a-z]{2,6})-(\d+)\b/i` on `Request.branch`, upper-cased) | inferred |
 | 6 | `commit_trailer` (a commit in the thread's cwd and time range names the key) | inferred, weak |
 
-The result per ref is total $, exact $, inferred $, threads, subagent share, coordination share, and cache waste. Spend with no evidence is always a visible "unattributed" row. When two exact sources disagree, the higher rank wins and the view shows a conflict badge.
+The Repos screen links sessions to PRs from this evidence (`pr_link` first, else the branch). The per-ref cost view (`work`, `explain ref`) and its unattributed row left the CLI with #95.
 
 ### 5.8 Orca orchestration
 
@@ -475,17 +475,14 @@ The result per ref is total $, exact $, inferred $, threads, subagent share, coo
 
 ### 6.2 Orca panel
 
-One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/`. Its screens (Plan, Models, Sessions, Tools, Repos, Settings), filters, colors and basis marks are in [v2-screens.md](../design/v2-screens.md). The panel reads the snapshot parts and the `plan` request; the older `view` request answers only the summary, tools and skills views now (#95); the others below left with their screens. `files.saveAs` exports a view's JSON.
+One HTML panel, `id: "ledger"`, title "Agent Ledger", `icon: "gauge"`, entry `plugin/app/index.html`, built from the React app in `web/`. Its screens (Plan, Models, Sessions, Tools, Repos, Settings), filters, colors and basis marks are in [v2-screens.md](../design/v2-screens.md). The panel reads the snapshot parts and the `plan` request; the older `view` request answers only the summary, tools and skills views now (#95). The table keeps the views that remain in some form. `files.saveAs` exports a view's JSON.
 
 The ledger views, as the CLI and the `view` request answer them:
 
 | View | Question | Data |
 |---|---|---|
-| Top Waste Drivers | What should I change first? | The top recommendation of every other view, ranked by net $ per week, with basis badge |
-| Cache Break Autopsy | How often do I lose cache, why, and what does each loss cost? | Breaks by cause and thread class, write split, TTL counterfactual (gross, premium, net), worst 20 breaks |
 | Context Amplification | Which tool results am I paying for again and again? | Per tool and Bash program: calls, own tokens p50 and p90, amplification, carry $. Top 20 single results by carry $ |
 | Skill ROI and Dead Weight | Which skills earn their context? | Per skill: listed threads (main, subagent), invocations, work $, body carry $, tax $ |
-| Ticket Unit Economics | What did each ticket cost, and how sure is that? | Per ref: total $, exact $, inferred $, threads, coordination share, evidence badges, and the unattributed row |
 | Orchestration Tax | What does coordination cost compared with the work? | Per run and per bot: coordination $, worker $, ratio, retry $, idle-break $ |
 | Window Burn Forecast | Will I hit the 5h or weekly limit, and who is burning it? | Per provider and window: used %, reset time, burn rate, time to 100%, top threads by share, basis |
 

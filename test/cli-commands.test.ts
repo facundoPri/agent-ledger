@@ -17,6 +17,7 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
 test('a removed command prints one line naming its replacement and exits 2', async () => {
 	const cases: [readonly string[], string][] = [
 		[['waste'], 'agent-ledger waste was removed; use agent-ledger summary'],
+		[['waste', '--help'], 'agent-ledger waste was removed; use agent-ledger summary'],
 		[['cache', '--json'], 'agent-ledger cache was removed; use agent-ledger explain break <requestId>'],
 		[['work', 'pr:o/r#1'], 'agent-ledger work was removed; use the Repos screen in the panel'],
 		[['explain', 'ref', 'pr:o/r#1'], 'agent-ledger explain ref was removed; use the Repos screen in the panel'],

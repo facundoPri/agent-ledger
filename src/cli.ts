@@ -51,6 +51,7 @@ import {
 	buildSessionView,
 	buildSummaryView,
 	buildToolsView,
+	SKILLS_VIEW_MAX_ROWS,
 	type DoctorView,
 	type ExplainBreakView,
 	type SkillsView,
@@ -316,6 +317,8 @@ function parseQueryFlags(options: ParseQueryFlagsOptions): ParsedQueryFlags | Pa
 }
 
 export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliCommand {
+	const gone = argv.length > 0 ? removedCommand(argv[0]!, argv.slice(1)) : null
+	if (gone !== null) return { kind: 'removed', message: gone }
 	if (argv.includes('--help') || argv.includes('-h')) {
 		return { kind: 'help' }
 	}
@@ -325,8 +328,6 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	const [command, ...rest] = argv.length === 0 || argv[0]!.startsWith('-') ? ['summary', ...argv] : argv
-	const removed = removedCommand(command!, rest)
-	if (removed !== null) return { kind: 'removed', message: removed }
 	if (command === 'doctor') {
 		const parsed = parseQueryFlags({
 			tokens: rest,
@@ -1087,8 +1088,10 @@ function skillCounts(view: SkillsView) {
 			unused: t.unusedSkills,
 			invocations: t.invocations,
 		},
+		totalRows: view.totalRows,
 		rows: [...view.rows]
 			.sort((a, b) => b.invocations - a.invocations || b.listedThreads - a.listedThreads || a.name.localeCompare(b.name))
+			.slice(0, SKILLS_VIEW_MAX_ROWS)
 			.map((row) => ({ name: row.name, listedThreads: row.listedThreads, mainThreads: row.mainThreads, subagentThreads: row.subagentThreads, invokedThreads: row.invokedThreads, invocations: row.invocations })),
 	}
 }
@@ -1104,7 +1107,7 @@ export function formatSkillsView(view: SkillsView, format: CliOutputFormat): str
 		`skills: total=${t.skills} listed=${t.listed} invoked=${t.invoked} unused=${t.unused} invocations=${t.invocations}`,
 	]
 	if (format === 'summary') return lines.join('\n')
-	if (view.totalRows > view.rows.length) lines.push(`showing: ${view.rows.length} of ${view.totalRows} skills`)
+	if (counts.totalRows > counts.rows.length) lines.push(`showing: ${counts.rows.length} of ${counts.totalRows} skills (most invoked first)`)
 	lines.push('skills_rows:')
 	for (const row of counts.rows) {
 		lines.push(`  ${sanitizeTerminalLabel(row.name)}: threads=${row.listedThreads} (main=${row.mainThreads} subagent=${row.subagentThreads}) invoked_threads=${row.invokedThreads} invocations=${row.invocations}`)
@@ -1306,6 +1309,7 @@ export async function runCli(
 				unusedOnly: false,
 				range: command.range,
 				nowMs,
+				maxRows: Number.POSITIVE_INFINITY,
 			})
 			io.stdout(formatSkillsView(view, command.format))
 			return 0

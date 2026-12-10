@@ -452,6 +452,12 @@ test('syncs Orca journal and Claude summary off the request path, answers view, 
 
 test('rejects unsupported view names and tools groupings with invalid_params', async () => {
 	worker = await mountWorker(workerModule)
+	for (const removed of ['waste', 'cache', 'work']) {
+		await assert.rejects(
+			() => worker!.request('view', { name: removed as 'summary' }),
+			(error: unknown) => (error as { code?: unknown }).code === 'invalid_params',
+		)
+	}
 	await assert.rejects(
 		() => worker!.request('view', { name: 'unknown' as 'summary' }),
 		(error: unknown) =>
