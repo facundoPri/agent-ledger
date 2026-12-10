@@ -52,12 +52,13 @@ describe('Plan', () => {
 		expect(t).toContain('Not shown, no activity in 30 days: opencode')
 	})
 
-	test('a 40-minute-old Claude app reading shows no percent: no current reading, the spend and the reset, and how to get a reading', () => {
+	test('a 40-minute-old Claude app reading shows no percent: no current reading, the spend and the reset, and where readings come from', () => {
 		const html = render({ harnesses: ['claude'] })
 		const t = text(html).split('Acme')[0]!
 		expect(html).toMatch(/data-basis="missing"[^>]*>no current reading/)
 		expect(html).toContain('The last reading, from Claude app, is 40m old')
-		expect(html).toContain('open claude in a terminal')
+		expect(html).toContain('only to an interactive claude session')
+		expect(html).not.toMatch(/agent-ledger /)
 		expect(t).toMatch(/5 h \$[\d,.]+ here since \d\d:\d\d .*? – resets/)
 		expect(html).toContain('API-equivalent cost of this machine')
 		expect(t).not.toMatch(/\d+%/)
@@ -68,6 +69,7 @@ describe('Plan', () => {
 		const html = render({ scenario: 'no-readings', harnesses: ['claude'] })
 		expect(html).toMatch(/data-basis="missing"[^>]*>no reading/)
 		expect(text(html)).not.toMatch(/5 h ~?\d+%/)
+		expect(html).not.toMatch(/agent-ledger /)
 	})
 
 	test('a fresh statusline reading shows plain numbers, with the source in small text', () => {

@@ -11,6 +11,7 @@ import type {
 	SpanTextResponse,
 	ViewRequestInput,
 	ViewResponse,
+	RuntimeResponse,
 } from '../../src/plugin/protocol.ts'
 
 export interface Disposable {
@@ -18,6 +19,7 @@ export interface Disposable {
 }
 
 export interface Requests {
+	runtime: { input: undefined; output: RuntimeResponse }
 	view: { input: ViewRequestInput; output: ViewResponse }
 	plan: { input: PlanRequestInput; output: PlanResponse }
 	snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }

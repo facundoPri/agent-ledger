@@ -7,10 +7,13 @@ import type { SnapshotPart, SnapshotPartName } from '../engine/snapshot.ts'
 import type { ToolsGroupBy } from '../engine/tools.ts'
 import type { WorkspaceOption } from '../engine/workspace.ts'
 import type { RuntimeProbe } from '../runtime.ts'
+import type { RuntimeGap } from '../runtime-floor.ts'
 import type { PlanData } from '../plan-cli.ts'
 import type { CacheView, SkillsView, SummaryView, ToolsView, WasteView, WorkView } from '../views.ts'
 
 export const LEDGER_SUMMARY_COMMAND = 'ledger.summary'
+/** The manifest's `statusBarItems` id. */
+export const STATUS_BAR_ITEM_ID = 'burn'
 export const ALL_WORKSPACES_ID = 'all'
 
 export type ViewName = 'waste' | 'summary' | 'cache' | 'tools' | 'skills' | 'work'
@@ -183,9 +186,15 @@ export interface LedgerChangedEvent {
 	readonly updatedAt: number
 }
 
+/** Answered by the entry before the ledger loads: `unsupported_runtime` means the ledger never loaded and no other request is handled. */
+export type RuntimeResponse =
+	| { readonly status: 'supported' }
+	| { readonly status: 'unsupported_runtime'; readonly nodeVersion: string; readonly missing: readonly RuntimeGap[] }
+
 declare module 'orca' {
 	interface PluginRequests {
 		'ledger.ping': { output: RuntimeProbe }
+		runtime: { output: RuntimeResponse }
 		view: { input: ViewRequestInput; output: ViewResponse }
 		plan: { input: PlanRequestInput; output: PlanResponse }
 		snapshot: { input: SnapshotRequestInput; output: SnapshotResponse }

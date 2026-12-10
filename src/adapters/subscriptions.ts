@@ -7,7 +7,6 @@ import type { BudgetCap } from '../engine/budget.ts'
 import { resolveLedgerHome } from '../store.ts'
 import { readStatuslineLines, statuslineSamples, type StatuslineLine } from './claude-statusline.ts'
 import { readUsageApiLines, usageApiSamples } from './claude-usage-api.ts'
-import { importedSamples, readImportedReadings } from './codexbar-import.ts'
 import { readClaudeUsageCache } from './claude-usage-cache.ts'
 import { opencodeEnabled, openOpencode, type OpencodeAdapterOptions, type OpencodeSummary } from './opencode.ts'
 
@@ -163,13 +162,11 @@ export interface SubscriptionSources {
 	readonly usageCacheSamples: readonly WindowSample[]
 	/** Readings of Anthropic's usage API (`claude-usage-api.jsonl`), recorded only when the owner turned it on. */
 	readonly usageApiSamples: readonly WindowSample[]
-	/** Readings imported once from CodexBar's history (`claude-imported-readings.jsonl`). */
-	readonly importedSamples: readonly WindowSample[]
 	/** `null` when opencode is not installed or not read. */
 	readonly opencode: OpencodeSummary | null
 }
 
-export const NO_SUBSCRIPTION_SOURCES: SubscriptionSources = { claudeAccount: null, statuslineSamples: [], usageCacheSamples: [], usageApiSamples: [], importedSamples: [], opencode: null }
+export const NO_SUBSCRIPTION_SOURCES: SubscriptionSources = { claudeAccount: null, statuslineSamples: [], usageCacheSamples: [], usageApiSamples: [], opencode: null }
 
 export interface SubscriptionSourceOptions extends ClaudeAccountOptions, OpencodeAdapterOptions {
 	/** Where `statusline.jsonl` lives. Defaults to the ledger home. */
@@ -207,8 +204,6 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 	const usageCacheSamples = claudeAccount === null ? [] : attempt<readonly WindowSample[]>([], () => readClaudeUsageCache(options, nowMs).samples)
 	const usageApi =
 		claudeAccount === null || (synthetic && !namesLedgerHome) ? [] : attempt<readonly WindowSample[]>([], () => usageApiSamples(readUsageApiLines(resolveLedgerHome(options)), claudeAccount.account, nowMs))
-	const imported =
-		claudeAccount === null || (synthetic && !namesLedgerHome) ? [] : attempt<readonly WindowSample[]>([], () => importedSamples(readImportedReadings(resolveLedgerHome(options)), claudeAccount.account, nowMs))
 	const opencode = attempt<OpencodeSummary | null>(null, () => {
 		if (!opencodeEnabled(options ?? {})) return null
 		const reader = openOpencode(options)
@@ -219,7 +214,7 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 			reader.close()
 		}
 	})
-	return { sources: { claudeAccount, statuslineSamples: statusline, usageCacheSamples, usageApiSamples: usageApi, importedSamples: imported, opencode }, error: errors[0] ?? null }
+	return { sources: { claudeAccount, statuslineSamples: statusline, usageCacheSamples, usageApiSamples: usageApi, opencode }, error: errors[0] ?? null }
 }
 
 // ---------- detection ----------
@@ -249,7 +244,7 @@ interface Bucket {
 /** One subscription per (harness, account, limit bucket). Sorted by harness, then newest activity first. */
 export function detectSubscriptions(input: SubscriptionInputs): readonly Subscription[] {
 	const { nowMs, sources } = input
-	const buckets = groupBuckets([...sources.statuslineSamples, ...sources.usageCacheSamples, ...sources.usageApiSamples, ...sources.importedSamples, ...input.codexSamples])
+	const buckets = groupBuckets([...sources.statuslineSamples, ...sources.usageCacheSamples, ...sources.usageApiSamples, ...input.codexSamples])
 	const drafts: Draft[] = []
 
 	for (const harness of ['claude', 'codex', 'gemini'] as const) {

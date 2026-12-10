@@ -29,7 +29,6 @@ import {
 	shellScriptOf,
 } from '../scripts/process/collect-codex.ts'
 import { buildSession, parseStep, readQuotaEvents } from '../scripts/process/collect-gemini.ts'
-import { buildSeries, holdMinutesAtOrAbove, parseHistory, steepestClimbs } from '../scripts/process/collect-windows.ts'
 import {
 	buildPrFact,
 	classifyBotResult,
@@ -2930,54 +2929,5 @@ describe('report-sessions', () => {
 		const whole = renderSummary(buildReport(files, RANGE, 'aaaa'))
 		assert.ok(whole.includes('exact for every row'))
 		assert.ok(whole.includes(`source file collected ${local(SINCE + HOUR)}`))
-	})
-})
-
-describe('collect-windows', () => {
-	const RESET = T0 + 5 * HOUR
-	const sample = (at: number, usedPercent: number, resetsAt: number | null = RESET) => ({ at, usedPercent, resetsAt })
-
-	test('parseHistory skips a null window and keeps its valid siblings, reporting only a count', () => {
-		const warnings: string[] = []
-		const accounts = parseHistory(
-			{
-				preferredAccountKey: 'k1',
-				accounts: {
-					k1: [null, { name: 'x', windowMinutes: 300, entries: [{ capturedAt: '2026-11-25T12:00:00Z', usedPercent: 5, resetsAt: '2026-11-25T17:00:00Z' }] }, 'junk', {}, { windowMinutes: 300 }],
-					k2: 'not a list',
-				},
-			},
-			(message) => warnings.push(message),
-		)
-		assert.equal(accounts.length, 2)
-		assert.equal(accounts[0].preferred, true)
-		assert.equal(accounts[0].windows.length, 1)
-		assert.equal(accounts[0].windows[0].samples.length, 1)
-		assert.deepEqual(accounts[1].windows, [])
-		assert.deepEqual(warnings, ['skipped 5 invalid window entries'])
-	})
-
-	test('parseHistory returns no accounts for a root that is not an object', () => {
-		assert.deepEqual(parseHistory(null), [])
-		assert.deepEqual(parseHistory([]), [])
-		assert.deepEqual(parseHistory({ accounts: null }), [])
-	})
-
-	test('holdMinutesAtOrAbove sees the real next poll past the report end when classifying a hold', () => {
-		const history = [sample(T0, 96), sample(T0 + 3 * HOUR, 96)]
-		const held = holdMinutesAtOrAbove(history, 95, T0, T0 + HOUR)
-		assert.deepEqual(held, { minutes: 0, skippedMinutes: 60 })
-		const series = buildSeries(undefined, 300, history, T0, T0 + HOUR)
-		assert.equal(series.minutesAtOrAbove95, 0)
-		assert.equal(series.minutesSkippedForGaps, 60)
-		assert.deepEqual(series.samples, [sample(T0, 96)])
-	})
-
-	test('steepestClimbs reports only readings that rise and leaves a flat or falling pair out', () => {
-		assert.deepEqual(steepestClimbs([sample(T0, 90), sample(T0 + 10 * MIN, 89)]), [])
-		assert.deepEqual(steepestClimbs([sample(T0, 90), sample(T0 + 10 * MIN, 90)]), [])
-		const [climb] = steepestClimbs([sample(T0, 10), sample(T0 + 10 * MIN, 25), sample(T0 + 20 * MIN, 20)])
-		assert.equal(climb.risePp, 15)
-		assert.equal(climb.minutes, 10)
 	})
 })

@@ -9,7 +9,7 @@
 		"orca": ">=1.4.248"
 	},
 	"execution": "trusted-worker",
-	"main": "plugin/worker.ts",
+	"main": "plugin/main.ts",
 	"capabilities": [
 		{ "kind": "storage:own" },
 		{ "kind": "agent:read" },

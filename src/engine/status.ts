@@ -2,7 +2,6 @@ import type { MetricBasis, Request } from '../domain.ts'
 import { priceRequest, type PriceSnapshot } from './cost.ts'
 import type { PlanView, WindowBurndown } from './plan.ts'
 
-export const STATUS_BAR_ITEM_ID = 'burn'
 
 export type StatusBarTone = 'neutral' | 'warning' | 'danger'
 

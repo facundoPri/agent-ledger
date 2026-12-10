@@ -110,7 +110,6 @@ What the ledger reads, and never writes:
 | Orca data (worktrees, dispatches, mail) | `~/Library/Application Support/orca` |
 | Antigravity (`agy`) transcripts and quota logs | `~/.gemini` |
 | opencode sessions | `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode` |
-| CodexBar history, only for `windows import-codexbar` | `~/Library/Application Support/com.steipete.codexbar/history` |
 
 A source that is missing is skipped.
 
@@ -158,7 +157,7 @@ MIT. See `LICENSE`.
 
 ## Platforms
 
-Checked on macOS only. Two default paths are macOS paths (Orca's data folder and the CodexBar history), so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder and expect the Orca and CodexBar sources to be missing otherwise. Linux and Windows are not tested.
+Checked on macOS only. One default path is a macOS path (Orca's data folder), so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder or expect the Orca source to be missing. Linux and Windows are not tested.
 
 ## Development
 
@@ -185,7 +184,7 @@ npm run dev:demo       # http://127.0.0.1:5199 (the next free port), 30 syntheti
 
 `LEDGER_DATA` (`real`, `fixtures` or `demo`) is required: the dev server refuses to start without it, so a bare `vite` in a worktree never reads your real ledger. In real mode it also refuses to start when this checkout's cache schema differs from the one in `~/.agent-ledger/cache.db`, because the worker would rebuild the cache under the running Orca plugin. Set `LEDGER_ALLOW_REBUILD=1` to allow that.
 
-The dev server runs the plugin worker (`src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. In real mode it writes what Orca's worker writes: the ledger cache in `~/.agent-ledger`, and the monthly cap when you save one in the form. It answers only same-origin JSON requests. Outside Orca, `web/src/orca.ts` stands in for the frame API. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
+The dev server runs the plugin worker (`src/plugin/main.ts`, which loads `src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. In real mode it writes what Orca's worker writes: the ledger cache in `~/.agent-ledger`, and the monthly cap when you save one in the form. It answers only same-origin JSON requests. Outside Orca, `web/src/orca.ts` stands in for the frame API. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
 
 ### Project process
 

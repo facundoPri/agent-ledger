@@ -41,8 +41,8 @@ async function seedFixtures(mode: 'fixtures' | 'demo'): Promise<void> {
 		// An account file or opencode directory named in the shell would point the demo at real data.
 		delete process.env.AGENT_LEDGER_OPENCODE_DIR
 		// The sessions outside a repo run under `<root>/home`, so the worker's home (os.homedir() reads HOME) is that
-		// folder and they read `~/notes`. Every other home fallback (Claude, Orca, opencode, Gemini, CodexBar, the Claude
-		// account file) is either overridden above or finds nothing there; the two env paths that would leave it are cleared.
+		// folder and they read `~/notes`. Every other home fallback (Claude, Orca, opencode, Gemini, the Claude account
+		// file) is either overridden above or finds nothing there; the two env paths that would leave it are cleared.
 		process.env.HOME = join(root, 'home')
 		delete process.env.CLAUDE_CONFIG_DIR
 		delete process.env.XDG_DATA_HOME
@@ -120,8 +120,8 @@ export async function startBridge(mode: BridgeMode): Promise<Bridge> {
 		},
 		log: (message: string) => console.log(`[worker] ${message}`),
 	}
-	const worker = await import(new URL('../../src/plugin/worker.ts', import.meta.url).href)
-	worker.default(fakeOrca)
+	const entry = await import(new URL('../../src/plugin/main.ts', import.meta.url).href)
+	await entry.default(fakeOrca)
 	return {
 		async request(name, input) {
 			const handler = handlers.get(name)
