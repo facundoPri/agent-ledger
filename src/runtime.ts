@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 
-export const MIN_NODE_MAJOR = 24
+import { MIN_NODE_MAJOR } from './runtime-floor.ts'
 
 export type ProbeCheck =
 	| { readonly status: 'ok' }

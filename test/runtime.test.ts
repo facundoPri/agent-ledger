@@ -4,7 +4,8 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runCli } from '../src/cli.ts'
-import { MIN_NODE_MAJOR, probe, type RuntimeProbe } from '../src/runtime.ts'
+import { MIN_NODE_MAJOR } from '../src/runtime-floor.ts'
+import { probe, type RuntimeProbe } from '../src/runtime.ts'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 

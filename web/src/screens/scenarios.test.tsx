@@ -115,7 +115,10 @@ describe('first-run scenarios', () => {
 	})
 
 	test('max: the full ledger still shows both harnesses and the repos', () => {
-		expect(screen('max', '#plan')).toMatch(/Claude Max 20x .*Codex Pro/)
+		// Rows go by how committed each window is, which moves with the clock, so only presence is checked.
+		const plan = screen('max', '#plan')
+		expect(plan).toContain('Claude Max 20x')
+		expect(plan).toContain('Codex Pro')
 		expect(screen('max', '#repos')).toMatch(/Spend by repo \$[\d,.]+ 1 api/)
 	})
 })

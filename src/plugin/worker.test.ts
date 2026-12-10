@@ -23,10 +23,10 @@ import {
 	type TestWorker,
 } from 'orca/testing'
 import { ALL_TIME_RANGE } from '../engine/range.ts'
-import { getLocalDayBounds, STATUS_BAR_ITEM_ID } from '../engine/status.ts'
+import { getLocalDayBounds } from '../engine/status.ts'
 import { syncCache } from '../sync.ts'
 import { MAX_VIEW_RESPONSE_BYTES } from './paging.ts'
-import { LEDGER_SUMMARY_COMMAND } from './protocol.ts'
+import { LEDGER_SUMMARY_COMMAND, STATUS_BAR_ITEM_ID } from './protocol.ts'
 import * as workerModule from './worker.ts'
 
 const SENTINEL = 'SENTINEL-PRIVATE'

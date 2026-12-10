@@ -120,8 +120,8 @@ export async function startBridge(mode: BridgeMode): Promise<Bridge> {
 		},
 		log: (message: string) => console.log(`[worker] ${message}`),
 	}
-	const worker = await import(new URL('../../src/plugin/worker.ts', import.meta.url).href)
-	worker.default(fakeOrca)
+	const entry = await import(new URL('../../src/plugin/main.ts', import.meta.url).href)
+	await entry.default(fakeOrca)
 	return {
 		async request(name, input) {
 			const handler = handlers.get(name)

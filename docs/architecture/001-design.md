@@ -131,6 +131,7 @@ agent-ledger/
 		views.ts              engine results -> view models shared by CLI and panel
 		cli.ts                argv -> views -> text or --json
 		plugin/protocol.ts    PluginRequests and PluginPanelEvents declarations
+		plugin/main.ts        the manifest entry: checks the runtime, then loads worker.ts or reports what is missing
 		plugin/worker.ts      activate(orca): sync loop, panels.handle, statusBar.update
 		plugin/app/           the one HTML panel, built from web/ by `npm run build:panel` and committed
 		plugin/*.test.ts      worker tests that import `orca/testing`, run by `orca plugin test src`
@@ -185,7 +186,7 @@ The CLI is the primary surface and the reference for every number. The plugin re
 
 The plugin is one `trusted-worker` plugin:
 
-- `main: plugin/worker.ts`. The worker owns sync and queries. It answers `orca.panels.handle('view', ...)` with view models of 1 MiB or less.
+- `main: plugin/main.ts`. The entry imports neither `node:sqlite` nor zstd. On a Node that lacks one, it answers the panel's `runtime` request with `unsupported_runtime` and sets the status bar, and the panel shows a full-screen message. Otherwise it loads `plugin/worker.ts`. The worker owns sync and queries. It answers `orca.panels.handle('view', ...)` with view models of 1 MiB or less.
 - One panel. v1 was a components panel with `Tabs`; #72 replaced it with one HTML panel (the `web/` app, see 6.2) that also holds the Plan cards. Every view leads with an action, then a ranked chart and list.
 - One `statusBarItems` entry, updated with `statusBar.update`. A plugin with `main` and a status bar item keeps its worker running while enabled, so the worker can sync on a timer. No host method opens a plugin panel from the worker, so pressing the item runs `ledger.summary`, which returns a one-line text summary.
 - Sync never runs on a request's path. A cold sync takes 10-30 s and `plugin.request` times out after 30 s by default. The worker runs sync in a `node:worker_threads` thread, or yields between files, and answers requests from the last completed sync.
