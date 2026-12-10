@@ -50,7 +50,7 @@ export function createClaudeFixture(
 	//    uncached=500 (8/M), cacheRead=10000 (0.2/M), cacheWrite5m=2000 (10/M), output=500 (40/M)
 	//    = (4000 + 2000 + 20000 + 20000) / 1e6 = 0.046
 	// 6) msg_gpt_001 (gpt-5.3-codex-spark): partial usageTrust, unpriced (null)
-	// 7) msg_fork_unknown (claude-opus-4-6): exact usageTrust, unpriced (null)
+	// 7) msg_fork_unknown (claude-sonnet-4-6): exact usageTrust, unpriced (null)
 	// 8) msg_split_001 in sess-fork-002: replayOf msg_split_001 -> excluded from $
 	// 9) msg_synth_001 (<synthetic>): skipped by adapter
 	const opusCostUsd = 0.1098
@@ -385,7 +385,7 @@ export function createClaudeFixture(
 				id: 'msg_fork_unknown',
 				type: 'message',
 				role: 'assistant',
-				model: 'claude-opus-4-6',
+				model: 'claude-sonnet-4-6',
 				content: [{ type: 'text', text: SENTINEL_PRIVATE }],
 				usage: {
 					input_tokens: 400,
@@ -773,12 +773,12 @@ export function createCacheBreakFixture(claudeDir: string): CacheBreakFixtureInf
 		'utf8',
 	)
 
-	// 3) Unpriced Claude model thread (claude-opus-4-6): wasteUsd MUST be null, never 0
+	// 3) Unpriced Claude model thread (claude-sonnet-4-6): wasteUsd MUST be null, never 0
 	const unpricedLines = [
 		assistantLine({
 			sessionId: 'sess-cache-unpriced',
 			id: 'msg_unpriced_cold',
-			model: 'claude-opus-4-6',
+			model: 'claude-sonnet-4-6',
 			timestamp: '2026-11-24T11:00:00.000Z',
 			uncached: 0,
 			cacheRead: 0,
@@ -787,7 +787,7 @@ export function createCacheBreakFixture(claudeDir: string): CacheBreakFixtureInf
 		assistantLine({
 			sessionId: 'sess-cache-unpriced',
 			id: 'msg_unpriced_break',
-			model: 'claude-opus-4-6',
+			model: 'claude-sonnet-4-6',
 			timestamp: '2026-11-24T11:20:00.000Z',
 			uncached: 0,
 			cacheRead: 0,

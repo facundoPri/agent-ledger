@@ -289,7 +289,8 @@ test('long-context overrides with no threshold anywhere are dropped with a warni
 	withTempDir((dir) => {
 		const table = loadPriceTable({ overridesPath: writeOverrides(dir, overrideFile({ 'big-pickle': { input: entry(1), largePrompt: { input: entry(2) } } })) })
 		assert.equal(table.warnings[0]?.code, 'override_threshold_missing')
-		const card = table.snapshots.find((entry) => entry.asOf === '2026-11-27')!.models['big-pickle']!
+		const newest = table.snapshots.reduce((best, entry) => (entry.asOfMs > best.asOfMs ? entry : best))
+		const card = newest.models['big-pickle']!
 		assert.equal(card.input, 1)
 		assert.equal(card.largePrompt, null)
 	})
@@ -429,4 +430,38 @@ test('the version does not depend on the order of the override entries', () => {
 		const b = loadPriceTable({ overridesPath: writeOverrides(dir, overrideFile({ 'gpt-5.4': { input: entry(3) }, 'gpt-5.5': { input: entry(6) } })) })
 		assert.equal(a.version, b.version)
 	})
+})
+
+test('the 2026-12-10 table prices claude-haiku-4-5 and claude-opus-4-6, with derived cache tiers and no long-context tier', () => {
+	const snapshot = bundled().find((entry) => entry.asOf === '2026-12-10')
+	assert.ok(snapshot, 'expected the 2026-12-10 snapshot')
+	assert.equal(snapshot.accessed, '2026-12-10')
+	assert.deepEqual(Object.keys(snapshot.models).sort(), ['claude-haiku-4-5', 'claude-opus-4-6'])
+	const expected = {
+		'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: 2 },
+		'claude-opus-4-6': { input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10 },
+	} as const
+	for (const [model, tiers] of Object.entries(expected)) {
+		const card: ModelPriceCard = snapshot.models[model]!
+		assert.equal(card.input, tiers.input, `${model} input`)
+		assert.equal(card.output, tiers.output, `${model} output`)
+		assert.equal(card.cacheRead, tiers.cacheRead, `${model} cache read`)
+		assert.equal(card.cacheWrite5m, tiers.cacheWrite5m, `${model} 5m write`)
+		assert.equal(card.cacheWrite1h, tiers.cacheWrite1h, `${model} 1h write`)
+		assert.deepEqual([...card.derived].sort(), ['cacheRead', 'cacheWrite1h', 'cacheWrite5m'], `${model} marks its derived tiers`)
+		assert.equal(card.largePrompt, null, `${model} has no long-context tier`)
+	}
+})
+
+test('a transcript from before 2026-12-10 is priced with the new Claude cards, and the other Claude cards keep their own snapshot', () => {
+	const snapshots = bundled()
+	const opus = priceRequest(snapshots, request('claude-opus-4-6', Date.UTC(2026, 10, 25), { uncached: 1_000_000 }))
+	assert.equal(opus.kind, 'priced')
+	assert.ok(Math.abs(opus.costUsd - 5) < 1e-9)
+	const haiku = priceRequest(snapshots, request('claude-haiku-4-5', Date.UTC(2026, 11, 20), { uncached: 1_000_000, output: 1_000_000 }))
+	assert.equal(haiku.kind, 'priced')
+	assert.ok(Math.abs(haiku.costUsd - 6) < 1e-9)
+	const sonnet = priceRequest(snapshots, request('claude-sonnet-5-5', Date.UTC(2026, 11, 20), { uncached: 1_000_000 }))
+	assert.equal(sonnet.kind, 'priced')
+	assert.equal(sonnet.snapshotId, '2026-11-25')
 })

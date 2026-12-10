@@ -346,7 +346,7 @@ Notation for request n in a thread: `P(n) = uncached + cacheRead + cacheWrite5m 
 }
 ```
 
-Values are $ per million tokens. Input, output, and cache-read prices come from Anthropic's published list prices. Fields listed in `derived` apply the general rule: writes cost 1.25x (5m) and 2x (1h) input, and reads cost 0.1x input on models without a stated read price. `doctor` marks costs that use a derived field. A model that is not in the table stays unpriced until a price is added.
+Values are $ per million tokens. Input, output, and cache-read prices come from Anthropic's published list prices. Fields listed in `derived` apply the general rule: writes cost 1.25x (5m) and 2x (1h) input, and reads cost 0.1x input on models without a stated read price. `doctor` marks costs that use a derived field. A model that is not in the table stays unpriced until a price is added. A snapshot may list only some models: a model missing from the dated snapshot takes the newest earlier one that lists it, then the oldest later one.
 
 `cost(r)` uses the newest snapshot with `asOf <= r.at`, the exact model id, and the `largePrompt` card when `P(r)` exceeds `above`. An unknown model or a `null` tier makes the cost `null`, never zero, and `doctor` counts it. The gpt-family models that appear inside Claude Code and Codex are priced from the OpenAI list in `src/prices/` when it has them (see v2-screens.md, "Prices"), and are unpriced otherwise. Codex requests set `uncached = input_tokens - cached_input_tokens` and write tokens to 0.
 
