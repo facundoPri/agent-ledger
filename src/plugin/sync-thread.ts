@@ -122,8 +122,13 @@ export interface ThreadLockNotice {
 	readonly token: string
 }
 
+/** Posted once the thread's module loaded and it listens for jobs. A thread that exits before it never loaded. */
+export interface ThreadReadyNotice {
+	readonly type: 'ready'
+}
+
 /** Everything the thread posts to the request thread. */
-export type ThreadOutbound = ThreadResponse | ThreadLockNotice
+export type ThreadOutbound = ThreadResponse | ThreadLockNotice | ThreadReadyNotice
 
 const EMPTY_WORKSPACE_CORPUS: WorkspaceCorpus = {
 	threads: [],
@@ -526,7 +531,8 @@ async function runJob(state: ThreadState, job: ThreadJob): Promise<ThreadReply> 
 	}
 }
 
-function serve(port: MessagePort, start: { readonly generation: number; readonly seq: number }): void {
+/** Runs jobs from `port`: in the sync thread, or in the request thread itself when the thread cannot load (#104). */
+export function serve(port: MessagePort, start: { readonly generation: number; readonly seq: number }): void {
 	const state: ThreadState = {
 		store: new CacheStore(),
 		corpus: null,
@@ -591,4 +597,5 @@ if (!isMainThread && parentPort !== null && data?.role === SYNC_THREAD_ROLE) {
 	const notice = (held: boolean) => (lockPath: string, token: string) => port.postMessage({ type: 'lock', held, lockPath, token } satisfies ThreadLockNotice)
 	watchLocks({ held: notice(true), freed: notice(false) })
 	serve(port, { generation: data.generation ?? 0, seq: data.seq ?? 0 })
+	port.postMessage({ type: 'ready' } satisfies ThreadReadyNotice)
 }
