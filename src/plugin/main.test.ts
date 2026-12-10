@@ -8,7 +8,7 @@ import { unsupportedRuntimeMessage } from '../runtime-floor.ts'
 import * as entry from './main.ts'
 import { LEDGER_SUMMARY_COMMAND, STATUS_BAR_ITEM_ID } from './protocol.ts'
 
-const ENV_KEYS = ['AGENT_LEDGER_HOME', 'AGENT_LEDGER_ORCA_DIR', 'AGENT_LEDGER_CLAUDE_DIR'] as const
+const ENV_KEYS = ['HOME', 'AGENT_LEDGER_HOME', 'AGENT_LEDGER_ORCA_DIR', 'AGENT_LEDGER_CLAUDE_DIR'] as const
 let worker: TestWorker | undefined
 let root: string | undefined
 let saved: Record<string, string | undefined> = {}
