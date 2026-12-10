@@ -17,3 +17,4 @@ local/
 fixtures/private/
 !docs/design/v2-shots/*.png
 !docs/design/v3-shots/*.png
+.claude/worktrees/
