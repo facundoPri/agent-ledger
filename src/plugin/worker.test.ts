@@ -29,10 +29,17 @@ import { MAX_VIEW_RESPONSE_BYTES } from './paging.ts'
 import { LEDGER_SUMMARY_COMMAND, STATUS_BAR_ITEM_ID } from './protocol.ts'
 import * as workerModule from './worker.ts'
 
+// Fixtures sit at the start of today and run-outs land hours ahead, so the local time of day changes what the views report.
+// Pin it to 12:xx by picking the fixed-offset zone where the current UTC hour is noon. TZ is process-wide, so the sync thread sees it too.
+const LOCAL_HOUR = 12
+const utcOffsetHours = (((LOCAL_HOUR - new Date().getUTCHours() + 12) % 24) + 24) % 24 - 12
+process.env.TZ = utcOffsetHours === 0 ? 'Etc/GMT' : `Etc/GMT${utcOffsetHours > 0 ? '-' : '+'}${Math.abs(utcOffsetHours)}`
+
 const SENTINEL = 'SENTINEL-PRIVATE'
 
 let worker: TestWorker | undefined
 let tempRoot: string | undefined
+let prevHome: string | undefined
 let prevLedgerHome: string | undefined
 let prevOrcaDir: string | undefined
 let prevClaudeDir: string | undefined
@@ -264,6 +271,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<vo
 }
 
 beforeEach(() => {
+	prevHome = process.env.HOME
 	prevLedgerHome = process.env.AGENT_LEDGER_HOME
 	prevOrcaDir = process.env.AGENT_LEDGER_ORCA_DIR
 	prevClaudeDir = process.env.AGENT_LEDGER_CLAUDE_DIR
@@ -273,6 +281,7 @@ beforeEach(() => {
 	const ledgerHome = join(tempRoot, 'ledger')
 	mkdirSync(orcaDir, { recursive: true })
 	mkdirSync(claudeDir, { recursive: true })
+	process.env.HOME = tempRoot
 	process.env.AGENT_LEDGER_HOME = ledgerHome
 	process.env.AGENT_LEDGER_ORCA_DIR = orcaDir
 	process.env.AGENT_LEDGER_CLAUDE_DIR = claudeDir
@@ -281,6 +290,8 @@ beforeEach(() => {
 afterEach(async () => {
 	await worker?.deactivate()
 	worker = undefined
+	if (prevHome === undefined) delete process.env.HOME
+	else process.env.HOME = prevHome
 	if (prevLedgerHome === undefined) delete process.env.AGENT_LEDGER_HOME
 	else process.env.AGENT_LEDGER_HOME = prevLedgerHome
 	if (prevOrcaDir === undefined) delete process.env.AGENT_LEDGER_ORCA_DIR
