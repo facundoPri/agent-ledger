@@ -565,7 +565,7 @@ test('edge cases: empty usage ignored, mixed priced/unpriced is estimated, parti
 					seq: 1,
 					segment: 0,
 					at: Date.UTC(2026, 10, 25),
-					model: 'claude-opus-4-6' as ModelId,
+					model: 'claude-sonnet-4-6' as ModelId,
 					tokens: { uncached: 1000, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 100, reasoning: 0 },
 					usageTrust: 'exact',
 					skill: null,

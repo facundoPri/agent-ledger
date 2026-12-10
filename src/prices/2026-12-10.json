@@ -1,0 +1,24 @@
+{
+	"asOf": "2026-12-10",
+	"accessed": "2026-12-10",
+	"source": "Anthropic list prices (claude-api skill model table, cached 2026-11-03)",
+	"note": "Adds the two Claude models that had no card. The model table states input and output only; cacheRead, cacheWrite5m and cacheWrite1h apply the general rule (reads 0.1x input, writes 1.25x for 5m and 2x for 1h), listed in derived. Neither model has a long-context rate: Haiku 4.5 has a 200K window and Opus 4.6 is priced flat across its 1M window. Gemini, Gemma, gpt-5.3-codex-spark and the others stay unpriced on purpose.",
+	"models": {
+		"claude-haiku-4-5": {
+			"input": 1,
+			"output": 5,
+			"cacheRead": 0.1,
+			"cacheWrite5m": 1.25,
+			"cacheWrite1h": 2,
+			"derived": ["cacheRead", "cacheWrite5m", "cacheWrite1h"]
+		},
+		"claude-opus-4-6": {
+			"input": 5,
+			"output": 25,
+			"cacheRead": 0.5,
+			"cacheWrite5m": 6.25,
+			"cacheWrite1h": 10,
+			"derived": ["cacheRead", "cacheWrite5m", "cacheWrite1h"]
+		}
+	}
+}
