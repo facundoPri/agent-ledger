@@ -208,7 +208,7 @@ export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'prs'> 
 	const place = row.worktree !== null && row.worktree !== '' ? row.worktree : (repo ?? (row.folder ? row.folder : 'No repo'))
 	const first = row.prs[0]
 	const pr = first === undefined ? null : first.slice(first.lastIndexOf('#'))
-	const more = row.prs.length > 1 ? ` +${row.prs.length - 1}` : ''
+	const more = row.prs.length > 1 ? ` +${row.prs.length - 1} ${row.prs.length === 2 ? 'PR' : 'PRs'}` : ''
 	return pr !== null && pr.length > 1 ? `${place} · ${pr}${more}` : place
 }
 

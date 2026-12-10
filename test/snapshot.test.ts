@@ -417,6 +417,18 @@ test('repos and sessions: a session that opened three PRs lists all three, and i
 	assert.equal(sum(repos.prDaily.requests), 3, 'each request counts once')
 	const paged = joinSessionPages(pageSessions(sessions, 1))
 	assert.deepEqual(paged.sessions.prs[paged.sessions.id.indexOf('m')]!.map((i) => paged.dims.pr[i]), prsOf('m'), 'pages keep every PR')
+
+	const spelled = buildSnapshot(
+		input({
+			threads: [thread('p', { repoKey: 'Owner/demo' }), thread('q', { repoKey: 'Owner/demo' })],
+			requests: [request('p', 0, T0), request('q', 0, T0)],
+			evidence: [
+				{ thread: 'p' as ThreadId, fromSeq: 0, ref: 'pr:Owner/demo#5', source: 'pr_link' },
+				{ thread: 'q' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#5', source: 'pr_link' },
+			],
+		}),
+	).parts
+	assert.deepEqual(spelled.sessions.dims.pr, [null, 'Owner/demo#5'], 'two spellings of one PR make one key')
 })
 
 test('sessions: the folder is the first request\'s working directory, with the home directory as ~', () => {

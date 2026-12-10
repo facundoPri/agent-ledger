@@ -85,6 +85,8 @@ describe('Repos screen', () => {
 		expect(t).toMatch(/#46 merged 1 session .*\$12\.00 session with 2 PRs: #46 #47/)
 		expect(t).toMatch(/#47 1 session .*\$12\.00 session with 2 PRs: #46 #47/)
 		expect(t).toContain('$12.00 with PR')
+		expect(t).toContain('A session that opened several PRs counts in full under each of them')
+		expect(render()).toContain('aria-label="#47: open its sessions. session with 2 PRs: #46 #47"')
 	})
 
 	test('unpriced tokens show with the no-price mark, never as $0', () => {

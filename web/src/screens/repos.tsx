@@ -316,6 +316,7 @@ function PrList({ detail, unit, today }: { detail: RepoDetail; unit: Unit; today
 					<Money amount={detail.withPr} unit={unit} /> with PR · <Money amount={detail.withoutPr} unit={unit} /> no PR (work on main)
 				</p>
 			)}
+			{detail.prs.some((p) => p.shared.length > 0) && <p className="text-xs text-muted-foreground">A session that opened several PRs counts in full under each of them, and once in the line above.</p>}
 		</section>
 	)
 }
@@ -388,7 +389,7 @@ function PrLink({ pr, max, unit, today }: { pr: PrRow; max: number; unit: Unit; 
 		<a
 			href={routeHref({ kind: 'screen', screen: 'sessions', pr: pr.key })}
 			className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 rounded-md px-2 py-1.5 hover:bg-accent/60"
-			aria-label={`${pr.label}: open its sessions`}
+			aria-label={[`${pr.label}: open its sessions`, ...shared].join('. ')}
 		>
 			<span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
 				<span className="text-[13px] font-medium tabular-nums">{pr.label}</span>

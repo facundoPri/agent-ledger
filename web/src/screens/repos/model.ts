@@ -68,10 +68,13 @@ export function prInfos(part: ReposPart): ReadonlyMap<string, PrInfo> {
 	return out
 }
 
-/** "agent-ledger#46" → "#46"; a key without a number reads as itself. */
-export const prLabel = (key: string): string => {
-	const n = key.slice(key.lastIndexOf('#') + 1)
-	return key.includes('#') && /^\d+$/.test(n) ? `#${n}` : key
+/** "agent-ledger#46" → "#46"; a PR of another repo than `home` keeps that repo's name ("website#9"). A key without a number reads as itself. */
+export const prLabel = (key: string, home: string | null = null): string => {
+	const at = key.lastIndexOf('#')
+	const n = key.slice(at + 1)
+	if (!key.includes('#') || !/^\d+$/.test(n)) return key
+	const repo = key.slice(0, at)
+	return home !== null && repo.toLowerCase() !== home.toLowerCase() ? `${repoName(repo)}#${n}` : `#${n}`
 }
 
 /** `owner/name` reads as its name: the screen never shows the owner. */
@@ -200,11 +203,11 @@ const topSessions = (rows: readonly SessionRow[], unit: Unit): FolderSession[] =
 
 const byNumber = (a: string, b: string): number => a.localeCompare(b, 'en', { numeric: true })
 
-function sharedSessions(rows: readonly SessionRow[]): SharedSessions[] {
+function sharedSessions(rows: readonly SessionRow[], repo: string | null): SharedSessions[] {
 	const groups = new Map<string, SharedSessions>()
 	for (const s of rows) {
 		if (s.prs.length < 2) continue
-		const prs = s.prs.map(prLabel).sort(byNumber)
+		const prs = s.prs.map((key) => prLabel(key, repo)).sort(byNumber)
 		const key = prs.join(' ')
 		groups.set(key, { prs, sessions: (groups.get(key)?.sessions ?? 0) + 1 })
 	}
@@ -278,10 +281,10 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			const all = byPr.get(key)!
 			return {
 				key,
-				label: prLabel(key),
+				label: prLabel(key, repo),
 				info: prs?.get(key) ?? null,
 				amount: all.reduce<Amount>((acc, s) => add(acc, s.amount), ZERO),
-				shared: sharedSessions(all),
+				shared: sharedSessions(all, repo),
 				sessions: all.length,
 				activeMs: all.reduce((sum, s) => sum + s.activeMs, 0),
 				from: Math.min(...all.map((s) => s.start)),
@@ -313,7 +316,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			prs: prRows.sort(byValue(unit)),
 			withPr,
 			withoutPr,
-			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.rows.length, activeMs: w.activeMs, top: topSessions(w.rows, unit), prs: [...w.prs].map(prLabel).sort(byNumber) })).sort(byValue(unit)),
+			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.rows.length, activeMs: w.activeMs, top: topSessions(w.rows, unit), prs: [...w.prs].map((key) => prLabel(key, repo)).sort(byNumber) })).sort(byValue(unit)),
 			folders: [...folders]
 				.map(([name, f]): FolderRow => ({
 					name,

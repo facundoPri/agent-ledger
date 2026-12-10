@@ -95,7 +95,7 @@ describe('session list', () => {
 
 	test('title: the worktree then the PR, else the repo, else No repo; never Others', () => {
 		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', prs: ['owner/app#161'] })).toBe('fix-1 · #161')
-		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', prs: ['owner/app#64', 'owner/app#65'] })).toBe('fix-1 · #64 +1')
+		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', prs: ['owner/app#64', 'owner/app#65'] })).toBe('fix-1 · #64 +1 PR')
 		expect(sessionLabel({ repo: 'owner/app', worktree: 'fix-1', prs: [] })).toBe('fix-1')
 		expect(sessionLabel({ repo: 'owner/app', worktree: null, prs: [] })).toBe('app')
 		expect(sessionLabel({ repo: null, worktree: null, prs: [] })).toBe('No repo')

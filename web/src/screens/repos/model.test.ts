@@ -127,6 +127,18 @@ describe('reposView', () => {
 		expect(detail.worktrees.find((w) => w.name === 'w')?.prs).toEqual(['#64', '#65', '#66'])
 	})
 
+	test('a PR of another repo keeps its repo name, and two sessions with the same PRs make one note', () => {
+		const rows = [
+			session({ id: 'x', prs: ['agent-ledger#5', 'owner/website#9'] }),
+			session({ id: 'y', prs: ['agent-ledger#5', 'owner/website#9'] }),
+		]
+		const detail = reposView(snapshot, filters(), rows, null).detail('agent-ledger')!
+		expect(detail.prs.map((p) => [p.label, p.sessions, p.shared])).toEqual([
+			['#5', 2, [{ prs: ['#5', 'website#9'], sessions: 2 }]],
+			['website#9', 2, [{ prs: ['#5', 'website#9'], sessions: 2 }]],
+		])
+	})
+
 	test('the harness filter drops sessions, and Others alone keeps only sessions outside any repo', () => {
 		const claude = reposView(snapshot, filters({ harnesses: new Set(['claude']) }), sessions, null)
 		expect(claude.coverage?.noPr.unpricedTokens).toBe(0)
