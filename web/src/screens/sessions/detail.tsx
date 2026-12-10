@@ -71,7 +71,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 					<span className="capitalize">{d.harness}</span>
 					{(row ?? extent) !== null && <span>{dateSpan((row ?? extent)!.start, (row ?? extent)!.end)}</span>}
 					{row?.repo != null && <span className="truncate">{[row.repo, row.worktree].filter(Boolean).join(' / ')}</span>}
-					{row?.pr != null && <span>{row.pr}</span>}
+					{row !== null && row.prs.length > 0 && <span>{row.prs.join(' ')}</span>}
 				</div>
 				<div className="mt-3 grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 					<Figure label={unit === 'usd' ? 'Cost' : 'Tokens'}>

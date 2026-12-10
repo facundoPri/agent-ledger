@@ -8,7 +8,7 @@ const sessionsPart = {
 	part: 'sessions',
 	version: 'v',
 	builtAt: 0,
-	dims: { harness: ['claude', 'codex'], repo: [null, 'owner/agent-ledger'], worktree: [null, 'w2e-repos'], folder: [null, '~/notes', '~/code/agent-ledger/w2e-repos/src'], model: ['m'], cls: [null], pr: [null, 'owner/agent-ledger#46'], skill: [], repoResolution: ['git'] },
+	dims: { harness: ['claude', 'codex'], repo: [null, 'owner/agent-ledger'], worktree: [null, 'w2e-repos'], folder: [null, '~/notes', '~/code/agent-ledger/w2e-repos/src'], model: ['m'], cls: [null], pr: [null, 'owner/agent-ledger#46', 'owner/agent-ledger#47'], skill: [], repoResolution: ['git'] },
 	sessions: {
 		id: ['s1', 's2', 's3'],
 		harness: [0, 0, 1],
@@ -24,7 +24,7 @@ const sessionsPart = {
 		toolCalls: [0, 0, 0],
 		topModel: [0, 0, 0],
 		topClass: [0, 0, 0],
-		pr: [1, 0, 0],
+		prs: [[1, 2], [], []],
 		repoResolution: [0, 0, 0],
 		activeMs: [3_600_000, 0, 0],
 		classes: [[], [], []],
@@ -78,6 +78,15 @@ describe('Repos screen', () => {
 		const html = render()
 		expect(html).toContain('href="#sessions?pr=owner%2Fagent-ledger%2346"')
 		expect(text(html)).toMatch(/#46 merged 1 session 1h 0m active Nov 10 \$12\.00/)
+	})
+
+	test('a session with two PRs shows in full under each, with both named, and once in the PR total', () => {
+		const t = text(render())
+		expect(t).toMatch(/#46 merged 1 session .*\$12\.00 session with 2 PRs: #46 #47/)
+		expect(t).toMatch(/#47 1 session .*\$12\.00 session with 2 PRs: #46 #47/)
+		expect(t).toContain('$12.00 with PR')
+		expect(t).toContain('A session that opened several PRs counts in full under each of them')
+		expect(render()).toContain('aria-label="#47: open its sessions. session with 2 PRs: #46 #47"')
 	})
 
 	test('unpriced tokens show with the no-price mark, never as $0', () => {

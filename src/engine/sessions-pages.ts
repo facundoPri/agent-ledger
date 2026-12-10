@@ -16,11 +16,10 @@ const DIM_OF: Readonly<Record<string, keyof SessionsPart['dims']>> = {
 	folder: 'folder',
 	topModel: 'model',
 	topClass: 'cls',
-	pr: 'pr',
 	repoResolution: 'repoResolution',
 }
 /** Columns that hold a list of indexes into a table. */
-const LIST_DIM_OF: Readonly<Record<string, keyof SessionsPart['dims']>> = { classes: 'cls', skills: 'skill' }
+const LIST_DIM_OF: Readonly<Record<string, keyof SessionsPart['dims']>> = { classes: 'cls', skills: 'skill', prs: 'pr' }
 
 /**
  * A part of the given rows of the given parts, in that order. Dimension values are re-indexed into new tables that hold

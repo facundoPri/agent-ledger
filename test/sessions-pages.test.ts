@@ -8,7 +8,7 @@ const T0 = Date.UTC(2026, 11, 1)
 /** A synthetic sessions part: `perMonth[m]` sessions ending in the month m back from December 2026, many folders and PRs. */
 function syntheticPart(perMonth: readonly number[]): SessionsPart {
 	const dims: { -readonly [K in keyof SessionsPart['dims']]: SessionsPart['dims'][K] } = { harness: ['claude', 'codex'], repo: [null], worktree: [null], folder: [null], model: ['m-a', 'm-b', 'm-c'], cls: [null, 'shell', 'edit'], pr: [null], skill: ['s-1', 's-2'], repoResolution: [null, 'git'] }
-	const names = ['id', 'harness', 'repo', 'worktree', 'folder', 'start', 'end', 'threads', 'subagents', 'rebuilds', 'compactions', 'toolCalls', 'topModel', 'topClass', 'pr', 'repoResolution', 'activeMs', 'classes', 'skills', 'unpricedTokens', 'requests', 'uncached', 'cacheRead', 'cacheWrite', 'output', 'usd', 'unpriced']
+	const names = ['id', 'harness', 'repo', 'worktree', 'folder', 'start', 'end', 'threads', 'subagents', 'rebuilds', 'compactions', 'toolCalls', 'topModel', 'topClass', 'prs', 'repoResolution', 'activeMs', 'classes', 'skills', 'unpricedTokens', 'requests', 'uncached', 'cacheRead', 'cacheWrite', 'output', 'usd', 'unpriced']
 	const cols: Record<string, unknown[]> = Object.fromEntries(names.map((n) => [n, []]))
 	const push = (n: string, v: unknown) => cols[n]!.push(v)
 	const idx = (list: (string | null)[], v: string | null) => (list.includes(v) ? list.indexOf(v) : list.push(v) - 1)
@@ -32,7 +32,7 @@ function syntheticPart(perMonth: readonly number[]): SessionsPart {
 			push('toolCalls', seq * 3)
 			push('topModel', seq % 3)
 			push('topClass', 1 + (seq % 2))
-			push('pr', seq % 4 === 0 ? idx(dims.pr, `${repo}#${seq % 300}`) : 0)
+			push('prs', seq % 4 === 0 ? [idx(dims.pr, `${repo}#${seq % 300}`), idx(dims.pr, `${repo}#${(seq % 300) + 1}`)] : [])
 			push('repoResolution', seq % 2)
 			push('activeMs', seq * 1000)
 			push('classes', [1, 2])
@@ -49,8 +49,8 @@ function syntheticPart(perMonth: readonly number[]): SessionsPart {
 function resolved(part: SessionsPart): Map<string, string> {
 	const out = new Map<string, string>()
 	const s = part.sessions as unknown as Record<string, unknown[]>
-	const dimOf: Record<string, keyof SessionsPart['dims']> = { harness: 'harness', repo: 'repo', worktree: 'worktree', folder: 'folder', topModel: 'model', topClass: 'cls', pr: 'pr', repoResolution: 'repoResolution' }
-	const listOf: Record<string, keyof SessionsPart['dims']> = { classes: 'cls', skills: 'skill' }
+	const dimOf: Record<string, keyof SessionsPart['dims']> = { harness: 'harness', repo: 'repo', worktree: 'worktree', folder: 'folder', topModel: 'model', topClass: 'cls', repoResolution: 'repoResolution' }
+	const listOf: Record<string, keyof SessionsPart['dims']> = { classes: 'cls', skills: 'skill', prs: 'pr' }
 	for (let i = 0; i < s.id!.length; i += 1) {
 		const row = Object.fromEntries(
 			Object.keys(s).map((c) => {

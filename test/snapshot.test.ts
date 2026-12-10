@@ -32,6 +32,7 @@ import {
 	type SnapshotInput,
 } from '../src/engine/snapshot.ts'
 import { ALL_TIME_RANGE } from '../src/engine/range.ts'
+import { joinSessionPages, pageSessions } from '../src/engine/sessions-pages.ts'
 import { registerSnapshotHandlers, snapshotContext } from '../src/plugin/snapshot-handler.ts'
 import { SYNC_THREAD_ROLE, type ThreadJob, type ThreadReply, type ThreadResponse } from '../src/plugin/sync-thread.ts'
 import { RolloutBuilder, UUID_A, writeRollout } from './fixtures/codex.ts'
@@ -386,16 +387,48 @@ test('repos and sessions: PR from pr-link evidence first, else the branch; cache
 	const evidence: Evidence[] = [{ thread: 'b' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#9', source: 'pr_link' }]
 	const { repos, sessions } = buildSnapshot(input({ threads, requests, evidence, pullRequests: [pr(7, 'feat-x'), pr(9, 'other')] })).parts
 	const s = sessions.sessions
-	const prOf = (id: string) => sessions.dims.pr[s.pr[s.id.indexOf(id)]!]
-	assert.equal(prOf('a'), 'owner/demo#7', 'matched by branch')
-	assert.equal(prOf('b'), 'owner/demo#9', 'pr-link evidence wins over the branch')
-	assert.equal(prOf('o'), null)
+	const prsOf = (id: string) => s.prs[s.id.indexOf(id)]!.map((i) => sessions.dims.pr[i])
+	assert.deepEqual(prsOf('a'), ['owner/demo#7'], 'matched by branch')
+	assert.deepEqual(prsOf('b'), ['owner/demo#9'], 'pr-link evidence wins over the branch')
+	assert.deepEqual(prsOf('o'), [])
 	assert.equal(s.rebuilds[s.id.indexOf('a')], 1)
 	assert.equal(s.cacheWrite[s.id.indexOf('a')], 100_000)
 	assert.equal(s.cacheRead[s.id.indexOf('b')], 40_000)
 	assert.equal(sessions.dims.repo[s.repo[s.id.indexOf('o')]!], null)
 	assert.equal(repos.prs[repos.dims.pr.indexOf('owner/demo#7')]?.via, 'branch')
 	assert.equal(sum(repos.prDaily.requests), 4)
+})
+
+test('repos and sessions: a session that opened three PRs lists all three, and its spend counts once', () => {
+	const threads = [thread('m', { repoKey: 'owner/demo' }), thread('one', { repoKey: 'owner/demo' })]
+	const requests = [request('m', 0, T0), request('m', 1, T0 + MIN), request('one', 0, T0)]
+	const evidence: Evidence[] = [
+		{ thread: 'm' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#64', source: 'pr_link' },
+		{ thread: 'm' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#65', source: 'pr_link' },
+		{ thread: 'm' as ThreadId, fromSeq: 1, ref: 'pr:owner/demo#66', source: 'pr_link' },
+		{ thread: 'one' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#70', source: 'pr_link' },
+	]
+	const { repos, sessions } = buildSnapshot(input({ threads, requests, evidence })).parts
+	const s = sessions.sessions
+	const prsOf = (id: string) => s.prs[s.id.indexOf(id)]!.map((i) => sessions.dims.pr[i])
+	assert.deepEqual(prsOf('m'), ['owner/demo#64', 'owner/demo#65', 'owner/demo#66'])
+	assert.deepEqual(prsOf('one'), ['owner/demo#70'], 'a session with one PR is unchanged')
+	for (const key of ['owner/demo#64', 'owner/demo#65', 'owner/demo#66']) assert.equal(repos.prs[repos.dims.pr.indexOf(key)]?.number, Number(key.split('#')[1]), `${key} has its PR info`)
+	assert.equal(sum(repos.prDaily.requests), 3, 'each request counts once')
+	const paged = joinSessionPages(pageSessions(sessions, 1))
+	assert.deepEqual(paged.sessions.prs[paged.sessions.id.indexOf('m')]!.map((i) => paged.dims.pr[i]), prsOf('m'), 'pages keep every PR')
+
+	const spelled = buildSnapshot(
+		input({
+			threads: [thread('p', { repoKey: 'Owner/demo' }), thread('q', { repoKey: 'Owner/demo' })],
+			requests: [request('p', 0, T0), request('q', 0, T0)],
+			evidence: [
+				{ thread: 'p' as ThreadId, fromSeq: 0, ref: 'pr:Owner/demo#5', source: 'pr_link' },
+				{ thread: 'q' as ThreadId, fromSeq: 0, ref: 'pr:owner/demo#5', source: 'pr_link' },
+			],
+		}),
+	).parts
+	assert.deepEqual(spelled.sessions.dims.pr, [null, 'Owner/demo#5'], 'two spellings of one PR make one key')
 })
 
 test('sessions: the folder is the first request\'s working directory, with the home directory as ~', () => {
