@@ -22,8 +22,8 @@ export interface SessionRow {
 	readonly worktree: string | null
 	/** Where the session's first request ran, the home directory as `~`. `null`: not recorded. */
 	readonly folder: string | null
-	/** `repo#number`, the session's first linked PR. */
-	readonly pr: string | null
+	/** `repo#number` of every PR the session links to, the first linked first. */
+	readonly prs: readonly string[]
 	readonly start: number
 	readonly end: number
 	readonly amount: Amount
@@ -43,7 +43,7 @@ export function sessionRows(part: SessionsPart): SessionRow[] {
 			repo: dims.repo[sessions.repo[i]!] ?? null,
 			worktree: dims.worktree[sessions.worktree[i]!] ?? null,
 			folder: dims.folder[sessions.folder[i]!] ?? null,
-			pr: dims.pr[sessions.pr[i]!] ?? null,
+			prs: sessions.prs[i]!.map((p) => dims.pr[p]).filter((p): p is string => p !== null && p !== undefined),
 			start: sessions.start[i]!,
 			end: sessions.end[i]!,
 			amount: {
@@ -111,12 +111,19 @@ export interface PrRow {
 	/** "#46". */
 	readonly label: string
 	readonly info: PrInfo | null
-	/** The PR's whole spend, every day, in the chosen harnesses. */
+	/** The PR's whole spend, every day, in the chosen harnesses. A session with several PRs counts in full under each. */
 	readonly amount: Amount
+	/** The sessions of this PR that also opened other PRs, grouped by their PR labels ("#64", "#65"). */
+	readonly shared: readonly SharedSessions[]
 	readonly sessions: number
 	readonly activeMs: number
 	readonly from: number
 	readonly to: number
+}
+
+export interface SharedSessions {
+	readonly prs: readonly string[]
+	readonly sessions: number
 }
 
 export interface WorktreeRow {
@@ -191,6 +198,19 @@ const topSessions = (rows: readonly SessionRow[], unit: Unit): FolderSession[] =
 		.slice(0, TOP_SESSIONS)
 		.map((x) => ({ id: x.id, start: x.start, amount: x.amount }))
 
+const byNumber = (a: string, b: string): number => a.localeCompare(b, 'en', { numeric: true })
+
+function sharedSessions(rows: readonly SessionRow[]): SharedSessions[] {
+	const groups = new Map<string, SharedSessions>()
+	for (const s of rows) {
+		if (s.prs.length < 2) continue
+		const prs = s.prs.map(prLabel).sort(byNumber)
+		const key = prs.join(' ')
+		groups.set(key, { prs, sessions: (groups.get(key)?.sessions ?? 0) + 1 })
+	}
+	return [...groups.values()]
+}
+
 const byValue = (unit: Unit) => (a: { amount: Amount }, b: { amount: Amount }) => valueOf(b.amount, unit) - valueOf(a.amount, unit) || b.amount.tokens - a.amount.tokens
 
 /**
@@ -220,7 +240,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			label: key === null ? 'No repo' : repoName(key),
 			amount: r,
 			share: unit === 'usd' && r.usd === 0 && r.unpricedTokens > 0 ? null : totalValue > 0 ? valueOf(r, unit) / totalValue : 0,
-			prs: inRangeRows === null || key === null ? null : new Set(rows.map((s) => s.pr).filter((p) => p !== null)).size,
+			prs: inRangeRows === null || key === null ? null : new Set(rows.flatMap((s) => s.prs)).size,
 			worktrees: inRangeRows === null || key === null ? null : new Set(rows.map((s) => worktreeOf(s, key))).size,
 			byFolderName: rows.some((s) => s.byFolderName),
 		}
@@ -233,7 +253,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 		let outside = ZERO
 		for (const s of inRangeRows) {
 			if (s.repo === null) outside = add(outside, s.amount)
-			else if (s.pr !== null) linked = add(linked, s.amount)
+			else if (s.prs.length > 0) linked = add(linked, s.amount)
 			else noPr = add(noPr, s.amount)
 		}
 		const heldTokens = linked.tokens + noPr.tokens + outside.tokens
@@ -243,16 +263,17 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 
 	const byPr = new Map<string, SessionRow[]>()
 	for (const s of chosen ?? []) {
-		if (s.pr === null) continue
-		const list = byPr.get(s.pr)
-		if (list === undefined) byPr.set(s.pr, [s])
-		else list.push(s)
+		for (const pr of s.prs) {
+			const list = byPr.get(pr)
+			if (list === undefined) byPr.set(pr, [s])
+			else list.push(s)
+		}
 	}
 
 	const detail = (repo: string | null): RepoDetail | null => {
 		if (inRangeRows === null || chosen === null) return null
 		const rows = byRepo.get(repo) ?? []
-		const prKeys = new Set(rows.map((s) => s.pr).filter((p): p is string => p !== null))
+		const prKeys = new Set(rows.flatMap((s) => s.prs))
 		const prRows: PrRow[] = [...prKeys].map((key) => {
 			const all = byPr.get(key)!
 			return {
@@ -260,6 +281,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 				label: prLabel(key),
 				info: prs?.get(key) ?? null,
 				amount: all.reduce<Amount>((acc, s) => add(acc, s.amount), ZERO),
+				shared: sharedSessions(all),
 				sessions: all.length,
 				activeMs: all.reduce((sum, s) => sum + s.activeMs, 0),
 				from: Math.min(...all.map((s) => s.start)),
@@ -271,7 +293,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 		let withPr = ZERO
 		let withoutPr = ZERO
 		for (const s of rows) {
-			if (s.pr === null) withoutPr = add(withoutPr, s.amount)
+			if (s.prs.length === 0) withoutPr = add(withoutPr, s.amount)
 			else withPr = add(withPr, s.amount)
 			const folder = folders.get(folderName(s, repo)) ?? { amount: ZERO, activeMs: 0, rows: [] }
 			folder.amount = add(folder.amount, s.amount)
@@ -284,14 +306,14 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 			w.amount = add(w.amount, s.amount)
 			w.activeMs += s.activeMs
 			w.rows.push(s)
-			if (s.pr !== null) w.prs.add(s.pr)
+			for (const pr of s.prs) w.prs.add(pr)
 			worktrees.set(name, w)
 		}
 		return {
 			prs: prRows.sort(byValue(unit)),
 			withPr,
 			withoutPr,
-			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.rows.length, activeMs: w.activeMs, top: topSessions(w.rows, unit), prs: [...w.prs].map(prLabel).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) })).sort(byValue(unit)),
+			worktrees: [...worktrees].map(([name, w]): WorktreeRow => ({ name, amount: w.amount, sessions: w.rows.length, activeMs: w.activeMs, top: topSessions(w.rows, unit), prs: [...w.prs].map(prLabel).sort(byNumber) })).sort(byValue(unit)),
 			folders: [...folders]
 				.map(([name, f]): FolderRow => ({
 					name,

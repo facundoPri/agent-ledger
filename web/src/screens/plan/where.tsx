@@ -33,7 +33,7 @@ export function topSessions(part: SessionsPart, filter: UsageFilter, unit: Unit,
 		if (!matches(row, filter)) continue
 		const id = s.id[i]!
 		const agg = addRow(emptyAgg(), row)
-		out.push({ key: id, label: sessionLabel({ repo, worktree: part.dims.worktree[s.worktree[i]!] ?? null, folder: part.dims.folder[s.folder[i]!] ?? null, pr: part.dims.pr[s.pr[i]!] ?? null }), agg, href: `#sessions/${encodeURIComponent(id)}` })
+		out.push({ key: id, label: sessionLabel({ repo, worktree: part.dims.worktree[s.worktree[i]!] ?? null, folder: part.dims.folder[s.folder[i]!] ?? null, prs: s.prs[i]!.map((p) => part.dims.pr[p]).filter((p): p is string => p !== null && p !== undefined) }), agg, href: `#sessions/${encodeURIComponent(id)}` })
 	}
 	return out
 		.filter((x) => measure(x.agg, unit) > 0)

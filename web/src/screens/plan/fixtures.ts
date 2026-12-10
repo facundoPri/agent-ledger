@@ -270,7 +270,7 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 		repo: ss.map(([, c]) => sessionDims.repo.id(c.repo)),
 		worktree: ss.map(([id, c]) => sessionDims.worktree.id(c.repo === null ? null : `${c.repo}-${id.slice(8, 10)}`)),
 		folder: ss.map(([, c]) => sessionDims.folder.id(c.repo === null ? '~/notes' : null)),
-		pr: ss.map(() => sessionDims.pr.id(null)),
+		prs: ss.map(() => []),
 		start: ss.map(([, c]) => c.at),
 		end: ss.map(([, c]) => c.at + HOUR_MS),
 		requests: ss.map(([, c]) => Math.round(c.tokens / 90_000)),

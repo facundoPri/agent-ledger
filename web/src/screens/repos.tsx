@@ -289,7 +289,7 @@ function PrList({ detail, unit, today }: { detail: RepoDetail; unit: Unit; today
 			<SectionTitle
 				aside={
 					detail.prs.length > 0 ? (
-						<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
+						<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range. A session that opened several PRs counts in full under each of them, so the rows can add up to more than the repo; the line below counts it once." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
 							whole PR
 						</span>
 					) : undefined
@@ -383,6 +383,7 @@ function PrLink({ pr, max, unit, today }: { pr: PrRow; max: number; unit: Unit; 
 	const state = pr.info?.state == null ? null : (STATE[pr.info.state] ?? pr.info.state)
 	const days = rangeLabel({ from: isoDay(new Date(pr.from)), to: isoDay(new Date(pr.to)) }, today)
 	const meta = [state, `${pr.sessions} ${pr.sessions === 1 ? 'session' : 'sessions'}`, pr.activeMs > 0 ? formatActive(pr.activeMs) : null, days].filter((x): x is string => x !== null)
+	const shared = pr.shared.map((g) => `${g.sessions === 1 ? 'session' : `${g.sessions} sessions`} with ${g.prs.length} PRs: ${g.prs.join(' ')}`)
 	return (
 		<a
 			href={routeHref({ kind: 'screen', screen: 'sessions', pr: pr.key })}
@@ -398,6 +399,7 @@ function PrLink({ pr, max, unit, today }: { pr: PrRow; max: number; unit: Unit; 
 				))}
 			</span>
 			<Money amount={pr.amount} unit={unit} inline className="text-[13px] font-semibold" />
+			{shared.length > 0 && <span className="col-span-2 text-xs text-muted-foreground tabular-nums">{shared.join(' · ')}</span>}
 			<Bar value={valueOf(pr.amount, unit)} max={max} className="col-span-2" />
 		</a>
 	)

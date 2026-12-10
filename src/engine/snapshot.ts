@@ -660,7 +660,7 @@ export interface ReposPart extends PartBase<'repos'> {
 	readonly dims: { readonly day: string[]; readonly repo: (string | null)[]; readonly worktree: (string | null)[]; readonly pr: (string | null)[] }
 	/** `dims.pr` keys (`repo#number`) aligned with `prs`; index 0 is `null`, no PR. */
 	readonly prs: readonly (PrInfo | null)[]
-	/** Spend by day, repo, worktree and the session's first linked PR. A session linked to several PRs counts toward the first. */
+	/** Spend by day, repo, worktree and the session's first linked PR, so each request counts once. The sessions part lists every PR of a session. */
 	readonly prDaily: TokenColumns & { readonly day: number[]; readonly repo: number[]; readonly worktree: number[]; readonly pr: number[] }
 }
 
@@ -705,7 +705,8 @@ export interface SessionsPart extends PartBase<'sessions'> {
 		readonly topModel: number[]
 		/** The class with the most tool time. */
 		readonly topClass: number[]
-		readonly pr: number[]
+		/** `pr` ids of every PR the session links to, the first linked first. Empty: no PR. */
+		readonly prs: number[][]
 		/** How the main thread's repo matched. */
 		readonly repoResolution: number[]
 		/** Wall-clock time the model or a tool ran, threads in parallel counted once. Estimated from slices. */
@@ -1316,7 +1317,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		toolCalls: [],
 		topModel: [],
 		topClass: [],
-		pr: [],
+		prs: [],
 		repoResolution: [],
 		activeMs: [],
 		classes: [],
@@ -1331,16 +1332,16 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		const branchKeys = new Set(requests.map((request) => request.branch).filter((branch): branch is string => branch !== null))
 		const prRefs = members.flatMap((ti) => (evidenceByThread.get(ti.thread.id) ?? []).map((evidence) => evidence.ref))
 		const links = linkSessionToPrs({ repoKey: main.repo, prRefs, branchKeys }, prCandidates)
-		const first = links[0]
-		let prIndex = 0
-		if (first !== undefined) {
-			const key = prKey(first)
-			prIndex = rDims.pr.id(key)
-			if (prs[prIndex] === undefined) {
+		const linkIds = links.map((link) => {
+			const key = prKey(link)
+			const id = rDims.pr.id(key)
+			if (prs[id] === undefined) {
 				const pr = prByKey.get(key.toLowerCase())
-				prs[prIndex] = { repo: first.repo, number: first.number, state: pr?.state ?? null, createdAt: pr?.createdAt ?? null, mergedAt: pr?.mergedAt ?? null, via: first.via }
+				prs[id] = { repo: link.repo, number: link.number, state: pr?.state ?? null, createdAt: pr?.createdAt ?? null, mergedAt: pr?.mergedAt ?? null, via: link.via }
 			}
-		}
+			return id
+		})
+		const prIndex = linkIds[0] ?? 0
 		const acc = new TokenAcc()
 		const modelTokens = new Map<string, number>()
 		let compactions = 0
@@ -1381,7 +1382,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		sessionCols.toolCalls.push(sessionToolCalls.get(sessionId) ?? 0)
 		sessionCols.topModel.push(ssDims.model.id(topModel))
 		sessionCols.topClass.push(ssDims.cls.id(topCls === null ? null : tDims.cls.values[topCls]!))
-		sessionCols.pr.push(ssDims.pr.id(first === undefined ? null : prKey(first)))
+		sessionCols.prs.push(links.map((link) => ssDims.pr.id(prKey(link))))
 		sessionCols.repoResolution.push(ssDims.repoResolution.id(main.thread.repoResolution ?? null))
 		const memberIds = members.map((ti) => ti.thread.id)
 		const slices = buildSlices(

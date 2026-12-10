@@ -29,7 +29,8 @@ export interface SessionRow {
 	readonly topClass: string | null
 	readonly classes: readonly string[]
 	readonly skills: readonly string[]
-	readonly pr: string | null
+	/** `repo#number` of every PR the session links to, the first linked first. */
+	readonly prs: readonly string[]
 }
 
 const cacheShare = (uncached: number, read: number, written: number): number | null => (uncached + read + written > 0 ? read / (uncached + read + written) : null)
@@ -58,7 +59,7 @@ export function decodeSessions(part: SessionsPart): SessionRow[] {
 		topClass: d.cls[s.topClass[i]!] ?? null,
 		classes: s.classes[i]!.map((c) => d.cls[c]).filter((c): c is string => c !== null && c !== undefined),
 		skills: s.skills[i]!.map((k) => d.skill[k]!),
-		pr: d.pr[s.pr[i]!] ?? null,
+		prs: s.prs[i]!.map((p) => d.pr[p]).filter((p): p is string => p !== null && p !== undefined),
 	}))
 }
 
@@ -77,7 +78,7 @@ const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, 
 const searchTexts = new WeakMap<SessionRow, string>()
 const searchable = (row: SessionRow): string => {
 	let text = searchTexts.get(row)
-	if (text === undefined) searchTexts.set(row, (text = fold([sessionLabel(row), row.repo, row.worktree, row.pr, row.folder].filter((v) => v !== null).join('\n'))))
+	if (text === undefined) searchTexts.set(row, (text = fold([sessionLabel(row), row.repo, row.worktree, ...row.prs, row.folder].filter((v) => v !== null).join('\n'))))
 	return text
 }
 
@@ -91,7 +92,7 @@ export function filterSessions(rows: readonly SessionRow[], filters: Pick<Resolv
 	const text = fold(use('q')?.trim() ?? '')
 	return rows.filter(
 		(r) =>
-			(pr !== undefined ? sameText(r.pr, pr) : filters.harnesses.has(r.harness) && repoMatches(r.repo, filters.repo) && overlaps(r, filters.range)) &&
+			(pr !== undefined ? r.prs.some((p) => sameText(p, pr)) : filters.harnesses.has(r.harness) && repoMatches(r.repo, filters.repo) && overlaps(r, filters.range)) &&
 			(model === undefined || r.topModel === model) &&
 			(wt === undefined || r.worktree === wt) &&
 			(folder === undefined || r.folder === folder) &&
@@ -107,7 +108,7 @@ export interface FacetOption {
 	readonly count: number
 }
 
-const facetValue: Record<Facet, (r: SessionRow) => string | null> = { model: (r) => r.topModel, wt: (r) => r.worktree, pr: (r) => r.pr, folder: (r) => r.folder }
+const facetValues: Record<Facet, (r: SessionRow) => readonly (string | null)[]> = { model: (r) => [r.topModel], wt: (r) => [r.worktree], pr: (r) => r.prs, folder: (r) => [r.folder] }
 const facetLabel: Record<Facet, (value: string) => string> = { model: modelLabel, wt: (v) => v, pr: (v) => v.slice(v.indexOf('/') + 1), folder: (v) => v }
 
 /**
@@ -117,8 +118,7 @@ const facetLabel: Record<Facet, (value: string) => string> = { model: modelLabel
 export function facetOptions(rows: readonly SessionRow[], filters: Pick<ResolvedFilters, 'range' | 'harnesses' | 'repo'>, query: SessionsFilter, facet: Facet): FacetOption[] {
 	const counts = new Map<string, number>()
 	for (const r of filterSessions(rows, filters, query, facet)) {
-		const value = facetValue[facet](r)
-		if (value !== null && value !== '') counts.set(value, (counts.get(value) ?? 0) + 1)
+		for (const value of facetValues[facet](r)) if (value !== null && value !== '') counts.set(value, (counts.get(value) ?? 0) + 1)
 	}
 	const chosen = query[facet]
 	if (chosen !== undefined) {
@@ -202,12 +202,14 @@ export function topRan(ranked: readonly SessionRow[]): TopRan[] {
 		.sort((a, b) => b.top.filter(Boolean).length - a.top.filter(Boolean).length || (b.restShare ?? 0) - (a.restShare ?? 0) || a.process.label.localeCompare(b.process.label))
 }
 
-/** What the session was: its worktree, then its PR number. With neither, the repo; with no repo, its folder, else "No repo". */
-export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'pr'> & { readonly folder?: string | null }): string {
+/** What the session was: its worktree, then its first PR number. With neither, the repo; with no repo, its folder, else "No repo". */
+export function sessionLabel(row: Pick<SessionRow, 'repo' | 'worktree' | 'prs'> & { readonly folder?: string | null }): string {
 	const repo = row.repo === null ? null : row.repo.split('/').at(-1)!
 	const place = row.worktree !== null && row.worktree !== '' ? row.worktree : (repo ?? (row.folder ? row.folder : 'No repo'))
-	const pr = row.pr === null ? null : row.pr.slice(row.pr.lastIndexOf('#'))
-	return pr !== null && pr.length > 1 ? `${place} · ${pr}` : place
+	const first = row.prs[0]
+	const pr = first === undefined ? null : first.slice(first.lastIndexOf('#'))
+	const more = row.prs.length > 1 ? ` +${row.prs.length - 1}` : ''
+	return pr !== null && pr.length > 1 ? `${place} · ${pr}${more}` : place
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']

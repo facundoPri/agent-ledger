@@ -21,7 +21,7 @@ const session = (patch: Partial<SessionRow> & Pick<SessionRow, 'id'>): SessionRo
 	repo: 'agent-ledger',
 	worktree: null,
 	folder: null,
-	pr: null,
+	prs: [],
 	start: at('2026-11-10'),
 	end: at('2026-11-10', 14),
 	amount: { usd: 10, unpricedTokens: 0, tokens: 1000 },
@@ -46,8 +46,8 @@ const snapshot: ShellSnapshot = {
 }
 
 const sessions: SessionRow[] = [
-	session({ id: 'a', pr: 'agent-ledger#46', worktree: 'w2e-repos' }),
-	session({ id: 'b', pr: 'agent-ledger#46', worktree: 'w2e-repos', start: at('2026-10-20'), end: at('2026-10-21'), activeMs: 120_000 }),
+	session({ id: 'a', prs: ['agent-ledger#46'], worktree: 'w2e-repos' }),
+	session({ id: 'b', prs: ['agent-ledger#46'], worktree: 'w2e-repos', start: at('2026-10-20'), end: at('2026-10-21'), activeMs: 120_000 }),
 	session({ id: 'c', worktree: 'main-work', amount: { usd: 20, unpricedTokens: 0, tokens: 2000 } }),
 	session({ id: 'd', repo: 'website', start: at('2026-11-12'), end: at('2026-11-12', 13), amount: { usd: 5, unpricedTokens: 0, tokens: 500 }, byFolderName: true }),
 	session({ id: 'e', harness: 'codex', repo: 'website', start: at('2026-11-12'), end: at('2026-11-12', 13), amount: { usd: 0, unpricedTokens: 4000, tokens: 4000 } }),
@@ -97,7 +97,7 @@ describe('reposView', () => {
 	test('a PR in the range shows its whole spend, every day, and opens from its key', () => {
 		const detail = reposView(snapshot, filters(), sessions, null).detail('agent-ledger')!
 		expect(detail.prs).toEqual([
-			{ key: 'agent-ledger#46', label: '#46', info: null, amount: { usd: 20, unpricedTokens: 0, tokens: 2000 }, sessions: 2, activeMs: 180_000, from: at('2026-10-20'), to: at('2026-11-10', 14) },
+			{ key: 'agent-ledger#46', label: '#46', info: null, amount: { usd: 20, unpricedTokens: 0, tokens: 2000 }, sessions: 2, activeMs: 180_000, from: at('2026-10-20'), to: at('2026-11-10', 14), shared: [] },
 		])
 		expect(detail.withPr.usd).toBe(10)
 		expect(detail.withoutPr.usd).toBe(20)
@@ -105,6 +105,26 @@ describe('reposView', () => {
 			['main-work', 20, 1, []],
 			['w2e-repos', 10, 1, ['#46']],
 		])
+	})
+
+	test('a session that opened three PRs shows in full under each, names its PRs, and counts once in the totals', () => {
+		const rows = [
+			session({ id: 'multi', prs: ['agent-ledger#64', 'agent-ledger#65', 'agent-ledger#66'], worktree: 'w', amount: { usd: 50, unpricedTokens: 0, tokens: 5000 } }),
+			session({ id: 'one', prs: ['agent-ledger#64'], worktree: 'w', amount: { usd: 5, unpricedTokens: 0, tokens: 500 } }),
+			session({ id: 'single', prs: ['agent-ledger#70'], worktree: 'v', amount: { usd: 7, unpricedTokens: 0, tokens: 700 } }),
+		]
+		const view = reposView(snapshot, filters(), rows, null)
+		const detail = view.detail('agent-ledger')!
+		expect(detail.prs.map((p) => [p.label, p.amount.usd, p.sessions, p.shared])).toEqual([
+			['#64', 55, 2, [{ prs: ['#64', '#65', '#66'], sessions: 1 }]],
+			['#65', 50, 1, [{ prs: ['#64', '#65', '#66'], sessions: 1 }]],
+			['#66', 50, 1, [{ prs: ['#64', '#65', '#66'], sessions: 1 }]],
+			['#70', 7, 1, []],
+		])
+		expect(detail.withPr.usd, 'the PR total counts the session once').toBe(62)
+		expect(view.coverage?.linked.usd).toBe(62)
+		expect(view.repos.find((r) => r.repo === 'agent-ledger')?.prs).toBe(4)
+		expect(detail.worktrees.find((w) => w.name === 'w')?.prs).toEqual(['#64', '#65', '#66'])
 	})
 
 	test('the harness filter drops sessions, and Others alone keeps only sessions outside any repo', () => {
@@ -157,7 +177,7 @@ describe('sessionRows', () => {
 				topClass: [0, 0, 0],
 				classes: [[], [], []],
 				skills: [[], [], []],
-				pr: [1, 0, 0],
+				prs: [[1], [], []],
 				requests: [1, 2, 1],
 				uncached: [1, 1, 1],
 				cacheRead: [2, 2, 2],
@@ -172,9 +192,9 @@ describe('sessionRows', () => {
 
 	test('reads each session: priced dollars, tokens without a price, active time, a repo matched by folder name', () => {
 		expect(sessionRows(part())).toEqual([
-			{ id: 's1', harness: 'claude', repo: 'agent-ledger', worktree: 'w1', folder: '~/code/a', pr: 'agent-ledger#7', start: 1, end: 3, amount: { usd: 1.5, unpricedTokens: 0, tokens: 10 }, activeMs: 5000, byFolderName: true },
-			{ id: 's2', harness: 'claude', repo: null, worktree: null, folder: null, pr: null, start: 2, end: 4, amount: { usd: 2, unpricedTokens: 4, tokens: 10 }, activeMs: 0, byFolderName: false },
-			{ id: 's3', harness: 'claude', repo: null, worktree: null, folder: null, pr: null, start: 3, end: 5, amount: { usd: 0, unpricedTokens: 10, tokens: 10 }, activeMs: 0, byFolderName: false },
+			{ id: 's1', harness: 'claude', repo: 'agent-ledger', worktree: 'w1', folder: '~/code/a', prs: ['agent-ledger#7'], start: 1, end: 3, amount: { usd: 1.5, unpricedTokens: 0, tokens: 10 }, activeMs: 5000, byFolderName: true },
+			{ id: 's2', harness: 'claude', repo: null, worktree: null, folder: null, prs: [], start: 2, end: 4, amount: { usd: 2, unpricedTokens: 4, tokens: 10 }, activeMs: 0, byFolderName: false },
+			{ id: 's3', harness: 'claude', repo: null, worktree: null, folder: null, prs: [], start: 3, end: 5, amount: { usd: 0, unpricedTokens: 10, tokens: 10 }, activeMs: 0, byFolderName: false },
 		])
 	})
 })
