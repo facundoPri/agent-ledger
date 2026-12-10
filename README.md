@@ -53,7 +53,7 @@ In the table below, `agent-ledger` stands for `node src/cli.ts`.
 
 | Command | What it does |
 |---|---|
-| `agent-ledger [--since 7d\|30d\|all\|<ISO>]` | Cost and cache summary for the range. `summary`, `cache`, `waste`, `tools`, `skills`, `work`, `codex` and `sessions` cut the same data differently. |
+| `agent-ledger [summary] [--harness claude\|codex] [--since 7d\|30d\|all\|<ISO>]` | Spend and tokens by model and thread class for the range. `tools`, `skills` and `sessions` cut the same data differently. |
 | `agent-ledger sync [--rebuild\|--orca]` | Reads the session files into the cache. |
 | `agent-ledger sync --github [--repo owner/name]` | Fetches pull requests through `gh` for the repos your sessions ran in. |
 | `agent-ledger windows [--provider claude\|codex]` | The 5 h and weekly plan windows. |
@@ -63,6 +63,8 @@ In the table below, `agent-ledger` stands for `node src/cli.ts`.
 | `agent-ledger doctor` | Checks the runtime and each source. |
 
 Add `--json` for machine-readable output or `--summary` for key-value lines. `node src/cli.ts --help` lists every command.
+
+`waste`, `cache`, `work`, `explain ref`, `codex`, `skills --unused` and `tools --by program` were removed with the screens that used them. Each prints the command to use instead and exits 2.
 
 With no sessions on the machine the commands answer with zeros, and `windows` says `no samples` and points to `agent-ledger statusline install`.
 

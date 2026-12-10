@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { formatWasteView, parseArgs, runCli } from '../src/cli.ts'
+import { parseArgs, runCli } from '../src/cli.ts'
 import type {
 	Addition,
 	Catalog,
@@ -15,14 +15,13 @@ import type {
 	ThreadId,
 } from '../src/domain.ts'
 import type { PriceSnapshot } from '../src/engine/cost.ts'
+import { analyzeCacheBreaks } from '../src/engine/breaks.ts'
 import { analyzeLedger } from '../src/engine/ledger.ts'
 import { computeEffectiveSpan, resolveTimeRange, scaleUsdPerWeek } from '../src/engine/range.ts'
 import { analyzeSkills } from '../src/engine/skills.ts'
 import { analyzeTools } from '../src/engine/tools.ts'
-import { analyzeWaste } from '../src/engine/waste.ts'
 import { loadPriceSnapshots } from '../src/prices/load.ts'
-import { syncCache } from '../src/sync.ts'
-import { buildWasteView } from '../src/views.ts'
+import { loadClaudeFromCache, syncCache } from '../src/sync.ts'
 import { SENTINEL_PRIVATE } from './fixtures/make.ts'
 
 const SNAPSHOTS: readonly PriceSnapshot[] = loadPriceSnapshots()
@@ -231,312 +230,6 @@ test('resolveTimeRange validates presets, strict ISO dates/timestamps, date-only
 	assert.equal(scaleUsdPerWeek(14, 2), 7)
 })
 
-test('analyzeWaste ranks idle resume, Bash amplification, and unused skill tax by netPerWeek descending and excludes negative-net TTL', () => {
-	// 14-day span (2.0 weeks) so netPerWeek = net / 2.
-	const t0 = Date.UTC(2026, 10, 10, 10, 0, 0)
-	const tEnd = t0 + 14 * DAY_MS
-
-	const catalog: Catalog = {
-		hash: 'cat_waste_rank',
-		entries: [
-			{ name: 'used-skill', chars: 1_000 },
-			{ name: 'unused-heavy-skill', chars: 9_000 },
-		],
-	}
-
-	const threads: Thread[] = [
-		makeThread('main-1', 'main', t0),
-		makeThread('sub-1', 'subagent', t0 + DAY_MS),
-	]
-
-	// Main thread (1h write tier -> downgrade to 5m loses money because of surviving 20m hit):
-	// seq 0: cold start with 1h write + skill_catalog (P=100,000)
-	// seq 1 (+20m): cache hit surviving 1h TTL (P=120,000, R=100,000, W1h=20,000) + Bash tool result (20,000 tokens exact!)
-	// seq 2 (+3h idle!): partial break on 1h tier -> rewrite = 100,000 -> waste = 100,000 * (8 - 0.2) / 1e6 = $0.78
-	// seq 3 (+14 days later, +1m from prior? Put at tEnd after 14d idle -> another huge idle break!)
-	// Let's keep seq 3 as a cache hit at tEnd? No, let's put 40 follow-up hits in thread 1 to amplify Bash + catalog,
-	// and put a final hit at tEnd on a separate clean thread so span = exactly 14 days!
-	const requests: Request[] = [
-		makeRequest({
-			id: 'm1-0',
-			thread: 'main-1',
-			seq: 0,
-			at: t0,
-			cacheWrite1h: 100_000,
-			output: 200,
-		}),
-		makeRequest({
-			id: 'm1-1',
-			thread: 'main-1',
-			seq: 1,
-			at: t0 + 20 * MIN_MS,
-			cacheRead: 100_000,
-			cacheWrite1h: 20_200, // appended = 120,200 - 100,000 - 200 = 20,000 exact tokens for Bash!
-			output: 200,
-		}),
-		// 3h idle resume break: P(1)=120,200, R(2)=20,200 -> loss=100,000, rewrite=100,000 -> waste = 100,000*(8-0.2)/1e6 = $0.78
-		makeRequest({
-			id: 'm1-2',
-			thread: 'main-1',
-			seq: 2,
-			at: t0 + 3 * HOUR_MS + 20 * MIN_MS,
-			cacheRead: 20_200,
-			cacheWrite1h: 100_200,
-			output: 200,
-		}),
-		// Several follow-up hits carrying the 20k Bash result and the skill catalog,
-		// including a +20m surviving 1h-TTL hit so main (1h->5m) counterfactual has net < 0.
-		makeRequest({
-			id: 'm1-3',
-			thread: 'main-1',
-			seq: 3,
-			at: t0 + 3 * HOUR_MS + 40 * MIN_MS,
-			cacheRead: 120_400,
-			cacheWrite1h: 200,
-			output: 200,
-		}),
-		makeRequest({
-			id: 'm1-4',
-			thread: 'main-1',
-			seq: 4,
-			at: t0 + 3 * HOUR_MS + 41 * MIN_MS,
-			cacheRead: 120_600,
-			cacheWrite1h: 200,
-			output: 200,
-		}),
-		// Subagent thread using 5m writes with NO breaks -> 5m->1h premium > 0, gross = 0 -> net < 0!
-		makeRequest({
-			id: 's1-0',
-			thread: 'sub-1',
-			seq: 0,
-			at: t0 + DAY_MS,
-			cacheWrite5m: 50_000,
-			output: 100,
-		}),
-		makeRequest({
-			id: 's1-1',
-			thread: 'sub-1',
-			seq: 1,
-			at: tEnd,
-			cacheRead: 50_000,
-			cacheWrite5m: 1_000,
-			output: 100,
-		}),
-	]
-
-	const additions: Addition[] = [
-		makeAddition({
-			thread: 'main-1',
-			seq: 0,
-			kind: 'skill_catalog',
-			name: 'skill_listing',
-			key: catalog.hash,
-			chars: 26_100, // ~10,000 tokens
-		}),
-		makeAddition({
-			thread: 'main-1',
-			seq: 1,
-			kind: 'tool_result',
-			name: 'Bash',
-			key: 'vitest',
-			toolUseId: 'tu_bash_big',
-			chars: 47_400,
-			callChars: 100,
-		}),
-	]
-	const invocations: SkillInvocation[] = [
-		{ thread: 'main-1' as ThreadId, seq: 0, name: 'used-skill', toolUseId: 'tu_skill_used' },
-	]
-
-	const analysis = analyzeWaste({
-		threads,
-		requests,
-		additions,
-		catalogs: [catalog],
-		invocations,
-		snapshots: SNAPSHOTS,
-	})
-
-	assert.equal(analysis.spanDays, 14)
-	assert.equal(analysis.spanWeeks, 2)
-	assert.equal(analysis.totals.ttlSwitchesRecommended, 0)
-	assert.ok(!analysis.drivers.some((d) => d.kind === 'ttl_change'))
-
-	// All three core drivers must be present: idle_resume, bash_amplification, unused_tax.
-	const ids = analysis.drivers.map((d) => d.id)
-	assert.ok(ids.includes('cache:idle_resume'))
-	assert.ok(ids.includes('tools:bash_amplification'))
-	assert.ok(ids.includes('skills:unused_tax'))
-
-	// Verify strict descending netPerWeek ordering and gross - premium === net identity.
-	for (let i = 0; i < analysis.drivers.length; i += 1) {
-		const d = analysis.drivers[i]!
-		assert.ok(d.netUsd > 0)
-		assert.ok(Math.abs(d.grossUsd - d.premiumUsd - d.netUsd) < 1e-12)
-		assert.ok(d.netPerWeekUsd !== null)
-		assert.ok(Math.abs(d.netPerWeekUsd - d.netUsd / 2) < 1e-12)
-		if (i > 0) {
-			const prev = analysis.drivers[i - 1]!
-			assert.ok((prev.netPerWeekUsd ?? 0) >= d.netPerWeekUsd)
-		}
-	}
-
-	// Verify exact idle_resume waste ($0.78 total -> $0.39/week over 2 weeks).
-	const idleDriver = analysis.drivers.find((d) => d.id === 'cache:idle_resume')!
-	assert.ok(Math.abs(idleDriver.grossUsd - 0.78) < 1e-9)
-	assert.equal(idleDriver.premiumUsd, 0)
-	assert.ok(Math.abs(idleDriver.netUsd - 0.78) < 1e-9)
-	assert.ok(Math.abs((idleDriver.netPerWeekUsd ?? 0) - 0.39) < 1e-9)
-	assert.equal(idleDriver.basis, 'estimated')
-	assert.equal(analysis.topDriver?.id, analysis.drivers[0]!.id)
-})
-
-test('analyzeWaste includes a synthetic TTL recommendation ONLY when net > 0', () => {
-	// 7-day span (1.0 week) on a subagent thread with repeated 5m TTL expiries in (5m, 1h]
-	// where switching 5m -> 1h has positive net savings.
-	const t0 = Date.UTC(2026, 10, 18, 10, 0, 0)
-	const threads: Thread[] = [makeThread('sub-pos', 'subagent', t0)]
-
-	// Opus 5.5 prices: cacheRead=0.2, cacheWrite5m=5, cacheWrite1h=8.
-	// Cold start: 100,000 5m write -> non-rewrite premium = 100k * (8 - 5) / 1e6 = $0.30.
-	// Break 1 (+15m): rewrite 100,000 -> gross = 100k * (5 - 0.2) / 1e6 = $0.48, non-rewrite = 0.
-	// Break 2 (+30m from break 1): rewrite 100,000 -> gross = $0.48, non-rewrite = 0.
-	// Total gross = $0.96, premium = $0.30, net = +$0.66 > 0!
-	const requests: Request[] = [
-		makeRequest({
-			id: 'sp-0',
-			thread: 'sub-pos',
-			seq: 0,
-			at: t0,
-			cacheWrite5m: 100_000,
-			output: 100,
-		}),
-		makeRequest({
-			id: 'sp-1',
-			thread: 'sub-pos',
-			seq: 1,
-			at: t0 + 15 * MIN_MS,
-			cacheRead: 0,
-			cacheWrite5m: 100_000,
-			output: 100,
-		}),
-		makeRequest({
-			id: 'sp-2',
-			thread: 'sub-pos',
-			seq: 2,
-			at: t0 + 45 * MIN_MS,
-			cacheRead: 0,
-			cacheWrite5m: 100_000,
-			output: 100,
-		}),
-		// Anchor 7-day span with tiny cache hit (0 write -> 0 extra premium)
-		makeRequest({
-			id: 'sp-3',
-			thread: 'sub-pos',
-			seq: 3,
-			at: t0 + 7 * DAY_MS,
-			cacheRead: 100_000,
-			cacheWrite5m: 0,
-			output: 100,
-		}),
-	]
-
-	const analysis = analyzeWaste({
-		threads,
-		requests,
-		additions: [],
-		catalogs: [],
-		snapshots: SNAPSHOTS,
-	})
-
-	assert.equal(analysis.totals.ttlSwitchesRecommended, 1)
-	const ttlDriver = analysis.drivers.find((d) => d.kind === 'ttl_change')
-	assert.ok(ttlDriver)
-	assert.equal(ttlDriver.id, 'cache:ttl_subagent_5m_to_1h')
-	assert.equal(ttlDriver.sourceView, 'cache')
-	assert.ok(Math.abs(ttlDriver.grossUsd - 0.96) < 1e-9)
-	assert.ok(Math.abs(ttlDriver.premiumUsd - 0.3) < 1e-9)
-	assert.ok(Math.abs(ttlDriver.netUsd - 0.66) < 1e-9)
-	assert.ok(Math.abs((ttlDriver.netPerWeekUsd ?? 0) - 0.66) < 1e-9)
-	assert.equal(ttlDriver.basis, 'estimated')
-})
-
-test('analyzeWaste handles empty range, single-request range, and sub-day range without NaN or Infinity', () => {
-	const t0 = Date.UTC(2026, 10, 25, 10, 0, 0)
-
-	// 1) Completely empty dataset
-	const empty = analyzeWaste({
-		threads: [],
-		requests: [],
-		additions: [],
-		catalogs: [],
-		snapshots: SNAPSHOTS,
-	})
-	assert.equal(empty.drivers.length, 0)
-	assert.equal(empty.topDriver, null)
-	assert.equal(empty.spanDays, null)
-	assert.equal(empty.spanWeeks, null)
-	assert.equal(empty.totals.totalNetUsd, 0)
-	assert.equal(empty.totals.totalNetPerWeekUsd, null)
-
-	// 2) Single request in unbounded 'all' range (0ms observed span)
-	const single = analyzeWaste({
-		threads: [makeThread('t-one', 'main', t0)],
-		requests: [makeRequest({ id: 'r-one', thread: 't-one', seq: 0, at: t0, cacheWrite5m: 20_000 })],
-		additions: [],
-		catalogs: [],
-		snapshots: SNAPSHOTS,
-	})
-	assert.equal(single.spanDays, null)
-	assert.equal(single.spanWeeks, null)
-	assert.equal(single.totals.requestsInRange, 1)
-	assert.equal(single.totals.totalNetPerWeekUsd, null)
-	assert.ok(Number.isFinite(single.totals.totalGrossUsd))
-	assert.ok(Number.isFinite(single.totals.totalPremiumUsd))
-	assert.ok(Number.isFinite(single.totals.totalNetUsd))
-	assert.ok(single.totals.totalApiEquivalentUsd !== null && Number.isFinite(single.totals.totalApiEquivalentUsd))
-
-	// 3) Single request with explicit --since 7d range (spanWeeks = 1, no div-by-zero)
-	const r7d = resolveTimeRange({ since: '7d' }, t0 + HOUR_MS)
-	assert.equal(r7d.ok, true)
-	if (!r7d.ok) throw new Error('expected valid 7d range')
-	const single7d = analyzeWaste({
-		threads: [makeThread('t-one', 'main', t0)],
-		requests: [makeRequest({ id: 'r-one', thread: 't-one', seq: 0, at: t0, cacheWrite5m: 20_000 })],
-		additions: [],
-		catalogs: [],
-		snapshots: SNAPSHOTS,
-		range: r7d.range,
-		nowMs: t0 + HOUR_MS,
-	})
-	assert.equal(single7d.spanDays, 7)
-	assert.equal(single7d.spanWeeks, 1)
-	assert.equal(single7d.totals.totalNetPerWeekUsd, 0)
-
-	// 4) Short 2-hour range with real waste -> netPerWeekUsd is null (not extrapolated by 84x or NaN)
-	const short = analyzeWaste({
-		threads: [makeThread('t-short', 'main', t0)],
-		requests: [
-			makeRequest({ id: 'rs-0', thread: 't-short', seq: 0, at: t0, cacheWrite5m: 50_000 }),
-			makeRequest({
-				id: 'rs-1',
-				thread: 't-short',
-				seq: 1,
-				at: t0 + 2 * HOUR_MS,
-				cacheRead: 0,
-				cacheWrite5m: 50_000,
-			}),
-		],
-		additions: [],
-		catalogs: [],
-		snapshots: SNAPSHOTS,
-	})
-	assert.equal(short.spanWeeks, null)
-	assert.equal(short.drivers.length, 1)
-	assert.equal(short.drivers[0]!.netPerWeekUsd, null)
-	assert.ok(short.drivers[0]!.netUsd > 0)
-})
-
 test('range filtering preserves thread/segment continuity across --since boundary for breaks, band pricing, skills, and CLI parity', async () => {
 	await withTempDir(async (root) => {
 		const claudeDir = join(root, 'claude')
@@ -714,18 +407,47 @@ test('range filtering preserves thread/segment continuity across --since boundar
 		//    - cache detects the idle-resume break at msg_r_2!
 		//    - skills sees unused-range-skill carried tax in the 7d window (and alpha-skill stays invoked from seq 0)!
 		//    - tools sees 1 in-range Bash call >10k tokens!
-		const waste7d = await captureCli(['--since', '7d', '--json'], { claudeDir, ledgerHome, nowMs })
-		assert.equal(waste7d.code, 0)
-		const w7 = JSON.parse(waste7d.stdout) as ReturnType<typeof buildWasteView>
-		assert.equal(w7.view, 'waste')
-		assert.equal(w7.totals.requestsInRange, 2)
-		assert.equal(w7.spanDays, 7)
-		assert.equal(w7.spanWeeks, 1)
-		assert.equal(w7.totals.ttlSwitchesRecommended, 0)
-		assert.ok(w7.drivers.some((d) => d.id === 'cache:idle_resume'))
-		assert.ok(w7.drivers.some((d) => d.id === 'tools:bash_amplification'))
-		assert.ok(w7.drivers.some((d) => d.id === 'skills:unused_tax'))
-		assert.ok(!waste7d.stdout.includes(SENTINEL_PRIVATE))
+		const range7d = resolveTimeRange({ since: '7d' }, nowMs)
+		assert.equal(range7d.ok, true)
+		if (!range7d.ok) throw new Error('expected valid range')
+		const loaded = await loadClaudeFromCache({ claudeDir, ledgerHome })
+		const breaks7d = analyzeCacheBreaks({
+			threads: loaded.threads,
+			requests: loaded.requests,
+			prefixMutations: loaded.prefixMutations,
+			snapshots: loaded.snapshots,
+			range: range7d.range,
+			nowMs,
+		})
+		assert.equal(breaks7d.spanDays, 7)
+		assert.equal(breaks7d.spanWeeks, 1)
+		assert.equal(breaks7d.totals.breaks, 1)
+		assert.equal(breaks7d.idleResumeTotals.breaks, 1)
+		assert.equal(breaks7d.breaks[0]!.requestId, 'msg_r_2')
+
+		const tools7d = await captureCli(['tools', '--since', '7d', '--json'], {
+			claudeDir,
+			ledgerHome,
+			nowMs,
+		})
+		assert.equal(tools7d.code, 0)
+		assert.equal(JSON.parse(tools7d.stdout).totals.bashCalls, 1)
+		assert.ok(!tools7d.stdout.includes(SENTINEL_PRIVATE))
+
+		const skills7d = await captureCli(['skills', '--since', '7d', '--json'], {
+			claudeDir,
+			ledgerHome,
+			nowMs,
+		})
+		assert.equal(skills7d.code, 0, skills7d.stderr)
+		const skills7dParsed = JSON.parse(skills7d.stdout) as {
+			totals: { distinctCatalogs: number; listed: number; unused: number }
+		}
+		// The catalog introduced before the 7d boundary is still carried into the window.
+		assert.equal(skills7dParsed.totals.distinctCatalogs, 1)
+		assert.equal(skills7dParsed.totals.listed, 2)
+		assert.equal(skills7dParsed.totals.unused, 1)
+		assert.ok(!skills7d.stdout.includes(SENTINEL_PRIVATE))
 
 		// Verify summary mode never leaks SENTINEL-PRIVATE or custom skill/program names.
 		const summary7dOut = await captureCli(['--since', '7d', '--summary'], {
@@ -734,10 +456,6 @@ test('range filtering preserves thread/segment continuity across --since boundar
 			nowMs,
 		})
 		assert.equal(summary7dOut.code, 0)
-		assert.ok(summary7dOut.stdout.includes('cache:idle_resume'))
-		assert.ok(summary7dOut.stdout.includes('tools:bash_amplification'))
-		assert.ok(summary7dOut.stdout.includes('skills:unused_tax'))
-		assert.ok(summary7dOut.stdout.includes('ttl_switches_recommended=0'))
 		assert.ok(!summary7dOut.stdout.includes(SENTINEL_PRIVATE))
 		assert.ok(!summary7dOut.stdout.includes('unused-range-skill'))
 		assert.ok(!summary7dOut.stdout.includes('pytest'))
@@ -746,10 +464,9 @@ test('range filtering preserves thread/segment continuity across --since boundar
 		// 2) Verify cache.db vs --no-cache parity across ALL query commands with --since 7d, --since 30d, and ISO bounds!
 		const parityCommands: readonly (readonly string[])[] = [
 			['--since', '7d', '--json'],
-			['waste', '--since', '30d', '--json'],
+			['summary', '--since', '30d', '--json'],
 			['--since', '2026-11-20', '--until', '2026-11-25', '--json'],
 			['summary', '--since', '7d', '--json'],
-			['cache', '--since', '7d', '--json'],
 			['tools', '--since', '7d', '--json'],
 			['skills', '--since', '7d', '--json'],
 			['doctor', '--since', '7d', '--json'],
@@ -792,13 +509,12 @@ test('range filtering preserves thread/segment continuity across --since boundar
 		assert.equal(docParsed.ledgerClosure.ok, true)
 		assert.ok(docParsed.ledgerClosure.costClosureRatio >= 0.99)
 
-		// 5) Verify bare `agent-ledger` and `agent-ledger waste` format cleanly in text mode too.
+		// 5) Verify bare `agent-ledger` formats cleanly in text mode and equals `summary`.
 		const bareText = await captureCli([], { claudeDir, ledgerHome, nowMs })
-		const wasteText = await captureCli(['waste'], { claudeDir, ledgerHome, nowMs })
+		const summaryText = await captureCli(['summary'], { claudeDir, ledgerHome, nowMs })
 		assert.equal(bareText.code, 0)
-		assert.equal(wasteText.code, 0)
-		assert.equal(bareText.stdout, wasteText.stdout)
-		assert.ok(bareText.stdout.includes('action:'))
+		assert.equal(summaryText.code, 0)
+		assert.equal(bareText.stdout, summaryText.stdout)
 		assert.ok(!bareText.stdout.includes(SENTINEL_PRIVATE))
 
 		// 6) Verify CLI boundary validation rejects bad dates/ranges and duplicates with exit code 2.
@@ -808,7 +524,7 @@ test('range filtering preserves thread/segment continuity across --since boundar
 			['summary', '--since', 'not-a-date', '--since', 'all'],
 			['summary', '--until', '2026-11-20', '--until', '2026-11-25'],
 			['summary', '--since', '2026-11-25', '--until', '2026-11-20'],
-			['cache', '--since'],
+			['skills', '--since'],
 			['tools', '--until'],
 			['doctor', '--runtime', '--since', '7d'],
 		]) {
@@ -831,8 +547,7 @@ test('range filtering preserves thread/segment continuity across --since boundar
 		// 7) Verify --version and --help still work as expected.
 		assert.equal(parseArgs(['--version']).kind, 'version')
 		assert.equal(parseArgs(['--help']).kind, 'help')
-		assert.equal(parseArgs([]).kind, 'waste')
-		assert.equal(formatWasteView(w7, 'summary').includes(SENTINEL_PRIVATE), false)
+		assert.equal(parseArgs([]).kind, 'summary')
 	})
 })
 

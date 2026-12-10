@@ -2,7 +2,6 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
-import { buildCodexView, formatCodexView } from './engine/codex-runs.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
 import { formatOrcaMailCoverage, type OrcaMailCoverage } from './engine/mail-coverage.ts'
 import { resolveOrcaDir } from './adapters/orca.ts'
@@ -24,7 +23,7 @@ import { formatSessionsView, formatSessionView } from './session-format.ts'
 import { loadOrcaMailCoverage } from './mail-coverage.ts'
 import { loadAntigravityDoctor } from './antigravity-doctor.ts'
 import { formatAntigravityDoctor, type AntigravityDoctor } from './engine/antigravity-doctor.ts'
-import { TOOLS_GROUP_BY_VALUES, type ToolsGroupBy } from './engine/tools.ts'
+import type { ToolsGroupBy } from './engine/tools.ts'
 import { loadClauseTable } from './process/load.ts'
 import { writeBudgetCap, writeUsageApiEnabled } from './budget-config.ts'
 import { isValidCap, isValidResetDay, parseCapAmount, type BudgetCap } from './engine/budget.ts'
@@ -33,8 +32,7 @@ import { loadPriceTable } from './prices/load.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
 import { runStatuslineRecord } from './statusline-record.ts'
 import { formatUsageApiStatus, KEYCHAIN_FOREGROUND_TIMEOUT_MS, readUsageApiState, refreshClaudeUsageApi, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
-import { CacheStore, resolveLedgerHome } from './store.ts'
-import { normalizeCliWorkRef, type WorkRowKey } from './engine/work.ts'
+import { resolveLedgerHome } from './store.ts'
 import { probe, type ProbeCheck, type RuntimeProbe } from './runtime.ts'
 import { MIN_NODE_MAJOR } from './runtime-floor.ts'
 import {
@@ -46,26 +44,18 @@ import {
 	type SyncAllOptions,
 } from './sync.ts'
 import {
-	buildCacheView,
 	buildDoctorView,
 	buildExplainBreakView,
-	buildExplainRefView,
 	buildSkillsView,
 	buildSessionsView,
 	buildSessionView,
 	buildSummaryView,
 	buildToolsView,
-	buildWasteView,
-	buildWorkView,
-	type CacheView,
 	type DoctorView,
 	type ExplainBreakView,
-	type ExplainRefView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
-	type WasteView,
-	type WorkView,
 } from './views.ts'
 import { buildWaitingView } from './views.ts'
 import { formatWaitingView, loadWaitingNow } from './waiting.ts'
@@ -77,12 +67,6 @@ export type CliCommand =
 	| { readonly kind: 'help' }
 	| { readonly kind: 'doctor-runtime'; readonly format: CliOutputFormat }
 	| {
-			readonly kind: 'waste'
-			readonly range: TimeRange
-			readonly noCache: boolean
-			readonly format: CliOutputFormat
-	  }
-	| {
 			readonly kind: 'doctor'
 			readonly range: TimeRange
 			readonly noCache: boolean
@@ -90,12 +74,8 @@ export type CliCommand =
 	  }
 	| {
 			readonly kind: 'summary'
-			readonly range: TimeRange
-			readonly noCache: boolean
-			readonly format: CliOutputFormat
-	  }
-	| {
-			readonly kind: 'cache'
+			/** `null`: every harness. */
+			readonly harness: SummaryHarness | null
 			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
@@ -109,14 +89,6 @@ export type CliCommand =
 	  }
 	| {
 			readonly kind: 'skills'
-			readonly unusedOnly: boolean
-			readonly range: TimeRange
-			readonly noCache: boolean
-			readonly format: CliOutputFormat
-	  }
-	| {
-			readonly kind: 'work'
-			readonly filterRef: WorkRowKey | null
 			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
@@ -124,13 +96,6 @@ export type CliCommand =
 	| {
 			readonly kind: 'explain-break'
 			readonly requestId: RequestId
-			readonly noCache: boolean
-			readonly format: CliOutputFormat
-	  }
-	| {
-			readonly kind: 'explain-ref'
-			readonly ref: WorkRowKey
-			readonly range: TimeRange
 			readonly noCache: boolean
 			readonly format: CliOutputFormat
 	  }
@@ -144,7 +109,6 @@ export type CliCommand =
 	  }
 	| { readonly kind: 'spec-clauses'; readonly workerClass: WorkerClass | null; readonly format: CliOutputFormat }
 	| Exclude<GithubCliCommand, { readonly kind: 'error' }>
-	| { readonly kind: 'codex'; readonly range: TimeRange; readonly noCache: boolean; readonly format: CliOutputFormat }
 	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget-set'; readonly cap: BudgetCap | null }
@@ -161,6 +125,8 @@ export type CliCommand =
 	| { readonly kind: 'session'; readonly prefix: string; readonly noCache: boolean; readonly format: CliOutputFormat }
 	| { readonly kind: 'waits-now'; readonly at: number; readonly format: CliOutputFormat }
 	| { readonly kind: 'error'; readonly message: string }
+	/** A command this release removed: one line naming its replacement, exit 2. */
+	| { readonly kind: 'removed'; readonly message: string }
 
 function readPluginVersion(): string {
 	const manifestUrl = new URL('./orca-plugin.json', import.meta.url)
@@ -192,6 +158,29 @@ function parseFormatFlag(
 		return { matched: true, format: 'summary', conflict: false }
 	}
 	return { matched: false, format: current, conflict: false }
+}
+
+type SummaryHarness = 'claude' | 'codex'
+
+/** `program` grouping left the CLI; the worker's tools view still answers it. */
+const CLI_TOOLS_GROUP_BY: readonly ToolsGroupBy[] = ['tool', 'mcp']
+
+const REPOS_SCREEN = 'the Repos screen in the panel'
+const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
+	waste: 'agent-ledger summary',
+	cache: 'agent-ledger explain break <requestId>',
+	work: REPOS_SCREEN,
+	codex: 'agent-ledger summary --harness codex',
+}
+
+/** The removal notice for a command this release dropped, or `null` for a command that still exists. */
+function removedCommand(command: string, rest: readonly string[]): string | null {
+	const notice = (name: string, replacement: string) => `agent-ledger ${name} was removed; use ${replacement}`
+	if (Object.hasOwn(REMOVED_COMMANDS, command)) return notice(command, REMOVED_COMMANDS[command]!)
+	if (command === 'explain' && rest[0] === 'ref') return notice('explain ref', REPOS_SCREEN)
+	if (command === 'skills' && rest.includes('--unused')) return notice('skills --unused', 'agent-ledger skills')
+	if (command === 'tools' && rest.some((token, i) => token === '--by=program' || (token === '--by' && rest[i + 1] === 'program'))) return notice('tools --by program', 'agent-ledger tools --by tool')
+	return null
 }
 
 const BUDGET_SET_USAGE = 'budget set takes an amount, for example `budget set 400` or `budget set 600M --tokens --reset-day 15`'
@@ -335,22 +324,9 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return { kind: 'version' }
 	}
 
-	if (argv.length === 0 || argv[0]!.startsWith('-') || argv[0] === 'waste') {
-		const flagTokens = argv[0] === 'waste' ? argv.slice(1) : argv
-		const label = argv[0] === 'waste' ? 'waste' : ''
-		const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: label, nowMs })
-		if (!parsed.ok) {
-			return { kind: 'error', message: parsed.message }
-		}
-		return {
-			kind: 'waste',
-			range: parsed.range,
-			noCache: parsed.noCache,
-			format: parsed.format,
-		}
-	}
-
-	const [command, ...rest] = argv
+	const [command, ...rest] = argv.length === 0 || argv[0]!.startsWith('-') ? ['summary', ...argv] : argv
+	const removed = removedCommand(command!, rest)
+	if (removed !== null) return { kind: 'removed', message: removed }
 	if (command === 'doctor') {
 		const parsed = parseQueryFlags({
 			tokens: rest,
@@ -374,17 +350,20 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	if (command === 'summary') {
-		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'summary', nowMs })
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'summary', nowMs, extraValueFlags: new Set(['--harness']) })
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
-		return { kind: 'summary', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
-	}
-
-	if (command === 'codex') {
-		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'codex', nowMs })
-		if (!parsed.ok) return { kind: 'error', message: parsed.message }
-		return { kind: 'codex', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
+		let harness: SummaryHarness | null = null
+		for (let i = 0; i < parsed.extras.length; i += 1) {
+			const token = parsed.extras[i]!
+			const value = token === '--harness' ? parsed.extras[i + 1] : token.slice('--harness='.length)
+			if (token === '--harness') i += 1
+			if (harness !== null) return { kind: 'error', message: 'Duplicate option: --harness' }
+			if (value !== 'claude' && value !== 'codex') return { kind: 'error', message: `Invalid value for --harness: ${value || '(missing)'} (expected: claude|codex)` }
+			harness = value
+		}
+		return { kind: 'summary', harness, range: parsed.range, noCache: parsed.noCache, format: parsed.format }
 	}
 
 	if (command === 'windows') {
@@ -441,14 +420,6 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		return { kind: 'statusline-install', action: sub, dryRun: statuslineRest.length > 0 }
 	}
 
-	if (command === 'cache') {
-		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'cache', nowMs })
-		if (!parsed.ok) {
-			return { kind: 'error', message: parsed.message }
-		}
-		return { kind: 'cache', range: parsed.range, noCache: parsed.noCache, format: parsed.format }
-	}
-
 	if (command === 'tools') {
 		const parsed = parseQueryFlags({
 			tokens: rest,
@@ -464,11 +435,11 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			const token = parsed.extras[i]!
 			const rawBy = token === '--by' ? parsed.extras[i + 1] : token.slice('--by='.length)
 			if (token === '--by') i += 1
-			const matchedBy = TOOLS_GROUP_BY_VALUES.find((value) => value === rawBy)
+			const matchedBy = CLI_TOOLS_GROUP_BY.find((value) => value === rawBy)
 			if (matchedBy === undefined) {
 				return {
 					kind: 'error',
-					message: `Invalid value for --by: ${rawBy || '(missing)'} (expected: ${TOOLS_GROUP_BY_VALUES.join('|')})`,
+					message: `Invalid value for --by: ${rawBy || '(missing)'} (expected: ${CLI_TOOLS_GROUP_BY.join('|')})`,
 				}
 			}
 			by = matchedBy
@@ -483,65 +454,12 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 	}
 
 	if (command === 'skills') {
-		const parsed = parseQueryFlags({
-			tokens: rest,
-			commandLabel: 'skills',
-			nowMs,
-			extraFlags: new Set(['--unused']),
-		})
+		const parsed = parseQueryFlags({ tokens: rest, commandLabel: 'skills', nowMs })
 		if (!parsed.ok) {
 			return { kind: 'error', message: parsed.message }
 		}
-		const unusedOnly = parsed.extras.includes('--unused')
 		return {
 			kind: 'skills',
-			unusedOnly,
-			range: parsed.range,
-			noCache: parsed.noCache,
-			format: parsed.format,
-		}
-	}
-
-	if (command === 'work') {
-		const flagTokens: string[] = []
-		const positionals: string[] = []
-		for (let i = 0; i < rest.length; i += 1) {
-			const token = rest[i]!
-			if (token === '--since' || token === '--until') {
-				flagTokens.push(token)
-				if (i + 1 < rest.length) {
-					flagTokens.push(rest[i + 1]!)
-					i += 1
-				}
-				continue
-			}
-			if (token.startsWith('-')) {
-				flagTokens.push(token)
-				continue
-			}
-			positionals.push(token)
-		}
-		if (positionals.length > 1) {
-			return { kind: 'error', message: `Unexpected extra argument for work: ${positionals[1]}` }
-		}
-		const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'work', nowMs })
-		if (!parsed.ok) {
-			return { kind: 'error', message: parsed.message }
-		}
-		let filterRef: WorkRowKey | null = null
-		if (positionals.length === 1) {
-			const normalized = normalizeCliWorkRef(positionals[0]!)
-			if (normalized === null) {
-				return {
-					kind: 'error',
-					message: `Invalid work ref: ${positionals[0]} (expected ticket:KEY, pr:owner/repo#N, item:UID, or unattributed)`,
-				}
-			}
-			filterRef = normalized
-		}
-		return {
-			kind: 'work',
-			filterRef,
 			range: parsed.range,
 			noCache: parsed.noCache,
 			format: parsed.format,
@@ -571,7 +489,7 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		if (positionals.length === 0) {
 			return {
 				kind: 'error',
-				message: 'Missing explain target (expected: explain break <requestId> | explain ref <ref>)',
+				message: 'Missing explain target (expected: explain break <requestId>)',
 			}
 		}
 		const [target, id, ...extra] = positionals
@@ -592,32 +510,6 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 			return {
 				kind: 'explain-break',
 				requestId: id as RequestId,
-				noCache: parsed.noCache,
-				format: parsed.format,
-			}
-		}
-		if (target === 'ref') {
-			const parsed = parseQueryFlags({ tokens: flagTokens, commandLabel: 'explain', nowMs })
-			if (!parsed.ok) {
-				return { kind: 'error', message: parsed.message }
-			}
-			if (!id || id.length === 0) {
-				return { kind: 'error', message: 'Missing ref for explain ref' }
-			}
-			if (extra.length > 0) {
-				return { kind: 'error', message: `Unexpected extra argument for explain ref: ${extra[0]}` }
-			}
-			const normalized = normalizeCliWorkRef(id)
-			if (normalized === null) {
-				return {
-					kind: 'error',
-					message: `Invalid work ref: ${id} (expected ticket:KEY, pr:owner/repo#N, item:UID, or unattributed)`,
-				}
-			}
-			return {
-				kind: 'explain-ref',
-				ref: normalized,
-				range: parsed.range,
 				noCache: parsed.noCache,
 				format: parsed.format,
 			}
@@ -1043,79 +935,6 @@ export function formatDoctorView(view: DoctorView, format: CliOutputFormat): str
 	return lines.join('\n')
 }
 
-export function formatCacheView(view: CacheView, format: CliOutputFormat): string {
-	if (format === 'json') {
-		return JSON.stringify(view, null, 2)
-	}
-
-	const t = view.totals
-	const w = view.writeSplit
-	const rec = view.recommendation
-	const idle = view.idleResume.totals
-	const snapshotsUsed =
-		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
-
-	const lines = [
-		`price_snapshot_used: ${snapshotsUsed}`,
-		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
-		`counts_basis: ${t.countsBasis}`,
-		`pairs: ${t.pairs}`,
-		`breaks: ${t.breaks} (partial=${t.partialBreaks} ${formatPct(t.partialCountShare)}, full=${t.fullBreaks})`,
-		`partial_waste_share: ${formatPct(t.partialWasteShare)}`,
-		`rewrite_tokens: ${t.rewriteTokens} (${t.countsBasis})`,
-		`waste_usd: ${formatUsd(t.wasteUsd)} (${t.wasteBasis})`,
-		`unpriced_breaks: ${t.unpricedBreaks}`,
-		`low_confidence_breaks: ${t.lowConfidenceBreaks}`,
-		`skipped_partial_usage_requests: ${t.skippedPartialUsageRequests}`,
-		`recommendation: ${rec.kind} gross=${formatUsd(rec.grossUsd)} premium=${formatUsd(rec.premiumUsd)} net=${formatUsd(rec.netUsd)} (${rec.basis})`,
-		`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`,
-		`write_split (${w.basis}): total=${w.totalWriteTokens} growth=${w.growthTokens} (${formatPct(w.growthShare)}) rewrite=${w.rewriteTokens} (${formatPct(w.rewriteShare)}) cold_start=${w.coldStartTokens} (${formatPct(w.coldStartShare)})`,
-		`idle_resume: threads=${idle.threads} breaks=${idle.breaks} rewrite=${idle.rewriteTokens} waste=${formatUsd(idle.wasteUsd)} (${idle.wasteBasis})`,
-	]
-
-	lines.push('by_cause:')
-	for (const row of view.byCause) {
-		lines.push(
-			`  ${row.cause}: breaks=${row.breaks} (partial=${row.partialBreaks} full=${row.fullBreaks} low_conf=${row.lowConfidenceBreaks}) rewrite=${row.rewriteTokens} waste=${formatUsd(row.wasteUsd)} (${formatPct(row.wasteShare)}, ${row.wasteBasis})`,
-		)
-	}
-
-	lines.push('by_thread_class:')
-	for (const row of view.byThreadClass) {
-		lines.push(
-			`  ${row.threadClass}: pairs=${row.pairs} breaks=${row.breaks} (partial=${row.partialBreaks} full=${row.fullBreaks}) rewrite=${row.rewriteTokens} waste=${formatUsd(row.wasteUsd)} (${row.wasteBasis})`,
-		)
-	}
-
-	lines.push('ttl_counterfactual:')
-	for (const row of view.ttlCounterfactual) {
-		const incompleteSuffix = row.incomplete ? ` incomplete=yes` : ''
-		lines.push(
-			`  ${row.threadClass} (${row.currentTier}->${row.candidateTier}): eligible=${row.eligibleEvents} gross=${formatUsd(row.grossSavingUsd)} premium=${formatUsd(row.premiumUsd)} net=${formatUsd(row.netSavingUsd)} recommend=${row.recommendChange ? 'yes' : 'no'}${incompleteSuffix} (${row.basis})`,
-		)
-	}
-
-	if (format === 'text' && view.worstBreaks.length > 0) {
-		lines.push('worst_breaks:')
-		for (const ev of view.worstBreaks) {
-			lines.push(
-				`  ${sanitizeTerminalLabel(ev.requestId)} class=${ev.threadClass} cause=${ev.cause} kind=${ev.kind} conf=${ev.confidence} gap=${formatDurationMs(ev.gapMs)} rewrite=${ev.rewriteTokens} waste=${formatUsd(ev.wasteUsd)} (${ev.wasteBasis})`,
-			)
-		}
-	}
-
-	if (format === 'text' && view.idleResume.threads.length > 0) {
-		lines.push('idle_resume_threads:')
-		for (const row of view.idleResume.threads) {
-			lines.push(
-				`  ${sanitizeTerminalLabel(row.thread)} breaks=${row.breaks} max_gap=${formatDurationMs(row.maxGapMs)} rewrite=${row.rewriteTokens} waste=${formatUsd(row.wasteUsd)} (${row.wasteBasis})`,
-			)
-		}
-	}
-
-	return lines.join('\n')
-}
-
 export function formatExplainBreakView(view: ExplainBreakView, format: CliOutputFormat): string {
 	if (format === 'json') {
 		return JSON.stringify(view, null, 2)
@@ -1252,114 +1071,44 @@ export function formatToolsView(view: ToolsView, format: CliOutputFormat): strin
 	return lines.join('\n')
 }
 
-export function formatSkillsView(view: SkillsView, format: CliOutputFormat): string {
-	if (format === 'json') {
-		return JSON.stringify(view, null, 2)
-	}
-
+/** What `skills` shows: catalogs and invocations, counts only. Costs of skills left the CLI with the Waste screen. */
+function skillCounts(view: SkillsView) {
 	const t = view.totals
-	const rec = view.recommendation
-	const nm = view.nameMatch
-	const snapshotsUsed =
-		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
-
-	const lines = [
-		`filter: ${view.unusedOnly ? 'unused' : 'all'}`,
-		`price_snapshot_used: ${snapshotsUsed}`,
-		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
-		`counts_basis: ${t.countsBasis}`,
-		`distinct_catalogs: ${t.distinctCatalogs}`,
-		`threads_with_catalog: ${t.threadsWithCatalog} (main=${t.mainThreadsWithCatalog} subagent=${t.subagentThreadsWithCatalog} workflow=${t.workflowThreadsWithCatalog})`,
-		`skills: total=${t.totalSkills} listed=${t.listedSkills} invoked=${t.invokedSkills} unused=${t.unusedSkills} dead_weight=${t.deadWeightSkills} invocations=${t.invocations}`,
-		`catalog_context_tokens: ${Math.round(t.catalogCarriedTokens)} / ${Math.round(t.totalContextTokens)} (${formatPct(t.catalogContextShare)})`,
-		`catalog_thread_split: main=${formatPct(t.catalogMainShare)} subagent=${formatPct(t.catalogSubagentShare)} cost=${formatUsd(t.catalogCarryCostUsd)} (${t.catalogCarryBasis})`,
-		`unused_skill_context_tax: tokens=${Math.round(t.taxTokens)} usd=${formatUsd(t.taxCostUsd)} (main=${formatUsd(t.mainTaxCostUsd)} subagent=${formatUsd(t.subagentTaxCostUsd)} workflow=${formatUsd(t.workflowTaxCostUsd)} ${t.taxBasis})`,
-		`dead_weight_tax: skills=${t.deadWeightSkills} tokens=${Math.round(t.deadWeightTaxTokens)} usd=${formatUsd(t.deadWeightTaxCostUsd)} (${t.deadWeightTaxBasis})`,
-		`body_carry: own=${Math.round(t.bodyCarryOwnTokens)} carried=${Math.round(t.bodyCarryTokens)} usd=${formatUsd(t.bodyCarryCostUsd)} (${t.bodyCarryBasis})`,
-		`work_under_skills: requests=${t.workRequests} usd=${formatUsd(t.workCostUsd)} (${t.workBasis})`,
-		`entry_chars_distribution: p10=${Math.round(t.entryCharsP10)} p50=${Math.round(t.entryCharsP50)} p90=${Math.round(t.entryCharsP90)}`,
-		`name_match: matched=${nm.matchedPairs}/${nm.invokedPairs} (${formatPct(nm.matchRatio)} unlisted_threads=${nm.unlistedThreadPairs} unmatched=${nm.unmatchedPairs} ${nm.basis})`,
-		`recommendation: ${rec.kind} dead_weight=${rec.deadWeightSkills} unused=${rec.unusedSkills} threads=${rec.affectedThreads} gross=${formatUsd(rec.grossUsd)} net=${formatUsd(rec.netUsd)} (${rec.basis})`,
-		`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`,
-	]
-
-	if (view.byThreadClass.length > 0) {
-		lines.push('by_thread_class:')
-		for (const row of view.byThreadClass) {
-			lines.push(
-				`  ${row.threadClass}: threads=${row.threadsWithCatalog} catalog_tokens=${Math.round(row.catalogCarriedTokens)} (${formatPct(row.catalogShareOfCatalog)} of catalog, ${formatPct(row.catalogContextShare)} of context) catalog_usd=${formatUsd(row.catalogCarryCostUsd)} tax_usd=${formatUsd(row.taxCostUsd)} (${row.basis})`,
-			)
-		}
+	return {
+		view: 'skills' as const,
+		range: view.range,
+		countsBasis: t.countsBasis,
+		totals: {
+			distinctCatalogs: t.distinctCatalogs,
+			threadsWithCatalog: t.threadsWithCatalog,
+			skills: t.totalSkills,
+			listed: t.listedSkills,
+			invoked: t.invokedSkills,
+			unused: t.unusedSkills,
+			invocations: t.invocations,
+		},
+		rows: [...view.rows]
+			.sort((a, b) => b.invocations - a.invocations || b.listedThreads - a.listedThreads || a.name.localeCompare(b.name))
+			.map((row) => ({ name: row.name, listedThreads: row.listedThreads, mainThreads: row.mainThreads, subagentThreads: row.subagentThreads, invokedThreads: row.invokedThreads, invocations: row.invocations })),
 	}
-
-	if (format === 'summary') {
-		return lines.join('\n')
-	}
-
-	if (view.totalRows > view.rows.length) {
-		lines.push(
-			`showing: ${view.rows.length} of ${view.totalRows} skills (top ${view.rows.length} by tax/body/work; sorting applies to displayed rows)`,
-		)
-	}
-	lines.push(view.unusedOnly ? 'unused_skills:' : 'skills_rows:')
-	for (const row of view.rows) {
-		const status = row.deadWeight ? 'dead_weight' : row.invocations === 0 ? 'unused' : 'active'
-		lines.push(
-			`  ${sanitizeTerminalLabel(row.name)}: status=${status} threads=${row.listedThreads} (main=${row.mainThreads} subagent=${row.subagentThreads}) invocations=${row.invocations} work=${formatUsd(row.workCostUsd)} (${row.workBasis}) body_carry=${formatUsd(row.bodyCarryCostUsd)} (${row.bodyCarryBasis}) tax=${formatUsd(row.taxCostUsd)} (main=${formatUsd(row.mainTaxCostUsd)} subagent=${formatUsd(row.subagentTaxCostUsd)} ${row.taxBasis})`,
-		)
-	}
-
-	return lines.join('\n')
 }
 
-export function formatWasteView(view: WasteView, format: CliOutputFormat): string {
-	if (format === 'json') {
-		return JSON.stringify(view, null, 2)
-	}
-
-	const t = view.totals
-	const snapshotsUsed =
-		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
-	const spanDaysLabel = view.spanDays !== null ? view.spanDays.toFixed(1) : 'n/a'
-	const spanWeeksLabel = view.spanWeeks !== null ? view.spanWeeks.toFixed(2) : 'n/a'
-	const formatPerWeek = (usd: number | null): string =>
-		usd === null ? 'n/a' : `${formatUsd(usd)}/wk`
-
-	const overlapTag = t.driversMayOverlap ? ' (non-additive; drivers may overlap)' : ''
+export function formatSkillsView(view: SkillsView, format: CliOutputFormat): string {
+	const counts = skillCounts(view)
+	if (format === 'json') return JSON.stringify(counts, null, 2)
+	const t = counts.totals
 	const lines = [
-		`range: ${view.range.label}`,
-		`span_days: ${spanDaysLabel}`,
-		`span_weeks: ${spanWeeksLabel}`,
-		`price_snapshot_used: ${snapshotsUsed}`,
-		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
-		`counts_basis: ${t.countsBasis}`,
-		`threads_in_range: ${t.threadsInRange}`,
-		`requests_in_range: ${t.requestsInRange}`,
-		`api_equivalent_usd: ${formatUsd(t.totalApiEquivalentUsd)} (${t.totalApiEquivalentBasis})`,
-		`drivers: ${t.driverCount} (ttl_switches_recommended=${t.ttlSwitchesRecommended})`,
-		`top_driver_net_per_week_usd: ${view.topDriver ? `${formatPerWeek(view.topDriver.netPerWeekUsd)} (${view.topDriver.basis})` : 'n/a'}`,
-		`driver_gross_sum_usd: ${formatUsd(t.totalGrossUsd)}${overlapTag}`,
-		`driver_premium_sum_usd: ${formatUsd(t.totalPremiumUsd)}`,
-		`driver_net_sum_usd: ${formatUsd(t.totalNetUsd)}${overlapTag}`,
-		`driver_net_per_week_sum_usd: ${formatPerWeek(t.totalNetPerWeekUsd)} (${t.basis})${overlapTag}`,
+		`counts_basis: ${counts.countsBasis}`,
+		`distinct_catalogs: ${t.distinctCatalogs}`,
+		`threads_with_catalog: ${t.threadsWithCatalog}`,
+		`skills: total=${t.skills} listed=${t.listed} invoked=${t.invoked} unused=${t.unused} invocations=${t.invocations}`,
 	]
-
-	if (view.drivers.length === 0) {
-		lines.push('ranked_drivers: none')
-		return lines.join('\n')
+	if (format === 'summary') return lines.join('\n')
+	if (view.totalRows > view.rows.length) lines.push(`showing: ${view.rows.length} of ${view.totalRows} skills`)
+	lines.push('skills_rows:')
+	for (const row of counts.rows) {
+		lines.push(`  ${sanitizeTerminalLabel(row.name)}: threads=${row.listedThreads} (main=${row.mainThreads} subagent=${row.subagentThreads}) invoked_threads=${row.invokedThreads} invocations=${row.invocations}`)
 	}
-
-	lines.push('ranked_drivers:')
-	for (let i = 0; i < view.drivers.length; i += 1) {
-		const d = view.drivers[i]!
-		lines.push(
-			`  ${i + 1}. ${d.id} [${d.sourceView}] gross=${formatUsd(d.grossUsd)} premium=${formatUsd(d.premiumUsd)} net=${formatUsd(d.netUsd)} net_per_week=${formatPerWeek(d.netPerWeekUsd)} (${d.basis}) | ${sanitizeTerminalLabel(d.evidence)}`,
-		)
-		if (format === 'text') {
-			lines.push(`     action: ${sanitizeTerminalLabel(d.action)}`)
-		}
-	}
-
 	return lines.join('\n')
 }
 
@@ -1385,135 +1134,9 @@ export function formatSpecClauses(table: readonly SpecClause[], workerClass: Wor
 	return clauses.map((clause) => `${clause.id}: ${clause.why}`).join('\n')
 }
 
-export function formatWorkView(view: WorkView, format: CliOutputFormat): string {
-	if (format === 'json') {
-		return JSON.stringify(view, null, 2)
-	}
-
-	const t = view.totals
-	const rec = view.recommendation
-	const snapshotsUsed =
-		view.priceSnapshotIdsUsed.length > 0 ? view.priceSnapshotIdsUsed.join(',') : 'none'
-
-	const lines = [
-		`range: ${view.range.label}`,
-		`price_snapshot_used: ${snapshotsUsed}`,
-		`latest_price_snapshot: ${view.latestAvailableSnapshotId ?? 'none'}`,
-		`counts_basis: ${t.countsBasis}`,
-		`refs: total=${t.totalRefs} exact=${t.exactRefs} inferred=${t.inferredRefs} mixed=${t.mixedRefs} conflicts=${t.conflictRefs}`,
-		`threads: ${t.threads}`,
-		`requests: ${t.requests} (priced=${t.pricedRequests} unpriced=${t.unpricedRequests} exact=${t.exactRequests} inferred=${t.inferredRequests} unattributed=${t.unattributedRequests})`,
-		`total_api_equivalent_usd: ${formatUsd(t.totalCostUsd)} (${t.totalCostBasis})`,
-		`exact_usd: ${formatUsd(t.exactCostUsd)} (${formatPct(t.exactShare)})`,
-		`inferred_usd: ${formatUsd(t.inferredCostUsd)} (${formatPct(t.inferredShare)})`,
-		`unattributed_usd: ${formatUsd(t.unattributedCostUsd)} (${formatPct(t.unattributedShare)})`,
-		`cache_waste_usd: ${formatUsd(t.cacheWasteUsd)} (breaks=${t.cacheBreaks} ${t.cacheWasteBasis})`,
-		`recommendation: ${rec.kind} non_exact=${formatPct(rec.nonExactShare)} unattributed=${formatPct(rec.unattributedShare)} conflicts=${rec.conflictRefs} (${rec.basis})`,
-		`recommendation_action: ${sanitizeTerminalLabel(rec.action)}`,
-	]
-
-	if (format === 'summary') {
-		return lines.join('\n')
-	}
-
-	if (view.filterRef !== null) {
-		lines.push(`filter_ref: ${sanitizeTerminalLabel(view.filterRef)}`)
-	}
-	if (view.totalRows > view.rows.length) {
-		lines.push(`showing: ${view.rows.length} of ${view.totalRows} rows`)
-	}
-
-	lines.push('by_ref:')
-	for (const row of view.rows) {
-		const sourcesLabel = row.sources.length > 0 ? row.sources.join(',') : 'none'
-		const conflictTag = row.conflict ? ' conflict=yes' : ''
-		lines.push(
-			`  ${sanitizeTerminalLabel(row.ref)}: total=${formatUsd(row.totalCostUsd)} (${formatPct(row.costShare)}) exact=${formatUsd(row.exactCostUsd)} inferred=${formatUsd(row.inferredCostUsd)} threads=${row.threads} subagent=${formatPct(row.subagentShare)} coord=${formatPct(row.coordinationShare)} cache_waste=${formatUsd(row.cacheWasteUsd)} sources=${sourcesLabel}${conflictTag} (${row.basis})`,
-		)
-	}
-
-	return lines.join('\n')
-}
-
-export function formatExplainRefView(view: ExplainRefView, format: CliOutputFormat): string {
-	if (format === 'json') {
-		return JSON.stringify(view, null, 2)
-	}
-
-	const res = view.result
-	if (res.status === 'not_found') {
-		const lines = ['status: not_found']
-		if (format === 'text') {
-			lines.push(`ref: ${sanitizeTerminalLabel(res.ref)}`)
-		}
-		return lines.join('\n')
-	}
-
-	const row = res.row
-	const lines = ['status: found', `range: ${view.range.label}`]
-	if (format === 'text') {
-		lines.push(`ref: ${sanitizeTerminalLabel(res.ref)}`)
-	}
-	lines.push(
-		`total_usd: ${formatUsd(row.totalCostUsd)} (${row.basis})`,
-		`exact_usd: ${formatUsd(row.exactCostUsd)}`,
-		`inferred_usd: ${formatUsd(row.inferredCostUsd)}`,
-		`unattributed_usd: ${formatUsd(row.unattributedCostUsd)}`,
-		`requests: ${row.requests} (exact=${row.exactRequests} inferred=${row.inferredRequests} unpriced=${row.unpricedRequests})`,
-		`threads: ${row.threads} (subagent=${row.subagentThreads} coord=${row.coordinationThreads})`,
-		`subagent_share: ${formatPct(row.subagentShare)}`,
-		`coordination_share: ${formatPct(row.coordinationShare)}`,
-		`cache_waste_usd: ${formatUsd(row.cacheWasteUsd)} (breaks=${row.cacheBreaks} ${row.cacheWasteBasis})`,
-		`sources: ${row.sources.length > 0 ? row.sources.join(',') : 'none'}`,
-		`conflict: ${row.conflict ? 'yes' : 'no'} (details=${res.conflicts.length})`,
-		`evidence_items: ${res.evidenceChain.length}`,
-		`price_snapshot_used: ${view.priceSnapshotId ?? 'none'}`,
-	)
-
-	if (format === 'summary') {
-		return lines.join('\n')
-	}
-
-	if (res.conflicts.length > 0) {
-		lines.push('conflicts:')
-		for (const c of res.conflicts) {
-			lines.push(
-				`  thread=${sanitizeTerminalLabel(c.thread)} seq=${c.seq} winner=${sanitizeTerminalLabel(c.winnerRef)} (${c.winnerSource}) vs ${sanitizeTerminalLabel(c.otherRef)} (${c.otherSource})`,
-			)
-		}
-	}
-
-	if (res.threads.length > 0) {
-		lines.push('threads_breakdown:')
-		for (const t of res.threads) {
-			const role = t.isCoordination ? 'coord' : t.threadClass
-			lines.push(
-				`  ${sanitizeTerminalLabel(t.thread)} [${role}] reqs=${t.requests} total=${formatUsd(t.totalCostUsd)} exact=${formatUsd(t.exactCostUsd)} inferred=${formatUsd(t.inferredCostUsd)} cache_waste=${formatUsd(t.cacheWasteUsd)} sources=${t.sources.join(',') || 'none'} (${t.basis})`,
-			)
-		}
-	}
-
-	if (res.evidenceChain.length > 0) {
-		lines.push('evidence_chain:')
-		for (const item of res.evidenceChain) {
-			const inheritTag =
-				item.inheritedFrom !== null
-					? ` inherited_from=${sanitizeTerminalLabel(item.inheritedFrom)}@${item.spawnSeq ?? 0}`
-					: ''
-			const stateTag = item.conflicting ? ' [conflict]' : item.active ? ' [active]' : ''
-			lines.push(
-				`  rank=${item.rank} (${item.basis}) ${item.source} from_seq=${item.fromSeq} ref=${sanitizeTerminalLabel(item.ref)} thread=${sanitizeTerminalLabel(item.thread)}${inheritTag}${stateTag}`,
-			)
-		}
-	}
-
-	return lines.join('\n')
-}
-
 const USAGE = [
 	'Usage:',
-	'  agent-ledger [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
-	'  agent-ledger waste [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger [summary] [--harness claude|codex] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger --version',
 	'  agent-ledger sync [--rebuild|--orca] [--json|--summary]',
 	'  agent-ledger sync --github [--repo owner/name] [--since 7d|30d|all|<ISO>] [--json|--summary]',
@@ -1525,19 +1148,14 @@ const USAGE = [
 	'  agent-ledger claude-usage-api enable | disable | status',
 	'  agent-ledger statusline install [--dry-run] | statusline uninstall [--dry-run]',
 	'  agent-ledger statusline record   (reads the Claude Code statusline JSON on stdin; the installed statusline runs it)',
-	'  agent-ledger codex [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
-	'  agent-ledger summary [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
-	'  agent-ledger cache [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
-	'  agent-ledger tools [--by tool|program|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
-	'  agent-ledger skills [--unused] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
-	'  agent-ledger work [REF] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger tools [--by tool|mcp] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
+	'  agent-ledger skills [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger explain break <requestId> [--no-cache] [--json|--summary]',
 	'  agent-ledger sessions [--project <name>] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger session <id-prefix> [--no-cache] [--json]',
 	'  agent-ledger spec lint <file> [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger spec clauses [--class implementation|arena|retro] [--json|--summary]',
 	'  agent-ledger waits --now [--at <ISO>] [--json|--summary]',
-	'  agent-ledger explain ref <ref> [--since 7d|30d|all|<ISO>] [--until <ISO>] [--no-cache] [--json|--summary]',
 	'  agent-ledger doctor --runtime [--json|--summary]',
 	'  agent-ledger doctor [--no-cache] [--since 7d|30d|all|<ISO>] [--until <ISO>] [--json|--summary]',
 ].join('\n')
@@ -1570,33 +1188,6 @@ export async function runCli(
 			const result = await probe()
 			io.stdout(formatProbe(result, command.format))
 			return result.ok ? 0 : 1
-		}
-		case 'waste': {
-			const synced = await loadClaudeFromCache({
-				...syncOptions,
-				noCache: command.noCache,
-				includeAdditions: true,
-				includeCatalogs: true,
-				includePrefixMutations: true,
-				includeSkillInvocations: true,
-				includeCostStates: false,
-				includeParseErrors: false,
-				includeEvidence: false,
-				includeDispatches: false,
-			})
-			const view = buildWasteView({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				catalogs: synced.catalogs,
-				invocations: synced.skillInvocations,
-				prefixMutations: synced.prefixMutations,
-				snapshots: synced.snapshots,
-				range: command.range,
-				nowMs,
-			})
-			io.stdout(formatWasteView(view, command.format))
-			return 0
 		}
 		case 'doctor': {
 			const synced = await loadClaudeFromCache({
@@ -1655,37 +1246,16 @@ export async function runCli(
 				includeEvidence: false,
 				includeDispatches: false,
 			})
+			const harness = command.harness
+			const threads = harness === null ? synced.threads : synced.threads.filter((thread) => thread.provider === harness)
+			const kept = new Set(threads.map((thread) => thread.id))
 			const view = buildSummaryView({
-				threads: synced.threads,
-				requests: synced.requests,
+				threads,
+				requests: harness === null ? synced.requests : synced.requests.filter((request) => kept.has(request.thread)),
 				snapshots: synced.snapshots,
 				range: command.range,
 			})
 			io.stdout(formatSummaryView(view, command.format))
-			return 0
-		}
-		case 'cache': {
-			const synced = await loadClaudeFromCache({
-				...syncOptions,
-				noCache: command.noCache,
-				includeAdditions: false,
-				includeCatalogs: false,
-				includePrefixMutations: true,
-				includeSkillInvocations: false,
-				includeCostStates: false,
-				includeParseErrors: false,
-				includeEvidence: false,
-				includeDispatches: false,
-			})
-			const view = buildCacheView({
-				threads: synced.threads,
-				requests: synced.requests,
-				prefixMutations: synced.prefixMutations,
-				snapshots: synced.snapshots,
-				range: command.range,
-				nowMs,
-			})
-			io.stdout(formatCacheView(view, command.format))
 			return 0
 		}
 		case 'tools': {
@@ -1733,39 +1303,11 @@ export async function runCli(
 				catalogs: synced.catalogs,
 				invocations: synced.skillInvocations,
 				snapshots: synced.snapshots,
-				unusedOnly: command.unusedOnly,
+				unusedOnly: false,
 				range: command.range,
 				nowMs,
 			})
 			io.stdout(formatSkillsView(view, command.format))
-			return 0
-		}
-		case 'work': {
-			const synced = await loadClaudeFromCache({
-				...syncOptions,
-				noCache: command.noCache,
-				includeAdditions: true,
-				includeCatalogs: false,
-				includePrefixMutations: true,
-				includeSkillInvocations: false,
-				includeCostStates: false,
-				includeParseErrors: false,
-				includeEvidence: true,
-				includeDispatches: true,
-			})
-			const view = buildWorkView({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				evidence: synced.evidence,
-				dispatches: synced.dispatches,
-				prefixMutations: synced.prefixMutations,
-				snapshots: synced.snapshots,
-				filterRef: command.filterRef,
-				range: command.range,
-				nowMs,
-			})
-			io.stdout(formatWorkView(view, command.format))
 			return 0
 		}
 		case 'explain-break': {
@@ -1789,34 +1331,6 @@ export async function runCli(
 				requestId: command.requestId,
 			})
 			io.stdout(formatExplainBreakView(view, command.format))
-			return view.result.status === 'not_found' ? 1 : 0
-		}
-		case 'explain-ref': {
-			const synced = await loadClaudeFromCache({
-				...syncOptions,
-				noCache: command.noCache,
-				includeAdditions: true,
-				includeCatalogs: false,
-				includePrefixMutations: true,
-				includeSkillInvocations: false,
-				includeCostStates: false,
-				includeParseErrors: false,
-				includeEvidence: true,
-				includeDispatches: true,
-			})
-			const view = buildExplainRefView({
-				threads: synced.threads,
-				requests: synced.requests,
-				additions: synced.additions,
-				evidence: synced.evidence,
-				dispatches: synced.dispatches,
-				prefixMutations: synced.prefixMutations,
-				snapshots: synced.snapshots,
-				ref: command.ref,
-				range: command.range,
-				nowMs,
-			})
-			io.stdout(formatExplainRefView(view, command.format))
 			return view.result.status === 'not_found' ? 1 : 0
 		}
 		case 'sync-orca': {
@@ -1850,40 +1364,6 @@ export async function runCli(
 			return await runSyncGithub(command, syncOptions, io)
 		case 'prs':
 			return await runPrs(command, syncOptions, io)
-		case 'codex': {
-			if (command.noCache) {
-				io.stderr('codex reads the cache only; drop --no-cache')
-				return 2
-			}
-			const synced = await loadClaudeFromCache({
-				...syncOptions,
-				includeCodex: true,
-				includeAdditions: false,
-				includeCatalogs: false,
-				includePrefixMutations: false,
-				includeSkillInvocations: false,
-				includeCostStates: false,
-				includeParseErrors: false,
-				includeTimeline: true,
-			})
-			const store = new CacheStore(syncOptions)
-			try {
-				const view = buildCodexView({
-					threads: synced.threads,
-					requests: synced.requests,
-					codex: synced.codex?.threads ?? [],
-					toolSpans: synced.timeline.toolSpans,
-					wakes: synced.timeline.wakes,
-					errors: synced.timeline.errors,
-					windowSamples: store.loadWindowSamples(),
-					range: command.range,
-				})
-				io.stdout(formatCodexView(view, command.format))
-			} finally {
-				store.close()
-			}
-			return 0
-		}
 		case 'windows': {
 			const data = await loadPlanData(syncOptions, nowMs)
 			io.stdout(
@@ -1992,6 +1472,10 @@ export async function runCli(
 		case 'error': {
 			io.stderr(command.message)
 			io.stderr(USAGE)
+			return 2
+		}
+		case 'removed': {
+			io.stderr(command.message)
 			return 2
 		}
 	}

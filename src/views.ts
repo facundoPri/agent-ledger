@@ -3,8 +3,6 @@ import type {
 	Catalog,
 	ClaudeThreadClass,
 	CostStateObservation,
-	Dispatch,
-	Evidence,
 	MetricBasis,
 	ModelId,
 	ParseErrorRecord,
@@ -21,19 +19,7 @@ import type {
 	TimelineFacts,
 	TokenCounts,
 } from './domain.ts'
-import {
-	analyzeCacheBreaks,
-	explainCacheBreak,
-	type CacheBreakEvent,
-	type CacheCauseRow,
-	type CacheRecommendation,
-	type CacheThreadClassRow,
-	type ExplainBreakResult,
-	type IdleResumeSummary,
-	type IdleResumeThread,
-	type TtlCounterfactualRow,
-	type WriteSplitSummary,
-} from './engine/breaks.ts'
+import { explainCacheBreak, type ExplainBreakResult } from './engine/breaks.ts'
 import {
 	checkCostStatePrices,
 	priceRequest,
@@ -71,21 +57,6 @@ import {
 	type ToolSummaryRow,
 	type TopToolResultRow,
 } from './engine/tools.ts'
-import {
-	analyzeWaste,
-	type WasteDriver,
-	type WasteTotals,
-} from './engine/waste.ts'
-import {
-	analyzeWork,
-	explainRef,
-	type ExplainRefResult,
-	type WorkRecommendation,
-	type WorkRow,
-	type WorkRowKey,
-	type WorkTotals,
-} from './engine/work.ts'
-
 export type SummaryThreadClass = ClaudeThreadClass | 'other'
 
 export interface SummaryTokenTotals {
@@ -822,101 +793,12 @@ export function buildDoctorView(params: {
 	}
 }
 
-export const CACHE_VIEW_WORST_LIMIT = 20
-export const CACHE_VIEW_IDLE_RESUME_LIMIT = 20
-
-export interface CacheView {
-	readonly view: 'cache'
-	readonly generatedAt: number
-	readonly range?: TimeRange
-	readonly priceSnapshotId: string | null
-	readonly priceSnapshotIdsUsed: readonly string[]
-	readonly latestAvailableSnapshotId: string | null
-	readonly spanDays: number | null
-	readonly spanWeeks?: number | null
-	readonly recommendation: CacheRecommendation
-	readonly totals: {
-		readonly countsBasis: MetricBasis
-		readonly pairs: number
-		readonly breaks: number
-		readonly partialBreaks: number
-		readonly fullBreaks: number
-		readonly partialCountShare: number
-		readonly partialWasteShare: number | null
-		readonly rewriteTokens: number
-		readonly wasteUsd: number | null
-		readonly wasteBasis: MetricBasis
-		readonly unpricedBreaks: number
-		readonly lowConfidenceBreaks: number
-		readonly skippedPartialUsageRequests: number
-	}
-	readonly byCause: readonly CacheCauseRow[]
-	readonly byThreadClass: readonly CacheThreadClassRow[]
-	readonly writeSplit: WriteSplitSummary
-	readonly ttlCounterfactual: readonly TtlCounterfactualRow[]
-	readonly idleResume: {
-		readonly totals: IdleResumeSummary
-		readonly threads: readonly IdleResumeThread[]
-	}
-	readonly worstBreaks: readonly CacheBreakEvent[]
-}
-
 export interface ExplainBreakView {
 	readonly view: 'explain_break'
 	readonly generatedAt: number
 	readonly priceSnapshotId: string | null
 	readonly latestAvailableSnapshotId: string | null
 	readonly result: ExplainBreakResult
-}
-
-export function buildCacheView(params: {
-	readonly threads: readonly Thread[]
-	readonly requests: readonly Request[]
-	readonly prefixMutations?: readonly PrefixMutationEvent[]
-	readonly snapshots: readonly PriceSnapshot[]
-	readonly range?: TimeRange
-	readonly nowMs?: number
-	readonly generatedAt?: number
-	readonly maxWorstBreaks?: number
-	readonly maxIdleResumeThreads?: number
-}): CacheView {
-	const range = params.range ?? ALL_TIME_RANGE
-	const generatedAt = params.generatedAt ?? Date.now()
-	const nowMs = params.nowMs ?? generatedAt
-	const maxWorstBreaks = params.maxWorstBreaks ?? CACHE_VIEW_WORST_LIMIT
-	const maxIdleResumeThreads = params.maxIdleResumeThreads ?? CACHE_VIEW_IDLE_RESUME_LIMIT
-	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
-	const analysis = analyzeCacheBreaks({
-		threads: params.threads,
-		requests: params.requests,
-		prefixMutations: params.prefixMutations,
-		snapshots: params.snapshots,
-		range,
-		nowMs,
-	})
-	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
-
-	return {
-		view: 'cache',
-		generatedAt,
-		range,
-		priceSnapshotId,
-		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
-		latestAvailableSnapshotId,
-		spanDays: analysis.spanDays,
-		spanWeeks: analysis.spanWeeks,
-		recommendation: analysis.recommendation,
-		totals: analysis.totals,
-		byCause: analysis.byCause,
-		byThreadClass: analysis.byThreadClass,
-		writeSplit: analysis.writeSplit,
-		ttlCounterfactual: analysis.ttlCounterfactual,
-		idleResume: {
-			totals: analysis.idleResumeTotals,
-			threads: analysis.idleResumeThreads.slice(0, maxIdleResumeThreads),
-		},
-		worstBreaks: analysis.breaks.slice(0, maxWorstBreaks),
-	}
 }
 
 export function buildExplainBreakView(params: {
@@ -1092,68 +974,6 @@ export function buildSkillsView(params: {
 	}
 }
 
-export interface WasteView {
-	readonly view: 'waste'
-	readonly generatedAt: number
-	readonly range: TimeRange
-	readonly priceSnapshotId: string | null
-	readonly priceSnapshotIdsUsed: readonly string[]
-	readonly latestAvailableSnapshotId: string | null
-	readonly spanDays: number | null
-	readonly spanWeeks: number | null
-	readonly totals: WasteTotals
-	readonly topDriver: WasteDriver | null
-	readonly drivers: readonly WasteDriver[]
-}
-
-export function buildWasteView(params: {
-	readonly threads: readonly Thread[]
-	readonly requests: readonly Request[]
-	readonly additions: readonly Addition[]
-	readonly catalogs: readonly Catalog[]
-	readonly invocations?: readonly SkillInvocation[]
-	readonly prefixMutations?: readonly PrefixMutationEvent[]
-	readonly snapshots: readonly PriceSnapshot[]
-	readonly range?: TimeRange
-	readonly nowMs?: number
-	readonly ledger?: LedgerAnalysis
-	readonly generatedAt?: number
-}): WasteView {
-	const range = params.range ?? ALL_TIME_RANGE
-	const generatedAt = params.generatedAt ?? Date.now()
-	const nowMs = params.nowMs ?? generatedAt
-	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
-	const analysis = analyzeWaste({
-		threads: params.threads,
-		requests: params.requests,
-		additions: params.additions,
-		catalogs: params.catalogs,
-		invocations: params.invocations,
-		prefixMutations: params.prefixMutations,
-		snapshots: params.snapshots,
-		range,
-		nowMs,
-		ledger: params.ledger,
-	})
-	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
-
-	return {
-		view: 'waste',
-		generatedAt,
-		range: analysis.range,
-		priceSnapshotId,
-		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
-		latestAvailableSnapshotId,
-		spanDays: analysis.spanDays,
-		spanWeeks: analysis.spanWeeks,
-		totals: analysis.totals,
-		topDriver: analysis.topDriver,
-		drivers: analysis.drivers,
-	}
-}
-
-// P4: sessions list and session view.
-
 const MODEL_FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'] as const
 
 export function modelFamilyOf(model: string): string {
@@ -1277,142 +1097,5 @@ export function buildWaitingView(params: { readonly waiting: WaitingNow; readonl
 			idleDone: waiting.idleDone,
 		},
 		rows: waiting.rows,
-	}
-}
-
-export const WORK_VIEW_MAX_ROWS = 200
-
-export interface WorkView {
-	readonly view: 'work'
-	readonly filterRef: WorkRowKey | null
-	readonly generatedAt: number
-	readonly range: TimeRange
-	readonly priceSnapshotId: string | null
-	readonly priceSnapshotIdsUsed: readonly string[]
-	readonly latestAvailableSnapshotId: string | null
-	readonly spanDays: number | null
-	readonly spanWeeks: number | null
-	readonly totalRows: number
-	readonly recommendation: WorkRecommendation
-	readonly totals: WorkTotals
-	readonly unattributed: WorkRow
-	readonly rows: readonly WorkRow[]
-}
-
-export interface ExplainRefView {
-	readonly view: 'explain_ref'
-	readonly generatedAt: number
-	readonly range: TimeRange
-	readonly priceSnapshotId: string | null
-	readonly latestAvailableSnapshotId: string | null
-	readonly result: ExplainRefResult
-}
-
-export function buildWorkView(params: {
-	readonly threads: readonly Thread[]
-	readonly requests: readonly Request[]
-	readonly additions?: readonly Addition[]
-	readonly evidence: readonly Evidence[]
-	readonly dispatches?: readonly Dispatch[]
-	readonly prefixMutations?: readonly PrefixMutationEvent[]
-	readonly snapshots: readonly PriceSnapshot[]
-	readonly filterRef?: WorkRowKey | null
-	readonly scopeThreadIds?: ReadonlySet<ThreadId> | null
-	readonly range?: TimeRange
-	readonly nowMs?: number
-	readonly generatedAt?: number
-	readonly maxRows?: number
-}): WorkView {
-	const range = params.range ?? ALL_TIME_RANGE
-	const generatedAt = params.generatedAt ?? Date.now()
-	const nowMs = params.nowMs ?? generatedAt
-	const maxRows = params.maxRows ?? WORK_VIEW_MAX_ROWS
-	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
-	const analysis = analyzeWork({
-		threads: params.threads,
-		requests: params.requests,
-		additions: params.additions,
-		evidence: params.evidence,
-		dispatches: params.dispatches,
-		prefixMutations: params.prefixMutations,
-		snapshots: params.snapshots,
-		filterRef: params.filterRef ?? null,
-		scopeThreadIds: params.scopeThreadIds ?? null,
-		range,
-		nowMs,
-	})
-	const priceSnapshotId = analysis.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId
-
-	let rows: readonly WorkRow[] = analysis.rows
-	if (Number.isFinite(maxRows) && analysis.rows.length > maxRows) {
-		if (analysis.filterRef === null && maxRows >= 1) {
-			const attributed = analysis.rows.filter((r) => !r.isUnattributed).slice(0, maxRows - 1)
-			rows = [...attributed, analysis.unattributed]
-		} else {
-			rows = analysis.rows.slice(0, maxRows)
-		}
-	}
-
-	return {
-		view: 'work',
-		filterRef: analysis.filterRef,
-		generatedAt,
-		range: analysis.range,
-		priceSnapshotId,
-		priceSnapshotIdsUsed: analysis.priceSnapshotIdsUsed,
-		latestAvailableSnapshotId,
-		spanDays: analysis.spanDays,
-		spanWeeks: analysis.spanWeeks,
-		totalRows: analysis.rows.length,
-		recommendation: analysis.recommendation,
-		totals: analysis.totals,
-		unattributed: analysis.unattributed,
-		rows,
-	}
-}
-
-export function buildExplainRefView(params: {
-	readonly threads: readonly Thread[]
-	readonly requests: readonly Request[]
-	readonly additions?: readonly Addition[]
-	readonly evidence: readonly Evidence[]
-	readonly dispatches?: readonly Dispatch[]
-	readonly prefixMutations?: readonly PrefixMutationEvent[]
-	readonly snapshots: readonly PriceSnapshot[]
-	readonly ref: WorkRowKey
-	readonly range?: TimeRange
-	readonly nowMs?: number
-	readonly generatedAt?: number
-}): ExplainRefView {
-	const range = params.range ?? ALL_TIME_RANGE
-	const generatedAt = params.generatedAt ?? Date.now()
-	const nowMs = params.nowMs ?? generatedAt
-	const latestAvailableSnapshotId = latestSnapshotId(params.snapshots)
-	const result = explainRef(
-		{
-			threads: params.threads,
-			requests: params.requests,
-			additions: params.additions,
-			evidence: params.evidence,
-			dispatches: params.dispatches,
-			prefixMutations: params.prefixMutations,
-			snapshots: params.snapshots,
-			range,
-			nowMs,
-		},
-		params.ref,
-	)
-	const priceSnapshotId =
-		result.status === 'found'
-			? (result.priceSnapshotIdsUsed.at(-1) ?? latestAvailableSnapshotId)
-			: null
-
-	return {
-		view: 'explain_ref',
-		generatedAt,
-		range,
-		priceSnapshotId,
-		latestAvailableSnapshotId,
-		result,
 	}
 }

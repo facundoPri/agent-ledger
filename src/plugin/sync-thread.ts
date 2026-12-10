@@ -19,12 +19,9 @@ import { CacheStore, resolveLedgerHome, watchLocks } from '../store.ts'
 import { refreshClaudeUsageApi } from '../adapters/claude-usage-api.ts'
 import { loadClaudeFromCache, syncCache, syncOrca, type ClaudeSyncResult } from '../sync.ts'
 import {
-	buildCacheView,
 	buildSkillsView,
 	buildSummaryView,
 	buildToolsView,
-	buildWasteView,
-	buildWorkView,
 	type SkillsView,
 	type SummaryView,
 	type ToolsView,
@@ -205,19 +202,8 @@ export function buildView(corpus: ClaudeSyncResult, query: ViewQuery): LedgerVie
 		workspacePath === null ? corpus : workspacePath === 'missing' ? EMPTY_WORKSPACE_CORPUS : filterCorpusByWorkspace(corpus, workspacePath)
 	const common = { threads: scoped.threads, requests: scoped.requests, snapshots: corpus.snapshots, range, generatedAt }
 	switch (query.name) {
-		case 'waste':
-			return buildWasteView({
-				...common,
-				additions: scoped.additions,
-				catalogs: scoped.catalogs,
-				invocations: scoped.skillInvocations,
-				prefixMutations: scoped.prefixMutations,
-				nowMs: generatedAt,
-			})
 		case 'summary':
 			return buildSummaryView(common)
-		case 'cache':
-			return buildCacheView({ ...common, prefixMutations: scoped.prefixMutations, nowMs: generatedAt, maxWorstBreaks: Number.POSITIVE_INFINITY })
 		case 'tools':
 			return buildToolsView({ ...common, additions: scoped.additions, by: query.by, nowMs: generatedAt, maxRows: Number.POSITIVE_INFINITY })
 		case 'skills':
@@ -228,22 +214,6 @@ export function buildView(corpus: ClaudeSyncResult, query: ViewQuery): LedgerVie
 				invocations: scoped.skillInvocations,
 				unusedOnly: query.unusedOnly,
 				nowMs: generatedAt,
-				maxRows: Number.POSITIVE_INFINITY,
-			})
-		case 'work':
-			// The full corpus with scopeThreadIds, so children in this workspace still inherit parent evidence.
-			return buildWorkView({
-				threads: corpus.threads,
-				requests: corpus.requests,
-				additions: corpus.additions,
-				evidence: corpus.evidence,
-				dispatches: corpus.dispatches,
-				prefixMutations: corpus.prefixMutations,
-				snapshots: corpus.snapshots,
-				scopeThreadIds: workspacePath === null ? null : new Set(scoped.threads.map((thread) => thread.id)),
-				range,
-				nowMs: generatedAt,
-				generatedAt,
 				maxRows: Number.POSITIVE_INFINITY,
 			})
 	}
