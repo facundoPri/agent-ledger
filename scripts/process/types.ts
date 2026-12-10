@@ -1,5 +1,5 @@
 /**
- * Data shapes for the process diagnosis (docs/process/001-diagnosis.md).
+ * Data shapes for the process diagnosis: how sessions, phases and waits looked in local data.
  *
  * Collectors read local sources and write one JSON file each under the process home
  * (`~/.agent-ledger/process/`, see shared.ts). Those files hold local paths and ids, so they stay

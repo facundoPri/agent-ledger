@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { anchorUnder } from './place'
 
-/** How a number was obtained (design rule 6). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. `term`: not a number's basis, a word or chip that carries its definition. */
+/** How a number was obtained (design.md, section 5). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. `term`: not a number's basis, a word or chip that carries its definition. */
 export type BasisKind = 'exact' | 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample' | 'term' | 'missing'
 
 interface BasisProps {

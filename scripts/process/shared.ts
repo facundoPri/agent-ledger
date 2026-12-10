@@ -186,3 +186,9 @@ export function coverageNote(name: string, fileSinceMs: number, requestedSinceMs
 	const iso = (ms: number): string => new Date(ms).toISOString()
 	return `${name} was collected from ${iso(fileSinceMs)}, after the requested start ${iso(requestedSinceMs)}. Activity before that time is missing. Rerun the collector with an earlier --since.`
 }
+
+/** Repos the process reports name on their own; every other session falls in `bots` or `other`. Comma-separated in `AGENT_LEDGER_PROCESS_PROJECTS`. */
+export const KNOWN_PROJECTS: readonly string[] = (process.env.AGENT_LEDGER_PROCESS_PROJECTS ?? 'agent-ledger')
+	.split(',')
+	.map((name) => name.trim())
+	.filter(Boolean)

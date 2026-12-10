@@ -6,7 +6,7 @@
  * PR (item links, plus PR head branch = session or worktree branch). A `codex exec` run carries no
  * Orca id, so it joins the Claude or Gemini session whose shell call was running when it started.
  */
-import { readProcessFile } from './shared.ts'
+import { KNOWN_PROJECTS, readProcessFile } from './shared.ts'
 import type {
 	DispatchFact,
 	EpochMs,
@@ -22,7 +22,7 @@ import type {
 	ToolCall,
 } from './types.ts'
 
-export const KNOWN_PROJECTS = ['account-entry-manager', 'agent-ledger', 'link-log'] as const
+export { KNOWN_PROJECTS }
 
 export interface Window {
 	since: EpochMs

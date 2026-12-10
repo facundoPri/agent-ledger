@@ -9,36 +9,23 @@ Costs are API-equivalent USD computed from the token counts in the transcripts a
 
 ## Requirements
 
-- Node.js 24 or newer. The cache uses `node:sqlite` and zstd, which older versions lack.
-- Orca 1.4.248 or newer, for the plugin. The CLI works without it.
-- The `orca` CLI on your `PATH`, to validate and install the plugin and to run `npm run check`.
+- Orca 1.4.248 or newer, for the plugin.
+- Node.js 24 or newer, for the CLI. The cache uses `node:sqlite` and zstd, which older versions lack. The plugin itself runs on Orca's own Node, but Claude's plan windows need the CLI once (see [Plan windows for Claude](#plan-windows-for-claude)).
 - Optional: the GitHub CLI `gh`, signed in, for pull-request data (`agent-ledger sync --github`).
 
 ## Install the plugin
 
-The plugin root is the `src/` folder. The built panel is committed in `src/plugin/app/`, so there is no build step.
+The plugin is the `src/` folder of this repository. The panel is already built, so there is no build step and no `npm install`.
 
 ```sh
 git clone https://github.com/facundoPri/agent-ledger.git
 cd agent-ledger
-npm ci
-orca plugin validate src
-orca plugin check src
-```
-
-`validate` lists what the plugin asks for: its own storage, agent status events, and read access to your projects and workspaces. It runs its own code in a worker on your machine with your user's access, so Orca asks you to approve it.
-
-Install it from the folder:
-
-```sh
 orca plugin install "$PWD/src"
 ```
 
-The first run stops with exit code 3 and prints a fingerprint. Run the same command again with `--approve <fingerprint>`. Then open the panel with `orca plugin open local.agent-ledger`, or from Orca's right sidebar.
+The plugin runs its own code in a worker on your machine, with your user's access, so Orca asks you to approve it. The first run stops with exit code 3, lists what the plugin asks for (its own storage, agent status events, and read access to your projects and workspaces) and prints a fingerprint. Run the same command again with `--approve <fingerprint>`.
 
-To follow your checkout while you change it, load the folder as a development plugin instead: `orca plugin dev load "$PWD/src"`. Remove it with `orca plugin dev unload "$PWD/src"`. An installed plugin is removed with `orca plugin uninstall local.agent-ledger`.
-
-`npm ci`, `orca plugin validate src` and `orca plugin check src` were run for this README. `install`, `open`, `dev load`, `dev unload` and `uninstall` change the state of a running Orca, so they were taken from `orca plugin <command> --help` and not run. `orca plugin install --help` lists the other sources.
+Open the panel from Orca's right sidebar, or with `orca plugin open local.agent-ledger`. To update, `git pull` and run the install command again. To remove it, run `orca plugin uninstall local.agent-ledger`.
 
 ### Install from a release
 
@@ -49,11 +36,11 @@ tar -xzf agent-ledger-<version>.tgz
 orca plugin install "$PWD/agent-ledger-<version>/src"
 ```
 
-The archive holds `src/` with the built panel, `package.json`, `LICENSE` and this README. Approve the fingerprint as above. The `orca plugin` steps from a release archive have not been run end to end yet: `npm run pack:release` builds the same archive locally, and only its contents were checked.
+The archive holds `src/` with the built panel, `package.json`, `LICENSE` and this README. Approve the fingerprint as above. Keep the unpacked folder: the CLI and the statusline run from it.
 
 ## Use the CLI
 
-There is no build step. Run the TypeScript entry point with Node 24:
+There is no build step. From the cloned or unpacked folder, run the TypeScript entry point with Node 24:
 
 ```sh
 node src/cli.ts --version
@@ -157,35 +144,8 @@ MIT. See `LICENSE`.
 
 ## Platforms
 
-Checked on macOS only. One default path is a macOS path (Orca's data folder), so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder or expect the Orca source to be missing. Linux and Windows are not tested.
+Checked on macOS only. Orca's default data folder is a macOS path, so on Linux and Windows point `AGENT_LEDGER_ORCA_DIR` at your Orca data folder, or the Orca source is skipped. Linux and Windows are not tested.
 
-## Development
+## Contributing
 
-```sh
-npm ci
-npm run check    # typecheck, Node tests, panel tests, panel build check, and the Orca plugin validate, check and test
-```
-
-`npm run check` needs the `orca` CLI on your `PATH`, because `pretypecheck` generates `src/.orca/types`.
-
-### Panel web app
-
-The panel's source is a React app in `web/`. `npm run build:panel` builds it into `src/plugin/app/`, and that output is committed, so Orca loads the plugin from `src/` with no build step. Rebuild and commit `src/plugin/app/` with every change under `web/`; CI fails when the committed build is out of date.
-
-Run the same app in a browser:
-
-```sh
-npm run dev            # http://127.0.0.1:5199, this machine's real agent data
-npm run dev:fixtures   # http://127.0.0.1:5198, synthetic test fixtures
-npm run dev:demo       # http://127.0.0.1:5199 (the next free port), 30 synthetic days
-```
-
-`dev:demo` seeds a temporary home with 30 days ending today: three repos (`acme/web`, `acme/api`, `acme/infra`) with worktrees and PRs, sessions in folders outside any repo, Claude and Codex, subagents, many tool classes, cache rebuilds and compactions. The same day gives the same data. Pick the plan with `LEDGER_PLAN=max|pro|enterprise-usd|payg|team|codex-only|empty` (default `max`) and the port with `npm run dev:demo -- --port 5300`. The generator is `test/fixtures/demo.ts`.
-
-`LEDGER_DATA` (`real`, `fixtures` or `demo`) is required: the dev server refuses to start without it, so a bare `vite` in a worktree never reads your real ledger. In real mode it also refuses to start when this checkout's cache schema differs from the one in `~/.agent-ledger/cache.db`, because the worker would rebuild the cache under the running Orca plugin. Set `LEDGER_ALLOW_REBUILD=1` to allow that.
-
-The dev server runs the plugin worker (`src/plugin/main.ts`, which loads `src/plugin/worker.ts`) in Node and serves its `view` and `plan` requests to the page. In real mode it writes what Orca's worker writes: the ledger cache in `~/.agent-ledger`, and the monthly cap when you save one in the form. It answers only same-origin JSON requests. Outside Orca, `web/src/orca.ts` stands in for the frame API. In Orca, the panel takes its colors and fonts from the `--orca-*` theme variables.
-
-### Project process
-
-How this repo is worked on (tickets, models, review) is in [docs/process/006-workflow.md](docs/process/006-workflow.md). Architecture and metric definitions are in [docs/architecture/001-design.md](docs/architecture/001-design.md), and domain terms in [GLOSSARY.md](GLOSSARY.md).
+Development setup, the panel's web app and the checks are in [CONTRIBUTING.md](CONTRIBUTING.md). Architecture and metric definitions are in [docs/architecture/001-design.md](docs/architecture/001-design.md), and domain terms in [GLOSSARY.md](GLOSSARY.md).

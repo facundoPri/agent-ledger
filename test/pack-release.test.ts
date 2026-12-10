@@ -10,7 +10,7 @@ test('isPackaged keeps the plugin and CLI files and drops tests and docs', () =>
 	assert.equal(isPackaged('LICENSE'), true)
 	assert.equal(isPackaged('src/plugin/worker.test.ts'), false)
 	assert.equal(isPackaged('test/store.test.ts'), false)
-	assert.equal(isPackaged('docs/design/v3-plan.md'), false)
+	assert.equal(isPackaged('docs/design/v2-screens.md'), false)
 	assert.equal(isPackaged('web/main.tsx'), false)
 })
 
