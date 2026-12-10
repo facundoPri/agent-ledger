@@ -45,6 +45,9 @@ async function assertAbortsWithin(lockPath: string, run: (signal: AbortSignal) =
 			assert.ok(!settled && Date.now() < deadline, `never waited on ${lockPath}`)
 			await new Promise((resolve) => setTimeout(resolve, 5))
 		}
+	} catch (error) {
+		controller.abort()
+		throw error
 	} finally {
 		watchLocks(null)
 	}

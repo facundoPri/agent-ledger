@@ -210,7 +210,7 @@ async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 		}, { signal: options.signal })
 	} catch (error) {
 		// Cancelled while it waited on the lock: no slot was taken, and a cancel is not a source failure.
-		if (aborted()) return { kind: 'throttled', nextAt: seen.nextAt }
+		if (aborted() && error instanceof Error && error.name === 'AbortError') return { kind: 'throttled', nextAt: seen.nextAt }
 		throw error
 	}
 	if (!slot.taken) return slot.state.stopped !== null ? { kind: 'stopped', code: slot.state.stopped } : { kind: 'throttled', nextAt: slot.state.nextAt }
