@@ -106,8 +106,10 @@ interface CachedView {
 interface WorkerRuntime {
 	disposed: boolean
 	thread: SyncThread | null
-	/** Set once a sync thread exits before it loads: every sync from then on runs in this thread (#104). */
+	/** Set once a sync thread cannot load: every sync from then on runs in this thread (#104). */
 	inProcessSync: boolean
+	/** Threads in a row that exited before they were ready. */
+	unreadyExits: number
 	/** Lock releases of threads that exited, so `deactivate()` waits for them. */
 	lockReleases: Set<Promise<number>>
 	/** Tick and Orca jobs in flight. While above zero, a job sent now would queue behind a sync. */
@@ -208,6 +210,17 @@ export function watchThreadLocks(worker: Worker): { readonly release: () => Prom
 
 let syncThreadUrl = new URL('./sync-thread.ts', import.meta.url)
 
+/** How a thread fails when Node cannot load `sync-thread.ts` at all: type stripping off or refused, or a path it cannot import. */
+const LOAD_FAILURES: ReadonlySet<string> = new Set([
+	'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING',
+	'ERR_UNKNOWN_FILE_EXTENSION',
+	'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX',
+	'ERR_INVALID_TYPESCRIPT_SYNTAX',
+	'ERR_MODULE_NOT_FOUND',
+	'ERR_UNSUPPORTED_ESM_URL_SCHEME',
+	'SyntaxError',
+])
+
 /** Tests only: the module the sync thread loads, to make it fail; `null` restores the real one. */
 export function useSyncThreadUrl(url: URL | null): void {
 	syncThreadUrl = url ?? new URL('./sync-thread.ts', import.meta.url)
@@ -215,7 +228,10 @@ export function useSyncThreadUrl(url: URL | null): void {
 
 function onThreadMessage(runtime: WorkerRuntime, thread: SyncThread, message: ThreadOutbound): void {
 	if ('type' in message) {
-		if (message.type === 'ready') thread.ready = true
+		if (message.type === 'ready') {
+			thread.ready = true
+			runtime.unreadyExits = 0
+		}
 		return
 	}
 	thread.answered = true
@@ -239,6 +255,9 @@ function startInProcessSync(runtime: WorkerRuntime): SyncThread {
 		stop: async () => {
 			port1.close()
 			port2.close()
+			// No exit event follows a closed channel: settle what is left here, as a thread's exit does.
+			for (const call of thread.calls.values()) call.reject(namedError('SyncThreadExit'))
+			thread.calls.clear()
 		},
 		calls: new Map(),
 		nextId: 1,
@@ -268,8 +287,12 @@ function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
 	})
 	worker.on('exit', (exitCode) => {
 		if (runtime.thread === thread) runtime.thread = null
-		if (!thread.ready && !runtime.disposed) {
-			// The thread never loaded, and a new one would not either: sync in this thread from now on, starting with the calls it had.
+		if (!thread.ready && !runtime.disposed) runtime.unreadyExits += 1
+		// A module that cannot load fails the same way every time; any other early exit (out of memory or file handles
+		// at spawn) gets one more thread before the sync moves into this thread for good.
+		const cannotLoad = !thread.ready && (LOAD_FAILURES.has(thread.failure ?? '') || runtime.unreadyExits >= 2)
+		if (cannotLoad && !runtime.disposed) {
+			// Sync in this thread from now on, starting with the calls the thread had: it never ran them.
 			runtime.inProcessSync = true
 			orca.log(`sync thread could not load (${thread.failure ?? `exit ${exitCode}`}); syncing in the worker instead`)
 			const fallback = (runtime.thread ??= startInProcessSync(runtime))
@@ -949,6 +972,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 		disposed: false,
 		thread: null,
 		inProcessSync: false,
+		unreadyExits: 0,
 		lockReleases: new Set(),
 		threadBusy: 0,
 		lastSeq: 0,

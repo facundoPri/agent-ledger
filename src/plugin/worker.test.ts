@@ -1068,6 +1068,23 @@ test('a sync thread that cannot load falls back to syncing in the worker and log
 	}
 })
 
+test('a sync thread that exits early for another reason gets one more thread before the worker syncs in process', async () => {
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	const entry = join(tempRoot!, 'exits.mjs')
+	writeFileSync(entry, 'process.exit(1)\n')
+	workerModule.useSyncThreadUrl(pathToFileURL(entry))
+	try {
+		worker = await mountWorker(workerModule)
+		await waitFor(() => worker!.logs.some((line) => line.includes('claude sync failed (SyncThreadExit)')))
+		assert.ok(!worker.logs.some((line) => line.includes('could not load')), 'one early exit is not yet a load failure')
+		await worker.request('view', { name: 'summary', refresh: true })
+		await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+		assert.ok(worker.logs.some((line) => line.includes('sync thread could not load (exit 1); syncing in the worker instead')))
+	} finally {
+		workerModule.useSyncThreadUrl(null)
+	}
+})
+
 test('a sync thread that dies holding a lock: the worker releases it and starts a new thread with a tick at once', async () => {
 	const dir = join(tempRoot!, 'fake-thread')
 	mkdirSync(dir, { recursive: true })
