@@ -137,6 +137,35 @@ test('tool spans pair by call id, keep structure, and a browser-driving call set
 	assert.equal(spans[0]!.inputChars, JSON.stringify({ cmd: 'git status' }).length)
 })
 
+test('a Codex shell span keeps only known subcommand verbs, never a free word after them', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.call(2, 'c1', 'exec_command', { cmd: 'git checkout sentinel-private-branch' })
+	b.callOutput(3, 'c1', 'ok')
+	b.call(4, 'c2', 'exec_command', { cmd: 'git commit -m SENTINEL-PRIVATE' })
+	b.callOutput(5, 'c2', 'ok')
+	b.call(6, 'c3', 'exec_command', { cmd: 'gh pr view sentinel-private' })
+	b.callOutput(7, 'c3', 'ok')
+	b.call(8, 'c4', 'exec_command', { cmd: 'gh sentinel-private view' })
+	b.callOutput(9, 'c4', 'ok')
+	b.call(10, 'c5', 'exec_command', { cmd: 'npm run sentinel-private' })
+	b.callOutput(11, 'c5', 'ok')
+	b.call(12, 'c6', 'exec_command', { cmd: 'codex sentinel-private' })
+	b.callOutput(13, 'c6', 'ok')
+	const spans = fold(b).timeline.toolSpans
+	assert.deepEqual(
+		spans.map((span) => [span.program, span.sub]),
+		[
+			['git', 'checkout'],
+			['git', 'commit'],
+			['gh', 'pr view'],
+			['gh', null],
+			['npm', 'run'],
+			['codex', null],
+		],
+	)
+	assert.ok(!JSON.stringify(spans).toLowerCase().includes('sentinel'))
+})
+
 test('wakes follow the turn trigger and the first user message class', () => {
 	const b = new RolloutBuilder(UUID_A).meta(0, { source: 'cli', originator: 'codex_cli' })
 	b.turn(1, 'composer').userMessage(1, 'You are working inside Orca. task_0123456789ab ctx_0123456789ab')
@@ -744,4 +773,14 @@ test('requests and thread facts keep the branch key and never the raw branch, in
 		assert.ok(!stored.toLowerCase().includes(SENTINEL_PRIVATE.toLowerCase()))
 		assert.ok(stored.includes(branchKey(rawBranch)))
 	})
+})
+
+test('a skill block names the skill only when the name is an identifier, never a typed sentence', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0).turn(1)
+	b.raw('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<skill>\n<name>deploy-app</name>\n</skill>' }] }, 1)
+	b.raw('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: `<skill><name>please fix ${SENTINEL_PRIVATE} now</name></skill>` }] }, 2)
+	b.request(3, { input: 10, cached: 0, output: 1 })
+	const folded = fold(b)
+	assert.deepEqual(folded.skillInvocations.map((skill) => skill.name), ['deploy-app'])
+	assert.ok(!JSON.stringify(folded.additions).includes(SENTINEL_PRIVATE))
 })

@@ -597,7 +597,7 @@ export function extractMcpServerKey(toolName: string): string | null {
 
 function sanitizeSkillName(raw: string): string | null {
 	const cleaned = raw.replace(CONTROL_CHAR_PATTERN, '').trim()
-	return cleaned.length > 0 ? cleaned : null
+	return VALID_SKILL_NAME_PATTERN.test(cleaned) ? cleaned : null
 }
 
 function isSupportedSkillName(name: string): boolean {
