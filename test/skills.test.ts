@@ -1293,3 +1293,37 @@ test('catalog parsing depends strictly on hashed content and is independent of n
 		assert.equal(corpus.skillCatalogStats.mismatchedEntries, 1)
 	})
 })
+
+test('a Skill call whose input is a sentence rather than a skill name stores no invocation and no body name', async () => {
+	await withTempDir(async (claudeDir) => {
+		const projectDir = join(claudeDir, 'projects', 'proj-sentence')
+		mkdirSync(projectDir, { recursive: true })
+		const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+		const lines = [
+			JSON.stringify({
+				type: 'assistant',
+				sessionId: 'sess-sentence',
+				timestamp: '2026-11-24T10:00:05.000Z',
+				message: {
+					id: 'msg_s1',
+					role: 'assistant',
+					model: 'claude-opus-5-5',
+					content: [{ type: 'tool_use', id: 'tu_s1', name: 'Skill', input: { skill: `please fix ${SENTINEL_PRIVATE} now` } }],
+					usage,
+				},
+			}),
+			JSON.stringify({
+				type: 'user',
+				sessionId: 'sess-sentence',
+				timestamp: '2026-11-24T10:00:06.000Z',
+				isMeta: true,
+				sourceToolUseID: 'tu_s1',
+				message: { role: 'user', content: 'body' },
+			}),
+		]
+		writeFileSync(join(projectDir, 'sess-sentence.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+		const synced = await syncClaude({ claudeDir })
+		assert.deepEqual(synced.skillInvocations, [])
+		assert.ok(!JSON.stringify([synced.additions, synced.skillInvocations]).includes(SENTINEL_PRIVATE))
+	})
+})

@@ -1217,3 +1217,38 @@ test('a schema bump drops a vanished transcript exactly as an ordinary sync does
 		assert.deepEqual(threadIds(bumped), threadIds(plain), 'the bump keeps nothing an ordinary sync would drop and drops nothing more')
 	})
 })
+
+test('a cache from before #105 is rebuilt on the next sync, so a free word kept in tool_span.sub does not survive', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const db = new DatabaseSync(resolveCacheDbPath({ ledgerHome }))
+		try {
+			db.exec('PRAGMA foreign_keys = OFF')
+			const span = db.prepare('SELECT thread FROM tool_span LIMIT 1').get() as { thread: string } | undefined
+			const thread = span?.thread ?? (db.prepare('SELECT id FROM thread LIMIT 1').get() as { id: string }).id
+			if (span === undefined) {
+				db.prepare(
+					`INSERT INTO tool_span (thread, ord, tool_use_id, tool, program, sub, start_at, background, result_chars, is_error)
+					 VALUES (?, 9999, 'SENTINEL-PRIVATE', 'exec_command', 'git', 'SENTINEL-PRIVATE', 1, 0, 0, 0)`,
+				).run(thread)
+			} else {
+				db.exec("UPDATE tool_span SET sub = 'SENTINEL-PRIVATE'")
+			}
+			db.exec(`UPDATE schema_version SET version = ${CACHE_SCHEMA_VERSION - 1} WHERE id = 1`)
+		} finally {
+			db.close()
+		}
+		const synced = await syncCache({ claudeDir, ledgerHome })
+		assert.equal(synced.mode, 'schema_rebuild')
+		const after = new DatabaseSync(resolveCacheDbPath({ ledgerHome }))
+		try {
+			const left = after.prepare("SELECT COUNT(*) AS n FROM tool_span WHERE sub LIKE '%SENTINEL%' OR tool_use_id LIKE '%SENTINEL%'").get() as { n: number }
+			assert.equal(left.n, 0)
+		} finally {
+			after.close()
+		}
+	})
+})

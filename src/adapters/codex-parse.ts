@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import { classifyCommand } from '../engine/command-class.ts'
 import { branchKey } from '../engine/project.ts'
-import { extractBashProgramKey } from './claude.ts'
+import { extractBashProgramKey, extractBashSubcommand, VALID_SKILL_NAME_PATTERN } from './claude.ts'
 
 // P7: one Codex rollout record in, one typed event out. A parser keeps lengths, names, ids, classes, and times only.
 // Message text, tool input, and tool output never leave this file.
@@ -232,7 +232,6 @@ export function localOffsetMinutes(file: string, firstAt: number): number {
 	return Math.round((Date.UTC(y!, mo! - 1, d!, h!, mi!, s!) - firstAt) / 900_000) * 15
 }
 
-const SUBCOMMAND_PROGRAMS: ReadonlySet<string> = new Set(['gh', 'git', 'orca', 'codex', 'npm', 'bun', 'pnpm'])
 const SHELL_WRAPPER = /(?:^|\/)(?:ba|z|da)?sh$/
 const SLEEP_ARG = /\b(?:sleep|timeout)\s+(\d+(?:\.\d+)?)([smhd]?)/g
 const SLEEP_UNIT_SEC: Readonly<Record<string, number>> = { '': 1, s: 1, m: 60, h: 3600, d: 86_400 }
@@ -244,22 +243,6 @@ export function shellScriptOf(command: readonly string[]): string {
 	}
 	// Words with spaces or shell characters are quoted, so a literal `a|b` argument is not read as a pipe.
 	return command.map((word) => (/^[\w./:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)).join(' ')
-}
-
-function subcommandWords(script: string, program: string): string | undefined {
-	for (const segment of script.split(/&&|\|\||;|\n|\|/)) {
-		const tokens = segment.trim().split(/\s+/)
-		const at = tokens.findIndex((token) => token.split('/').pop() === program)
-		if (at === -1) continue
-		const words: string[] = []
-		for (const token of tokens.slice(at + 1)) {
-			if (token.startsWith('-')) continue
-			if (!/^[a-z][a-z0-9:-]*$/.test(token) || words.length === 2) break
-			words.push(token)
-		}
-		return words.length > 0 ? words.join(' ') : undefined
-	}
-	return undefined
 }
 
 function maxSleepSec(script: string): number | null {
@@ -274,7 +257,8 @@ function maxSleepSec(script: string): number | null {
 export function parseShellScript(script: string): ShellFacts {
 	const program = extractBashProgramKey(script).key
 	const sleepSec = maxSleepSec(script)
-	const sub = SUBCOMMAND_PROGRAMS.has(program) ? subcommandWords(script, program) : undefined
+	// Same known-verb grammar as Claude: a free word after the command (a branch name, a message) is never kept.
+	const sub = extractBashSubcommand(script) ?? undefined
 	const { cls, chain, shape } = classifyCommand(script)
 	return sub === undefined ? { program, sleepSec, cls, chain, shape } : { program, sub, sleepSec, cls, chain, shape }
 }
@@ -400,7 +384,8 @@ function provenanceTypes(payload: Rec): (string | null)[] {
 }
 
 const SKILL_ENTRY = /^- (?!`)[^\s:]+: /gm
-const SKILL_BLOCK = /<skill>\s*<name>([^<]+)<\/name>/
+/** A skill name is an identifier. Anything else in the tag (a typed sentence) is not stored. */
+const SKILL_BLOCK = /<skill>\s*<name>\s*([^<]{1,128}?)\s*<\/name>/
 
 function parseMessage(payload: Rec, at: number): CodexEvent | null {
 	const role = str(payload.role)
@@ -416,7 +401,8 @@ function parseMessage(payload: Rec, at: number): CodexEvent | null {
 	}
 	if (role !== 'user') return null
 	const body = joinedText(payload.content)
-	const skill = SKILL_BLOCK.exec(body)?.[1]
+	const candidate = SKILL_BLOCK.exec(body)?.[1]
+	const skill = candidate !== undefined && VALID_SKILL_NAME_PATTERN.test(candidate) ? candidate : undefined
 	if (skill !== undefined) return { kind: 'skill_use', at, name: skill.trim(), chars: body.length }
 	const typed = new Set(provenance.flatMap((type, index) => (type === 'user' ? [index] : [])))
 	if (typed.size === 0) return null
