@@ -200,12 +200,19 @@ async function refresh(options: UsageApiOptions): Promise<UsageApiRefresh> {
 	mkdirSync(home, { recursive: true, mode: 0o700 })
 	const statePath = join(home, USAGE_API_STATE_FILENAME)
 	const id = randomBytes(8).toString('hex')
-	const slot = await withFileLock(`${statePath}.lock`, () => {
-		const state = readUsageApiState(home, nowMs)
-		if (state.stopped !== null || nowMs < state.nextAt) return { taken: false as const, state }
-		writeState(home, { ...state, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, slot: id })
-		return { taken: true as const, state }
-	})
+	let slot: { readonly taken: boolean; readonly state: UsageApiState }
+	try {
+		slot = await withFileLock(`${statePath}.lock`, () => {
+			const state = readUsageApiState(home, nowMs)
+			if (state.stopped !== null || nowMs < state.nextAt) return { taken: false as const, state }
+			writeState(home, { ...state, nextAt: nowMs + USAGE_API_MIN_INTERVAL_MS, slot: id })
+			return { taken: true as const, state }
+		}, { signal: options.signal })
+	} catch (error) {
+		// Cancelled while it waited on the lock: no slot was taken, and a cancel is not a source failure.
+		if (aborted() && error instanceof Error && error.name === 'AbortError') return { kind: 'throttled', nextAt: seen.nextAt }
+		throw error
+	}
 	if (!slot.taken) return slot.state.stopped !== null ? { kind: 'stopped', code: slot.state.stopped } : { kind: 'throttled', nextAt: slot.state.nextAt }
 	/** Writes the outcome only while this request still holds the slot: `enable` or `disable` in the meantime wins. */
 	const settle = (next: (state: UsageApiState) => UsageApiState) =>

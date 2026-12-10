@@ -1,5 +1,6 @@
 import {
 	appendFileSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -965,7 +966,6 @@ test('deactivate aborts a sync waiting on the cache lock and the work queued beh
 	await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
 
 	const release = holdCacheLock()
-	let released = false
 	try {
 		appendThirdRequest(claudeDir)
 		await worker.request('view', { name: 'summary', refresh: true })
@@ -973,14 +973,10 @@ test('deactivate aborts a sync waiting on the cache lock and the work queued beh
 		await new Promise((resolve) => setTimeout(resolve, 150))
 		const target = worker
 		worker = undefined
-		const stopping = target.deactivate()
-		// The lock wait itself takes no signal (#111); once the lock frees, the aborted sync stops before writing.
-		await new Promise((resolve) => setTimeout(resolve, 100))
-		release()
-		released = true
-		const releasedAt = Date.now()
-		await stopping
-		assert.ok(Date.now() - releasedAt < 3_000, `deactivate took ${Date.now() - releasedAt} ms after the lock freed`)
+		// The abort reaches the lock wait itself: deactivate returns while the lock is still held.
+		const stoppedAt = Date.now()
+		await target.deactivate()
+		assert.ok(Date.now() - stoppedAt < 1_000, `deactivate took ${Date.now() - stoppedAt} ms with the lock held`)
 		const db = new DatabaseSync(join(process.env.AGENT_LEDGER_HOME!, 'cache.db'), { readOnly: true })
 		try {
 			const row = db.prepare('SELECT COUNT(*) AS n FROM request').get() as { n: number }
@@ -989,7 +985,7 @@ test('deactivate aborts a sync waiting on the cache lock and the work queued beh
 			db.close()
 		}
 	} finally {
-		if (!released) release()
+		release()
 	}
 })
 
@@ -998,7 +994,10 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 	createMinimalClaudeFixture(claudeDir)
 	const thread = new Worker(new URL('./sync-thread.ts', import.meta.url), { workerData: { role: 'agent-ledger-sync', generation: 0, seq: 0 } })
 	const replies = new Map<number, { ok: boolean; errorName?: string }>()
-	thread.on('message', (response: { id: number; ok: boolean; errorName?: string }) => replies.set(response.id, response))
+	// Lock notices carry no id.
+	thread.on('message', (response: { id?: number; ok: boolean; errorName?: string }) => {
+		if (response.id !== undefined) replies.set(response.id, response)
+	})
 	const settled = (id: number, timeoutMs = 8_000) => waitFor(() => replies.has(id), timeoutMs)
 	try {
 		thread.postMessage({ id: 1, type: 'tick', force: false })
@@ -1006,7 +1005,6 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 		assert.equal(replies.get(1)?.ok, true)
 
 		const release = holdCacheLock()
-		let released = false
 		try {
 			appendThirdRequest(claudeDir)
 			thread.postMessage({ id: 2, type: 'tick', force: true })
@@ -1017,13 +1015,10 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 			thread.postMessage({ id: 5, type: 'plan' })
 			thread.postMessage({ type: 'abort' })
 			thread.postMessage({ id: 6, type: 'close' })
-			await new Promise((resolve) => setTimeout(resolve, 100))
-			// The lock wait takes no signal (#111); the sync stops at its first check once the lock frees.
-			release()
-			released = true
-			await settled(6, 3_000)
+			// The abort reaches the lock wait itself: every job settles while the lock is still held.
+			await settled(6, 1_000)
 		} finally {
-			if (!released) release()
+			release()
 		}
 		const tick = replies.get(2) as { ok: boolean; errorName?: string; reply?: { errorName?: string | null } } | undefined
 		assert.equal(tick?.errorName ?? tick?.reply?.errorName, 'AbortError', 'the running tick stopped on the abort')
@@ -1032,6 +1027,25 @@ test('sync thread: an abort fails every queued job at once and close still runs'
 	} finally {
 		await thread.terminate()
 	}
+})
+
+test('sync thread: a thread killed while it holds the cache lock leaves no lock, and the next sync succeeds', async () => {
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	await syncCache()
+	// With the cache in place the thread's sync is incremental and parses the new transcript under the write lock.
+	createLargeClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!, 12_000)
+	const lockPath = join(process.env.AGENT_LEDGER_HOME!, '.cache.lock')
+	const thread = new Worker(new URL('./sync-thread.ts', import.meta.url), { workerData: { role: 'agent-ledger-sync', generation: 0, seq: 0 } })
+	const locks = workerModule.watchThreadLocks(thread)
+	thread.postMessage({ id: 1, type: 'tick', force: false })
+	// Kill the thread there, as an out-of-memory exit would.
+	await waitFor(() => existsSync(lockPath), 30_000)
+	await thread.terminate()
+	assert.ok(existsSync(lockPath), 'the dead thread left the cache lock under this live PID')
+	assert.equal(await locks.release(), 1)
+	assert.equal(existsSync(lockPath), false)
+	const result = await syncCache({ lockTimeoutMs: 1_000 })
+	assert.ok(result.filesChanged > 0, 'the next sync writes the transcript the dead thread did not')
 })
 
 test('a sync whose cache.db did not change keeps every cached view', async () => {

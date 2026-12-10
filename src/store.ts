@@ -15,6 +15,7 @@ import {
 import { appendFile, link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
 	JOURNAL_ENVELOPE_KEYS,
@@ -84,6 +85,8 @@ export interface JournalOptions {
 	readonly nowMs?: number
 	readonly lockTimeoutMs?: number
 	readonly staleLockMs?: number
+	/** Stops the wait for the journal lock. */
+	readonly signal?: AbortSignal
 }
 
 export interface JournalWriteResult {
@@ -634,12 +637,6 @@ export async function readOrcaJournal(
 	return { entries, parseErrors }
 }
 
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolveSleep) => {
-		setTimeout(resolveSleep, ms)
-	})
-}
-
 function parseLockPid(token: string): number | null {
 	const firstPart = token.split(':')[0]
 	if (!firstPart || !/^\d+$/.test(firstPart)) return null
@@ -662,9 +659,11 @@ interface StaleLockInspection {
 	readonly instanceId: string | null
 }
 
+/** `abandonedToken` names one lock instance whose owner is known to be gone though its PID lives on: a sync thread that died. */
 async function isLockStaleAndAbandoned(
 	lockPath: string,
 	staleLockMs: number,
+	abandonedToken?: string,
 ): Promise<StaleLockInspection> {
 	try {
 		const info = await stat(lockPath)
@@ -672,6 +671,7 @@ async function isLockStaleAndAbandoned(
 		const raw = await readFile(lockPath, 'utf8')
 		const contentHash = createHash('sha256').update(raw).digest('hex').slice(0, 12)
 		const instanceId = `${info.ino}-${contentHash}`
+		if (abandonedToken !== undefined) return { stale: raw === abandonedToken, ino: info.ino, instanceId }
 		const pid = parseLockPid(raw)
 
 		if (pid !== null) {
@@ -696,6 +696,23 @@ interface AcquiredLock {
 	readonly lockPath: string
 	readonly token: string
 	readonly ino: number
+}
+
+/**
+ * Hears every lock file this thread may hold, before it can exist and after it is gone, so the thread's parent can
+ * release what a thread that dies leaves behind. Its token carries the PID it shares with the parent, which no
+ * stale-lock reclaim ever takes.
+ */
+export interface LockWatcher {
+	held(lockPath: string, token: string): void
+	freed(lockPath: string, token: string): void
+}
+
+let lockWatcher: LockWatcher | null = null
+
+/** Sets this thread's lock watcher; `null` removes it. */
+export function watchLocks(watcher: LockWatcher | null): void {
+	lockWatcher = watcher
 }
 
 async function tryCreateExclusiveLock(lockPath: string): Promise<AcquiredLock | null> {
@@ -725,10 +742,13 @@ async function tryCreateExclusiveLock(lockPath: string): Promise<AcquiredLock | 
 		throw error
 	}
 
+	// Told before the lock can exist, so a thread that dies right after the link still leaves its token behind.
+	lockWatcher?.held(lockPath, token)
 	try {
 		await link(tempPath, lockPath)
 		return { lockPath, token, ino: createdIno }
 	} catch (error) {
+		lockWatcher?.freed(lockPath, token)
 		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
 			return null
 		}
@@ -742,8 +762,9 @@ async function tryRemoveStaleLock(
 	lockPath: string,
 	staleLockMs: number,
 	deadline: number,
+	abandonedToken?: string,
 ): Promise<boolean> {
-	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs)
+	const initial = await isLockStaleAndAbandoned(lockPath, staleLockMs, abandonedToken)
 	if (!initial.stale || initial.ino === null || initial.instanceId === null) return false
 
 	const lockDir = resolve(lockPath, '..')
@@ -774,7 +795,7 @@ async function tryRemoveStaleLock(
 	if (!reclaimLock) return false
 
 	try {
-		const verified = await isLockStaleAndAbandoned(lockPath, staleLockMs)
+		const verified = await isLockStaleAndAbandoned(lockPath, staleLockMs, abandonedToken)
 		if (!verified.stale || verified.ino !== initial.ino || verified.instanceId !== initial.instanceId) {
 			return false
 		}
@@ -800,10 +821,12 @@ async function acquireLock(
 	lockPath: string,
 	timeoutMs: number,
 	staleLockMs: number,
+	signal?: AbortSignal,
 ): Promise<AcquiredLock> {
 	const deadline = Date.now() + timeoutMs
 
 	while (true) {
+		signal?.throwIfAborted()
 		const created = await tryCreateExclusiveLock(lockPath)
 		if (created) return created
 
@@ -816,17 +839,26 @@ async function acquireLock(
 			throw timeoutError
 		}
 
-		await sleep(10 + Math.floor(Math.random() * 15))
+		await sleep(10 + Math.floor(Math.random() * 15), undefined, { signal })
 	}
+}
+
+/**
+ * Removes the lock at `lockPath` when it still holds `token`, a lock a thread of this process took and can no longer
+ * release because it died. Goes through the same reclaim steps as a dead PID, so it never removes a lock that a live
+ * writer took after the token left. Returns whether it removed one.
+ */
+export async function releaseAbandonedLock(lockPath: string, token: string, timeoutMs = DEFAULT_LOCK_TIMEOUT_MS): Promise<boolean> {
+	return tryRemoveStaleLock(lockPath, 0, Date.now() + timeoutMs, token)
 }
 
 /** Runs `fn` while holding the exclusive lock file at `lockPath`, with the journal's acquisition and stale-lock rules. */
 export async function withFileLock<T>(
 	lockPath: string,
 	fn: () => T | Promise<T>,
-	options?: { readonly lockTimeoutMs?: number; readonly staleLockMs?: number },
+	options?: { readonly lockTimeoutMs?: number; readonly staleLockMs?: number; readonly signal?: AbortSignal },
 ): Promise<T> {
-	const lock = await acquireLock(lockPath, options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS, options?.staleLockMs ?? DEFAULT_STALE_LOCK_MS)
+	const lock = await acquireLock(lockPath, options?.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS, options?.staleLockMs ?? DEFAULT_STALE_LOCK_MS, options?.signal)
 	try {
 		return await fn()
 	} finally {
@@ -857,6 +889,7 @@ async function releaseLock(lock: AcquiredLock): Promise<void> {
 	} catch {
 		// Lock was already removed or expired.
 	}
+	lockWatcher?.freed(lock.lockPath, lock.token)
 }
 
 async function needsLeadingNewline(filePath: string): Promise<boolean> {
@@ -939,7 +972,7 @@ export async function appendOrcaJournalFromSnapshot<T extends { readonly records
 	const lockPath = join(journalDir, LOCK_FILENAME)
 
 	await mkdir(journalDir, { recursive: true, mode: JOURNAL_DIR_MODE })
-	const lock = await acquireLock(lockPath, lockTimeoutMs, staleLockMs)
+	const lock = await acquireLock(lockPath, lockTimeoutMs, staleLockMs, options?.signal)
 
 	try {
 		const snapshot = await takeSnapshot()
@@ -3330,12 +3363,14 @@ export class CacheStore {
 		return this.withReadSnapshot((db) => pullRequestStats(db))
 	}
 
+	/** `signal` stops the wait for the lock; once held, `fn` decides when to stop. */
 	async withWriteLock<T>(
 		fn: (writer: CacheBatchWriter) => Promise<T> | T,
+		options?: { readonly signal?: AbortSignal },
 	): Promise<T> {
 		ensureLedgerHomeDir(this.ledgerHome)
 		const lockPath = join(this.ledgerHome, CACHE_LOCK_FILENAME)
-		const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs)
+		const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs, options?.signal)
 		try {
 			await verifyLockOwnership(lock)
 			const state = this.inspect()
@@ -3420,7 +3455,7 @@ export class CacheStore {
 			fsyncPath(tmpPath)
 
 			const lockPath = join(this.ledgerHome, CACHE_LOCK_FILENAME)
-			const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs)
+			const lock = await acquireLock(lockPath, this.lockTimeoutMs, this.staleLockMs, options?.signal)
 			try {
 				await verifyLockOwnership(lock)
 				this.assertNotNewer(options?.replaceNewer === true)

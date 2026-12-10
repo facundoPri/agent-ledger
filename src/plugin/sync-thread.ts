@@ -15,7 +15,7 @@ import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { filterCorpusByWorkspace, type WorkspaceCorpus } from '../engine/workspace.ts'
 import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanData, type PlanSpend } from '../plan-cli.ts'
 import { loadPriceTable } from '../prices/load.ts'
-import { CacheStore, resolveLedgerHome } from '../store.ts'
+import { CacheStore, resolveLedgerHome, watchLocks } from '../store.ts'
 import { refreshClaudeUsageApi } from '../adapters/claude-usage-api.ts'
 import { loadClaudeFromCache, syncCache, syncOrca, type ClaudeSyncResult } from '../sync.ts'
 import {
@@ -110,6 +110,20 @@ export type ThreadReply =
 export type ThreadResponse =
 	| { readonly id: number; readonly seq: number; readonly ok: true; readonly reply: ThreadReply }
 	| { readonly id: number; readonly seq: number; readonly ok: false; readonly errorName: string }
+
+/**
+ * A lock file the thread may hold (`held`) or no longer holds. The request thread keeps the held ones and releases
+ * them if the thread dies: their token carries the PID the two threads share, so no stale-lock reclaim takes them.
+ */
+export interface ThreadLockNotice {
+	readonly type: 'lock'
+	readonly held: boolean
+	readonly lockPath: string
+	readonly token: string
+}
+
+/** Everything the thread posts to the request thread. */
+export type ThreadOutbound = ThreadResponse | ThreadLockNotice
 
 const EMPTY_WORKSPACE_CORPUS: WorkspaceCorpus = {
 	threads: [],
@@ -437,12 +451,16 @@ async function syncCodex(state: ThreadState, signal: AbortSignal, logs: string[]
 }
 
 async function runOrca(state: ThreadState): Promise<readonly string[]> {
+	const controller = new AbortController()
+	state.abort = controller
 	try {
-		const result = await syncOrca()
+		const result = await syncOrca({ signal: controller.signal })
 		state.waitingFactsStale = true
 		return [`orca journal synced: ${result.appended} appended, ${result.stats.dispatches} dispatches (${result.stats.dispatchesJoined} joined)`]
 	} catch (error) {
 		return [`orca journal sync failed (${toErrorName(error)})`]
+	} finally {
+		if (state.abort === controller) state.abort = null
 	}
 }
 
@@ -569,5 +587,8 @@ export interface SyncThreadData {
 
 const data = workerData as Partial<SyncThreadData> | null
 if (!isMainThread && parentPort !== null && data?.role === SYNC_THREAD_ROLE) {
-	serve(parentPort, { generation: data.generation ?? 0, seq: data.seq ?? 0 })
+	const port = parentPort
+	const notice = (held: boolean) => (lockPath: string, token: string) => port.postMessage({ type: 'lock', held, lockPath, token } satisfies ThreadLockNotice)
+	watchLocks({ held: notice(true), freed: notice(false) })
+	serve(port, { generation: data.generation ?? 0, seq: data.seq ?? 0 })
 }
