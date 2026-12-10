@@ -153,7 +153,7 @@ const SYNTHETIC_MODEL = '<synthetic>'
 const MODEL_CONTEXT_SUFFIX = /\[1m\]$/i
 const MODEL_DATE_SUFFIX = /-\d{8}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/g
-const VALID_SKILL_NAME_PATTERN = /^[A-Za-z0-9._:@/-]{1,128}$/
+export const VALID_SKILL_NAME_PATTERN = /^[A-Za-z0-9._:@/-]{1,128}$/
 const VALID_EFFORT_PATTERN = /^[a-z][a-z0-9_-]{0,15}$/
 const SLASH_COMMAND_PATTERN =
 	/^\s*(?:<command-message>[^<]{0,256}<\/command-message>\s*)?<command-name>\s*\/?([A-Za-z0-9._:@-][A-Za-z0-9._:@/-]{0,127})\s*<\/command-name>/
@@ -580,6 +580,15 @@ export function extractBashSubcommand(command: string): string | null {
 	const tokens = tokenizeFirstCommandSegment(command)
 	let idx = 0
 	while (idx < tokens.length && ENV_ASSIGNMENT_PATTERN.test(tokens[idx]!)) idx += 1
+	if (idx < tokens.length && pathBasename(tokens[idx]!) === 'env') {
+		idx += 1
+		while (idx < tokens.length) {
+			const tok = tokens[idx]!
+			if (tok === '-u' || tok === '--unset') idx += 2
+			else if (tok.startsWith('-') || ENV_ASSIGNMENT_PATTERN.test(tok)) idx += 1
+			else break
+		}
+	}
 	if (idx >= tokens.length) return null
 	const grammar = SUBCOMMAND_GRAMMAR.get(pathBasename(tokens[idx]!))
 	const first = tokens[idx + 1]

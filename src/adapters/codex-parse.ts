@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import { classifyCommand } from '../engine/command-class.ts'
 import { branchKey } from '../engine/project.ts'
-import { extractBashProgramKey, extractBashSubcommand } from './claude.ts'
+import { extractBashProgramKey, extractBashSubcommand, VALID_SKILL_NAME_PATTERN } from './claude.ts'
 
 // P7: one Codex rollout record in, one typed event out. A parser keeps lengths, names, ids, classes, and times only.
 // Message text, tool input, and tool output never leave this file.
@@ -385,7 +385,7 @@ function provenanceTypes(payload: Rec): (string | null)[] {
 
 const SKILL_ENTRY = /^- (?!`)[^\s:]+: /gm
 /** A skill name is an identifier. Anything else in the tag (a typed sentence) is not stored. */
-const SKILL_BLOCK = /<skill>\s*<name>\s*([A-Za-z0-9._:@/-]{1,128})\s*<\/name>/
+const SKILL_BLOCK = /<skill>\s*<name>\s*([^<]{1,128}?)\s*<\/name>/
 
 function parseMessage(payload: Rec, at: number): CodexEvent | null {
 	const role = str(payload.role)
@@ -401,7 +401,8 @@ function parseMessage(payload: Rec, at: number): CodexEvent | null {
 	}
 	if (role !== 'user') return null
 	const body = joinedText(payload.content)
-	const skill = SKILL_BLOCK.exec(body)?.[1]
+	const candidate = SKILL_BLOCK.exec(body)?.[1]
+	const skill = candidate !== undefined && VALID_SKILL_NAME_PATTERN.test(candidate) ? candidate : undefined
 	if (skill !== undefined) return { kind: 'skill_use', at, name: skill.trim(), chars: body.length }
 	const typed = new Set(provenance.flatMap((type, index) => (type === 'user' ? [index] : [])))
 	if (typed.size === 0) return null

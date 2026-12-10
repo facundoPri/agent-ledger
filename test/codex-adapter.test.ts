@@ -151,6 +151,10 @@ test('a Codex shell span keeps only known subcommand verbs, never a free word af
 	b.callOutput(11, 'c5', 'ok')
 	b.call(12, 'c6', 'exec_command', { cmd: 'codex sentinel-private' })
 	b.callOutput(13, 'c6', 'ok')
+	b.call(14, 'c7', 'exec_command', { cmd: 'git -C sentinel-dir status' })
+	b.callOutput(15, 'c7', 'ok')
+	b.call(16, 'c8', 'exec_command', { cmd: 'env FOO=1 git push origin sentinel-private' })
+	b.callOutput(17, 'c8', 'ok')
 	const spans = fold(b).timeline.toolSpans
 	assert.deepEqual(
 		spans.map((span) => [span.program, span.sub]),
@@ -161,6 +165,8 @@ test('a Codex shell span keeps only known subcommand verbs, never a free word af
 			['gh', null],
 			['npm', 'run'],
 			['codex', null],
+			['git', null],
+			['git', 'push'],
 		],
 	)
 	assert.ok(!JSON.stringify(spans).toLowerCase().includes('sentinel'))
