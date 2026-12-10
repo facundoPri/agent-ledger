@@ -11,6 +11,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { mock } from 'node:test'
 import { Worker } from 'node:worker_threads'
@@ -1046,6 +1047,65 @@ test('sync thread: a thread killed while it holds the cache lock leaves no lock,
 	assert.equal(existsSync(lockPath), false)
 	const result = await syncCache({ lockTimeoutMs: 1_000 })
 	assert.ok(result.filesChanged > 0, 'the next sync writes the transcript the dead thread did not')
+})
+
+test('a sync thread that cannot load falls back to syncing in the worker and logs why', async () => {
+	createMinimalClaudeFixture(process.env.AGENT_LEDGER_CLAUDE_DIR!)
+	// Node does not strip types under node_modules: the way a thread fails to load when the plugin is installed there.
+	const entry = join(tempRoot!, 'node_modules', 'agent-ledger', 'sync-thread.ts')
+	mkdirSync(join(entry, '..'), { recursive: true })
+	writeFileSync(entry, 'const typed: number = 1\nexport { typed }\n')
+	workerModule.useSyncThreadUrl(pathToFileURL(entry))
+	try {
+		worker = await mountWorker(workerModule)
+		await waitFor(() => worker!.logs.some((line) => line.includes('claude synced:')))
+		const fallback = worker.logs.find((line) => line.includes('sync thread could not load'))
+		assert.match(fallback ?? '', /could not load \(ERR_[A-Z_]+\); syncing in the worker instead/)
+		const summary = (await worker.request('view', { name: 'summary' })) as { status: string }
+		assert.equal(summary.status, 'ready')
+	} finally {
+		workerModule.useSyncThreadUrl(null)
+	}
+})
+
+test('a sync thread that dies holding a lock: the worker releases it and starts a new thread with a tick at once', async () => {
+	const dir = join(tempRoot!, 'fake-thread')
+	mkdirSync(dir, { recursive: true })
+	const lockPath = join(dir, 'held.lock')
+	const entry = join(dir, 'thread.mjs')
+	// Answers the first job, then dies holding a lock on the second; a respawned thread answers every job.
+	writeFileSync(
+		entry,
+		`import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { parentPort } from 'node:worker_threads'
+const spawns = ${JSON.stringify(join(dir, 'spawns'))}
+appendFileSync(spawns, 'x')
+const first = readFileSync(spawns, 'utf8').length === 1
+parentPort.postMessage({ type: 'ready' })
+let jobs = 0
+parentPort.on('message', (message) => {
+	if (message.type === 'abort') return
+	jobs += 1
+	if (first && jobs === 2) {
+		const token = process.pid + ':0:fake-thread'
+		parentPort.postMessage({ type: 'lock', held: true, lockPath: ${JSON.stringify(lockPath)}, token })
+		writeFileSync(${JSON.stringify(lockPath)}, token)
+		process.exit(1)
+	}
+	parentPort.postMessage({ id: message.id, seq: jobs, ok: false, errorName: 'FakeThread' })
+})
+`,
+	)
+	workerModule.useSyncThreadUrl(pathToFileURL(entry))
+	try {
+		worker = await mountWorker(workerModule)
+		await waitFor(() => existsSync(join(dir, 'spawns')) && readFileSync(join(dir, 'spawns'), 'utf8').length >= 2)
+		await waitFor(() => !existsSync(lockPath))
+		assert.ok(worker.logs.some((line) => line.includes('released 1 lock file(s) the sync thread left')))
+		assert.ok(!worker.logs.some((line) => line.includes('could not load')), 'a thread that loaded is not replaced by the in-process sync')
+	} finally {
+		workerModule.useSyncThreadUrl(null)
+	}
 })
 
 test('a sync whose cache.db did not change keeps every cached view', async () => {
