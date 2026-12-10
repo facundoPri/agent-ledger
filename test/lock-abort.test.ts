@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { releaseAbandonedLock, watchLocks, withFileLock } from '../src/store.ts'
+import { syncCache, syncOrca } from '../src/sync.ts'
+import { createClaudeFixture, createOrcaFixture } from './fixtures/make.ts'
+
+async function withRoot(fn: (root: string) => Promise<void>): Promise<void> {
+	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-lock-abort-'))
+	try {
+		await fn(root)
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+}
+
+/** A lock held by this live PID, which no stale-lock reclaim takes. */
+function holdLock(lockPath: string): void {
+	writeFileSync(lockPath, `${process.pid}:0:held`)
+}
+
+async function assertAbortsWithin(run: (signal: AbortSignal) => Promise<unknown>, withinMs: number): Promise<void> {
+	const controller = new AbortController()
+	const pending = run(controller.signal)
+	await new Promise((resolve) => setTimeout(resolve, 100))
+	const abortedAt = Date.now()
+	controller.abort()
+	await assert.rejects(pending, { name: 'AbortError' })
+	const tookMs = Date.now() - abortedAt
+	assert.ok(tookMs < withinMs, `rejected ${tookMs} ms after the abort`)
+}
+
+test('an abort stops a cache sync waiting on the cache lock', async () => {
+	await withRoot(async (root) => {
+		const ledgerHome = join(root, 'home')
+		const claudeDir = join(root, 'claude')
+		createClaudeFixture(claudeDir)
+		mkdirSync(ledgerHome, { recursive: true })
+		// The first sync builds the cache aside, then waits on the lock to publish it.
+		holdLock(join(ledgerHome, '.cache.lock'))
+		await assertAbortsWithin((signal) => syncCache({ ledgerHome, claudeDir, includeJournal: false, signal }), 200)
+		assert.equal(existsSync(join(ledgerHome, 'cache.db')), false, 'the aborted sync published nothing')
+	})
+})
+
+test('an abort stops a journal sync waiting on the journal lock', async () => {
+	await withRoot(async (root) => {
+		const ledgerHome = join(root, 'home')
+		const orcaDir = join(root, 'orca')
+		createOrcaFixture(orcaDir)
+		mkdirSync(join(ledgerHome, 'journal'), { recursive: true })
+		holdLock(join(ledgerHome, 'journal', '.orca.lock'))
+		await assertAbortsWithin((signal) => syncOrca({ orcaDir, ledgerHome, signal }), 200)
+	})
+})
+
+test('a lock watcher hears each lock before it exists and after it is gone, and an abandoned lock is released only by its token', async () => {
+	await withRoot(async (root) => {
+		const lockPath = join(root, 'side.lock')
+		const events: string[] = []
+		watchLocks({
+			held: (path) => {
+				if (path === lockPath) events.push(`held:${existsSync(path)}`)
+			},
+			freed: (path) => {
+				if (path === lockPath) events.push(`freed:${existsSync(path)}`)
+			},
+		})
+		try {
+			await withFileLock(lockPath, () => {
+				events.push('inside')
+			})
+		} finally {
+			watchLocks(null)
+		}
+		assert.deepEqual(events, ['held:false', 'inside', 'freed:false'])
+
+		// A thread of this process died holding the lock: only its own token releases it.
+		writeFileSync(lockPath, `${process.pid}:1:dead-thread`)
+		assert.equal(await releaseAbandonedLock(lockPath, `${process.pid}:1:other`), false)
+		assert.ok(existsSync(lockPath))
+		assert.equal(await releaseAbandonedLock(lockPath, `${process.pid}:1:dead-thread`), true)
+		assert.equal(existsSync(lockPath), false)
+	})
+})

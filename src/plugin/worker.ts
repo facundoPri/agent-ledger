@@ -25,7 +25,7 @@ import { writeBudgetCap } from '../budget-config.ts'
 import { applyCap, isValidCap, isValidResetDay, type BudgetCap } from '../engine/budget.ts'
 import { localTimeZone, type PlanData } from '../plan-cli.ts'
 import { priceOverridesPath } from '../prices/load.ts'
-import { resolveLedgerHome } from '../store.ts'
+import { releaseAbandonedLock, resolveLedgerHome } from '../store.ts'
 import {
 	DEFAULT_VIEW_PAGE_LIMIT,
 	MAX_VIEW_PAGE_LIMIT,
@@ -49,8 +49,8 @@ import {
 	type PlanOutcome,
 	type ThreadJob,
 	type ThreadMessage,
+	type ThreadOutbound,
 	type ThreadReply,
-	type ThreadResponse,
 	type TickReply,
 	type ViewQuery,
 } from './sync-thread.ts'
@@ -79,6 +79,10 @@ interface SyncThread {
 	readonly worker: Worker
 	readonly calls: Map<number, ThreadCall>
 	nextId: number
+	/** Whether this thread answered a job: only a thread that worked once is replaced with a tick when it dies. */
+	answered: boolean
+	/** Set when the thread exits: the release of the lock files it left. */
+	released: Promise<number> | null
 }
 
 interface CachedView {
@@ -168,12 +172,38 @@ function namedError(name: string): Error {
 	return error
 }
 
+/**
+ * Keeps the lock files a sync thread may hold, from its lock notices. `release` removes the ones still held once the
+ * thread has exited: Node delivers a thread's last messages before its `exit` event.
+ */
+export function watchThreadLocks(worker: Worker): { readonly release: () => Promise<number> } {
+	const held = new Map<string, string>()
+	worker.on('message', (message: ThreadOutbound) => {
+		if (!('type' in message)) return
+		if (message.held) held.set(message.token, message.lockPath)
+		else held.delete(message.token)
+	})
+	return {
+		release: async () => {
+			let released = 0
+			for (const [token, lockPath] of held) {
+				if (await releaseAbandonedLock(lockPath, token).catch(() => false)) released += 1
+			}
+			held.clear()
+			return released
+		},
+	}
+}
+
 function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
 	const worker = new Worker(new URL('./sync-thread.ts', import.meta.url), {
 		workerData: { role: SYNC_THREAD_ROLE, generation: runtime.generation, seq: runtime.lastSeq } satisfies SyncThreadData,
 	})
-	const thread: SyncThread = { worker, calls: new Map(), nextId: 1 }
-	worker.on('message', (response: ThreadResponse) => {
+	const thread: SyncThread = { worker, calls: new Map(), nextId: 1, answered: false, released: null }
+	const locks = watchThreadLocks(worker)
+	worker.on('message', (response: ThreadOutbound) => {
+		if ('type' in response) return
+		thread.answered = true
 		const call = thread.calls.get(response.id)
 		if (call === undefined) return
 		thread.calls.delete(response.id)
@@ -189,6 +219,12 @@ function spawnThread(runtime: WorkerRuntime, orca: OrcaWorkerApi): SyncThread {
 		if (runtime.thread === thread) runtime.thread = null
 		for (const call of thread.calls.values()) call.reject(namedError('SyncThreadExit'))
 		thread.calls.clear()
+		thread.released = locks.release().then((released) => {
+			if (released > 0 && !runtime.disposed) orca.log(`released ${released} lock file(s) the sync thread left`)
+			return released
+		})
+		// A thread that worked and then died (out of memory, say) is replaced now, not on the next interval.
+		if (!runtime.disposed && thread.answered) runBackgroundClaudeSync(runtime, orca, 'interval')
 	})
 	return thread
 }
@@ -978,6 +1014,7 @@ export async function deactivate(): Promise<void> {
 	if (thread !== null) {
 		await sendJob(thread, { type: 'close' }).catch(() => undefined)
 		await thread.worker.terminate()
+		await thread.released
 		runtime.thread = null
 	}
 	runtime.defaults = null

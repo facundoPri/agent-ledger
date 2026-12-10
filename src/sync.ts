@@ -1062,7 +1062,7 @@ async function syncClaudeAndJournal(options?: SyncCacheOptions): Promise<CacheSy
 				if (gitCheck.hasRemovedPaths) {
 					writer.removeDerivedSourceFiles('git_trailer', gitCheck.activeGitPaths)
 				}
-			})
+			}, { signal: options?.signal })
 		} catch (error) {
 			if (error instanceof CacheSchemaMismatchError) {
 				const latestClaude = await discoverClaudeFiles(options)
@@ -1225,7 +1225,7 @@ export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOpt
 				)
 			}
 			result = { skipped: false, filesScanned: read.discovered, filesChanged: read.parsed.length, filesRemoved }
-		})
+		}, { signal: options?.signal })
 		return result
 	} finally {
 		reader.close()

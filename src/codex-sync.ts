@@ -92,7 +92,7 @@ export async function syncCodexCache(store: CacheStore, options?: SyncCodexOptio
 				filesFailed += 1
 			}
 		}
-	})
+	}, { signal: options?.signal })
 	return { skipped: false, filesScanned: discovered.length, filesChanged, filesUnchanged, filesRemoved, filesFailed }
 }
 

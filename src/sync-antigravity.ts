@@ -107,6 +107,6 @@ export async function syncAntigravity(store: CacheStore, options: AntigravityAda
 			writer.replaceClaudeFile(input)
 		}
 		result = { filesScanned: files.length, filesChanged: parsed.length, filesRemoved }
-	})
+	}, { signal: options.signal })
 	return result
 }
