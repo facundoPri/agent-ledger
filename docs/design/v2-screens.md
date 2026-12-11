@@ -75,13 +75,13 @@ Hatching means estimated and nothing else, across the whole panel.
 
 **Purpose.** "Which model, in which role and at which effort, takes the spend?" The user decides where to lower effort or move subagents to a cheaper model.
 
-- **First:** the total and "main 43 % · subagents 57 %".
-- **One table.** A row per model: dollars, a main/subagent bar, and one cell per effort with the share of the row and its dollars. Cell shade is dollars on one scale for the whole table, so the cell that costs most stands out across models. Both numbers are text; the shade answers "where is the money".
-- **No row dropdown**, because it would repeat the table. Compact Main agent and Subagents sub-rows (20 px, percent only) appear without a click, and only when both parts hold at least 5 % of the model's tokens and 2 % of the table's, and their effort mix differs by 15 points or more in some effort. The rule is computed in tokens so `$ | Tokens` never changes which rows show. That is the only case where they say something the row does not (Sonnet: subagents 80 % high, main 55 % xhigh in the fixtures).
-- Effort columns come from the visible models: Claude has low, medium, high and xhigh; Codex adds max and ultra.
-- Models without a price are folded: "3 models have no price (1.2B tokens)". Opened, they split by tokens.
-- Footer: effort coverage in the range ("Effort is recorded on 98 % of the requests in this range. The rest sit under unknown").
-- Narrow: one block per model with its effort strip. Wide: the table.
+- **First:** the total and "main 43 % · subagents 57 %", with the blended rate in `$` only. Under it one bar of the total by token kind (cache read, cache write, uncached input, output) in the chosen unit, never both units. A unit change animates every segmented bar to its new split, so the change reads (cache read is most of the tokens and a small part of the dollars).
+- **One table.** A row per model in the chosen unit: amount, share of the total, `$ / 1M` (in `$` only), "main 64 % · subagents 36 %" as text (left out where the sub-rows show the split), and one effort bar whose segments are proportional to each effort's share of the row (2 % takes 2 %), lightest for the lowest effort. An effort the row never used is not drawn, and a segment too small for its label carries it in the tooltip. One legend under the table names the efforts. Per-kind and per-day detail stays on Plan.
+- **No row dropdown**, because it would repeat the table. Compact Main agent and Subagents sub-rows (an amount and a thin effort bar) appear without a click, and only when both parts hold at least 5 % of the model's tokens and 2 % of the table's, and their effort mix differs by 15 points or more in some effort. The rule is computed in tokens so `$ | Tokens` never changes which rows show. That is the only case where they say something the row does not (Sonnet: subagents 80 % high, main 55 % xhigh in the fixtures).
+- Effort levels come from the visible models: Claude has low, medium, high and xhigh; Codex adds max and ultra. "unknown effort" is a hollow segment, drawn only when it has use.
+- Models without a price are folded: "3 models have no price (1.2B tokens)". Opened, they show in tokens. In `$`, an effort of a priced model with no price is left out of its bar, and the row marks its unpriced tokens.
+- Footer: effort coverage, only when some requests have none ("Effort recorded on 98 % of requests").
+- Narrow: one block per model with its effort bar. Wide: the table.
 - Data: `daily` by model × effort × role. Effort is recorded on nearly all requests. Role is always known.
 
 ## Sessions
