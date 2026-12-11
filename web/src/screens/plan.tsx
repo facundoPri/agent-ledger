@@ -43,12 +43,12 @@ function useNow(): number {
 }
 
 /** Plan's data: `core` from the shell, `hourly` and the `plan` answer asked for here, `sessions` only in wide. */
-export function PlanScreen({ core, plan, filters, today, onFilters }: ScreenProps) {
+export function PlanScreen({ core, wholeCore, shellHourly = null, plan, filters, today, onFilters }: ScreenProps) {
 	const wide = useWide()
 	const now = useNow()
-	const hourly = useSnapshotPart('hourly')
+	const own = useSnapshotPart('hourly', shellHourly === null)
 	return (
-		<PlanBody core={core} hourly={hourly.kind === 'ready' ? hourly.part : null} plan={plan} filters={filters} today={today} now={now} wide={wide} onPickDay={(day) => onFilters({ range: { kind: 'exact', from: day, to: day } })} />
+		<PlanBody core={core} wholeCore={wholeCore} hourly={shellHourly ?? (own.kind === 'ready' ? own.part : null)} plan={plan} filters={filters} today={today} now={now} wide={wide} onPickDay={(day) => onFilters({ range: { kind: 'exact', from: day, to: day } })} />
 	)
 }
 
@@ -60,6 +60,8 @@ function LiveWhereItWent(props: Omit<Parameters<typeof WhereItWent>[0], 'session
 
 export interface PlanBodyProps {
 	readonly core: CorePart
+	/** `core` whole when `core` is cut to a window: Limits are per account, right now, whatever the range. */
+	readonly wholeCore?: CorePart
 	readonly hourly: HourlyPart | null
 	readonly plan: PlanState
 	readonly filters: ResolvedFilters
@@ -71,13 +73,15 @@ export interface PlanBodyProps {
 	readonly sessions?: SessionsPart
 }
 
-export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPickDay, sessions }: PlanBodyProps) {
+export function PlanBody({ core, wholeCore = core, hourly, plan, filters, today, now, wide, onPickDay, sessions }: PlanBodyProps) {
 	const rows = useMemo(() => coreRows(core), [core])
-	const empty = core.daily.day.length === 0
+	const wholeRows = useMemo(() => (wholeCore === core ? rows : coreRows(wholeCore)), [wholeCore, core, rows])
+	// A window with no use yet is not an empty ledger.
+	const empty = wholeCore.daily.day.length === 0
 	const hours = useMemo(() => (hourly === null ? null : hourRows(hourly)), [hourly])
 	const filter: UsageFilter = useMemo(() => ({ range: filters.range, harnesses: filters.harnesses, repo: filters.repo }), [filters.range, filters.harnesses, filters.repo])
 	const palette = useMemo(() => modelPalette(core.dims.model), [core])
-	const spending = useMemo(() => spendingSubscriptions(core), [core])
+	const spending = useMemo(() => spendingSubscriptions(wholeCore), [wholeCore])
 	const planData = plan.kind === 'ready' ? plan.plan : null
 	const limits = useMemo(() => {
 		const data = planData ?? {
@@ -85,13 +89,13 @@ export function PlanBody({ core, hourly, plan, filters, today, now, wide, onPick
 			codex: null,
 			budget: { cap: null } as never,
 			windowsSource: { claude: { fiveHour: 'estimated' as const, weekly: 'estimated' as const, fiveHourAt: null, weeklyAt: null } },
-			subscriptions: subscriptionsFromCore(core.subscriptions),
+			subscriptions: subscriptionsFromCore(wholeCore.subscriptions),
 			errors: { cap: null, subscriptions: null },
 		}
 		// With no request there are no harnesses to filter by: the subscriptions found before any session all show.
 		const shown = empty ? new Set(data.subscriptions.map((s) => s.harness)) : filters.harnesses
-		return limitsOf(data, rows, shown, spending, today, now)
-	}, [planData, core.subscriptions, rows, filters.harnesses, spending, today, now, empty])
+		return limitsOf(data, wholeRows, shown, spending, today, now)
+	}, [planData, wholeCore.subscriptions, wholeRows, filters.harnesses, spending, today, now, empty])
 	const timeZone = plan.kind === 'ready' ? plan.timeZone : core.timeZone
 	const errorName = plan.kind === 'loading' ? null : plan.errorName
 	return (

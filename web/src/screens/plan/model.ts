@@ -504,7 +504,7 @@ export function usageTotals(rows: readonly UsageRow[], f: UsageFilter, unit: Uni
 	const monthStart = localDay(new Date(t.getFullYear(), t.getMonth(), 1).getTime())
 	const daysInMonth = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate()
 	let projection: UsageTotals['projection'] = null
-	if (f.range.from === monthStart && f.range.to === today && t.getDate() < daysInMonth) {
+	if (f.range.window === undefined && f.range.from === monthStart && f.range.to === today && t.getDate() < daysInMonth) {
 		const perDay = measure(aggOf(rows.filter((r) => matches(r, { ...f, range: { from: addDays(today, -6), to: today } }))), unit) / 7
 		projection = { value: measure(total, unit) + perDay * (daysInMonth - t.getDate()), perDay, monthEnd: localDay(new Date(t.getFullYear(), t.getMonth(), daysInMonth).getTime()) }
 	}

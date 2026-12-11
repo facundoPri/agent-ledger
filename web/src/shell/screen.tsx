@@ -1,6 +1,6 @@
 import { ChevronLeftIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type { CorePart } from '../../../src/engine/snapshot.ts'
+import type { CorePart, HourlyPart } from '../../../src/engine/snapshot.ts'
 import type { PlanState } from '@/screens/plan/use-plan'
 import type { Filters, IsoDay } from './filters'
 import type { Route } from './route'
@@ -13,6 +13,10 @@ export interface ScreenProps {
 	readonly snapshot: ShellSnapshot
 	/** `core`, or with a window preset, `core` cut to the window (`windowCore`). */
 	readonly core: CorePart
+	/** `core` whole, for what follows the account rather than the range (Plan's Limits). Defaults to `core`. */
+	readonly wholeCore?: CorePart
+	/** The hourly part when the shell holds it (a window preset), so a screen does not ask for it again. */
+	readonly shellHourly?: HourlyPart | null
 	/** The `plan` answer, asked for once by the shell: its windows drive the window presets, and Plan draws it. */
 	readonly plan: PlanState
 	readonly today: IsoDay

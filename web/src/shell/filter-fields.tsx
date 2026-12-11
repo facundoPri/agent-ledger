@@ -11,6 +11,8 @@ export interface FieldProps {
 	readonly today: IsoDay
 	readonly filters: Filters
 	readonly resolved: ResolvedFilters
+	/** With a window preset, the spend cut to the window, so the repo list matches the screens. */
+	readonly windowSnapshot?: ShellSnapshot | null
 	/** The plan's open windows: a window preset shows only while its window is open. */
 	readonly windows: OpenWindows
 	readonly onChange: (patch: Partial<Filters>) => void
@@ -99,8 +101,8 @@ export function HarnessField({ snapshot, today, resolved, onChange }: FieldProps
 
 const sameRepo = (a: RepoFilter, b: RepoFilter) => a.kind === b.kind && (a.kind !== 'repo' || (b.kind === 'repo' && a.id === b.id))
 
-export function RepoField({ snapshot, resolved, onChange }: FieldProps) {
-	const spent = repoSpend(snapshot, resolved.range, resolved.harnesses, resolved.unit)
+export function RepoField({ snapshot, windowSnapshot, resolved, onChange }: FieldProps) {
+	const spent = repoSpend(windowSnapshot ?? snapshot, resolved.range, resolved.harnesses, resolved.unit)
 	const chosen = resolved.repo
 	// A chosen repo idle in this range still shows, at zero, so the reader sees why the screens are empty.
 	const rows =

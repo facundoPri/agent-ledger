@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils'
 import { modelPalette } from '@/charts/palette'
 import { BackLink, DetailTitle, ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { rangeLabel } from '@/shell/filters'
+import { WholeDays } from '@/shell/basis'
 import { routeHref, sessionsFilterOf, sessionsHref, type Route, type SessionsFilter } from '@/shell/route'
 import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
@@ -105,7 +106,7 @@ export function SessionsScreen({ route, filters, core, today }: ScreenProps) {
 				<>
 					<Ranking rows={listed} unit={filters.unit} sort={sort} onSort={setSort} palette={palette} selected={shownId} total={total} />
 					<TopTenRan rows={top} rest={Math.max(0, ranked.length - 10)} picked={process} onPick={setProcess} />
-					<SkillsTable rows={skills} />
+					<SkillsTable rows={skills} days={filters.range.window === undefined ? undefined : <WholeDays range={filters.range} today={today} />} />
 				</>
 			)}
 		</div>

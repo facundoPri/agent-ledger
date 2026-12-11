@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { rangeLabel, type DayRange, type IsoDay } from './filters'
 import { anchorUnder } from './place'
 
 /** How a number was obtained (design.md, section 5). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. `term`: not a number's basis, a word or chip that carries its definition. */
@@ -86,4 +87,13 @@ function Glyph({ kind }: { kind: BasisKind }) {
 	if (kind === 'floor') return <span aria-hidden>≥</span>
 	if (kind === 'noPrice') return <span aria-hidden className="mr-1 inline-block size-2 rounded-full border border-dotted border-current align-[0.05em]" />
 	return null
+}
+
+/** Data kept by day under a window preset (tool calls, skill runs): it counts the whole days the window touches. */
+export function WholeDays({ range, today }: { range: DayRange; today: IsoDay }) {
+	return (
+		<Basis kind="sample" explain={`Kept by day, so this counts all of ${rangeLabel({ from: range.from, to: range.to }, today)}.`}>
+			whole days
+		</Basis>
+	)
 }
