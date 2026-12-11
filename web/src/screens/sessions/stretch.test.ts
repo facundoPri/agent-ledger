@@ -56,7 +56,7 @@ function detail(): SessionDetail {
 			rows: { thread: [0, 0, 0], cls: [0, 0, 1], start: [s(10), s(70), s(730)], end: [s(20), s(80), s(740)], n: [1, 1, 2], ms: [10_000, 10_000, 9_000], errors: [0, 0, 0], slowest: ['t1', 't2', 't3'], slowestMs: [10_000, 10_000, 5_000], resultTokens: [100, 200, 5_000], inputTokens: [10, 20, 30], inputUnknown: [0, 0, 0], largest: ['t1', 't2', 't3'], largestTokens: [100, 200, 4_000] },
 		},
 		activity: { dims: { thread: ['main'] }, rows: { thread: [0], state: ['model'], start: [s(0)], end: [s(790)], ms: [10_000] } },
-		skills: { dims: { thread: ['main'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [], tokens: [], usd: [], unpriced: [] } },
+		skills: { dims: { thread: ['main'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [] } },
 	} as SessionDetail
 }
 

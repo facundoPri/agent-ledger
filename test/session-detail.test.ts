@@ -141,11 +141,6 @@ test('time split counts parallel threads once and leaves long waits as idle; Mod
 	assert.deepEqual(d.skills.dims.skill, ['tdd'])
 	assert.equal(d.skills.rows.requests[0], 2, 'two consecutive requests are one run')
 	assert.equal(d.skills.rows.end[0]! - d.skills.rows.start[0]!, 62 * MIN)
-	const runRequests = d.requests.rows.id.flatMap((id, i) => (id === 's:2' || id === 's:3' ? [i] : []))
-	assert.equal(d.skills.rows.tokens[0], runRequests.reduce((acc, i) => acc + d.requests.rows.uncached[i]! + d.requests.rows.cacheRead[i]! + d.requests.rows.cacheWrite[i]! + d.requests.rows.output[i]!, 0), 'the run carries its requests\' tokens')
-	assert.ok(d.skills.rows.usd[0]! > 0)
-	assert.ok(Math.abs(d.skills.rows.usd[0]! - runRequests.reduce((acc, i) => acc + d.requests.rows.usd[i]!, 0)) < 1e-6, 'the run carries its requests\' dollars')
-	assert.equal(d.skills.rows.unpriced[0], 0)
 })
 
 test('tokens added since the previous request are split by source and scaled to the prompt growth', () => {
@@ -211,6 +206,8 @@ test('a call sizes its arguments, and a subagent call is tied to its thread only
 	const list = buildSessionAnswer(linked, { id: 's' }) as SessionDetail
 	assert.deepEqual(list.threads.find((t) => t.id === 'sub')?.spawn, { inputTokens: 200, resultTokens: 1_000, background: false })
 	assert.equal(list.threads.find((t) => t.id === 's')?.spawn, null)
+	const inBackground = input({ ...linked, timeline: { ...linked.timeline, toolSpans: spans.map((x) => (x.toolUseId === 'agent1' ? { ...x, background: true } : x)) } })
+	assert.equal((buildSessionAnswer(inBackground, { id: 's' }) as SessionDetail).threads.find((t) => t.id === 'sub')?.spawn?.background, true, 'its result is the launch notice, not the report')
 
 	const unlinked = buildSessionAnswer({ ...linked, threads: base.threads }, { id: 's' }) as SessionDetail
 	assert.equal(unlinked.threads.find((t) => t.id === 'sub')?.spawn, null, 'the thread names a call that is not in the session')

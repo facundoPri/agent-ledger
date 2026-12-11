@@ -27,7 +27,6 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { SubagentDrill } from './subagent-drill'
 import { Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 import { Seg } from '../plan/ui'
 
@@ -40,19 +39,18 @@ export interface DetailProps {
 	readonly openRequest: (requestId: string) => void
 	readonly openCall: (spanId: string) => void
 	readonly openGroup: (mark: number) => void
+	readonly openSubagent: (thread: string) => void
 	/** `h1` when the detail is the page (narrow), `h2` beside the list. */
 	readonly heading: 'h1' | 'h2'
 }
 
-export function SessionDetailView({ detail: d, row, unit, palette, openRequest, openCall, openGroup, heading: Heading }: DetailProps) {
+export function SessionDetailView({ detail: d, row, unit, palette, openRequest, openCall, openGroup, openSubagent, heading: Heading }: DetailProps) {
 	const views = useMemo(() => threadViews(d), [d])
 	const subagents = useMemo(() => subagentRows(d, views, unit), [d, views, unit])
 	const t = d.totals
 	const tokens = t.uncached + t.cacheRead + t.cacheWrite + t.output
 	const subagentCount = views.filter((v) => v.role === 'subagent').length
 	const [stretch, setStretch] = useState<Stretch | null>(null)
-	const [subagent, setSubagent] = useState<string | null>(null)
-	const openSubagent = subagents.find((r) => r.id === subagent) ?? null
 	const extent = useMemo(() => {
 		let start = Infinity
 		let end = -Infinity
@@ -97,26 +95,9 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 			</section>
 			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} stretch={stretch} onStretch={setStretch} />
 			<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
-			<SkillsSection detail={d} unit={unit} stretch={stretch} />
+			<SkillsSection detail={d} stretch={stretch} />
 			<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
-			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={setSubagent} />}
-			{openSubagent !== null && (
-				<SubagentDrill
-					detail={d}
-					row={openSubagent}
-					view={views.find((v) => v.id === openSubagent.id)!}
-					unit={unit}
-					onClose={() => setSubagent(null)}
-					openRequest={(id) => {
-						setSubagent(null)
-						openRequest(id)
-					}}
-					openCall={(id) => {
-						setSubagent(null)
-						openCall(id)
-					}}
-				/>
-			)}
+			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={openSubagent} />}
 		</article>
 		</SectionLevel.Provider>
 	)
@@ -574,26 +555,31 @@ function SubagentsSection({ rows, unit, palette, onOpen }: { rows: ReturnType<ty
 	)
 }
 
-export function SkillsSection({ detail: d, unit, stretch, thread = null }: { detail: SessionDetail; unit: Unit; stretch: Stretch | null; thread?: string | null }) {
-	const rows = useMemo(() => skillUses(d, unit, stretch, thread), [d, unit, stretch, thread])
+function SkillsSection({ detail: d, stretch }: { detail: SessionDetail; stretch: Stretch | null }) {
+	const rows = useMemo(() => skillUses(d, stretch), [d, stretch])
 	const [all, setAll] = useState(false)
-	if (rows.length === 0) return null
-	const top = Math.max(...rows.map((r) => (unit === 'usd' ? (r.usd ?? 0) : r.tokens)), 1e-9)
+	if (rows.length === 0 && stretch === null) return null
+	const top = Math.max(1, ...rows.map((r) => r.runs))
 	return (
 		<section aria-label="Skills in this session">
-			<SectionTitle aside={<Basis kind="estimated" explain="Requests Claude Code tagged with the skill, from its first use until the thread moved on.">attributed</Basis>}>
-				Skills <Count>{rows.reduce((n, r) => n + r.runs, 0).toLocaleString('en-US')} uses</Count> {stretch !== null && <InStretch />}
+			<SectionTitle aside={<Chip title="Spend cannot be tied to one skill.">no cost</Chip>}>
+				Skills {rows.length > 0 && <Count>{rows.reduce((n, r) => n + r.runs, 0).toLocaleString('en-US')} runs</Count>} {stretch !== null && <InStretch />}
 			</SectionTitle>
-			<ul className="flex flex-col">
-				{(all ? rows : rows.slice(0, 7)).map((r) => (
-					<li key={r.skill} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_2.5rem_4.5rem] items-center gap-2 py-1 text-xs">
-						<span className="truncate font-mono text-[11.5px]">/{r.skill}</span>
-						<RowBar share={(unit === 'usd' ? (r.usd ?? 0) : r.tokens) / top} />
-						<span className="text-right text-muted-foreground tabular-nums" title={`${r.requests.toLocaleString('en-US')} requests`}>×{r.runs.toLocaleString('en-US')}</span>
-						<Amount className="text-right" usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} />
-					</li>
-				))}
-			</ul>
+			{rows.length === 0 ? (
+				<NothingInStretch />
+			) : (
+				<ul className="flex flex-col">
+					{(all ? rows : rows.slice(0, 7)).map((r) => (
+						<li key={r.skill} className="grid grid-cols-[0.75rem_minmax(0,9rem)_minmax(0,1fr)_4.5rem_3.25rem] items-center gap-2 py-1 text-xs">
+							<span />
+							<span className="truncate font-mono text-[11.5px]" title={`/${r.skill}`}>/{r.skill}</span>
+							<RowBar share={r.runs / top} />
+							<span className="text-right tabular-nums">{r.requests.toLocaleString('en-US')} req</span>
+							<span className="text-right text-muted-foreground tabular-nums">×{r.runs.toLocaleString('en-US')}</span>
+						</li>
+					))}
+				</ul>
+			)}
 			<ShowMore shown={7} total={rows.length} open={all} onToggle={() => setAll((a) => !a)} />
 		</section>
 	)

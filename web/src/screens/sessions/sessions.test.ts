@@ -177,7 +177,7 @@ function detail(): SessionDetail {
 			rows: { thread: [0, 0, 1], cls: [0, 1, 1], start: [1_100, 1_200, 1_600], end: [1_200, 1_900, 1_700], n: [1, 2, 1], ms: [100, 600, 100], errors: [0, 1, 0], slowest: ['t1', 't3', 't4'], slowestMs: [100, 500, 100], resultTokens: [50, 9_000, 200], inputTokens: [10, 100, 0], inputUnknown: [0, 0, 1], largest: ['t1', 't2', 't4'], largestTokens: [50, 8_000, 200] },
 		},
 		activity: { dims: { thread: ['main', 'sub'] }, rows: { thread: [1], state: ['model'], start: [1_400], end: [1_800], ms: [400] } },
-		skills: { dims: { thread: ['main', 'sub'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [], tokens: [], usd: [], unpriced: [] } },
+		skills: { dims: { thread: ['main', 'sub'], skill: [] }, rows: { thread: [], skill: [], start: [], end: [], requests: [] } },
 	} as SessionDetail
 }
 
@@ -206,16 +206,16 @@ describe('session detail', () => {
 		expect(modelSwitches(d, views[0]!.rows)).toEqual([{ row: 2, from: 'opus', to: 'sonnet' }])
 	})
 
-	test('tools of one thread; skills by spend or tokens, per thread, with unpriced runs kept apart', () => {
+	test('tools of one thread; skills by runs, per thread and in a stretch', () => {
 		const d = detail()
 		expect(toolsByTime(d, null, 'sub').map((t) => [t.cls, t.calls])).toEqual([['browser', 1]])
-		const k = { ...d, skills: { dims: { thread: ['main', 'sub'], skill: ['tdd', 'review'] }, rows: { thread: [0, 0, 1], skill: [0, 1, 0], start: [1_000, 1_500, 1_600], end: [1_100, 1_550, 1_700], requests: [2, 1, 3], tokens: [100, 900, 50], usd: [0.4, 0.1, null], unpriced: [0, 0, 3] } } } as SessionDetail
-		expect(skillUses(k).map((r) => [r.skill, r.runs, r.requests, r.usd, r.unpriced])).toEqual([
-			['tdd', 2, 5, 0.4, 3],
-			['review', 1, 1, 0.1, 0],
+		const k = { ...d, skills: { dims: { thread: ['main', 'sub'], skill: ['tdd', 'review'] }, rows: { thread: [0, 0, 1], skill: [0, 1, 0], start: [1_000, 1_500, 1_600], end: [1_100, 1_550, 1_700], requests: [2, 4, 3] } } } as SessionDetail
+		expect(skillUses(k).map((r) => [r.skill, r.runs, r.requests, r.longestMs])).toEqual([
+			['tdd', 2, 5, 100],
+			['review', 1, 4, 50],
 		])
-		expect(skillUses(k, 'tokens').map((r) => r.skill)).toEqual(['review', 'tdd'])
-		expect(skillUses(k, 'usd', null, 'sub').map((r) => [r.skill, r.usd, r.tokens])).toEqual([['tdd', null, 50]])
+		expect(skillUses(k, null, 'sub').map((r) => [r.skill, r.runs])).toEqual([['tdd', 1]])
+		expect(skillUses(k, { start: 1_520, end: 1_580 }).map((r) => r.skill)).toEqual(['review'])
 	})
 
 	test('models by role keep unpriced requests apart and sort by the unit', () => {

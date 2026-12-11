@@ -271,34 +271,32 @@ export function toolsByTokens(d: SessionDetail, stretch: Stretch | null = null):
 
 export interface SkillUse {
 	readonly skill: string
-	/** Stretches of consecutive requests attributed to the skill: about one per time it was used. */
+	/** Stretches of consecutive requests tagged with the skill: about one per time it was used. */
 	readonly runs: number
 	readonly requests: number
-	readonly tokens: number
-	readonly usd: number | null
-	readonly unpriced: number
+	readonly longestMs: number
 }
 
-/** Skills by what their requests spent, over every thread or one, following the stretch. Sorted by the unit. */
-export function skillUses(d: SessionDetail, unit: Unit = 'usd', stretch: Stretch | null = null, thread: string | null = null): SkillUse[] {
-	const acc = new Map<string, { runs: number; requests: number; tokens: number; usd: number; priced: boolean; unpriced: number }>()
+/**
+ * Skills by how often they ran, over every thread or one, with the runs that overlap the stretch. No cost: Claude Code's
+ * tag stays on the requests after the skill, so their spend is not the skill's.
+ */
+export function skillUses(d: SessionDetail, stretch: Stretch | null = null, thread: string | null = null): SkillUse[] {
+	const acc = new Map<string, { runs: number; requests: number; longest: number }>()
 	const k = d.skills.rows
 	for (let i = 0; i < k.skill.length; i += 1) {
 		if (thread !== null && d.skills.dims.thread[k.thread[i]!] !== thread) continue
 		if (!overlapsStretch(stretch, k.start[i]!, k.end[i]!)) continue
 		const name = d.skills.dims.skill[k.skill[i]!]!
-		const a = acc.get(name) ?? { runs: 0, requests: 0, tokens: 0, usd: 0, priced: false, unpriced: 0 }
+		const a = acc.get(name) ?? { runs: 0, requests: 0, longest: 0 }
 		a.runs += 1
 		a.requests += k.requests[i]!
-		a.tokens += k.tokens[i]!
-		a.unpriced += k.unpriced[i]!
-		if (k.usd[i] !== null) {
-			a.usd += k.usd[i]!
-			a.priced = true
-		}
+		a.longest = Math.max(a.longest, k.end[i]! - k.start[i]!)
 		acc.set(name, a)
 	}
-	return [...acc].map(([skill, a]) => ({ skill, runs: a.runs, requests: a.requests, tokens: a.tokens, usd: a.priced ? a.usd : null, unpriced: a.unpriced })).sort(byUnit(unit))
+	return [...acc]
+		.map(([skill, a]) => ({ skill, runs: a.runs, requests: a.requests, longestMs: a.longest }))
+		.sort((x, y) => y.runs - x.runs || y.requests - x.requests || x.skill.localeCompare(y.skill))
 }
 
 export const ADDED_LABEL: Readonly<Record<AdditionKind, string>> = {
