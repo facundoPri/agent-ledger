@@ -1,10 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { WindowSample } from '../domain.ts'
 import { STATUSLINE_RETENTION_MS, formatAge } from './claude-statusline.ts'
+import { parseModelCaps, type ModelCapsReading } from './claude-model-caps.ts'
 import { readClaudeAccount, resolveClaudeJsonPath, type ClaudeAccountOptions } from './subscriptions.ts'
 
 // Claude Code keeps its last `/api/oauth/usage` answer in `~/.claude.json` under `cachedUsageUtilization`:
-// `{ fetchedAtMs, accountUuid, utilization: { five_hour, seven_day } }`, each window `{ utilization (0 to 100), resets_at (ISO) }`.
+// `{ fetchedAtMs, accountUuid, utilization: { five_hour, seven_day, limits } }`, each window `{ utilization (0 to 100), resets_at (ISO) }`;
+// `limits` carries the weekly caps on one model (see `claude-model-caps.ts`).
 // It is written only when Claude Code fetches usage, so it can be days old. This module reads that one key, offline, and
 // turns it into window samples stamped at `fetchedAtMs`. It reads no other key of the file: not the email, the name or the
 // organization. The `oauthAccount.accountUuid` is compared and never returned or stored.
@@ -19,9 +21,11 @@ export interface ClaudeUsageCache {
 	/** Empty when the cache belongs to another login (`otherAccount`) or holds no usable window. */
 	readonly samples: readonly WindowSample[]
 	readonly otherAccount: boolean
+	/** The weekly caps on one model, `null` under the same conditions as an empty `samples`, or when the answer has no `limits`. */
+	readonly modelCaps: ModelCapsReading | null
 }
 
-const NO_CACHE: ClaudeUsageCache = { fetchedAt: null, samples: [], otherAccount: false }
+const NO_CACHE: ClaudeUsageCache = { fetchedAt: null, samples: [], otherAccount: false, modelCaps: null }
 
 /** The cached reading of the current login. Throws only like `readClaudeAccount` does: the file is unreadable or not JSON. */
 export function readClaudeUsageCache(options: ClaudeAccountOptions | undefined, nowMs: number, env: NodeJS.ProcessEnv = process.env): ClaudeUsageCache {
@@ -43,8 +47,8 @@ export function parseClaudeUsageCache(raw: unknown, account: string, nowMs: numb
 	if (!isRecord(cache) || typeof cache.fetchedAtMs !== 'number' || !Number.isFinite(cache.fetchedAtMs) || cache.fetchedAtMs <= 0) return NO_CACHE
 	const at = cache.fetchedAtMs
 	const loginUuid = isRecord(raw) && isRecord(raw.oauthAccount) ? raw.oauthAccount.accountUuid : null
-	if (typeof loginUuid !== 'string' || loginUuid === '' || cache.accountUuid !== loginUuid) return { fetchedAt: at, samples: [], otherAccount: true }
-	if (nowMs - at > STATUSLINE_RETENTION_MS || !isRecord(cache.utilization)) return { fetchedAt: at, samples: [], otherAccount: false }
+	if (typeof loginUuid !== 'string' || loginUuid === '' || cache.accountUuid !== loginUuid) return { fetchedAt: at, samples: [], otherAccount: true, modelCaps: null }
+	if (nowMs - at > STATUSLINE_RETENTION_MS || !isRecord(cache.utilization)) return { fetchedAt: at, samples: [], otherAccount: false, modelCaps: null }
 	const samples: WindowSample[] = []
 	for (const [windowMinutes, window] of [
 		[300, cache.utilization.five_hour],
@@ -55,7 +59,8 @@ export function parseClaudeUsageCache(raw: unknown, account: string, nowMs: numb
 		if (!Number.isFinite(window.utilization) || window.utilization < 0 || window.utilization > 100 || !Number.isFinite(resetsAt) || resetsAt < at - 2 * MINUTE) continue
 		samples.push({ provider: 'claude', account, windowMinutes, at, usedPercent: window.utilization, resetsAt, source: 'claude_json' })
 	}
-	return { fetchedAt: at, samples, otherAccount: false }
+	const caps = parseModelCaps(cache.utilization, at)
+	return { fetchedAt: at, samples, otherAccount: false, modelCaps: caps === null ? null : { at, source: 'claude_json', caps } }
 }
 
 // ---------- doctor ----------

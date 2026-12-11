@@ -3,7 +3,7 @@ import type { WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { IsoDay } from '@/shell/filters'
 import { planFixture } from './fixtures'
 import { topSessions } from './where'
-import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourCells, hourRows, limitsOf, periodOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
+import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourCells, hourRows, limitsOf, modelCapGauges, periodOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
 import { ratePer1M, rateChange } from '@/shell/rate'
 import { HOUR_MS } from './time'
 
@@ -277,5 +277,35 @@ describe('where it went', () => {
 		const labels = topSessions(f.sessions, { range: { from: '2026-11-01' as IsoDay, to: '2026-11-26' as IsoDay }, harnesses: new Set(['claude', 'codex']), repo: { kind: 'others' } }, 'tokens', 50).map((x) => x.label)
 		expect(labels.length).toBeGreaterThan(0)
 		expect(labels.every((l) => l === '~/notes')).toBe(true)
+	})
+})
+
+describe('model caps', () => {
+	const DAY = 24 * HOUR_MS
+	const reading = (at: number) => ({ at, source: 'usage_api' as const, caps: [{ model: 'Fable', usedPercent: 41, resetsAt: NOW + 2 * DAY }, { model: 'Old', usedPercent: 90, resetsAt: NOW - MIN }] })
+
+	test('a cap past its reset is dropped, and the tick is the even pace of the week that ends at the reset', () => {
+		const [cap, ...rest] = modelCapGauges(reading(NOW - MIN), null, NOW)
+		expect(rest).toEqual([])
+		expect(cap).toMatchObject({ model: 'Fable', used: 41, holds: true, tone: 'ok' })
+		expect(cap!.pace).toBeCloseTo((5 / 7) * 100)
+	})
+
+	test('an old reading holds only when it is as new as the weekly reading that holds; else it is a floor', () => {
+		const old = NOW - 3 * HOUR_MS
+		expect(modelCapGauges(reading(old), null, NOW)[0]!.holds).toBe(false)
+		const weekly = windowOf({ windowMinutes: 10080, reading: { usedPercent: 50, at: old, source: 'statusline' } })
+		expect(modelCapGauges(reading(old), weekly, NOW)[0]!.holds).toBe(true)
+		const newerWeekly = windowOf({ windowMinutes: 10080, reading: { usedPercent: 50, at: old + MIN, source: 'statusline' } })
+		expect(modelCapGauges(reading(old), newerWeekly, NOW)[0]!.holds).toBe(false)
+		expect(modelCapGauges(undefined, null, NOW)).toEqual([])
+	})
+
+	test('the Claude row of the full fixture carries the Fable cap; Codex rows carry none', () => {
+		const f = planFixture(NOW, 'statusline')
+		const limits = limitsOf(f.plan, coreRows(f.core), new Set(['claude', 'codex']), spendingSubscriptions(f.core), '2026-11-26' as IsoDay, NOW)
+		const caps = limits.rows.flatMap((r) => (r.kind === 'windows' ? [[r.sub.harness, r.modelCaps.map((c) => c.model)]] : []))
+		expect(caps).toContainEqual(['claude', ['Fable']])
+		expect(caps).toContainEqual(['codex', []])
 	})
 })

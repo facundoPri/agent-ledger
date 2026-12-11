@@ -61,8 +61,12 @@ describe('Plan', () => {
 		expect(html).not.toMatch(/agent-ledger /)
 		expect(t).toMatch(/5 h \$[\d,.]+ here since \d\d:\d\d .*? – resets/)
 		expect(html).toContain('API-equivalent cost of this machine')
-		expect(t).not.toMatch(/\d+%/)
+		const windows = t.split('Fable')[0]!
+		expect(windows).not.toMatch(/\d+%/)
 		expect(t).not.toMatch(/~|estimated/)
+		// The Fable cap of the same old reading is a floor, with when it was read.
+		expect(t).toMatch(/Fable ≥ ?41%.* resets /)
+		expect(html).toContain('a cap only rises until it resets')
 	})
 
 	test('with no reading at all the Claude row shows no meter and no number', () => {

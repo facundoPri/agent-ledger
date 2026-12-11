@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { WindowSample } from '../domain.ts'
 import { STATUSLINE_RETENTION_MS } from './claude-statusline.ts'
+import { parseModelCaps, readStoredModelCaps, type ModelCapsReading } from './claude-model-caps.ts'
 import { readConfig } from '../budget-config.ts'
 import { withFileLock } from '../store.ts'
 
@@ -48,6 +49,8 @@ export interface UsageApiLine {
 	/** `resets_at` null: the answer said the 5 h window has not started (no use since the last one ended). */
 	readonly five_hour?: { readonly used_percentage: number; readonly resets_at: number | null }
 	readonly seven_day?: { readonly used_percentage: number; readonly resets_at: number }
+	/** Weekly caps on one model (Fable), from the answer's `limits[]`. Absent on lines written before it was kept. */
+	readonly model_weekly?: readonly { readonly model: string; readonly used_percentage: number; readonly resets_at: number }[]
 }
 
 /** What the throttle remembers between processes. */
@@ -152,7 +155,9 @@ export function parseUsageResponse(body: unknown, nowMs: number): UsageApiLine |
 	const five = notStarted(body.five_hour) ? { used_percentage: 0, resets_at: null } : window(body.five_hour)
 	const seven = window(body.seven_day)
 	if (five === null && seven === null) return null
-	return { at: nowMs, ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) }
+	const caps = parseModelCaps(body, nowMs)
+	const modelWeekly = caps === null ? null : caps.map((c) => ({ model: c.model, used_percentage: c.usedPercent, resets_at: c.resetsAt }))
+	return { at: nowMs, ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }), ...(modelWeekly === null ? {} : { model_weekly: modelWeekly }) }
 }
 
 function notStarted(value: unknown): boolean {
@@ -323,7 +328,7 @@ function recordReading(ledgerHome: string, line: UsageApiLine): void {
 	const path = join(ledgerHome, USAGE_API_READINGS_FILENAME)
 	const lines = readUsageApiLines(ledgerHome)
 	const last = lines.at(-1)
-	const same = last !== undefined && JSON.stringify([last.five_hour, last.seven_day]) === JSON.stringify([line.five_hour, line.seven_day])
+	const same = last !== undefined && JSON.stringify([last.five_hour, last.seven_day, last.model_weekly]) === JSON.stringify([line.five_hour, line.seven_day, line.model_weekly])
 	const next = same ? [...lines.slice(0, -1), { ...last, seen_at: line.at }] : [...lines, line]
 	const kept = existsSync(path) && statSync(path).size > READINGS_TRIM_BYTES ? next.filter((l) => line.at - (l.seen_at ?? l.at) <= READINGS_RETENTION_MS) : next
 	const temp = join(ledgerHome, `.${USAGE_API_READINGS_FILENAME}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
@@ -350,7 +355,9 @@ export function readUsageApiLines(ledgerHome: string): UsageApiLine[] {
 			const window = (v: unknown) => (isRecord(v) && typeof v.used_percentage === 'number' && typeof v.resets_at === 'number' ? { used_percentage: v.used_percentage, resets_at: v.resets_at } : null)
 			const five = isRecord(raw.five_hour) && raw.five_hour.resets_at === null ? { used_percentage: 0, resets_at: null } : window(raw.five_hour)
 			const seven = window(raw.seven_day)
-			lines.push({ at: raw.at, ...(typeof raw.seen_at === 'number' ? { seen_at: raw.seen_at } : {}), ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }) })
+			const caps = readStoredModelCaps(raw.model_weekly)
+			const modelWeekly = caps === null ? {} : { model_weekly: caps.map((c) => ({ model: c.model, used_percentage: c.usedPercent, resets_at: c.resetsAt })) }
+			lines.push({ at: raw.at, ...(typeof raw.seen_at === 'number' ? { seen_at: raw.seen_at } : {}), ...(five === null ? {} : { five_hour: five }), ...(seven === null ? {} : { seven_day: seven }), ...modelWeekly })
 		} catch {
 			// A torn line: skip it.
 		}
@@ -376,6 +383,15 @@ export function usageApiSamples(lines: readonly UsageApiLine[], account: string,
 		}
 	}
 	return samples.sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
+}
+
+/** The model caps of the newest stored line, confirmed as late as its `seen_at`; `null` when that line carries none, so an older cap never comes back. */
+export function usageApiModelCaps(lines: readonly UsageApiLine[], nowMs: number): ModelCapsReading | null {
+	const line = lines.findLast((l) => l.at <= nowMs)
+	if (line === undefined || line.model_weekly === undefined) return null
+	const at = Math.min(line.seen_at ?? line.at, nowMs)
+	if (nowMs - at > STATUSLINE_RETENTION_MS) return null
+	return { at, source: 'usage_api', caps: line.model_weekly.map((c) => ({ model: c.model, usedPercent: c.used_percentage, resetsAt: c.resets_at })) }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

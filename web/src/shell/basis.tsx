@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 import { anchorUnder } from './place'
 
 /** How a number was obtained (design.md, section 5). `exact` draws no mark; as a kind it only gives an exact figure the explanation it needs (a formula). `missing`: there is no number, and the mark says why. `term`: not a number's basis, a word or chip that carries its definition. */
-export type BasisKind = 'exact' | 'allocated' | 'estimated' | 'ceiling' | 'noPrice' | 'sample' | 'term' | 'missing'
+export type BasisKind = 'exact' | 'allocated' | 'estimated' | 'ceiling' | 'floor' | 'noPrice' | 'sample' | 'term' | 'missing'
 
 interface BasisProps {
 	readonly kind: BasisKind
@@ -83,6 +83,7 @@ export function Basis({ kind, explain, children, className }: BasisProps) {
 function Glyph({ kind }: { kind: BasisKind }) {
 	if (kind === 'estimated') return <span aria-hidden>~</span>
 	if (kind === 'ceiling') return <span aria-hidden>≤</span>
+	if (kind === 'floor') return <span aria-hidden>≥</span>
 	if (kind === 'noPrice') return <span aria-hidden className="mr-1 inline-block size-2 rounded-full border border-dotted border-current align-[0.05em]" />
 	return null
 }

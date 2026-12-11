@@ -2,7 +2,7 @@
 // Pure functions only; the components in this folder draw what these return.
 import type { CorePart, HourlyPart, SnapshotSubscription } from '../../../../src/engine/snapshot.ts'
 import { periodBounds, type BudgetCap } from '../../../../src/engine/budget.ts'
-import type { FiveHourWindow, PlanView, WindowBurndown } from '../../../../src/engine/plan.ts'
+import { READING_FRESH_MS, type FiveHourWindow, type PlanView, type WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { PlanData } from '../../../../src/plan-cli.ts'
 import type { DayRange, IsoDay, RepoFilter, Unit } from '@/shell/filters'
 import { inRange } from '@/shell/filters'
@@ -230,9 +230,42 @@ export type LimitRow =
 			readonly view: PlanView | null
 			/** The plan has a 5 h window: false when its readings name only the weekly one (Enterprise, some Ultra plans). */
 			readonly fiveHour: boolean
+			/** Weekly caps on one model (Claude's Fable cap): the provider's last reading, shown as is, with no estimate. */
+			readonly modelCaps: readonly ModelCapGauge[]
 	  }
 	| { readonly kind: 'monthly'; readonly sub: Subscription; readonly month: PeriodState }
 	| { readonly kind: 'payg'; readonly sub: Subscription; readonly month: Agg }
+
+/** A weekly cap on one model: `used` 0 to 100, `pace` the even-pace tick of the week that ends at its reset. */
+export interface ModelCapGauge {
+	readonly model: string
+	readonly used: number
+	readonly pace: number
+	readonly resetsAt: number
+	readonly tone: 'ok' | 'crit'
+	/** When the provider read it. */
+	readonly at: number
+	/**
+	 * The reading is still the cap's state: under 15 minutes old, or as new as the weekly window's reading that holds.
+	 * An older one is a floor, since a cap only fills until its reset.
+	 */
+	readonly holds: boolean
+}
+
+const WEEK_MS = 7 * 24 * 3_600_000
+
+/** The caps of the reading that still hold now; a cap past its reset says nothing about the new week. */
+export function modelCapGauges(reading: PlanData['claudeModelCaps'], weekly: WindowBurndown | null, now: number): ModelCapGauge[] {
+	if (reading === undefined || reading === null) return []
+	const weeklyAt = weekly?.reading?.at ?? null
+	const holds = now - reading.at < READING_FRESH_MS || (weeklyAt !== null && reading.at >= weeklyAt)
+	return reading.caps
+		.filter((c) => c.resetsAt > now)
+		.map((c) => {
+			const used = clamp(c.usedPercent, 0, 100)
+			return { model: c.model, used, pace: clamp(((now - (c.resetsAt - WEEK_MS)) / WEEK_MS) * 100, 0, 100), resetsAt: c.resetsAt, tone: used >= 100 ? 'crit' : 'ok', at: reading.at, holds }
+		})
+}
 
 export interface Limits {
 	readonly rows: readonly LimitRow[]
@@ -329,7 +362,9 @@ export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: R
 			const reading = readingOf(sub, plan, view)
 			const fiveHour = hasFiveHour(sub)
 			const gauges = view === null ? [] : fiveHour ? [gaugeOf(view.fiveHour, now), gaugeOf(view.weekly, now)] : [gaugeOf(view.weekly, now)]
-			out.push({ kind: 'windows', sub, gauges, reading, view, fiveHour })
+			// The caps belong to the current Claude login, the one its requests spend: the row with a view.
+			const modelCaps = sub.harness === 'claude' && view !== null ? modelCapGauges(plan.claudeModelCaps, view.weekly, now) : []
+			out.push({ kind: 'windows', sub, gauges, reading, view, fiveHour, modelCaps })
 		} else if (sub.kind === 'monthly') out.push({ kind: 'monthly', sub, month: periodOf(rows, sub.id, sub.cap ?? budgetCap(plan.budget), today) })
 		else out.push({ kind: 'payg', sub, month: periodOf(rows, sub.id, null, today).spent })
 	}
@@ -347,6 +382,7 @@ export function urgency(row: LimitRow): number {
 		return Math.max(
 			-1,
 			...row.gauges.map((g) => (g.kind !== 'reading' ? -1 : g.outcome.kind === 'used-up' || g.outcome.kind === 'runs-out' ? 100 + g.used : g.outcome.kind === 'at-reset' ? g.outcome.percent : g.used)),
+			...row.modelCaps.map((c) => (c.used >= 100 ? 100 + c.used : c.used)),
 		)
 	if (row.kind === 'monthly' && row.month.cap !== null && row.month.cap > 0) return (row.month.projected / row.month.cap) * 100
 	return -1

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { claudeWindowsSource, mergeClaudeSamples } from '../src/adapters/claude-statusline.ts'
 import { detectSubscriptions } from '../src/adapters/subscriptions.ts'
+import { newerModelCaps } from '../src/adapters/claude-model-caps.ts'
 import { parseClaudeUsageCache, readClaudeUsageCache, readClaudeUsageCacheDoctor, withClaudeUsageCacheDoctor } from '../src/adapters/claude-usage-cache.ts'
 import type { WindowSample } from '../src/domain.ts'
 import { formatPlanView, readPlanSources } from '../src/plan-cli.ts'
@@ -75,7 +76,7 @@ test('a cache of another account is dropped, and so is one when the file names n
 })
 
 test('a missing, malformed or unusable cache gives no sample, and a window the cache lacks is left out', () => {
-	const none = { fetchedAt: null, samples: [], otherAccount: false }
+	const none = { fetchedAt: null, samples: [], otherAccount: false, modelCaps: null }
 	assert.deepEqual(parseClaudeUsageCache({ oauthAccount: { accountUuid: 'u' } }, 'a', NOW), none)
 	assert.deepEqual(parseClaudeUsageCache(null, 'a', NOW), none)
 	assert.deepEqual(parseClaudeUsageCache({ cachedUsageUtilization: { fetchedAtMs: 'soon', accountUuid: 'u' } }, 'a', NOW), none)
@@ -100,8 +101,8 @@ test('an unparsable file names the problem without quoting the file', async () =
 })
 
 test('a fixture run that names only a Claude directory never reads the real ~/.claude.json', () => {
-	assert.deepEqual(readClaudeUsageCache({ claudeDir: '/nowhere' }, NOW), { fetchedAt: null, samples: [], otherAccount: false })
-	assert.deepEqual(readClaudeUsageCache(undefined, NOW, { AGENT_LEDGER_CLAUDE_DIR: '/nowhere' }), { fetchedAt: null, samples: [], otherAccount: false })
+	assert.deepEqual(readClaudeUsageCache({ claudeDir: '/nowhere' }, NOW), { fetchedAt: null, samples: [], otherAccount: false, modelCaps: null })
+	assert.deepEqual(readClaudeUsageCache(undefined, NOW, { AGENT_LEDGER_CLAUDE_DIR: '/nowhere' }), { fetchedAt: null, samples: [], otherAccount: false, modelCaps: null })
 })
 
 test('a window whose resets_at is null is left out (#126) and the other window still reads', () => {
@@ -178,4 +179,26 @@ test('doctor reports the age of the cached reading, and says when it is ignored 
 	await withClaudeFile(JSON.stringify({ oauthAccount: { accountUuid: 'u' } }), (claudeJsonPath) => {
 		assert.equal(withClaudeUsageCacheDoctor('x', 'text', readClaudeUsageCacheDoctor({ claudeJsonPath }, NOW)), 'x\nclaude_json: no cached usage reading')
 	})
+})
+
+test('the cache carries the weekly cap on one model from limits[], and the newer of the cache and the usage API wins', async () => {
+	const reset = new Date(NOW + 2 * DAY).toISOString()
+	const cache = {
+		fetchedAtMs: FETCHED,
+		accountUuid: 'uuid-login',
+		utilization: {
+			seven_day: { utilization: 31.5, resets_at: reset },
+			limits: [{ kind: 'weekly_scoped', percent: 20, percent_precise: 19.6, resets_at: reset, scope: { model: { id: null, display_name: 'Fable' } } }],
+		},
+	}
+	await withClaudeFile(claudeJson({ cache }), (claudeJsonPath) => {
+		assert.deepEqual(readClaudeUsageCache({ claudeJsonPath }, NOW).modelCaps, { at: FETCHED, source: 'claude_json', caps: [{ model: 'Fable', usedPercent: 19.6, resetsAt: NOW + 2 * DAY }] })
+	})
+	await withClaudeFile(claudeJson({ cache: { ...cache, accountUuid: 'uuid-someone-else' } }), (claudeJsonPath) => {
+		assert.equal(readClaudeUsageCache({ claudeJsonPath }, NOW).modelCaps, null, "another login's cap is dropped with its windows")
+	})
+	const api = { at: NOW - MINUTE, source: 'usage_api' as const, caps: [] }
+	const fromCache = { at: FETCHED, source: 'claude_json' as const, caps: [] }
+	assert.equal(newerModelCaps(fromCache, api), api)
+	assert.equal(newerModelCaps(null, fromCache), fromCache)
 })
