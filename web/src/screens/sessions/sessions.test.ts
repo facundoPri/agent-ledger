@@ -10,7 +10,7 @@ vi.mock('@/orca', () => ({ host: {} }))
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { columnMarks, ContextChart, contextColumns } from './context-chart'
-import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
+import { addedBySource, busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
 import { decodeSessions, facetOptions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -159,6 +159,7 @@ function detail(): SessionDetail {
 		wasteUsd: [null, null, 0.4, null],
 		confidence: [null, null, 'high', null],
 		added: { base: [0, 0, 0, 0], user: [5, 0, 0, 0], tool_result: [0, 50, 0, 0], skill_body: [0, 0, 0, 0], skill_catalog: [0, 0, 0, 0], injected: [0, 0, 0, 0], compaction_summary: [0, 0, 0, 0] },
+		carryRate: [3, 2, null, 0],
 	}
 	return {
 		kind: 'session',
@@ -218,6 +219,20 @@ describe('session detail', () => {
 		])
 		expect(skillUses(k, null, 'sub').map((r) => [r.skill, r.runs])).toEqual([['tdd', 1]])
 		expect(skillUses(k, { start: 1_520, end: 1_580 }).map((r) => r.skill)).toEqual(['review'])
+	})
+
+	test('what entered the context: dollars of carrying it, rows without a price kept apart, sorted by the unit', () => {
+		const d = detail()
+		const all = [0, 1, 2, 3]
+		expect(addedBySource(d, all, 'usd').map((a) => [a.kind, a.tokens, a.usd, a.unpriced])).toEqual([
+			['tool_result', 50, 100e-6, 0],
+			['user', 5, 15e-6, 0],
+		])
+		const d2 = { ...d, requests: { ...d.requests, rows: { ...d.requests.rows, carryRate: [null, null, null, 0] } } } as SessionDetail
+		expect(addedBySource(d2, all, 'usd').map((a) => [a.kind, a.usd, a.unpriced, a.unpricedTokens])).toEqual([
+			['tool_result', null, 1, 50],
+			['user', null, 1, 5],
+		])
 	})
 
 	test('models by role keep unpriced requests apart and sort by the unit', () => {

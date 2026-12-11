@@ -185,6 +185,8 @@ export interface RepoDetail {
 	readonly worktrees: readonly WorktreeRow[]
 	readonly folders: readonly FolderRow[]
 	readonly sessions: number
+	/** Every session of the repo in the range, by the unit. */
+	readonly list: readonly SessionRow[]
 }
 
 export interface ReposView {
@@ -327,6 +329,7 @@ export function reposView(snapshot: ShellSnapshot, filters: ResolvedFilters, ses
 				}))
 				.sort(byValue(unit)),
 			sessions: rows.length,
+			list: [...rows].sort(byValue(unit)),
 		}
 	}
 

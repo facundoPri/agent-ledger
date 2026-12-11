@@ -132,6 +132,12 @@ export interface RequestRows {
 		readonly wasteUsd: (number | null)[]
 		readonly confidence: (('high' | 'low') | null)[]
 		readonly added: AddedColumns
+		/**
+		 * Dollars per million tokens to carry what entered the context at this row: the cache-read price of each later
+		 * request of its context, summed. A merged row weighs its requests by what entered at each. `null` when none
+		 * of the carrying requests has a price. Estimated, as a tool result's carry.
+		 */
+		readonly carryRate: (number | null)[]
 	}
 }
 
@@ -473,11 +479,28 @@ export interface RequestFacts {
 	readonly compaction: boolean
 	readonly breakEvent: CacheBreakEvent | null
 	readonly gapMs: number | null
+	/** Cache-read price per million tokens summed over the later requests of this request's context; see `carryRate`. */
+	readonly carryRate: number | null
 }
 
 function requestFacts(models: readonly ThreadModel[], snapshots: readonly PriceSnapshot[], breakByRequest: ReadonlyMap<string, CacheBreakEvent>): RequestFacts[][] {
-	return models.map((model) =>
-		model.requests.map((request, index) => {
+	const rates = cacheReadRates(snapshots)
+	return models.map((model) => {
+		const rateSum = [0]
+		const pricedCount = [0]
+		model.requests.forEach((request, i) => {
+			const rate = rates(request)
+			rateSum.push(rateSum[i]! + (rate ?? 0))
+			pricedCount.push(pricedCount[i]! + (rate === null ? 0 : 1))
+		})
+		const carryRateOf = (index: number): number | null => {
+			const end = model.segmentEnds[index]!
+			const carriers = end - index - 1
+			if (carriers <= 0) return 0
+			// A carry with any unpriced request has no dollars: a partial sum would read as the whole.
+			return pricedCount[end]! - pricedCount[index + 1]! < carriers ? null : roundRate(rateSum[end]! - rateSum[index + 1]!)
+		}
+		return model.requests.map((request, index) => {
 			const at = model.at[index]!
 			let prevAt: number | null = null
 			for (let k = index - 1; k >= 0 && prevAt === null; k -= 1) prevAt = model.at[k]!
@@ -489,9 +512,10 @@ function requestFacts(models: readonly ThreadModel[], snapshots: readonly PriceS
 				compaction: index > 0 && startsNewContext(model.requests[index - 1]!, request, model.codex),
 				breakEvent: breakByRequest.get(request.id) ?? null,
 				gapMs: at === null || prevAt === null ? null : at - prevAt,
+				carryRate: carryRateOf(index),
 			}
-		}),
-	)
+		})
+	})
 }
 
 const TIME_BASES: readonly TimeBasis[] = ['own', 'interpolated', 'none']
@@ -525,6 +549,7 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 		wasteUsd: [],
 		confidence: [],
 		added,
+		carryRate: [],
 	}
 	let total = 0
 	for (const facts of threadFacts) {
@@ -565,9 +590,26 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 			rows.wasteUsd.push(event?.wasteUsd === null || event === null ? null : roundUsd(event.wasteUsd))
 			rows.confidence.push(event?.confidence ?? null)
 			for (const kind of ADDITION_KINDS) added[kind].push(group.reduce((acc, f) => acc + f.model.addedByRequest.get(f.index)![kind], 0))
+			rows.carryRate.push(groupCarryRate(group.map((f) => ({ added: ADDITION_KINDS.reduce((acc, kind) => acc + f.model.addedByRequest.get(f.index)![kind], 0), carryRate: f.carryRate }))))
 		}
 	}
 	return { total, groupSize, merged: groupSize > 1, dims: { thread: threadDict.values, model: model.values, effort: effort.values, cause: cause.values }, timeBases: TIME_BASES, rows }
+}
+
+const roundRate = (rate: number): number => Math.round(rate * 1e4) / 1e4
+
+/** The rows' carry rate weighed by what entered at each request; `null` when any request that added tokens has none. */
+export function groupCarryRate(group: readonly { readonly added: number; readonly carryRate: number | null }[]): number | null {
+	if (group.length === 1) return group[0]!.carryRate
+	let weight = 0
+	let sum = 0
+	for (const f of group) {
+		if (f.added === 0) continue
+		if (f.carryRate === null) return null
+		weight += f.added
+		sum += f.added * f.carryRate
+	}
+	return weight > 0 ? roundRate(sum / weight) : (group[0]!.carryRate)
 }
 
 function spanExtent(models: readonly ThreadModel[]): { first: number; last: number; toolCalls: number } {
