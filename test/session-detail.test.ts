@@ -152,6 +152,13 @@ test('tokens added since the previous request are split by source and scaled to 
 	assert.ok(tool_result[row]! > user[row]!)
 })
 
+test('a request with no price has no dollars by kind', () => {
+	const i = input({ requests: [request('s', 0, T0, { model: 'unknown-model' as ModelId })] })
+	const req = buildSessionAnswer(i, { id: 's', req: 's:0' }) as RequestDetail
+	assert.equal(req.usd, null)
+	assert.equal(req.usdByKind, null)
+})
+
 test('request and tool call drill-downs answer in full', () => {
 	const i = claudeSession()
 	const req = buildSessionAnswer(i, { id: 's', req: 's:2' }) as RequestDetail
@@ -159,7 +166,13 @@ test('request and tool call drill-downs answer in full', () => {
 	assert.equal(req.break?.cause, 'ttl_expiry')
 	assert.equal(req.prev, 's:1')
 	assert.equal(req.prevRebuild, null)
+	assert.ok(req.usdByKind !== null && req.usd !== null)
+	const kinds = req.usdByKind!
+	assert.ok(Math.abs(kinds.uncached + kinds.cacheRead + kinds.cacheWrite + kinds.output - req.usd!) < 1e-5, 'the kinds add up to the request')
+	assert.equal(kinds.output, req.tokens.output * 20 / 1e6)
+	assert.equal(req.prevPrompt, (buildSessionAnswer(i, { id: 's', req: 's:1' }) as RequestDetail).prompt)
 	const first = buildSessionAnswer(i, { id: 's', req: 's:0' }) as RequestDetail
+	assert.equal(first.prevPrompt, null)
 	assert.deepEqual(first.called, ['t1'])
 	assert.equal(first.nextRebuild, 's:2')
 	const read = buildSessionAnswer(i, { id: 's', req: 's:1' }) as RequestDetail

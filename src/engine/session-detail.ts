@@ -3,7 +3,7 @@
 // (`req`, `span`) answer one request or one tool call in full.
 import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
-import type { PriceSnapshot } from './cost.ts'
+import { priceRequest, type PriceSnapshot, type UsdByKind } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
@@ -239,6 +239,10 @@ export interface RequestDetail {
 	readonly prompt: number
 	readonly cacheReadShare: number | null
 	readonly usd: number | null
+	/** `usd` by token kind, summed in the same pass so the kinds add up to it. `null` without a price. */
+	readonly usdByKind: UsdByKind | null
+	/** The prompt of the previous request of the thread, `null` for its first. */
+	readonly prevPrompt: number | null
 	readonly compaction: boolean
 	readonly added: { readonly [K in AdditionKind]: number }
 	readonly additions: readonly AdditionRow[]
@@ -874,6 +878,8 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 			prompt,
 			cacheReadShare: prompt === 0 ? null : request.tokens.cacheRead / prompt,
 			usd: f.usd === null ? null : roundUsd(f.usd),
+			usdByKind: byKind(input.snapshots, request),
+			prevPrompt: index > 0 ? promptOf(list[index - 1]!.request) : null,
 			compaction: f.compaction,
 			added: model.addedByRequest.get(index)!,
 			additions: (model.additionsBySeq.get(request.seq) ?? []).map((addition) => ({ kind: addition.kind, name: addition.name, chars: addition.chars, toolUseId: addition.toolUseId })),
@@ -887,6 +893,13 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 		}
 	}
 	return null
+}
+
+function byKind(snapshots: readonly PriceSnapshot[], request: Request): UsdByKind | null {
+	const priced = priceRequest(snapshots, request)
+	if (priced.kind !== 'priced') return null
+	const k = priced.byKind
+	return { uncached: roundUsd(k.uncached), cacheRead: roundUsd(k.cacheRead), cacheWrite: roundUsd(k.cacheWrite), output: roundUsd(k.output) }
 }
 
 function spawnedBy(models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): SpawnedThreads | null {
