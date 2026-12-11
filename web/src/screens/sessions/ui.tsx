@@ -117,6 +117,7 @@ export const Term = ({ children, explain }: { children: ReactNode; explain: stri
 
 /** What the `~` on a call's tokens says, in the call drawer and in the Tools section alike. */
 export const OUT_EXPLAIN = 'Estimated from the number of characters in the result. The text is not kept.'
+export const CARRY_EXPLAIN = 'What later requests paid to read it from cache, until the next compaction.'
 export const IN_EXPLAIN = "From the characters of the call's arguments. The text is not kept."
 
 /** Label and value pairs in a drawer; a `null` or `false` row is left out. */

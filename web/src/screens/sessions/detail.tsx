@@ -28,7 +28,7 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { AddedAmount, Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { AddedAmount, Amount, CARRY_EXPLAIN, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 import { Seg } from '../plan/ui'
 
 export interface DetailProps {
@@ -301,7 +301,7 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 								<span className="truncate">{ADDED_LABEL[a.kind]}</span>
 								<RowBar share={addedValue(a, unit) / addedMax} />
 								<AddedAmount source={a} unit={unit} />
-								<span className="text-right text-muted-foreground tabular-nums">{addedSum > 0 ? Math.round((addedValue(a, unit) / addedSum) * 100) || '<1' : '–'}%</span>
+								<span className="text-right text-muted-foreground tabular-nums">{addedSum === 0 || (unit === 'usd' && a.usd === null) ? '–' : `${Math.round((addedValue(a, unit) / addedSum) * 100) || '<1'}%`}</span>
 							</li>
 						))}
 					</ul>
@@ -312,7 +312,6 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 }
 
 const SPLIT_EXPLAIN = 'Split by characters per source, scaled to how much the prompt grew.'
-const CARRY_EXPLAIN = 'What later requests paid to read it from cache, up to the next compaction. Split by characters per source.'
 
 export type ToolsView = 'time' | 'tokens'
 const TOOLS_VIEWS: readonly { value: ToolsView; label: string }[] = [

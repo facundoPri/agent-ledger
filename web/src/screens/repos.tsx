@@ -12,7 +12,7 @@ import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { prInfos, REPO_ROOT, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type FolderSession, type PrRow, type RepoDetail, type RepoRow, type SessionRow, type WorktreeRow } from './repos/model'
-import { shortDateTime } from './sessions/list-model'
+import { formatDuration, shortDateTime } from './sessions/list-model'
 
 const WIDE = '(min-width: 900px)'
 const NO_PRICE = 'No price for these models: shown in tokens, never as $0.'
@@ -360,7 +360,7 @@ export function SessionList({ sessions, unit }: { sessions: readonly SessionRow[
 							<span className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3">
 								<span className="min-w-0">
 									<span className="block truncate text-[13px] text-foreground tabular-nums">{shortDateTime(s.start)}</span>
-									<span className="block truncate text-xs text-muted-foreground tabular-nums">{[s.worktree ?? s.folder, s.prs.length > 0 ? s.prs.map((p) => `#${p.split('#')[1] ?? p}`).join(' ') : null, s.activeMs > 0 ? formatActive(s.activeMs) : null].filter((x) => x !== null).join(', ')}</span>
+									<span className="block truncate text-xs text-muted-foreground tabular-nums">{[s.worktree ?? s.folder, s.prs.length > 0 ? s.prs.map((p) => `#${p.split('#')[1] ?? p}`).join(' ') : null, s.activeMs > 0 ? `${formatDuration(s.activeMs)} active` : null].filter((x) => x !== null).join(', ')}</span>
 								</span>
 								<Money amount={s.amount} unit={unit} className="text-[13px] font-semibold" />
 							</span>

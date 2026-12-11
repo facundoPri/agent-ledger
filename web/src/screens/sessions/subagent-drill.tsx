@@ -6,7 +6,7 @@ import { formatTokens, modelLabel } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
 import { ADDED_LABEL, addedBySource, addedValue, skillUses, subagentRows, threadViews, toolsByTime } from './detail-model'
 import { dateSpan, formatDuration } from './list-model'
-import { AddedAmount, Amount, Block, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, RowBar, tok } from './ui'
+import { AddedAmount, Amount, Block, CARRY_EXPLAIN, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, RowBar, tok } from './ui'
 
 export interface SubagentDrillProps {
 	readonly detail: SessionDetail
@@ -104,7 +104,7 @@ export function SubagentDrill({ detail: d, thread, unit, hrefRequest, hrefCall, 
 				</Block>
 			)}
 			{added.length > 0 && (
-				<Block title="What entered the context">
+				<Block title={<>What entered the context <Basis kind="estimated" explain={unit === 'usd' ? CARRY_EXPLAIN : 'Split by characters per source.'}><span className="font-normal text-muted-foreground">{unit === 'usd' ? 'carry' : 'split'}</span></Basis></>}>
 					<ul className="flex flex-col gap-1 text-xs">
 						{added.map((a) => (
 							<li key={a.kind} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4rem] items-center gap-2">

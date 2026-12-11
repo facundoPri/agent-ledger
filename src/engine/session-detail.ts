@@ -492,7 +492,8 @@ function requestFacts(models: readonly ThreadModel[], snapshots: readonly PriceS
 			const end = model.segmentEnds[index]!
 			const carriers = end - index - 1
 			if (carriers <= 0) return 0
-			return pricedCount[end]! - pricedCount[index + 1]! === 0 ? null : rateSum[end]! - rateSum[index + 1]!
+			// A carry with any unpriced request has no dollars: a partial sum would read as the whole.
+			return pricedCount[end]! - pricedCount[index + 1]! < carriers ? null : roundRate(rateSum[end]! - rateSum[index + 1]!)
 		}
 		return model.requests.map((request, index) => {
 			const at = model.at[index]!
@@ -584,24 +585,26 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 			rows.wasteUsd.push(event?.wasteUsd === null || event === null ? null : roundUsd(event.wasteUsd))
 			rows.confidence.push(event?.confidence ?? null)
 			for (const kind of ADDITION_KINDS) added[kind].push(group.reduce((acc, f) => acc + f.model.addedByRequest.get(f.index)![kind], 0))
-			rows.carryRate.push(groupCarryRate(group))
+			rows.carryRate.push(groupCarryRate(group.map((f) => ({ added: ADDITION_KINDS.reduce((acc, kind) => acc + f.model.addedByRequest.get(f.index)![kind], 0), carryRate: f.carryRate }))))
 		}
 	}
 	return { total, groupSize, merged: groupSize > 1, dims: { thread: threadDict.values, model: model.values, effort: effort.values, cause: cause.values }, timeBases: TIME_BASES, rows }
 }
 
-function groupCarryRate(group: readonly RequestFacts[]): number | null {
+const roundRate = (rate: number): number => Math.round(rate * 1e4) / 1e4
+
+/** The rows' carry rate weighed by what entered at each request; `null` when any request that added tokens has none. */
+export function groupCarryRate(group: readonly { readonly added: number; readonly carryRate: number | null }[]): number | null {
 	if (group.length === 1) return group[0]!.carryRate
 	let weight = 0
 	let sum = 0
 	for (const f of group) {
-		const w = ADDITION_KINDS.reduce((acc, kind) => acc + f.model.addedByRequest.get(f.index)![kind], 0)
-		if (f.carryRate === null || w === 0) continue
-		weight += w
-		sum += w * f.carryRate
+		if (f.added === 0) continue
+		if (f.carryRate === null) return null
+		weight += f.added
+		sum += f.added * f.carryRate
 	}
-	if (weight > 0) return sum / weight
-	return group.every((f) => f.carryRate === null) ? null : group[0]!.carryRate
+	return weight > 0 ? roundRate(sum / weight) : (group[0]!.carryRate)
 }
 
 function spanExtent(models: readonly ThreadModel[]): { first: number; last: number; toolCalls: number } {
