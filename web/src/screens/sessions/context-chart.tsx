@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent } from 'react'
+import { useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { modelLabel } from '@/shell/format'
 import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 import { niceMax, TipRow, useChartFrame } from '@/charts/base'
@@ -31,8 +31,11 @@ export interface Column {
 	readonly gapMs: number | null
 }
 
-/** One column per request row, or when rows outnumber `slots`, consecutive rows share a column. */
-export function contextColumns(d: SessionDetail, rows: readonly number[], slots: number): Column[] {
+/**
+ * One column per request row, or when rows outnumber `slots`, consecutive rows share a column. `before` is the thread's
+ * row just before `rows` when they start mid-thread (a zoomed stretch), so a model switch on the first one still shows.
+ */
+export function contextColumns(d: SessionDetail, rows: readonly number[], slots: number, before: number | null = null): Column[] {
 	const r = d.requests.rows
 	const isRebuild = (i: number) => isRebuildRow(d, i)
 	const per = Math.max(1, Math.ceil(rows.length / Math.max(1, slots)))
@@ -41,7 +44,7 @@ export function contextColumns(d: SessionDetail, rows: readonly number[], slots:
 		const group = rows.slice(k, k + per)
 		const breakRow = group.find(isRebuild)
 		const row = breakRow ?? group.reduce((best, i) => (r.maxPrompt[i]! > r.maxPrompt[best]! ? i : best), group[0]!)
-		const prev = k > 0 ? rows[k - 1] : undefined
+		const prev = k > 0 ? rows[k - 1] : (before ?? undefined)
 		const prompt = r.maxPrompt[row]!
 		out.push({
 			rows: group,
@@ -68,13 +71,18 @@ export interface ContextChartProps {
 	readonly selection: readonly [number, number] | null
 	readonly onSelect: (selection: readonly [number, number] | null) => void
 	readonly width?: number
+	/** The thread's row just before `rows`, when they start mid-thread. */
+	readonly before?: number | null
+	/** Drawn under the chart from what it drew: the marks over its columns, and whether any idle gap is marked. */
+	readonly legend?: (marks: ReadonlySet<SessionMark>, gaps: boolean) => ReactNode
 }
 
 /** Prompt per request of one thread, with what did not come from cache on top; the x axis is the request, not the clock. */
-export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, width: fixed }: ContextChartProps) {
+export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, width: fixed, before = null, legend }: ContextChartProps) {
 	const frame = useChartFrame(fixed)
 	const w = Math.max(0, frame.width - AXIS_W)
-	const cols = useMemo(() => (w > 0 ? contextColumns(d, rows, Math.floor(w / 2)) : []), [d, rows, w])
+	const cols = useMemo(() => (w > 0 ? contextColumns(d, rows, Math.floor(w / 2), before) : []), [d, rows, w, before])
+	const drawn = useMemo(() => new Set(cols.flatMap((c) => columnMarks(c).slice(0, 2))), [cols])
 	const drag = useRef<{ from: number; to: number; moved: boolean } | null>(null)
 	const [dragView, setDragView] = useState<readonly [number, number] | null>(null)
 	if (rows.length === 0) return null
@@ -93,7 +101,8 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 	}
 	const tipFor = (c: Column, k: number) => {
 		const i = c.row
-		const change = k > 0 ? c.prompt - cols[k - 1]!.prompt : null
+		const prevPrompt = k > 0 ? cols[k - 1]!.prompt : before === null ? null : r.maxPrompt[before]!
+		const change = prevPrompt === null ? null : c.prompt - prevPrompt
 		const cause = r.breakCause[i]! >= 0 ? d.requests.dims.cause[r.breakCause[i]!]! : null
 		return (
 			<>
@@ -102,11 +111,10 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 					{c.rows.length > 1 || r.n[i]! > 1 ? ` · ${c.rows.reduce((s, k) => s + r.n[k]!, 0)} requests` : ''}
 				</div>
 				<TipRow label="Prompt" value={tok(c.prompt)} />
-				{change !== null && change !== 0 && <TipRow label="Since the previous" value={`${change > 0 ? '+' : '−'}${tok(Math.abs(change))}`} />}
+				{change !== null && change !== 0 && <TipRow label="Prompt change" value={`${change > 0 ? '+' : '−'}${tok(Math.abs(change))}`} />}
 				<TipRow label="Not from cache" value={tok(c.fresh)} />
 				<TipRow label="Model" value={modelLabel(d.requests.dims.model[r.model[i]!]!)} />
 				{c.gapMs !== null && c.gapMs >= GAP_MARK_MS && <TipRow label="After" value={formatDuration(c.gapMs)} />}
-				{c.compaction && <TipRow label="Context" value={d.totals.breakAnalysis ? 'compacted here' : 'reset here'} />}
 				{cause !== null && <TipRow color={cause === 'compaction' ? undefined : STATUS.warn} label="Cache" value={`${CAUSE_LABEL[cause] ?? cause}${r.lostTokens[i] === null ? '' : ` · ${tok(r.lostTokens[i]!)} dropped`}`} />}
 			</>
 		)
@@ -226,6 +234,7 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 				</svg>
 			)}
 			{frame.tip}
+			{legend?.(drawn, gaps.length > 0)}
 		</div>
 	)
 }
