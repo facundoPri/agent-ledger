@@ -9,7 +9,7 @@ import type { IsoDay, RepoFilter, Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import type { FiveHourWindow, WeeklyRunsOut } from '../../../../src/engine/plan.ts'
-import { addDays, allocate, allocatedText, burndownOf, parseDay, priced, shortDay, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type PeriodState, type Reading, type Subscription } from './model'
+import { addDays, allocate, allocatedText, burndownOf, rowTokens, parseDay, priced, shortDay, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type PeriodState, type Reading, type Subscription } from './model'
 import { DAY_MS, HOUR_MS, clock, dayClock, dayLabel, dayStarts, duration, localMidnight, timeTicks } from './time'
 import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
 
@@ -501,14 +501,24 @@ function modelStrip(g: ReadingGauge, x0: number, x1: number, subId: string, hour
 		})
 }
 
-/** By model on a plan with no 5 h window: one bar per local day of the week, its height that day's tokens against the busiest day. */
+/**
+ * By model on a plan with no 5 h window: one bar per local day of the week, its height that day's tokens against the
+ * busiest day. Each hourly row counts in the day its hour starts in, so a half-hour zone does not count it twice. A day
+ * with no rows has no bar: unlike a 5 h window, nothing says there was use in it.
+ */
 function dayStrip(g: ReadingGauge, x0: number, x1: number, subId: string, hours: readonly HourRow[], palette: ModelPalette, now: number, timeZone: string): StripBar[] {
 	const end = Math.min(now, x1)
-	const days = dayStarts(x0, end, timeZone).map((from, i, all) => {
-		const to = all[i + 1] ?? end
-		const tokens = tokensByModel(hours, subId, from, to)
-		return { from, to, tokens, total: [...tokens.values()].reduce((a, b) => a + b, 0) }
-	})
+	const starts = dayStarts(x0, end, timeZone)
+	const days = starts.map((from, i) => ({ from, to: starts[i + 1] ?? end, tokens: new Map<string, number>(), total: 0 }))
+	for (const r of hours) {
+		if (r.subscription !== subId || r.at < x0 - HOUR_MS || r.at >= end) continue
+		const at = Math.max(r.at, x0)
+		const d = days.findLast((day) => day.from <= at)
+		if (d === undefined) continue
+		const t = rowTokens(r)
+		d.tokens.set(r.model, (d.tokens.get(r.model) ?? 0) + t)
+		d.total += t
+	}
 	const all = days.reduce((a, d) => a + d.total, 0)
 	const peak = Math.max(1e-9, ...days.map((d) => d.total))
 	return days
@@ -550,7 +560,9 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 	const spent: { x: number; y: number }[] = [{ x: start, y: y(0) }, ...m.cumulative.map((v, i) => ({ x: dayEnd(i + 1), y: y(v) }))]
 	const last = spent.at(-1)!
 	const usedLast = m.cumulative.at(-1) ?? 0
-	const projectionEnd = cap !== null && m.outOn !== null ? { x: Math.min(end, midnight(m.outOn) + DAY_MS / 2), y: 0 } : { x: end, y: y(m.projected) }
+	const over = cap !== null && usedLast >= cap
+	// The projection ends where the 7-day pace reaches the cap, at the exact time the hover reads, not the rounded `outOn` day.
+	const projectionEnd = cap !== null && !over && m.projected > cap && m.perDay > 0 ? { x: Math.min(end, last.x + ((cap - usedLast) / m.perDay) * DAY_MS), y: 0 } : { x: end, y: y(m.projected) }
 	const top = cap === null ? Math.max(m.projected, last.y) * 1.08 || 1 : 100
 	const lines: TimeLine[] = [
 		{ key: 'spent', points: spent, basis: 'measured', color, area: true },
@@ -569,7 +581,7 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 	const ahead = Math.round(last.y - evenLeft)
 	const paceText = ahead === 0 ? 'on the even line' : `${Math.abs(ahead)} pts ${ahead > 0 ? 'ahead' : 'behind'}`
 	const title = m.resetDay === 1 ? 'This month' : 'This period'
-	const at = (v: number) => (cap === null ? amountText(v, m.unit) : `${Math.round(y(v))}% left`)
+	const at = (v: number) => (cap === null ? amountText(v, m.unit) : v > cap ? `${amountText(v - cap, m.unit)} over the cap` : `${Math.round(y(v))}% left`)
 	return (
 		<div ref={frame.ref} className="min-w-0">
 			<div className="flex flex-wrap items-baseline gap-x-2">
@@ -591,13 +603,13 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 					xTicks={ticks}
 					yTicks={cap === null ? [0, top / 2, top].map((v) => ({ at: v, label: fmt(v) })) : [0, 50, 100].map((t) => ({ at: t, label: `${t}%` }))}
 					gap={cap === null ? undefined : { x: last.x, from: evenLeft, to: last.y, tone: 'ok' }}
-					callout={{ x: last.x, y: last.y, text: cap === null ? amountText(usedLast, m.unit) : `${Math.round(last.y)}% left, ${paceText}` }}
+					callout={{ x: last.x, y: last.y, text: cap === null ? amountText(usedLast, m.unit) : over ? `cap used up, ${amountText(usedLast - cap, m.unit)} over` : `${Math.round(last.y)}% left, ${paceText}` }}
 					hover={(x) => {
 						const i = Math.min(m.cumulative.length - 1, dayAt(x))
 						return x > now ? <TipRow label={shortDay(addDays(m.start, dayAt(x)))} value={`~${at(usedLast + ((x - now) / DAY_MS) * m.perDay)} at this pace`} /> : <TipRow label={shortDay(addDays(m.start, i))} value={at(m.cumulative[i] ?? 0)} />
 					}}
 					height={wide ? 190 : 160}
-					label={`${title}: ${cap === null ? `${amountText(usedLast, m.unit)} used` : `${Math.round(last.y)}% of the cap left, ${paceText}`}, in ${m.unit === 'usd' ? 'dollars' : 'tokens'}`}
+					label={`${title}: ${cap === null ? `${amountText(usedLast, m.unit)} used, in ${m.unit === 'usd' ? 'dollars' : 'tokens'}` : `${amountText(usedLast, m.unit)} of ${amountText(cap, m.unit)}, ${over ? 'cap used up' : `${Math.round(last.y)}% left, ${paceText}`}`}`}
 					width={frame.width}
 				/>
 			)}

@@ -77,9 +77,9 @@ export function clock(ms: number, nowMs: number, timeZone: string): string {
 	return dayKey(ms, timeZone) === dayKey(nowMs, timeZone) ? hhmm(ms, timeZone) : `${weekday(ms, timeZone)} ${hhmm(ms, timeZone)}`
 }
 
+/** "Tue 8": a weekly window touches 8 local days, so its first and last can share a weekday. */
+export const dayLabel = (ms: number, timeZone: string): string => `${weekday(ms, timeZone)} ${zonedParts(ms, timeZone).day}`
 /** "Mon 09:12", always with the day. */
-/** "Tue". */
-export const dayLabel = (ms: number, timeZone: string): string => weekday(ms, timeZone)
 export const dayClock = (ms: number, timeZone: string): string => `${weekday(ms, timeZone)} ${hhmm(ms, timeZone)}`
 
 /** "5m", "6h 05m", "3d 4h". */
