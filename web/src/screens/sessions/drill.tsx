@@ -112,7 +112,7 @@ function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; uni
 							['Prefix', b.kind === 'full' ? 'whole prefix lost' : 'part of the prefix lost'],
 							['Dropped from cache', `${tok(b.lossTokens)}${b.cause === 'ttl_expiry' && b.gapMs !== null ? ` after ${formatDuration(b.gapMs)} idle` : ''}`],
 							['Written again', tok(b.rewriteTokens)],
-							b.wasteUsd !== null && [
+							b.wasteUsd !== null && unit === 'usd' && [
 								'Lost',
 								<Basis kind="estimated" explain="The cache write paid again for the dropped prefix, over what reading it would have cost.">
 									{formatUsd(b.wasteUsd)}
