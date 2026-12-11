@@ -5,13 +5,13 @@ import type { RequestDetail, SessionDetail, SpanDetail } from '../../../../src/e
 import { STATUS } from '@/charts/palette'
 import { Basis } from '@/shell/basis'
 import { DrillDialog } from '@/shell/drawer'
-import { formatUsd, modelLabel } from '@/shell/format'
+import { formatTokens, formatUsd, modelLabel } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
 import { CallText } from './call-text'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
 import { answerOf, useSessionAnswer, type AnswerState } from './use-session'
-import { Amount, Block, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, Pending, RowBar, tok } from './ui'
+import { Amount, Block, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, Pending, RowBar, Term, tok } from './ui'
 
 function Linked({ href, children }: { href: string; children: ReactNode }) {
 	return (
@@ -82,25 +82,24 @@ function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; uni
 					{nav(r.nextRebuild, <>next rebuild <span style={{ color: STATUS.warn }}>▼</span></>, 'Next rebuild')}
 				</span>
 			</div>
-			<Facts
-				rows={[
-					['Model', `${modelLabel(r.model)} · ${r.effort}`],
-					['Thread', r.threadLabel],
-					r.gapMs !== null && ['Since previous', formatDuration(r.gapMs)],
-					[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={r.usd} tokens={total} unit={unit} />],
-					r.cacheReadShare !== null && ['Read from cache', `${Math.round(r.cacheReadShare * 100)}%`],
-					r.compaction && ['Context', 'compacted here'],
-				]}
-			/>
-			<Block title="Tokens">
-				<Facts
-					rows={[
-						['Uncached input', tok(t.uncached)],
-						['Cache read', tok(t.cacheRead)],
-						['Cache write', tok(write)],
-						['Output', tok(t.output)],
-					]}
-				/>
+			<div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+				<span className="text-lg font-semibold tabular-nums">
+					<Amount usd={r.usd} tokens={total} unit={unit} />
+				</span>
+				<span className="text-xs text-muted-foreground">
+					{modelLabel(r.model)} · {r.effort}
+				</span>
+			</div>
+			<p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+				{[r.gapMs !== null && `${formatDuration(r.gapMs)} after the previous`, r.cacheReadShare !== null && `${Math.round(r.cacheReadShare * 100)}% read from cache`].filter(Boolean).join(' · ')}
+			</p>
+			<Block title="In and out">
+				<TokenKinds r={r} unit={unit} />
+				<p className="mt-1.5 text-xs text-muted-foreground tabular-nums">
+					Prompt {tok(r.prompt)}
+					{r.prevPrompt !== null && r.prevPrompt !== r.prompt && ` · ${r.prompt > r.prevPrompt ? '+' : '−'}${tok(Math.abs(r.prompt - r.prevPrompt))} since the previous`}
+					{r.compaction && ' · compacted here'}
+				</p>
 			</Block>
 			{b !== null && b.cause !== 'compaction' && (
 				<section className="mt-4 rounded-md border px-3 py-2.5" style={{ borderColor: STATUS.warn }}>
@@ -156,6 +155,43 @@ function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; uni
 				</Block>
 			)}
 		</>
+	)
+}
+
+/** What each token kind of the request was and cost: the chosen unit on screen, the other one in a short tooltip. */
+const KINDS = [
+	{ key: 'uncached', label: 'Uncached input', explain: 'Prompt sent at the input price, not cached.' },
+	{ key: 'cacheRead', label: 'Cache read', explain: 'Prompt read from the cache, the cheapest input.' },
+	{ key: 'cacheWrite', label: 'Cache write', explain: 'Prompt written to the cache for the next requests.' },
+	{ key: 'output', label: 'Output', explain: 'What the model wrote, thinking included.' },
+] as const
+
+/** Under a cent reads "<$0.01", never "$0.00": the kind did cost something. */
+const usdText = (v: number) => (v > 0 && v < 0.01 ? '<$0.01' : formatUsd(v))
+
+function TokenKinds({ r, unit }: { r: RequestDetail; unit: Unit }) {
+	const t = r.tokens
+	const tokens = { uncached: t.uncached, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite5m + t.cacheWrite1h, output: t.output }
+	const usd = r.usdByKind
+	// Without a price the dollars fall back to tokens, as Amount does, so the rows never mix units.
+	const inUsd = unit === 'usd' && usd !== null
+	const value = (k: keyof typeof tokens) => (inUsd ? usd[k] : tokens[k])
+	const max = Math.max(...KINDS.map((k) => value(k.key)), 1e-9)
+	return (
+		<ul className="flex flex-col gap-1">
+			{KINDS.map((k) => (
+				<li key={k.key} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4.5rem] items-center gap-2">
+					{/* The label's tooltip carries the other unit, so it opens on focus and tap like every tooltip of the panel. */}
+					<span className="min-w-0 justify-self-start truncate">
+						<Term explain={usd === null ? k.explain : `${k.explain} ${inUsd ? formatTokens(tokens[k.key]) : usdText(usd[k.key])}.`}>{k.label}</Term>
+					</span>
+					<RowBar share={value(k.key) / max} />
+					<span data-kind-value={k.key} className="text-right tabular-nums">
+						{inUsd ? usdText(usd[k.key]) : tok(tokens[k.key])}
+					</span>
+				</li>
+			))}
+		</ul>
 	)
 }
 

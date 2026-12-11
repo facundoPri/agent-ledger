@@ -3,7 +3,7 @@
 // (`req`, `span`) answer one request or one tool call in full.
 import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
-import type { PriceSnapshot } from './cost.ts'
+import type { PriceSnapshot, UsdByKind } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
@@ -12,7 +12,7 @@ import {
 	PART_BUDGET_BYTES,
 	cacheReadRates,
 	liveRequestsByThread,
-	priceOf,
+	priceWithKinds,
 	promptOf,
 	requestTimes,
 	roleOf,
@@ -245,6 +245,10 @@ export interface RequestDetail {
 	readonly prompt: number
 	readonly cacheReadShare: number | null
 	readonly usd: number | null
+	/** `usd` by token kind, summed in the same pass, so the kinds add up to it within rounding. `null` without a price. */
+	readonly usdByKind: UsdByKind | null
+	/** The prompt of the previous request of the thread, `null` for its first. */
+	readonly prevPrompt: number | null
 	readonly compaction: boolean
 	readonly added: { readonly [K in AdditionKind]: number }
 	readonly additions: readonly AdditionRow[]
@@ -471,6 +475,7 @@ export interface RequestFacts {
 	readonly index: number
 	readonly request: Request
 	readonly usd: number | null
+	readonly byKind: UsdByKind | null
 	readonly compaction: boolean
 	readonly breakEvent: CacheBreakEvent | null
 	readonly gapMs: number | null
@@ -503,7 +508,7 @@ function requestFacts(models: readonly ThreadModel[], snapshots: readonly PriceS
 				model,
 				index,
 				request,
-				usd: priceOf(snapshots, request),
+				...priced(snapshots, request),
 				compaction: index > 0 && startsNewContext(model.requests[index - 1]!, request, model.codex),
 				breakEvent: breakByRequest.get(request.id) ?? null,
 				gapMs: at === null || prevAt === null ? null : at - prevAt,
@@ -916,6 +921,8 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 			prompt,
 			cacheReadShare: prompt === 0 ? null : request.tokens.cacheRead / prompt,
 			usd: f.usd === null ? null : roundUsd(f.usd),
+			usdByKind: f.byKind === null ? null : { uncached: roundUsd(f.byKind.uncached), cacheRead: roundUsd(f.byKind.cacheRead), cacheWrite: roundUsd(f.byKind.cacheWrite), output: roundUsd(f.byKind.output) },
+			prevPrompt: index > 0 ? promptOf(list[index - 1]!.request) : null,
 			compaction: f.compaction,
 			added: model.addedByRequest.get(index)!,
 			additions: (model.additionsBySeq.get(request.seq) ?? []).map((addition) => ({ kind: addition.kind, name: addition.name, chars: addition.chars, toolUseId: addition.toolUseId })),
@@ -929,6 +936,12 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 		}
 	}
 	return null
+}
+
+/** A request's dollars and the same dollars by kind, both null without a price. */
+function priced(snapshots: readonly PriceSnapshot[], request: Request): { usd: number | null; byKind: UsdByKind | null } {
+	const p = priceWithKinds(snapshots, request)
+	return p === null ? { usd: null, byKind: null } : p
 }
 
 function spawnedBy(models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): SpawnedThreads | null {
