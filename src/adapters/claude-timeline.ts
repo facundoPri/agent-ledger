@@ -270,6 +270,13 @@ export interface TimelineRecorder {
  * `main` is true for a main-thread transcript. Only main-thread records that are not sidechains drive the turn state,
  * so only they produce Wakes. Spans, compactions, and errors are recorded for every thread.
  */
+/** An unprompted answer starts at the ignored prompt before it only when it came this soon after. A longer gap is a wait. */
+const UNPROMPTED_LEAD_MS = 30 * 60_000
+
+function hasToolResult(record: JsonObject): boolean {
+	return asArray(asObject(record.message)?.content).some((raw) => asObject(raw)?.type === 'tool_result')
+}
+
 export function createTimelineRecorder(thread: ThreadId, main: boolean): TimelineRecorder {
 	const spans: SpanDraft[] = []
 	const spanById = new Map<string, SpanDraft>()
@@ -281,6 +288,8 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 	let mode: TurnMode = 'wait_input'
 	let endedMessage: string | null = null
 	let companionWake = false
+	// The last ignored prompt of a wait, such as the meta prompt a headless run sends. An unprompted answer starts its turn there.
+	let ignoredPrompt: number | null = null
 	let clock = 0
 	let outOfOrder = 0
 
@@ -290,7 +299,8 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 
 	const wake = (at: number, source: WakeSource, detail: string) => {
 		if (mode === 'wait_input') {
-			wakes.push({ thread, at, source, detail })
+			wakes.push({ thread, at, source, detail, end: at })
+			ignoredPrompt = null
 			mode = 'model'
 			companionWake = detail === 'companion'
 			return
@@ -301,8 +311,14 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		companionWake = false
 	}
 
+	const extendTurn = (at: number) => {
+		const last = wakes.at(-1)
+		if (last !== undefined && (last.end === null || at > last.end)) wakes[wakes.length - 1] = { ...last, end: at }
+	}
+
 	const endTurn = () => {
 		companionWake = false
+		ignoredPrompt = null
 		if (mode !== 'wait_input') {
 			pending.clear()
 			mode = 'wait_input'
@@ -334,8 +350,14 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 
 		companionWake = false
 		if (mode === 'wait_input') {
-			if (messageId !== null && messageId === endedMessage) return
-			wakes.push({ thread, at, source: 'unknown', detail: 'assistant_unprompted' })
+			if (messageId !== null && messageId === endedMessage) {
+				// A later block of the message that ended the turn: the turn ran until it was written.
+				extendTurn(recordAt ?? at)
+				return
+			}
+			const start = ignoredPrompt !== null && at - ignoredPrompt <= UNPROMPTED_LEAD_MS ? ignoredPrompt : at
+			wakes.push({ thread, at: start, source: 'unknown', detail: 'assistant_unprompted', end: at })
+			ignoredPrompt = null
 			mode = 'model'
 		}
 		for (const id of started) pending.add(id)
@@ -386,6 +408,7 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 		if (!timed) return
 		if (rule.outcome === 'end_turn') endTurn()
 		else if (rule.outcome !== 'ignore' && results === 0) wake(at, rule.outcome, rule.detail)
+		else if (rule.outcome === 'ignore' && mode === 'wait_input') ignoredPrompt = at
 	}
 
 	return {
@@ -417,8 +440,12 @@ export function createTimelineRecorder(thread: ThreadId, main: boolean): Timelin
 			}
 
 			const timed = main && record.isSidechain !== true
+			const open = mode !== 'wait_input'
 			if (type === 'assistant') onAssistant(record, at, recordAt, timed)
 			else onUser(record, at, recordAt, timed)
+			// The turn's end moves with the model and tool records of an open turn, the closing one included.
+			// A typed prompt does not move it: one that comes mid-turn, hours after a killed tool, is not work.
+			if (timed && (open || mode !== 'wait_input') && (type === 'assistant' || hasToolResult(record))) extendTurn(recordAt ?? at)
 		},
 		finish() {
 			return { toolSpans: spans, wakes, compactions, errors, outOfOrder }

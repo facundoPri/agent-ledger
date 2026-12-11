@@ -111,7 +111,7 @@ test('one row per request with its break, and rebuilds split by cause with compa
 })
 
 test('time split counts parallel threads once and leaves long waits as idle; Model and You lanes; skill runs', () => {
-	const wake = (threadId: string, at: number): Wake => ({ thread: threadId as ThreadId, at, source: 'human', detail: 'user:human' })
+	const wake = (threadId: string, at: number): Wake => ({ thread: threadId as ThreadId, at, source: 'human', detail: 'user:human', end: null })
 	const d = detail(
 		input({
 			threads: [thread('s'), thread('sub', { sessionId: 's', source: 'subagent', agentType: 'Explore', parent: { thread: 's' as ThreadId, toolUseId: 'x' } })],
@@ -366,7 +366,7 @@ test('Codex: no break analysis; a prompt drop is a context reset flagged as a co
 		request('c', 1, T0 + 5 * MIN, { tokens: tokens({ uncached: 1_000, cacheRead: 95_000 }) }),
 		request('c', 2, T0 + 5 * MIN, { tokens: tokens({ uncached: 1_000, cacheRead: 3_000 }) }),
 	]
-	const d = detail(input({ sessionId: 'c', threads, requests, timeline: { toolSpans: [], wakes: [{ thread: 'c' as ThreadId, at: T0 + 3 * MIN, source: 'human', detail: 'user:human' }], compactions: [], errors: [], outOfOrder: 0 } }))
+	const d = detail(input({ sessionId: 'c', threads, requests, timeline: { toolSpans: [], wakes: [{ thread: 'c' as ThreadId, at: T0 + 3 * MIN, source: 'human', detail: 'user:human', end: null }], compactions: [], errors: [], outOfOrder: 0 } }))
 	assert.equal(d.totals.breakAnalysis, false)
 	assert.equal(d.totals.breaks.rebuilds, 0)
 	assert.equal(d.totals.compactions, 1)

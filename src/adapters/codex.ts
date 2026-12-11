@@ -161,6 +161,8 @@ function* eachLine(text: string): Generator<string> {
 interface Turn {
 	start: number
 	end: number | null
+	/** The `turn_end` time. Null when the next `turn_start` closed the turn, as after a crash. */
+	closedAt: number | null
 	wake: WakeSource
 	detail: string
 	model: string | null
@@ -308,6 +310,7 @@ const HANDLERS: Handlers = {
 		state.turns.push({
 			start: event.at,
 			end: null,
+			closedAt: null,
 			wake: known ?? 'system',
 			detail: event.trigger === null ? 'no_trigger' : `trigger:${event.trigger}`,
 			model: cursor.model,
@@ -316,7 +319,10 @@ const HANDLERS: Handlers = {
 	turn_end: (state, _cursor, event, _ordinal, replay) => {
 		if (replay) return
 		const turn = state.turns.findLast((candidate) => candidate.end === null)
-		if (turn !== undefined) turn.end = event.at
+		if (turn !== undefined) {
+			turn.end = event.at
+			turn.closedAt = event.at
+		}
 		if (event.aborted) state.errors.push({ thread: state.meta.id as ThreadId, at: event.at, kind: 'interrupted', resetsAtMs: null })
 		if (event.errorCode === null) return
 		const kind = ERROR_KINDS[event.errorCode] ?? 'api_error'
@@ -620,17 +626,18 @@ function assemble(sourcePath: string, state: Folded, parseErrors: ParseErrorReco
 	const endedAt = Math.max(state.lastAt, startedAt)
 	const automated = meta.threadSource !== null && AUTOMATION_SOURCES.has(meta.threadSource)
 
-	const turns: Turn[] = state.turns.length > 0 ? state.turns : [{ start: startedAt, end: endedAt, wake: 'system', detail: 'no_turn', model: null }]
+	const turns: Turn[] = state.turns.length > 0 ? state.turns : [{ start: startedAt, end: endedAt, closedAt: null, wake: 'system', detail: 'no_turn', model: null }]
 	const wakes: Wake[] = turns.map((turn) => {
+		const end = turn.closedAt
 		const wakeUser = userEvents.find((event) => event.at >= turn.start && event.at < (turn.end ?? Number.POSITIVE_INFINITY))
 		const fromUser = wakeUser === undefined ? null : USER_CLASS_WAKE[wakeUser.user.cls]
-		if (wakeUser !== undefined && fromUser !== null) return { thread, at: turn.start, source: fromUser, detail: `user:${wakeUser.user.cls}` }
+		if (wakeUser !== undefined && fromUser !== null) return { thread, at: turn.start, source: fromUser, detail: `user:${wakeUser.user.cls}`, end }
 		if (wakeUser !== undefined) {
 			return automated
-				? { thread, at: turn.start, source: 'scheduled', detail: `automation:${meta.threadSource}` }
-				: { thread, at: turn.start, source: 'human', detail: 'user:human' }
+				? { thread, at: turn.start, source: 'scheduled', detail: `automation:${meta.threadSource}`, end }
+				: { thread, at: turn.start, source: 'human', detail: 'user:human', end }
 		}
-		return { thread, at: turn.start, source: turn.wake, detail: turn.detail }
+		return { thread, at: turn.start, source: turn.wake, detail: turn.detail, end }
 	})
 
 	const offset = localOffsetMinutes(sourcePath, state.firstAt)

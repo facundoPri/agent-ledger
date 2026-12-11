@@ -56,7 +56,7 @@ function request(t: Thread, at: number, seq = 0): Request {
 }
 
 function wake(t: Thread, at: number): Wake {
-	return { thread: t.id, at, source: 'human', detail: 'test' }
+	return { thread: t.id, at, source: 'human', detail: 'test', end: null }
 }
 
 function dispatch(id: string, worker: string): Dispatch {
