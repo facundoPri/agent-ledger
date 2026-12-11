@@ -7,7 +7,9 @@ import type { IsoDay } from '@/shell/filters'
 // The real host opens an EventSource at import; the watcher gets its host passed in.
 vi.mock('@/orca', () => ({ host: {} }))
 
-import { contextColumns } from './context-chart'
+import { createElement } from 'react'
+import { renderToString } from 'react-dom/server'
+import { columnMarks, ContextChart, contextColumns } from './context-chart'
 import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
 import { decodeSessions, facetOptions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
@@ -255,6 +257,21 @@ describe('session detail', () => {
 		])
 		const noBreaks = { ...d, totals: { ...d.totals, breakAnalysis: false } } as SessionDetail
 		expect(timelineMarks(noBreaks, threadViews(noBreaks)).map((m) => m.kind)).toEqual(['compaction', 'model'])
+	})
+
+	test('context chart: marks stack over their column, a rebuild column is amber, and a zoomed chart draws only its rows', () => {
+		const d = detail()
+		;(d.requests.rows as { compactions: number[] }).compactions[1] = 1
+		const rows = threadViews(d)[0]!.rows
+		expect(contextColumns(d, rows, 10).map(columnMarks)).toEqual([[], ['compaction'], ['rebuild', 'model']])
+		const draw = (shown: readonly number[]) => renderToString(createElement(ContextChart, { detail: d, rows: shown, onOpen: () => {}, selection: null, onSelect: () => {}, width: 300 }))
+		const all = draw(rows)
+		expect([...all.matchAll(/data-mark="(\w+)"/g)].map((m) => m[1])).toEqual(['compaction', 'rebuild', 'model'])
+		expect(all).toContain('fill="var(--chart-warn)"')
+		expect(all).toContain('3 rows')
+		const zoomed = draw(rows.slice(0, 2))
+		expect(zoomed).toContain('2 rows')
+		expect(zoomed).not.toContain('data-mark="rebuild"')
 	})
 
 	test('context columns: one per request, or merged columns that keep the break and the largest prompt', () => {

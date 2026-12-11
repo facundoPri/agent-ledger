@@ -242,7 +242,6 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n3)' },
 		{ key: 'fresh', label: 'not from cache', color: 'var(--chart-n1)' },
 	]
-	if (d.totals.breakAnalysis && threadRebuilds > 0) legend.push({ key: 'rebuilt', label: 'rebuilt', color: STATUS.warn })
 	const requestsIn = (rows: readonly number[]) => rows.reduce((s, i) => s + d.requests.rows.n[i]!, 0)
 	return (
 		<section aria-label="Context and cache">
@@ -290,11 +289,6 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 						<Sub className="text-xs font-semibold">What entered the context</Sub>
 						<span className="text-[11px] text-muted-foreground tabular-nums">{stretch === null ? `all ${requestsIn(thread.rows).toLocaleString('en-US')} requests` : `${requestsIn(selected).toLocaleString('en-US')} selected`}</span>
 						{stretch !== null && <InStretch />}
-						{stretch !== null && (
-							<button type="button" className="rounded-sm text-[11px] text-muted-foreground underline hover:text-foreground" onClick={() => onStretch(null)}>
-								clear
-							</button>
-						)}
 						<Basis kind="estimated" explain="Split by characters per source, scaled to how much the prompt grew.">
 							estimated split
 						</Basis>
