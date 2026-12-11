@@ -236,11 +236,20 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) 
 							<span className="font-medium">{formatDuration(row.ms)}</span> <span className="text-xs text-muted-foreground">in total</span>
 						</span>
 					</div>
-					<div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-[18px] text-xs text-muted-foreground">
+					<div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-5 text-xs text-muted-foreground">
 						<NarrowFact value={formatCount(row.calls)} label={row.calls === 1 ? 'call' : 'calls'} />
-						<NarrowFact value={approx(row.p50)} label="each, median" />
+						{row.p50 !== null && (
+							<NarrowFact
+								value={approx(row.p50)}
+								label={
+									<Basis kind="term" explain={P_EXPLAIN}>
+										median
+									</Basis>
+								}
+							/>
+						)}
 						<NarrowFact value={failedShare(row)} label="failed" strong={failedHigh(row)} />
-						{row.contextTokens > 0 && <NarrowFact value={<ContextCost row={row} unit={unit} />} label="to re-read" />}
+						{row.contextTokens > 0 && <NarrowFact value={<ContextCost row={row} unit={unit} />} label="context cost" />}
 					</div>
 				</div>
 			</div>
@@ -354,20 +363,22 @@ function Detail({ id, row, unit, ceiling, activity }: { id: string; row: ToolRow
 						}
 					/>
 				)}
-				<span className="min-[900px]:hidden">
-					<Fact
-						label={
-							<Basis kind="term" explain="1 call in 10 took longer than this.">
-								p90
-							</Basis>
-						}
-						value={approx(row.p90)}
-					/>
-				</span>
+				{row.p90 !== null && (
+					<span className="min-[900px]:hidden">
+						<Fact
+							label={
+								<Basis kind="term" explain={`1 call in 10 took longer. ${P_EXPLAIN}`}>
+									p90
+								</Basis>
+							}
+							value={approx(row.p90)}
+						/>
+					</span>
+				)}
 			</div>
 			<div className="flex items-center gap-2 text-xs text-muted-foreground min-[900px]:hidden">
 				<Activity days={row.activity} label={activity} />
-				<span>time per day, {activity.toLowerCase()}</span>
+				<span aria-hidden>time per day, {activity.charAt(0).toLowerCase() + activity.slice(1)}</span>
 			</div>
 			{row.slowest.length > 0 && (
 				<div className="flex flex-col gap-1">
@@ -388,7 +399,7 @@ function Detail({ id, row, unit, ceiling, activity }: { id: string; row: ToolRow
 }
 
 /** A narrow row's figure with what it counts after it: "5,320 calls", "<1% failed". */
-function NarrowFact({ value, label, strong = false }: { value: ReactNode; label: string; strong?: boolean }) {
+function NarrowFact({ value, label, strong = false }: { value: ReactNode; label: ReactNode; strong?: boolean }) {
 	return (
 		<span className="whitespace-nowrap">
 			<span className={cn('text-foreground', strong && 'font-semibold')}>{value}</span> {label}
