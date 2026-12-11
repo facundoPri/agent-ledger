@@ -71,7 +71,8 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 		return out
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [inFilter, palette])
-	const series = split === 'total' ? harnessSeries : modelSeries
+	// No price never reads as $0: in dollars, a harness with nothing priced is left out of the charts, as in the legend.
+	const series = split === 'total' ? harnessSeries.filter((s) => unit === 'tokens' || priced(byHarness.get(s.key)!)) : modelSeries
 
 	const buckets = useMemo(() => {
 		const slots = new Map<string, Map<string, Agg>>()
@@ -113,7 +114,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 			const end = i + 1 < buckets.length ? addDays(buckets[i + 1]!.key as IsoDay, -1) : filter.range.to
 			return running[Math.min(days, daysBetween(from, end)) - 1] ?? 0
 		})
-		return { from: priorFrom, to: addDays(from, -1), total: measure(aggOf(priorRows), unit), atEnd }
+		return { from: priorFrom, to: addDays(from, -1), total: aggOf(priorRows), atEnd }
 	}, [rows, filter, from, days, unit, buckets])
 
 	const cumulative = useMemo(() => {
@@ -141,10 +142,12 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 	const change = rateChange(totals.total, totals.previous)
 	const what = unit === 'usd' ? 'Dollars' : 'Tokens'
 	const per = weekly ? 'per week' : 'per day'
-	const comparing = compare && prior !== null
+	const comparing = compare && totals.delta !== null && prior !== null
+	// One bucket has no running total to draw.
+	const view: Shape = buckets.length < 2 ? 'bars' : shape
 	const priorText = prior === null ? null : (
 		<>
-			Prior {totals.days} d, {shortDay(prior.from)} – {shortDay(prior.to)}: <b className="font-semibold text-foreground">{fmt(prior.total)}</b>
+			Prior {totals.days} d, {shortDay(prior.from)} – {shortDay(prior.to)}: <b className="font-semibold text-foreground">{amount(prior.total, unit)}</b>
 		</>
 	)
 	const modelLegend = <Legend items={[...modelSeries].reverse()} values={Object.fromEntries(modelSeries.map((s) => [s.key, amount(modelTotals.get(s.key) ?? emptyAgg(), unit)]))} />
@@ -158,11 +161,13 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 					<button
 						type="button"
 						aria-pressed={comparing}
+						aria-label={`Compare with the prior ${totals.days} days`}
+						title={`Compare with the prior ${totals.days} d`}
 						onClick={() => {
 							setCompare(!comparing)
-							if (!comparing) setShape('cumulative')
+							if (!comparing && buckets.length > 1) setShape('cumulative')
 						}}
-						className={cn('rounded-sm text-xs text-muted-foreground tabular-nums underline decoration-dotted underline-offset-2 hover:text-foreground', comparing && 'text-foreground')}
+						className={cn('-mx-1 rounded-md px-1 text-xs text-muted-foreground tabular-nums transition-[background-color,color] duration-100 hover:bg-muted hover:text-foreground', comparing && 'bg-muted font-medium text-foreground')}
 					>
 						{totals.delta >= 0 ? '↑' : '↓'} {Math.round(Math.abs(totals.delta) * 100)}% vs prior {totals.days} d
 					</button>
@@ -191,7 +196,6 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 					</span>
 				)}
 			</div>
-			{comparing && shape === 'bars' && <p className="mt-1 text-xs text-muted-foreground tabular-nums">{priorText}</p>}
 			<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
 				{split === 'total' && harnesses.length > 1 && (
 					<Legend
@@ -211,15 +215,19 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 			<div className={cn('mt-4 grid min-w-0 gap-x-8 gap-y-6', wide && 'grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]')}>
 				<div className="min-w-0">
 					<div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-						<Seg<Shape>
-							label="Usage shape"
-							value={shape}
-							onChange={setShape}
-							options={[
-								{ value: 'bars', label: weekly ? 'Per week' : 'Per day' },
-								{ value: 'cumulative', label: 'Cumulative' },
-							]}
-						/>
+						{buckets.length > 1 ? (
+							<Seg<Shape>
+								label="Usage shape"
+								value={view}
+								onChange={setShape}
+								options={[
+									{ value: 'bars', label: weekly ? 'Per week' : 'Per day' },
+									{ value: 'cumulative', label: 'Cumulative' },
+								]}
+							/>
+						) : (
+							<span />
+						)}
 						<Seg<Split>
 							label="Usage split"
 							value={split}
@@ -230,7 +238,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 							]}
 						/>
 					</div>
-					{shape === 'bars' ? (
+					{view === 'bars' ? (
 						<StackedColumns buckets={buckets} series={series} fmt={fmt} onPick={pick} height={wide ? 190 : 150} label={`${what} ${per}${split === 'total' ? ' by harness' : ' by model'}`} />
 					) : (
 						<StackedArea
@@ -239,16 +247,18 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 							xTicks={buckets.flatMap((b, i) => (b.tick === undefined ? [] : [{ at: i, label: b.tick }]))}
 							fmt={fmt}
 							xLabel={(i) => buckets[i]?.label ?? ''}
-							overlay={comparing ? { label: `Prior ${totals.days} d`, values: prior.atEnd } : undefined}
+							overlay={comparing ? { label: 'Prior period', values: prior.atEnd } : undefined}
 							height={wide ? 190 : 150}
 							label={`${what}, running total from ${shortDay(from)}${split === 'total' ? ' by harness' : ' by model'}${comparing ? `, with the prior ${totals.days} days dashed` : ''}`}
 						/>
 					)}
-					{shape === 'cumulative' && comparing && (
-						<p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-							<svg width="16" height="4" aria-hidden>
-								<line x1="1" x2="15" y1="2" y2="2" stroke="var(--chart-ink)" strokeOpacity={0.7} strokeWidth="1.5" strokeDasharray="5 4" />
-							</svg>
+					{comparing && (
+						<p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+							{view === 'cumulative' && (
+								<svg width="16" height="4" aria-hidden>
+									<line x1="1" x2="15" y1="2" y2="2" stroke="var(--chart-ink)" strokeOpacity={0.7} strokeWidth="1.5" strokeDasharray="5 4" />
+								</svg>
+							)}
 							<span className="tabular-nums">{priorText}</span>
 						</p>
 					)}
@@ -282,7 +292,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 							value={heatView}
 							onChange={setHeatView}
 							options={[
-								{ value: 'grid', label: 'Weekday' },
+								{ value: 'grid', label: 'Grid' },
 								{ value: 'model', label: 'By model' },
 							]}
 						/>

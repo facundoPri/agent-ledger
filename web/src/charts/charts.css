@@ -212,30 +212,6 @@
 	border-radius: 2px;
 }
 
-.ck-multiples {
-	display: grid;
-	gap: 8px 20px;
-	min-width: 0;
-}
-.ck-multiples-head {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 12px;
-}
-.ck-multiples-head > :nth-child(2) {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	font-weight: 500;
-}
-.ck-multiples-head > :last-child {
-	margin-left: auto;
-	font-size: 11px;
-	color: var(--chart-ink-3);
-}
-
 /* A part grows or shrinks to its new share, so a unit or filter change shows how much the split moved. */
 @media (prefers-reduced-motion: no-preference) {
 	.ck-seg > div {

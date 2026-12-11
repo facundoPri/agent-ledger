@@ -141,9 +141,9 @@ describe('Plan', () => {
 		const html = render()
 		const t = text(html)
 		expect(t).toMatch(/Usage \$[\d,]+ [↑↓] \d+% vs prior 26 d/)
-		expect(html).toMatch(/aria-pressed="false"[^>]*>[↑↓] \d+% vs prior 26 d/)
+		expect(html).toMatch(/aria-pressed="false" aria-label="Compare with the prior 26 days"[^>]*>[↑↓] \d+% vs prior 26 d/)
 		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?by Nov 30/)
-		for (const v of ['Per day', 'Cumulative', 'Total', 'By model', 'Weekday']) expect(t).toContain(v)
+		for (const v of ['Per day', 'Cumulative', 'Total', 'By model', 'Grid']) expect(t).toContain(v)
 		expect(t).not.toContain('Stacked')
 		expect(t).toContain('By weekday and hour')
 	})
@@ -165,6 +165,12 @@ describe('Plan', () => {
 	test('the rate is a dollar figure, so Tokens mode leaves it out, and so does a range with nothing priced', () => {
 		expect(text(render({ unit: 'tokens' }))).not.toContain('/ 1M tokens')
 		expect(text(render({ harnesses: ['codex'] }))).not.toContain('/ 1M tokens')
+	})
+
+	test('in dollars, a harness with no price is in neither chart: the bars and the running total skip it', () => {
+		const html = render()
+		expect(html).not.toMatch(/data-band="codex"|data-bucket[^>]*codex/)
+		expect(text(html)).not.toMatch(/Codex \$0/)
 	})
 
 	test('Tokens mode adds the token mix', () => {
