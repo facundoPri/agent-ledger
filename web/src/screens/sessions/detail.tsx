@@ -152,7 +152,8 @@ function CacheSection({ detail: d, unit, openRequest, stretch }: { detail: Sessi
 		.filter((c) => c.count > 0)
 	return (
 		<section aria-label="Cache">
-			<SectionTitle>Cache {stretch !== null && <InStretch />}</SectionTitle>
+			{/* Requests carry no dollars per token kind, so these stay in tokens; in $ mode the title says so. */}
+			<SectionTitle aside={unit === 'usd' ? <span>in tokens</span> : undefined}>Cache {stretch !== null && <InStretch />}</SectionTitle>
 			<div className="grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 				<Figure label="Uncached input">{tok(t.uncached)}</Figure>
 				<Figure label="Cache read">{tok(t.cacheRead)}</Figure>
