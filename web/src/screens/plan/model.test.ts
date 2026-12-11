@@ -101,6 +101,16 @@ describe('limits', () => {
 		expect(codex.rows.map((r) => r.sub.harness)).toEqual(['codex'])
 	})
 
+	test('a plan whose readings name only the weekly window gets one gauge; with no reading at all, both stay', () => {
+		const today = '2026-11-26' as IsoDay
+		const rowOf = (f: ReturnType<typeof planFixture>) => limitsOf(f.plan, coreRows(f.core), new Set(['claude']), spendingSubscriptions(f.core), today, NOW).rows.find((r) => r.kind === 'windows')!
+		const weekly = rowOf(planFixture(NOW, 'weekly-only'))
+		expect(weekly.kind === 'windows' && { fiveHour: weekly.fiveHour, gauges: weekly.gauges.map((g) => g.minutes) }).toEqual({ fiveHour: false, gauges: [10080] })
+		const f = planFixture(NOW, 'statusline')
+		const unread = rowOf({ ...f, plan: { ...f.plan, subscriptions: f.plan.subscriptions.map((s) => ({ ...s, windows: [] })) } })
+		expect(unread.kind === 'windows' && unread.gauges.map((g) => g.minutes)).toEqual([300, 10080])
+	})
+
 	test('a 40-minute-old Claude app reading gives gauges with no percent; fresh Codex and statusline readings give percents', () => {
 		const kinds = (scenario: 'full' | 'statusline', harness: string) => {
 			const f = planFixture(NOW, scenario)
