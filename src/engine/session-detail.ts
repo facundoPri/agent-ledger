@@ -71,6 +71,8 @@ export interface ThreadSummary {
 export interface SpawnCall {
 	readonly inputTokens: number | null
 	readonly resultTokens: number
+	/** The call ran in the background: its result is the launch notice, and the report reached the caller later. */
+	readonly background: boolean
 }
 
 export interface CauseTotal {
@@ -723,7 +725,7 @@ function spawnLinks(models: readonly ThreadModel[]): { byThread: Map<string, Spa
 			if (kids === undefined) return
 			// A call that started several threads returned one report: no thread gets a share of it.
 			if (kids.length !== 1) return
-			byThread.set(models[kids[0]!]!.thread.id, { inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens })
+			byThread.set(models[kids[0]!]!.thread.id, { inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens, background: span.background })
 		})
 	}
 	return { byThread, children }

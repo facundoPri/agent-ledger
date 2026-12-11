@@ -9,6 +9,7 @@ import { useSnapshotPart } from '@/shell/use-snapshot-part'
 import { SessionDetailView } from './sessions/detail'
 import { seeRoute, sessionOf, type OriginMemory } from './sessions/drill-origin'
 import { CallDrill, GroupDrill, RequestDrill } from './sessions/drill'
+import { SubagentDrill } from './sessions/subagent-drill'
 import { SessionsFilters } from './sessions/list-filters'
 import { Ranking, SkillsTable, TopTenRan } from './sessions/list'
 import { decodeSessions, facetOptions, filterSessions, processesOf, rankSessions, sessionLabel, skillRows, sortSessions, type SessionSort, topRan } from './sessions/list-model'
@@ -70,6 +71,7 @@ export function SessionsScreen({ route, filters, core, today }: ScreenProps) {
 	const hrefCall = useCallback((spanId: string) => routeHref({ kind: 'call', id: shownId ?? '', spanId }), [shownId])
 	const openRequest = useCallback((req: string) => window.location.assign(hrefRequest(req)), [hrefRequest])
 	const openCall = useCallback((spanId: string) => window.location.assign(hrefCall(spanId)), [hrefCall])
+	const openSubagent = useCallback((thread: string) => window.location.assign(routeHref({ kind: 'agent', id: shownId ?? '', thread })), [shownId])
 	// Held by the mark's slowest call, not its index, so a refresh that re-buckets the marks finds it again or closes it.
 	const [group, setGroup] = useState<{ session: string; slowest: string } | null>(null)
 	const openGroup = useCallback((mark: number) => shownId !== null && detail !== null && setGroup({ session: shownId, slowest: detail.spans.rows.slowest[mark]! }), [shownId, detail])
@@ -111,7 +113,7 @@ export function SessionsScreen({ route, filters, core, today }: ScreenProps) {
 
 	const detailPane =
 		shownId === null ? null : detail !== null ? (
-			<SessionDetailView key={shownId} detail={detail} row={row} unit={filters.unit} palette={palette} openRequest={openRequest} openCall={openCall} openGroup={openGroup} heading={wide ? 'h2' : 'h1'} />
+			<SessionDetailView key={shownId} detail={detail} row={row} unit={filters.unit} palette={palette} openRequest={openRequest} openCall={openCall} openGroup={openGroup} openSubagent={openSubagent} heading={wide ? 'h2' : 'h1'} />
 		) : detailState.kind === 'not_found' ? (
 			<Note>This session is not in the data any more.</Note>
 		) : detailState.kind === 'error' ? (
@@ -124,6 +126,7 @@ export function SessionsScreen({ route, filters, core, today }: ScreenProps) {
 		<>
 			{route.kind === 'request' && <RequestDrill key={route.req} state={answerOf(drillState, 'request')} unit={filters.unit} hrefRequest={hrefRequest} hrefCall={hrefCall} onClose={closeDrill} />}
 			{route.kind === 'call' && <CallDrill key={route.spanId} state={answerOf(drillState, 'span')} unit={filters.unit} hrefRequest={hrefRequest} onClose={closeDrill} />}
+			{route.kind === 'agent' && detail !== null && detail.id === route.id && <SubagentDrill key={route.thread} detail={detail} thread={route.thread} unit={filters.unit} hrefRequest={hrefRequest} hrefCall={hrefCall} onClose={closeDrill} />}
 			{groupMark >= 0 && detail !== null && reqQuery === null && <GroupDrill key={group!.slowest} detail={detail} mark={groupMark} hrefCall={hrefCall} onClose={() => setGroup(null)} />}
 		</>
 	)
