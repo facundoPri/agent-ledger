@@ -277,8 +277,8 @@ export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDri
 						<Block title="In the thread">
 							<Facts
 								rows={[
-									['Asked for by', request(c.calledBy, 'request')],
-									['First read by', request(c.firstReadBy, 'request')],
+									['Asked for by', request(c.calledBy, 'Open that request')],
+									['First read by', request(c.firstReadBy, 'Open that request')],
 								]}
 							/>
 						</Block>
