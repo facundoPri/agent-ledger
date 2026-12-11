@@ -6,9 +6,11 @@ const none = { model: [], wt: [], pr: [], folder: [] }
 const html = (filter: Parameters<typeof SessionsFilters>[0]['filter'], options: Parameters<typeof SessionsFilters>[0]['options'] = none) => renderToString(<SessionsFilters filter={filter} options={options} />).replace(/<!-- -->/g, '')
 
 describe('sessions filters', () => {
-	test('no filter shows the controls and no chips', () => {
+	test('no filter shows the search and a closed Filters button, the pickers behind it, and no chips', () => {
 		const out = html({})
 		expect(out).toContain('aria-label="Top model"')
+		expect(out).toContain('aria-expanded="false"')
+		expect(out).toMatch(/id="sessions-pickers" hidden=""/)
 		expect(out).toContain('type="search"')
 		expect(out).not.toContain('Active filters')
 	})

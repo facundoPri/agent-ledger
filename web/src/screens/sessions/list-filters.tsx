@@ -1,4 +1,4 @@
-import { SearchIcon, XIcon } from 'lucide-react'
+import { ListFilterIcon, SearchIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { sessionsHref, type SessionsFilter } from '@/shell/route'
 import type { Facet, FacetOption } from './list-model'
@@ -58,12 +58,30 @@ export function SessionsFilters({ filter, options, pickers = true }: { filter: S
 	// Removing a chip unmounts it, so focus would fall to the page: the search box takes it.
 	const keepFocus = () => root.current?.querySelector('input')?.focus()
 	const active = (['q', 'model', 'wt', 'pr', 'folder'] as const).filter((k) => filter[k] !== undefined)
+	const facets = active.filter((k) => k !== 'q').length
+	// The four pickers wait behind one button, so the list starts right under the search; the chips say what is on.
+	const [more, setMore] = useState(false)
 	return (
 		<div ref={root} className="flex min-w-0 flex-col gap-2">
 			{pickers && (
 				<>
-					<Search filter={filter} />
-					<div className="grid grid-cols-2 gap-1.5">
+					<div className="flex min-w-0 gap-1.5">
+						<div className="min-w-0 flex-1">
+							<Search filter={filter} />
+						</div>
+						<button
+							type="button"
+							aria-expanded={more}
+							aria-controls="sessions-pickers"
+							onClick={() => setMore((m) => !m)}
+							className={`${FIELD} inline-flex shrink-0 items-center gap-1.5 px-2.5 hover:bg-muted ${more ? 'bg-muted text-foreground' : 'text-muted-foreground'}`}
+						>
+							<ListFilterIcon aria-hidden className="size-3.5" />
+							Filters
+							{facets > 0 && <span className="rounded-full bg-foreground px-1.5 text-[11px] leading-[16px] font-medium text-background tabular-nums">{facets}</span>}
+						</button>
+					</div>
+					<div id="sessions-pickers" hidden={!more} className="grid grid-cols-2 gap-1.5">
 						{FACETS.map((f) => {
 							const chosen = filter[f.key]
 							const value = options[f.key].find((o) => chosen !== undefined && o.value.toLowerCase() === chosen.toLowerCase())?.value ?? ''
