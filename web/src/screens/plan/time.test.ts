@@ -1,6 +1,6 @@
 // Ported from the v1 test/plan-panel.test.ts with plan-chart.js.
 import { describe, expect, test } from 'vitest'
-import { HOUR_MS, clock, duration, localMidnight, timeTicks } from './time'
+import { HOUR_MS, clock, dayLabel, dayStarts, duration, localMidnight, timeTicks } from './time'
 
 const DAY = 24 * HOUR_MS
 
@@ -45,5 +45,26 @@ describe('time axis', () => {
 		expect(duration(5 * 60_000)).toBe('5m')
 		expect(duration(6 * HOUR_MS + 5 * 60_000)).toBe('6h 05m')
 		expect(duration(3 * DAY + 4 * HOUR_MS)).toBe('3d 4h')
+	})
+})
+
+describe('days of a window', () => {
+	test('a week from Tue 14:00 touches 8 local days; the first starts at the window, the rest at local midnight', () => {
+		const x0 = localMidnight(2026, 12, 1, 'UTC') + 14 * HOUR_MS
+		const starts = dayStarts(x0, x0 + 7 * DAY, 'UTC')
+		expect(starts).toHaveLength(8)
+		expect(starts[0]).toBe(x0)
+		expect(starts[1]).toBe(localMidnight(2026, 12, 2, 'UTC'))
+		expect([dayLabel(starts[0]!, 'UTC'), dayLabel(starts[7]!, 'UTC')]).toEqual(['Tue 1', 'Tue 8'])
+	})
+
+	test('a day whose midnight a DST change skips starts at the transition', () => {
+		// Santiago moves its clocks forward at local midnight on Sep 6, 2026: that day starts at 01:00.
+		const zone = 'America/Santiago'
+		const x0 = localMidnight(2026, 9, 5, zone) + 12 * HOUR_MS
+		const starts = dayStarts(x0, x0 + 2 * DAY, zone)
+		expect(starts).toHaveLength(3)
+		expect(starts[1]).toBe(localMidnight(2026, 9, 6, zone))
+		expect(starts[2]! - starts[1]!).toBe(23 * HOUR_MS)
 	})
 })
