@@ -237,6 +237,13 @@ describe('ToolsView', () => {
 		expect(html).toMatch(/no price · (<!-- -->)?[\d.]+K tok/)
 	})
 
+	test('a narrow row names every figure: total time, calls, median, failed and context cost', () => {
+		const html = render(['claude'], 'usd').replaceAll('<!-- -->', '')
+		const narrow = html.slice(html.indexOf('min-[900px]:hidden'))
+		const line = narrow.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+		expect(line).toMatch(/\d[\dhms ]* in total [\d,]+ calls? ~[\d.]+m?s each, median (<|&lt;)?\d+% failed .*to re-read/)
+	})
+
 	test('tokens mode shows context cost in tokens', () => {
 		expect(render(['claude'], 'tokens')).toMatch(/K tok|M tok/)
 	})
