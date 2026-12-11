@@ -8,7 +8,7 @@ import type { IsoDay } from '@/shell/filters'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
-import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, toolsByTime, toolsByTokens } from './detail-model'
+import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
 import { decodeSessions, facetOptions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -252,6 +252,21 @@ describe('session detail', () => {
 		r.breakId[3] = 's0'
 		// The subagent's rebuild at 1.5 s comes before the main thread's at 3 s.
 		expect(firstRebuild(d)).toBe('s0')
+	})
+
+	test('timeline marks: rebuilds and compactions of main threads, model switches of the main thread', () => {
+		const d = detail()
+		const r = d.requests.rows as { compactions: number[]; breakCause: number[] }
+		r.compactions[1] = 1
+		// A subagent's rebuild stays in its own thread's chart, off the Timeline's lanes.
+		r.breakCause[3] = 0
+		expect(timelineMarks(d, threadViews(d))).toEqual([
+			{ kind: 'compaction', at: 2_000, row: 1 },
+			{ kind: 'rebuild', at: 3_000, row: 2 },
+			{ kind: 'model', at: 3_000, row: 2 },
+		])
+		const noBreaks = { ...d, totals: { ...d.totals, breakAnalysis: false } } as SessionDetail
+		expect(timelineMarks(noBreaks, threadViews(noBreaks)).map((m) => m.kind)).toEqual(['compaction', 'model'])
 	})
 
 	test('context columns: one per request, or merged columns that keep the break and the largest prompt', () => {

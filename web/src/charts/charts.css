@@ -235,3 +235,10 @@
 	font-size: 11px;
 	color: var(--chart-ink-3);
 }
+
+/* A part grows or shrinks to its new share, so a unit or filter change shows how much the split moved. */
+@media (prefers-reduced-motion: no-preference) {
+	.ck-seg > div {
+		transition: flex-grow 450ms cubic-bezier(0.2, 0, 0, 1);
+	}
+}
