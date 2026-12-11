@@ -8,7 +8,8 @@ import type { Unit } from '@/shell/filters'
 import { formatUsd, modelLabel } from '@/shell/format'
 import { harnessColor } from '@/shell/snapshot'
 import { cn } from '@/lib/utils'
-import { ContextChart } from './context-chart'
+import { ContextChart, GAP_MARK_MS } from './context-chart'
+import { MarkLegend } from './marks'
 import {
 	ADDED_LABEL,
 	addedBySource,
@@ -229,8 +230,16 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 	const selection = useMemo(() => (thread === undefined ? null : stretchToRowRange(d, thread.rows, stretch)), [d, thread, stretch])
 	const onSelect = useCallback((s: readonly [number, number] | null) => onStretch(s === null || thread === undefined ? null : rowRangeToStretch(d, thread.rows, s[0], s[1])), [d, thread, onStretch])
 	const Sub = useContext(SectionLevel) === 'h2' ? 'h3' : 'h4'
+	// A stretch zooms the chart to its requests; the row before them tells a model switch on the first one.
+	const zoom = useMemo(() => {
+		if (thread === undefined) return { rows: [], before: null }
+		if (stretch === null) return { rows: thread.rows, before: null }
+		const rows = stretchRows(d, thread.rows, stretch)
+		const at = rows.length === 0 ? -1 : thread.rows.indexOf(rows[0]!)
+		return { rows, before: at > 0 ? thread.rows[at - 1]! : null }
+	}, [d, thread, stretch])
 	if (thread === undefined) return null
-	const selected = stretchRows(d, thread.rows, stretch)
+	const selected = zoom.rows
 	const added = addedBySource(d, selected)
 	const addedTotal = added.reduce((s, a) => s + a.tokens, 0)
 	const totalRebuilds = stretchTotals(d, stretch).breaks.rebuilds
@@ -244,38 +253,52 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 		<section aria-label="Context and cache">
 			<SectionTitle
 				aside={
-					threads.length > 1 && (
-						<select
-							aria-label="Thread"
-							className="min-w-0 max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
-							value={thread.id}
-							onChange={(e) => {
-								setPicked(e.target.value)
-							}}
-						>
-							{threads.map((v) => (
-								<option key={v.id} value={v.id}>
-									{v.name} · {v.requests.toLocaleString('en-US')} req{d.totals.breakAnalysis ? ` · ▼${v.rebuilds}` : ''}
-								</option>
-							))}
-						</select>
-					)
+					<>
+						{stretch !== null && (
+							<button type="button" aria-label="Reset zoom to the whole thread" className="rounded-sm px-1 py-0.5 underline hover:text-foreground" onClick={() => onStretch(null)}>
+								Reset zoom
+							</button>
+						)}
+						{threads.length > 1 && (
+							<select
+								aria-label="Thread"
+								className="min-w-0 max-w-56 truncate rounded-md border bg-background px-1.5 py-0.5 text-xs text-foreground"
+								value={thread.id}
+								onChange={(e) => {
+									setPicked(e.target.value)
+								}}
+							>
+								{threads.map((v) => (
+									<option key={v.id} value={v.id}>
+										{v.name} · {v.requests.toLocaleString('en-US')} req{d.totals.breakAnalysis ? ` · ▼${v.rebuilds}` : ''}
+									</option>
+								))}
+							</select>
+						)}
+					</>
 				}
 			>
 				Context and cache {stretch !== null && <InStretch />}
 			</SectionTitle>
-			<ContextChart detail={d} rows={thread.rows} onOpen={openRequest} selection={selection} onSelect={onSelect} />
-			<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-				<Legend items={legend} />
-				{d.totals.breakAnalysis && (
-					<span>
-						<span style={{ color: STATUS.warn }}>▼</span> {threadRebuilds} of {totalRebuilds} on this thread
-					</span>
+			<ContextChart
+				detail={d}
+				rows={zoom.rows}
+				before={zoom.before}
+				onOpen={openRequest}
+				selection={stretch === null ? selection : null}
+				onSelect={onSelect}
+				legend={(marks, gaps) => (
+					<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+						<Legend items={legend} />
+						<MarkLegend
+							// The rebuild count stays when none is drawn here: it points at the other threads.
+							marks={d.totals.breakAnalysis && totalRebuilds > 0 ? new Set([...marks, 'rebuild' as const]) : marks}
+							labels={{ rebuild: `cache rebuild · ${threadRebuilds} of ${totalRebuilds} on this thread`, ...(d.totals.breakAnalysis ? {} : { compaction: 'context reset' }) }}
+						/>
+						{gaps && <span title="A gap longer than the 5 min cache: it explains a rebuild after idle.">⫽ idle past {GAP_MARK_MS / 60_000} min</span>}
+					</div>
 				)}
-				<span>⫽ idle past 5 min</span>
-				<span>┆ {d.totals.breakAnalysis ? 'compaction' : 'context reset'}</span>
-				<span>▲ model switch</span>
-			</div>
+			/>
 			{stretch !== null && selected.length === 0 && <p className="mt-3 text-xs text-muted-foreground">No request of this thread in the selected stretch.</p>}
 			{addedTotal > 0 && (
 				<div className="mt-4">
@@ -283,11 +306,6 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 						<Sub className="text-xs font-semibold">What entered the context</Sub>
 						<span className="text-[11px] text-muted-foreground tabular-nums">{stretch === null ? `all ${requestsIn(thread.rows).toLocaleString('en-US')} requests` : `${requestsIn(selected).toLocaleString('en-US')} selected`}</span>
 						{stretch !== null && <InStretch />}
-						{stretch !== null && (
-							<button type="button" className="rounded-sm text-[11px] text-muted-foreground underline hover:text-foreground" onClick={() => onStretch(null)}>
-								clear
-							</button>
-						)}
 						<Basis kind="estimated" explain="Split by characters per source, scaled to how much the prompt grew.">
 							estimated split
 						</Basis>
