@@ -2,6 +2,7 @@
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 import { resolveRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
+import { windowCore } from '@/shell/windows'
 import { PlanBody } from '../plan'
 import { planFixture, type Scenario } from './fixtures'
 
@@ -189,5 +190,17 @@ describe('Plan', () => {
 	test('no refresh, no retry text, no conclusion sentences', () => {
 		const t = text(render())
 		for (const gone of ['Refresh', 'retry', 'You should', 'consider']) expect(t).not.toContain(gone)
+	})
+
+	test('a window preset cuts Usage to the window, while Limits stay per account: the monthly cap counts the whole month', () => {
+		const f = planFixture(NOW, 'full')
+		const range = resolveRange({ kind: 'preset', preset: 'weekly-window' }, today, { 'five-hour-window': null, 'weekly-window': { fromMs: NOW - 5 * 3_600_000, toMs: NOW + 3_600_000 } })
+		const cut = windowCore(f.core, f.hourly, range)
+		const filters = { range, harnesses: new Set(['claude', 'codex']), repo: { kind: 'all' as const }, unit: 'usd' as Unit, priced: true }
+		const html = renderToString(<PlanBody core={cut} wholeCore={f.core} hourly={f.hourly} plan={{ kind: 'ready', plan: f.plan, timeZone: 'UTC', errorName: null }} sessions={f.sessions} filters={filters} today={today} now={NOW} wide onPickDay={() => undefined} />).replaceAll('<!-- -->', '')
+		const period = (t: string) => t.match(/Period \d+% .*?\$[\d.,]+ of \$300/)?.[0]
+		expect(period(text(render()))).toBeDefined()
+		expect(period(text(html))).toBe(period(text(render())))
+		expect(text(html)).not.toContain('No sessions yet')
 	})
 })

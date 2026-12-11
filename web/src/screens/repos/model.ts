@@ -86,7 +86,8 @@ const worktreeOf = (s: Pick<SessionRow, 'worktree'>, repo: string): string => s.
 const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filter.kind === 'all' ? true : filter.kind === 'others' ? repo === null : repo === filter.id)
 
 /** A session belongs to the range when it starts and ends inside it, so its whole spend is the range's. */
-export const sessionInRange = (s: Pick<SessionRow, 'start' | 'end'>, range: DayRange): boolean => inRange(isoDay(new Date(s.start)), range) && inRange(isoDay(new Date(s.end)), range)
+export const sessionInRange = (s: Pick<SessionRow, 'start' | 'end'>, range: DayRange): boolean =>
+	range.window === undefined ? inRange(isoDay(new Date(s.start)), range) && inRange(isoDay(new Date(s.end)), range) : s.start >= range.window.fromMs && s.end <= range.window.toMs
 
 export interface Coverage {
 	readonly linked: Amount

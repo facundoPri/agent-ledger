@@ -5,7 +5,7 @@ import { periodBounds, type BudgetCap } from '../../../../src/engine/budget.ts'
 import { READING_FRESH_MS, type FiveHourWindow, type PlanView, type WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { PlanData } from '../../../../src/plan-cli.ts'
 import type { DayRange, IsoDay, RepoFilter, Unit } from '@/shell/filters'
-import { inRange } from '@/shell/filters'
+import { hourInRange, inRange } from '@/shell/filters'
 import { HOUR_MS } from './time'
 
 // ---------- usage rows ----------
@@ -88,7 +88,9 @@ export interface UsageFilter {
 
 const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filter.kind === 'all' ? true : filter.kind === 'others' ? repo === null : repo === filter.id)
 
-export const matches = (r: UsageRow, f: UsageFilter): boolean => f.harnesses.has(r.harness) && inRange(r.day, f.range) && repoMatches(r.repo, f.repo)
+/** With a window preset, an hour row counts only inside the window; a day row by its day. */
+export const matches = (r: UsageRow | HourRow, f: UsageFilter): boolean =>
+	f.harnesses.has(r.harness) && (f.range.window !== undefined && 'at' in r ? hourInRange(r.at, f.range) : inRange(r.day, f.range)) && repoMatches(r.repo, f.repo)
 
 // ---------- sums ----------
 
@@ -502,7 +504,7 @@ export function usageTotals(rows: readonly UsageRow[], f: UsageFilter, unit: Uni
 	const monthStart = localDay(new Date(t.getFullYear(), t.getMonth(), 1).getTime())
 	const daysInMonth = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate()
 	let projection: UsageTotals['projection'] = null
-	if (f.range.from === monthStart && f.range.to === today && t.getDate() < daysInMonth) {
+	if (f.range.window === undefined && f.range.from === monthStart && f.range.to === today && t.getDate() < daysInMonth) {
 		const perDay = measure(aggOf(rows.filter((r) => matches(r, { ...f, range: { from: addDays(today, -6), to: today } }))), unit) / 7
 		projection = { value: measure(total, unit) + perDay * (daysInMonth - t.getDate()), perDay, monthEnd: localDay(new Date(t.getFullYear(), t.getMonth(), daysInMonth).getTime()) }
 	}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Unit } from '@/shell/filters'
 import { harnessColor } from '@/shell/snapshot'
 import { routeHref } from '@/shell/route'
@@ -133,13 +133,23 @@ export function TopTenRan({ rows, rest, picked, onPick }: { rows: readonly TopRa
 	)
 }
 
-export function SkillsTable({ rows }: { rows: readonly SkillRow[] }) {
+/** `days`: a mark when the range is a window, since skill runs are kept by day. */
+export function SkillsTable({ rows, days }: { rows: readonly SkillRow[]; days?: ReactNode }) {
 	const [open, setOpen] = useState(false)
 	if (rows.length === 0) return null
 	const shown = open ? rows : rows.slice(0, 6)
 	return (
 		<section aria-label="Skills">
-			<SectionTitle aside={<Chip title="A skill's cost cannot be attributed: its call lasts milliseconds and the requests after it are shared work.">no cost</Chip>}>Skills</SectionTitle>
+			<SectionTitle
+				aside={
+					<span className="flex items-center gap-2 text-xs text-muted-foreground">
+						{days}
+						<Chip title="A skill's cost cannot be attributed: its call lasts milliseconds and the requests after it are shared work.">no cost</Chip>
+					</span>
+				}
+			>
+				Skills
+			</SectionTitle>
 			<table className="w-full table-fixed text-xs">
 				<thead className="text-muted-foreground">
 					<tr>

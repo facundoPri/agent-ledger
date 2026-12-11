@@ -426,7 +426,7 @@ export interface TokenColumns {
 }
 
 /**
- * `core.daily` only: the row's `usd` split by token kind, `null` exactly when `usd` is. Output is the rest:
+ * `core.daily` and `hourly.hourly`: the row's `usd` split by token kind, `null` exactly when `usd` is. Output is the rest:
  * `usd` minus these three. They are summed from the same requests as `usd`, so the split is exact.
  */
 export interface DailyUsdKinds {
@@ -503,8 +503,11 @@ export interface CorePart extends PartBase<'core'> {
 
 export interface HourlyPart extends PartBase<'hourly'> {
 	readonly dims: UsageDims
-	/** `hour` is the UTC hour start in hours since the epoch (multiply by 3,600,000 for ms). */
-	readonly hourly: UsageColumns & { readonly hour: number[] }
+	/**
+	 * `hour` is the UTC hour start in hours since the epoch (multiply by 3,600,000 for ms). The usd split by kind lets a
+	 * range of hours (a plan's window) stand in for `core.daily`; absent in a part built before it was added.
+	 */
+	readonly hourly: UsageColumns & Partial<DailyUsdKinds> & { readonly hour: number[] }
 }
 
 /** The `tools` part as the panel reads it, after `unpackTools`. */
@@ -1027,7 +1030,7 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 					hc = { key: hKey, hour, acc: new TokenAcc() }
 					hourlyCells.set(hk, hc)
 				}
-				hc.acc.add(request, price)
+				hc.acc.add(request, price, kindsOf(request))
 			}
 		}
 	}
@@ -1041,11 +1044,15 @@ export function buildSnapshot(raw: SnapshotInput): Snapshot {
 		dailyCols.usdCacheRead.push(priced ? roundUsd(cell.acc.usdCacheRead) : null)
 		dailyCols.usdCacheWrite.push(priced ? roundUsd(cell.acc.usdCacheWrite) : null)
 	}
-	const hourlyCols = { hour: [] as number[], ...usageColumns() }
+	const hourlyCols = { hour: [] as number[], ...usageColumns(), usdUncached: [] as (number | null)[], usdCacheRead: [] as (number | null)[], usdCacheWrite: [] as (number | null)[] }
 	for (const cell of hourlyCells.values()) {
 		hourlyCols.hour.push(cell.hour)
 		pushUsageKey(hourlyCols, cell.key)
 		pushTokens(hourlyCols, cell.acc)
+		const priced = cell.acc.priced > 0
+		hourlyCols.usdUncached.push(priced ? roundUsd(cell.acc.usdUncached) : null)
+		hourlyCols.usdCacheRead.push(priced ? roundUsd(cell.acc.usdCacheRead) : null)
+		hourlyCols.usdCacheWrite.push(priced ? roundUsd(cell.acc.usdCacheWrite) : null)
 	}
 
 	const core: CorePart = {

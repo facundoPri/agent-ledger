@@ -5,7 +5,7 @@ import { Legend } from '@/charts/base'
 import { NEUTRAL } from '@/charts/palette'
 import { SegmentedBar } from '@/charts/segmented-bar'
 import { cn } from '@/lib/utils'
-import { Basis } from '@/shell/basis'
+import { Basis, WholeDays } from '@/shell/basis'
 import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { routeHref } from '@/shell/route'
@@ -65,6 +65,7 @@ export function ToolsView({ part, filters, today }: ToolsViewProps) {
 					<span className="text-[13px] text-muted-foreground tabular-nums">
 						{formatCount(model.calls)} {model.calls === 1 ? 'call' : 'calls'}
 					</span>
+					{filters.range.window !== undefined && <WholeDays range={filters.range} today={today} />}
 					{model.human !== null && model.human.ms > 0 && (
 						<span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums">
 							<Basis kind="allocated" explain={`Questions and plan approvals wait on you, so their time is left out. ${formatCount(model.human.calls)} calls${model.human.p50 === null ? '' : `, median ~${formatDuration(model.human.p50)}`}.`}>

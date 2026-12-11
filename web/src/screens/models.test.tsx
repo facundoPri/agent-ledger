@@ -28,13 +28,13 @@ const core = coreOf([
 ])
 
 const render = (unit: 'usd' | 'tokens') =>
-	renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={core} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+	renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={core} today={'2026-11-27' as IsoDay} plan={{ kind: 'loading' }} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 /** The wide layout only; the narrow blocks carry the same rows. */
 const table = (html: string) => html.slice(html.indexOf('<table'), html.indexOf('</table>'))
 const renderCore = (c: ReturnType<typeof coreOf>, unit: 'usd' | 'tokens') =>
-	renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={c} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+	renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={c} today={'2026-11-27' as IsoDay} plan={{ kind: 'loading' }} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 /** The narrow blocks: everything after the wide table. */
 const narrow = (html: string) => {
 	expect(html).toContain('</table>')
@@ -166,7 +166,7 @@ describe('Models screen', () => {
 	})
 
 	test('an empty filter says so instead of a $0 table', () => {
-		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={coreOf([])} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />)
+		const html = renderToString(<ModelsScreen route={parseHash('#models')} filters={filters('usd')} snapshot={fixtureSnapshot(0)} core={coreOf([])} today={'2026-11-27' as IsoDay} plan={{ kind: 'loading' }} onFilters={() => undefined} />)
 		expect(html).toContain('Nothing in this filter.')
 		expect(html).not.toContain('$0')
 	})

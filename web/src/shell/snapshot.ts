@@ -1,5 +1,5 @@
 import type { CorePart } from '../../../src/engine/snapshot.ts'
-import { inRange, isoDay, resolveRange, type DayRange, type Filters, type IsoDay, type RepoFilter, type Unit } from './filters'
+import { inRange, isoDay, resolveRange, type DayRange, type Filters, type IsoDay, type OpenWindows, type RepoFilter, type Unit } from './filters'
 
 export interface Harness {
 	readonly id: string
@@ -52,8 +52,8 @@ export interface ResolvedFilters {
 	readonly priced: boolean
 }
 
-export function resolveFilters(snapshot: ShellSnapshot, filters: Filters, today: IsoDay): ResolvedFilters {
-	const resolved = resolveRange(filters.range, today)
+export function resolveFilters(snapshot: ShellSnapshot, filters: Filters, today: IsoDay, windows?: OpenWindows): ResolvedFilters {
+	const resolved = resolveRange(filters.range, today, windows)
 	const range = resolved.to > today ? { from: resolved.from !== null && resolved.from > today ? today : resolved.from, to: today } : resolved
 	const known = snapshot.harnesses.map((h) => h.id)
 	const saved = filters.harnesses === null ? [] : known.filter((id) => filters.harnesses!.includes(id))

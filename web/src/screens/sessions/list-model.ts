@@ -1,7 +1,7 @@
 import type { SessionsPart, SkillsPart } from '../../../../src/engine/snapshot.ts'
 import { modelLabel } from '@/shell/format'
 import type { SessionsFilter } from '@/shell/route'
-import { inRange, isoDay, type DayRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
+import { inRange, isoDay, spanInRange, type DayRange, type IsoDay, type RepoFilter, type Unit } from '@/shell/filters'
 import type { ResolvedFilters } from '@/shell/snapshot'
 
 /** One session as the list reads it, decoded from the `sessions` part. `usd` null: none of its requests has a price. */
@@ -66,7 +66,7 @@ export function decodeSessions(part: SessionsPart): SessionRow[] {
 const dayOf = (ms: number): IsoDay => isoDay(new Date(ms))
 
 /** A session is in a range when any of its days is: it ran on a day of the range. */
-export const overlaps = (row: Pick<SessionRow, 'start' | 'end'>, range: DayRange): boolean => (range.from === null || dayOf(row.end) >= range.from) && dayOf(row.start) <= range.to
+export const overlaps = (row: Pick<SessionRow, 'start' | 'end'>, range: DayRange): boolean => spanInRange(row.start, row.end, range)
 
 const repoMatches = (repo: string | null, filter: RepoFilter): boolean => (filter.kind === 'all' ? true : filter.kind === 'others' ? repo === null : repo === filter.id)
 
