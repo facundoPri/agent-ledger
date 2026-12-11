@@ -344,6 +344,24 @@ test("a Wake ends at the turn's last timed record, later blocks of the closing m
 	)
 })
 
+test('a typed prompt inside a turn left open by a killed tool does not move its end, and an ignored prompt long before an answer stays a wait (#247)', async () => {
+	const facts = await mainFacts([
+		prompt(0, 'go', { promptSource: 'typed' }),
+		assistant(2, 'msg_a', [toolUse('toolu_killed', 'Bash', { command: 'sleep 9' })], {}, 'tool_use'),
+		prompt(7_200, 'back after hours', { promptSource: 'typed' }),
+		prompt(7_300, '[Request interrupted by user]'),
+		prompt(7_400, 'hook context', { isMeta: true }),
+		assistant(20_000, 'msg_b', [{ type: 'text', text: 'late' }], {}, 'end_turn'),
+	])
+	assert.deepEqual(
+		facts.wakes.map((wake) => [wake.at - BASE, (wake.end ?? 0) - BASE]),
+		[
+			[0, 2_000],
+			[20_000_000, 20_000_000],
+		],
+	)
+})
+
 test('a final message ends a turn that still has an unanswered tool call, so the next prompt wakes', async () => {
 	const facts = await mainFacts([
 		prompt(0, 'go', { promptSource: 'typed' }),

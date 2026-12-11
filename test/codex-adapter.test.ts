@@ -195,6 +195,17 @@ test('wakes follow the turn trigger and the first user message class', () => {
 	assert.equal(codex!.firstUserClass, 'dispatch')
 })
 
+test('a turn that a later turn_start closed, as after a crash, has no end, so the gap is not Active (#247)', () => {
+	const b = new RolloutBuilder(UUID_A).meta(0, { source: 'cli', originator: 'codex_cli' })
+	b.turn(1, 'composer').userMessage(1, 'plain typed words')
+	b.turn(50_000, 'composer').userMessage(50_000, 'next morning').complete(50_010)
+	const { wakes } = fold(b).timeline
+	assert.deepEqual(
+		wakes.map((wake) => wake.end === null ? null : wake.end - wake.at),
+		[null, 10_000],
+	)
+})
+
 test('additions keep lengths and names for tool results, skills, and user messages', () => {
 	const b = new RolloutBuilder(UUID_A).meta(0).turn(1).userMessage(1, 'twelve chars')
 	b.request(2, { input: 10, cached: 0, output: 1 })
