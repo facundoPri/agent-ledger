@@ -5,6 +5,7 @@ const today = '2026-11-27' as IsoDay
 
 describe('range presets', () => {
 	const expected: Record<RangePreset, [string | null, string]> = {
+		today: ['2026-11-27', '2026-11-27'],
 		'this-month': ['2026-11-01', '2026-11-27'],
 		'last-month': ['2026-10-01', '2026-10-31'],
 		'last-2-months': ['2026-10-01', '2026-11-27'],
@@ -15,7 +16,7 @@ describe('range presets', () => {
 		all: [null, '2026-11-27'],
 	}
 
-	test('there are the eight presets, This month first and default', () => {
+	test('there are the nine presets, Today first and This month the default', () => {
 		expect(RANGE_PRESETS.map((p) => p.id)).toEqual(Object.keys(expected))
 		expect(DEFAULT_FILTERS.range).toEqual({ kind: 'preset', preset: 'this-month' })
 	})

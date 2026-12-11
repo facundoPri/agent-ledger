@@ -57,6 +57,17 @@ export function localMidnight(year: number, month: number, day: number, timeZone
 	return hi
 }
 
+/** The start of each local day that [x0, x1) touches, x0 first in place of its own day's midnight. */
+export function dayStarts(x0: number, x1: number, timeZone: string): number[] {
+	const p = zonedParts(x0, timeZone)
+	const out = [x0]
+	for (let i = 1; ; i += 1) {
+		const t = localMidnight(p.year, p.month, p.day + i, timeZone)
+		if (t >= x1) return out
+		out.push(t)
+	}
+}
+
 const dayKey = (ms: number, timeZone: string) => fmt(timeZone, 'ca-day', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
 const hhmm = (ms: number, timeZone: string) => fmt(timeZone, 'gb-time', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms))
 const weekday = (ms: number, timeZone: string) => fmt(timeZone, 'us-weekday', { weekday: 'short' }).format(new Date(ms))
@@ -67,6 +78,8 @@ export function clock(ms: number, nowMs: number, timeZone: string): string {
 }
 
 /** "Mon 09:12", always with the day. */
+/** "Tue". */
+export const dayLabel = (ms: number, timeZone: string): string => weekday(ms, timeZone)
 export const dayClock = (ms: number, timeZone: string): string => `${weekday(ms, timeZone)} ${hhmm(ms, timeZone)}`
 
 /** "5m", "6h 05m", "3d 4h". */

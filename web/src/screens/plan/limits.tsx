@@ -10,7 +10,7 @@ import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import type { FiveHourWindow, WeeklyRunsOut } from '../../../../src/engine/plan.ts'
 import { addDays, allocate, allocatedText, burndownOf, parseDay, priced, shortDay, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type PeriodState, type Reading, type Subscription } from './model'
-import { DAY_MS, HOUR_MS, clock, dayClock, duration, localMidnight, timeTicks } from './time'
+import { DAY_MS, HOUR_MS, clock, dayClock, dayLabel, dayStarts, duration, localMidnight, timeTicks } from './time'
 import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
 
 export interface LimitsProps {
@@ -320,7 +320,7 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 	const color = byModel ? 'var(--chart-n2)' : accent
 	const open = row.gauges.filter((g): g is ReadingGauge => g.kind === 'reading')
 	const anyEstimate = open.some((g) => g.window.points.some((p) => p.basis !== 'exact'))
-	const fiveHourWindows = row.view?.fiveHourWindows ?? []
+	const fiveHourWindows = row.fiveHour ? (row.view?.fiveHourWindows ?? []) : []
 	return (
 		<div className="min-w-0">
 			<div className="mb-2 flex flex-wrap items-center gap-2">
@@ -343,7 +343,7 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 			</div>
 			<div className={cn('grid min-w-0 gap-x-6 gap-y-5', wide && open.length > 1 && 'grid-cols-2')}>
 				{open.map((g) => (
-					<WindowChart key={g.minutes} g={g} weeklyRunsOut={g.minutes === 300 ? (row.view?.fiveHourAllowance?.weeklyRunsOut ?? null) : null} subId={row.sub.id} color={color} byModel={byModel} hours={hours} palette={palette} fiveHourWindows={g.minutes === 10080 ? fiveHourWindows : []} now={now} timeZone={timeZone} wide={wide} />
+					<WindowChart key={g.minutes} g={g} weeklyRunsOut={g.minutes === 300 ? (row.view?.fiveHourAllowance?.weeklyRunsOut ?? null) : null} subId={row.sub.id} color={color} byModel={byModel} hours={hours} palette={palette} fiveHourWindows={g.minutes === 10080 ? fiveHourWindows : []} perDay={!row.fiveHour} now={now} timeZone={timeZone} wide={wide} />
 				))}
 			</div>
 			<div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
@@ -354,7 +354,7 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 				{(byModel || fiveHourWindows.length > 0) && (
 					<span className="inline-flex items-center gap-1.5">
 						<span className="inline-block h-2.5 w-2 rounded-[2px] bg-[var(--chart-n2)]" />
-						{byModel ? '5 h windows, by model' : '5 h windows'}
+						{!row.fiveHour ? 'Days, by model' : byModel ? '5 h windows, by model' : '5 h windows'}
 					</span>
 				)}
 			</div>
@@ -362,7 +362,7 @@ function WindowsDetail({ row, hours, palette, now, timeZone, wide }: { row: Extr
 	)
 }
 
-function WindowChart({ g, weeklyRunsOut, subId, color, byModel, hours, palette, fiveHourWindows, now, timeZone, wide }: { g: ReadingGauge; weeklyRunsOut: WeeklyRunsOut | null; subId: string; color: string; byModel: boolean; hours: readonly HourRow[] | null; palette: ModelPalette; fiveHourWindows: readonly FiveHourWindow[]; now: number; timeZone: string; wide: boolean }) {
+function WindowChart({ g, weeklyRunsOut, subId, color, byModel, hours, palette, fiveHourWindows, perDay, now, timeZone, wide }: { g: ReadingGauge; weeklyRunsOut: WeeklyRunsOut | null; subId: string; color: string; byModel: boolean; hours: readonly HourRow[] | null; palette: ModelPalette; fiveHourWindows: readonly FiveHourWindow[]; perDay: boolean; now: number; timeZone: string; wide: boolean }) {
 	const frame = useChartFrame()
 	const b = burndownOf(g.window, now)
 	if (b === null) return null
@@ -375,7 +375,7 @@ function WindowChart({ g, weeklyRunsOut, subId, color, byModel, hours, palette, 
 	const plotWidth = Math.max(120, frame.width - 46)
 	const xTicks = timeTicks(b.x0, b.x1, plotWidth, timeZone, five ? 'hours' : 'days')
 	const paceText = b.ahead === 0 ? 'on the even line' : `${Math.abs(b.ahead)} pts ${b.ahead > 0 ? 'ahead' : 'behind'}`
-	const strip = byModel && hours !== null ? modelStrip(g, b.x0, b.x1, subId, hours, palette, fiveHourWindows, now, timeZone) : five ? undefined : totalStrip(fiveHourWindows, timeZone)
+	const strip = byModel && hours !== null ? (perDay && !five ? dayStrip(g, b.x0, b.x1, subId, hours, palette, now, timeZone) : modelStrip(g, b.x0, b.x1, subId, hours, palette, fiveHourWindows, now, timeZone)) : five || fiveHourWindows.length === 0 ? undefined : totalStrip(fiveHourWindows, timeZone)
 	const pace = g.window.pace
 	const rule = weeklyRunsOut === null ? undefined : { y: 100 - weeklyRunsOut.fiveHourPercent, at: weeklyRunsOut.at, label: weeklyRunsOut.at === null ? 'weekly runs out' : `weekly runs out ~${clock(weeklyRunsOut.at, now, timeZone)}` }
 	const split = byModel && hours !== null ? allocate(tokensByModel(hours, subId, b.x0, Math.min(now, b.x1)), g.used) : null
@@ -501,6 +501,25 @@ function modelStrip(g: ReadingGauge, x0: number, x1: number, subId: string, hour
 		})
 }
 
+/** By model on a plan with no 5 h window: one bar per local day of the week, its height that day's tokens against the busiest day. */
+function dayStrip(g: ReadingGauge, x0: number, x1: number, subId: string, hours: readonly HourRow[], palette: ModelPalette, now: number, timeZone: string): StripBar[] {
+	const end = Math.min(now, x1)
+	const days = dayStarts(x0, end, timeZone).map((from, i, all) => {
+		const to = all[i + 1] ?? end
+		const tokens = tokensByModel(hours, subId, from, to)
+		return { from, to, tokens, total: [...tokens.values()].reduce((a, b) => a + b, 0) }
+	})
+	const all = days.reduce((a, d) => a + d.total, 0)
+	const peak = Math.max(1e-9, ...days.map((d) => d.total))
+	return days
+		.filter((d) => d.total > 0)
+		.map((d) => {
+			const used = (d.total / all) * g.used
+			const label = dayLabel(d.from, timeZone)
+			return { from: d.from, to: d.to, share: d.total / peak, label, parts: partsOf(d.tokens, palette), tip: splitTip(`${label}, ${allocatedText(used)} of weekly`, d.tokens, used, palette) }
+		})
+}
+
 function ModelSplit({ split, palette }: { split: readonly { model: string; percent: number }[]; palette: ModelPalette }) {
 	if (split.length === 0) return null
 	return (
@@ -525,14 +544,17 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 	const start = midnight(m.start)
 	const end = midnight(m.resetsOn)
 	const dayEnd = (i: number) => Math.min(now, midnight(addDays(m.start, i)))
-	const spent: { x: number; y: number }[] = [{ x: start, y: 0 }, ...m.cumulative.map((v, i) => ({ x: dayEnd(i + 1), y: v }))]
+	const cap = m.cap !== null && m.cap > 0 ? m.cap : null
+	// With a cap the chart is a burndown in percent of the cap left, like the window charts; without one, the running total.
+	const y = (v: number) => (cap === null ? v : 100 - Math.min(100, (v / cap) * 100))
+	const spent: { x: number; y: number }[] = [{ x: start, y: y(0) }, ...m.cumulative.map((v, i) => ({ x: dayEnd(i + 1), y: y(v) }))]
 	const last = spent.at(-1)!
-	const cap = m.cap ?? 0
-	const top = Math.max(m.projected, cap, last.y) * 1.08 || 1
+	const usedLast = m.cumulative.at(-1) ?? 0
+	const projectionEnd = cap !== null && m.outOn !== null ? { x: Math.min(end, midnight(m.outOn) + DAY_MS / 2), y: 0 } : { x: end, y: y(m.projected) }
+	const top = cap === null ? Math.max(m.projected, last.y) * 1.08 || 1 : 100
 	const lines: TimeLine[] = [
-		{ key: 'cap', points: [{ x: start, y: cap }, { x: end, y: cap }], basis: 'measured', color: 'var(--chart-n3)' },
 		{ key: 'spent', points: spent, basis: 'measured', color, area: true },
-		{ key: 'projection', points: [last, { x: end, y: m.projected }], basis: 'projection', color },
+		{ key: 'projection', points: [last, projectionEnd], basis: 'projection', color },
 	]
 	const ticks = [0, 7, 14, 21, 28]
 		.filter((n) => n < m.daysInPeriod)
@@ -542,17 +564,21 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 			return { at: midnight(day) + DAY_MS / 2, label: monthChanged ? shortDay(day) : String(parseDay(day).getDate()) }
 		})
 	const fmt = (v: number) => (m.unit === 'usd' ? (v >= 1000 ? `$${Math.round(v / 100) / 10}K` : `$${Math.round(v)}`) : amountText(v, 'tokens'))
-	const unitName = m.unit === 'usd' ? 'dollars' : 'tokens'
 	const dayAt = (x: number) => Math.max(0, Math.min(m.daysInPeriod - 1, Math.floor((x - start) / DAY_MS)))
+	const evenLeft = 100 * (1 - (last.x - start) / Math.max(1, end - start))
+	const ahead = Math.round(last.y - evenLeft)
+	const paceText = ahead === 0 ? 'on the even line' : `${Math.abs(ahead)} pts ${ahead > 0 ? 'ahead' : 'behind'}`
+	const title = m.resetDay === 1 ? 'This month' : 'This period'
+	const at = (v: number) => (cap === null ? amountText(v, m.unit) : `${Math.round(y(v))}% left`)
 	return (
 		<div ref={frame.ref} className="min-w-0">
 			<div className="flex flex-wrap items-baseline gap-x-2">
-				<h3 className="text-xs font-semibold">{m.resetDay === 1 ? 'This month' : 'This period'}</h3>
+				<h3 className="text-xs font-semibold">{title}</h3>
 				<span className="text-[11px] text-muted-foreground tabular-nums">
 					<Basis kind="estimated" explain={`${amountText(m.perDay, m.unit)} a day over the last 7 days, carried to the reset.`}>
 						{amountText(m.projected, m.unit)} by {shortDay(m.resetsOn)}
 					</Basis>
-					{m.cap !== null && `, ${m.projected > m.cap ? `${amountText(m.projected - m.cap, m.unit)} over` : `${amountText(m.cap - m.projected, m.unit)} under`} the cap`}
+					{cap !== null && `, ${m.projected > cap ? `${amountText(m.projected - cap, m.unit)} over` : `${amountText(cap - m.projected, m.unit)} under`} the cap`}
 				</span>
 			</div>
 			{frame.width > 0 && (
@@ -560,25 +586,25 @@ function PeriodDetail({ m, color, now, timeZone, wide }: { m: PeriodState; color
 					x={[start, end]}
 					y={[0, top]}
 					lines={lines}
-					even={m.cap === null ? undefined : [{ x: start, y: 0 }, { x: end, y: cap }]}
+					even={cap === null ? undefined : [{ x: start, y: 100 }, { x: end, y: 0 }]}
 					now={now}
 					xTicks={ticks}
-					yTicks={[0, cap > 0 ? cap / 2 : top / 2, cap > 0 ? cap : top].map((v) => ({ at: v, label: fmt(v) }))}
-					callout={{ x: last.x, y: last.y, text: amountText(last.y, m.unit) }}
+					yTicks={cap === null ? [0, top / 2, top].map((v) => ({ at: v, label: fmt(v) })) : [0, 50, 100].map((t) => ({ at: t, label: `${t}%` }))}
+					gap={cap === null ? undefined : { x: last.x, from: evenLeft, to: last.y, tone: 'ok' }}
+					callout={{ x: last.x, y: last.y, text: cap === null ? amountText(usedLast, m.unit) : `${Math.round(last.y)}% left, ${paceText}` }}
 					hover={(x) => {
 						const i = Math.min(m.cumulative.length - 1, dayAt(x))
-						return x > now ? <TipRow label={shortDay(addDays(m.start, dayAt(x)))} value={`~${amountText(last.y + ((x - now) / DAY_MS) * m.perDay, m.unit)} at this pace`} /> : <TipRow label={shortDay(addDays(m.start, i))} value={amountText(m.cumulative[i] ?? 0, m.unit)} />
+						return x > now ? <TipRow label={shortDay(addDays(m.start, dayAt(x)))} value={`~${at(usedLast + ((x - now) / DAY_MS) * m.perDay)} at this pace`} /> : <TipRow label={shortDay(addDays(m.start, i))} value={at(m.cumulative[i] ?? 0)} />
 					}}
 					height={wide ? 190 : 160}
-					label={`${m.resetDay === 1 ? 'This month' : 'This period'}: ${amountText(last.y, m.unit)} used${m.cap !== null ? ` of ${amountText(m.cap, m.unit)}` : ''}, in ${unitName}`}
+					label={`${title}: ${cap === null ? `${amountText(usedLast, m.unit)} used` : `${Math.round(last.y)}% of the cap left, ${paceText}`}, in ${m.unit === 'usd' ? 'dollars' : 'tokens'}`}
 					width={frame.width}
 				/>
 			)}
 			<div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-				<LineKey label="Used so far" color={color} />
+				<LineKey label={cap === null ? 'Used so far' : 'Cap left'} color={color} />
 				<LineKey label="At the 7-day pace" dash="5 4" color={color} />
-				{m.cap !== null && <LineKey label="Cap" color="var(--chart-n3)" />}
-				{m.cap !== null && <LineKey label="Even pace" color="var(--chart-even)" />}
+				{cap !== null && <LineKey label="Even pace" color="var(--chart-even)" />}
 			</div>
 		</div>
 	)
