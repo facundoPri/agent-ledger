@@ -472,3 +472,16 @@ export function heatCells(rows: readonly HourRow[], f: UsageFilter, unit: Unit):
 	}
 	return cells
 }
+
+/** Local hour of day × series key (a model or its group), in the unit; unpriced rows count only in tokens. */
+export function hourCells(rows: readonly HourRow[], f: UsageFilter, unit: Unit, key: (model: string) => string): Record<string, number>[] {
+	const cells = Array.from({ length: 24 }, (): Record<string, number> => ({}))
+	for (const r of rows) {
+		if (!matches(r, f)) continue
+		if (unit === 'usd' && r.usd === null) continue
+		const cell = cells[new Date(r.at).getHours()]!
+		const k = key(r.model)
+		cell[k] = (cell[k] ?? 0) + (unit === 'usd' ? r.usd! : rowTokens(r))
+	}
+	return cells
+}

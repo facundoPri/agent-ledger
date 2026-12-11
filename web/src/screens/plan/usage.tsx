@@ -3,14 +3,14 @@ import { Legend, Swatch, type Series } from '@/charts/base'
 import { HeatGrid } from '@/charts/heat-grid'
 import { NEUTRAL, type ModelPalette } from '@/charts/palette'
 import { SegmentedBar, type Segment } from '@/charts/segmented-bar'
-import { SmallMultiples } from '@/charts/small-multiples'
+import { StackedArea } from '@/charts/stacked-area'
 import { StackedColumns, type Bucket } from '@/charts/stacked-columns'
 import { Basis } from '@/shell/basis'
 import type { IsoDay, Unit } from '@/shell/filters'
 import { formatTokens } from '@/shell/format'
 import { formatRate, rateChange, rateExplain, ratePer1M } from '@/shell/rate'
 import { cn } from '@/lib/utils'
-import { addDays, aggBy, daysBetween, emptyAgg, addRow, heatCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced, isPartlyPriced } from './model'
+import { addDays, aggBy, aggOf, daysBetween, emptyAgg, addRow, heatCells, hourCells, matches, measure, monthName, parseDay, priced, shortDay, usageTotals, weekStart, weekdayOf, type Agg, type HourRow, type UsageFilter, type UsageRow, hasUnpriced } from './model'
 import { SectionTitle, Seg, amount, axisValue, harnessColor, harnessLabel, modelLabel } from './ui'
 
 export interface UsageProps {
@@ -25,7 +25,9 @@ export interface UsageProps {
 	readonly onPickDay: (day: IsoDay) => void
 }
 
-type View = 'total' | 'model' | 'stacked'
+type Shape = 'bars' | 'cumulative'
+type Split = 'total' | 'model'
+type HeatView = 'grid' | 'model'
 
 const TOKEN_KINDS = [
 	{ key: 'input', label: 'Input' },
@@ -38,7 +40,10 @@ const OTHER = 'other models'
 const WEEKLY_OVER_DAYS = 100
 
 export function UsageSection({ rows, hours, filter, unit, palette, today, wide, onPickDay }: UsageProps) {
-	const [view, setView] = useState<View>('total')
+	const [shape, setShape] = useState<Shape>('bars')
+	const [split, setSplit] = useState<Split>('total')
+	const [heatView, setHeatView] = useState<HeatView>('grid')
+	const [compare, setCompare] = useState(false)
 	const inFilter = useMemo(() => rows.filter((r) => matches(r, filter)), [rows, filter])
 	const totals = useMemo(() => usageTotals(rows, filter, unit, today), [rows, filter, unit, today])
 	const from = filter.range.from ?? inFilter.reduce<IsoDay>((m, r) => (r.day < m ? r.day : m), filter.range.to)
@@ -49,7 +54,7 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 	const unpricedHarnesses = unit === 'usd' ? harnesses.filter((h) => hasUnpriced(byHarness.get(h)!)) : []
 
 	const harnessSeries: Series[] = harnesses.map((h) => ({ key: h, label: harnessLabel(h), color: harnessColor(h) }))
-	// By model and Stacked: the palette's slotted models in its color-blind order, the long tail as one ring on top.
+	// By model: the palette's slotted models in its color-blind order, the long tail as one ring on top.
 	const byModel = useMemo(() => aggBy(inFilter, (r) => r.model), [inFilter])
 	const shown = [...byModel].filter(([, a]) => measure(a, unit) > 0)
 	const ordered = palette.order(shown.map(([m]) => m))
@@ -66,14 +71,13 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 		return out
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [inFilter, palette])
+	const series = split === 'total' ? harnessSeries : modelSeries
 
 	const buckets = useMemo(() => {
 		const slots = new Map<string, Map<string, Agg>>()
-		const partialSlots = new Set<string>()
 		for (const r of inFilter) {
 			const key = weekly ? weekStart(r.day) : r.day
-			if (isPartlyPriced(r)) partialSlots.add(key)
-			const k = view === 'total' ? r.harness : modelKey(r.model)
+			const k = split === 'total' ? r.harness : modelKey(r.model)
 			let slot = slots.get(key)
 			if (slot === undefined) slots.set(key, (slot = new Map()))
 			slot.set(k, addRow(slot.get(k) ?? emptyAgg(), r))
@@ -82,33 +86,68 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 		for (let d = weekly ? weekStart(from) : from; d <= filter.range.to; d = addDays(d, weekly ? 7 : 1)) {
 			const slot = slots.get(d) ?? new Map<string, Agg>()
 			const values: Record<string, number> = {}
-			const notes: string[] = []
-			const whole = emptyAgg()
+			let noPrice = 0
 			for (const [k, a] of slot) {
-				for (const f of ['usd', 'tokens', 'unpricedTokens'] as const) whole[f] += a[f]
-				if (unit === 'usd' && hasUnpriced(a)) notes.push(`${view === 'total' ? harnessLabel(k) : k === OTHER ? 'Other models' : modelLabel(k)}: no price, ${formatTokens(a.unpricedTokens)}`)
+				if (unit === 'usd') noPrice += a.unpricedTokens
 				const v = measure(a, unit)
 				if (v > 0) values[k] = v
 			}
-			const dayRate = ratePer1M(whole)
-			if (dayRate !== null) notes.unshift(`${partialSlots.has(d) ? '~ ' : ''}${formatRate(dayRate)} / 1M tokens`)
 			const date = parseDay(d)
 			const tick = weekly ? (date.getDate() <= 7 ? monthName(d) : undefined) : days > 45 ? (date.getDate() === 1 ? monthName(d) : undefined) : date.getDate() === 1 || d === from ? shortDay(d) : date.getDate() % 5 === 0 || days <= 14 ? String(date.getDate()) : undefined
-			out.push({ key: d, label: weekly ? `Week of ${shortDay(d)}` : `${weekdayOf(d)}, ${shortDay(d)}${d === today ? ' (so far)' : ''}`, tick, values, note: notes.join(' · ') || undefined })
+			out.push({ key: d, label: weekly ? `Week of ${shortDay(d)}` : `${weekdayOf(d)}, ${shortDay(d)}${d === today ? ' (so far)' : ''}`, tick, values, note: hasUnpriced({ unpricedTokens: noPrice }) ? `+ ${formatTokens(noPrice)} no price` : undefined })
 		}
 		return out
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [inFilter, from, filter.range.to, unit, view, weekly, today, palette])
+	}, [inFilter, from, filter.range.to, unit, split, weekly, today, palette])
+
+	// The previous period of the same length, as a running total at the end of each bucket: day i against day i.
+	const prior = useMemo(() => {
+		if (filter.range.from === null) return null
+		const priorFrom = addDays(from, -days)
+		const priorRows = rows.filter((r) => matches(r, { ...filter, range: { from: priorFrom, to: addDays(from, -1) } }))
+		const byOffset = aggBy(priorRows, (r) => daysBetween(priorFrom, r.day) - 1)
+		const perDay = Array.from({ length: days }, (_, i) => measure(byOffset.get(i) ?? emptyAgg(), unit))
+		let sum = 0
+		const running = perDay.map((v) => (sum += v))
+		const atEnd = buckets.map((b, i) => {
+			const end = i + 1 < buckets.length ? addDays(buckets[i + 1]!.key as IsoDay, -1) : filter.range.to
+			return running[Math.min(days, daysBetween(from, end)) - 1] ?? 0
+		})
+		return { from: priorFrom, to: addDays(from, -1), total: measure(aggOf(priorRows), unit), atEnd }
+	}, [rows, filter, from, days, unit, buckets])
+
+	const cumulative = useMemo(() => {
+		const run: Record<string, number> = {}
+		return buckets.map((b, i) => {
+			for (const [k, v] of Object.entries(b.values)) run[k] = (run[k] ?? 0) + v
+			return { x: i, values: { ...run } }
+		})
+	}, [buckets])
 
 	const fmt = (v: number) => axisValue(v, unit)
 	const pick = weekly ? undefined : (day: string) => onPickDay(day as IsoDay)
 	const heat = useMemo(() => (hours === null ? null : heatCells(hours, filter, unit)), [hours, filter, unit])
+	const hourBuckets = useMemo((): Bucket[] | null => {
+		if (hours === null) return null
+		const cells = hourCells(hours, filter, unit, modelKey)
+		return cells.map((values, h) => ({ key: String(h), label: `${String(h).padStart(2, '0')}:00`, tick: h % 6 === 0 ? String(h) : undefined, values }))
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [hours, filter, unit, palette])
 	const heatFrom = hours === null || hours.length === 0 ? null : hours.reduce<IsoDay>((m, r) => (r.day < m ? r.day : m), hours[0]!.day)
 	const kinds: Segment[] = TOKEN_KINDS.map((k, i) => ({ key: k.key, label: k.label, ...NEUTRAL[i]!, value: totals.total[k.key], text: formatTokens(totals.total[k.key]) }))
 	const repoNote = filter.repo.kind === 'all' ? null : filter.repo.kind === 'others' ? 'Others' : filter.repo.id
 	const hasAny = totals.total.tokens > 0
-	const rate = ratePer1M(totals.total)
+	const rate = unit === 'usd' ? ratePer1M(totals.total) : null
 	const change = rateChange(totals.total, totals.previous)
+	const what = unit === 'usd' ? 'Dollars' : 'Tokens'
+	const per = weekly ? 'per week' : 'per day'
+	const comparing = compare && prior !== null
+	const priorText = prior === null ? null : (
+		<>
+			Prior {totals.days} d, {shortDay(prior.from)} – {shortDay(prior.to)}: <b className="font-semibold text-foreground">{fmt(prior.total)}</b>
+		</>
+	)
+	const modelLegend = <Legend items={[...modelSeries].reverse()} values={Object.fromEntries(modelSeries.map((s) => [s.key, amount(modelTotals.get(s.key) ?? emptyAgg(), unit)]))} />
 
 	return (
 		<section aria-label="Usage">
@@ -116,9 +155,17 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 			<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 				<span className="text-[28px] leading-none font-semibold tracking-[-0.02em] tabular-nums">{amount(totals.total, unit)}</span>
 				{totals.delta !== null && (
-					<span className="text-xs text-muted-foreground tabular-nums">
+					<button
+						type="button"
+						aria-pressed={comparing}
+						onClick={() => {
+							setCompare(!comparing)
+							if (!comparing) setShape('cumulative')
+						}}
+						className={cn('rounded-sm text-xs text-muted-foreground tabular-nums underline decoration-dotted underline-offset-2 hover:text-foreground', comparing && 'text-foreground')}
+					>
 						{totals.delta >= 0 ? '↑' : '↓'} {Math.round(Math.abs(totals.delta) * 100)}% vs prior {totals.days} d
-					</span>
+					</button>
 				)}
 				{rate !== null && (
 					<span className="text-xs text-muted-foreground tabular-nums">
@@ -137,24 +184,25 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 				{totals.projection !== null && hasAny && (
 					<span className="text-xs text-muted-foreground tabular-nums">
 						→{' '}
-						<Basis kind="estimated" explain={`At the last 7 days' pace, ${fmt(totals.projection.perDay)} a day.`}>
+						<Basis kind="estimated" explain={`Last 7 days' pace, ${fmt(totals.projection.perDay)} a day.`}>
 							<b className="font-semibold text-foreground">{fmt(totals.projection.value)}</b>
 						</Basis>{' '}
 						by {shortDay(totals.projection.monthEnd)}
 					</span>
 				)}
 			</div>
+			{comparing && shape === 'bars' && <p className="mt-1 text-xs text-muted-foreground tabular-nums">{priorText}</p>}
 			<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-				{view === 'total' && harnesses.length > 1 && (
+				{split === 'total' && harnesses.length > 1 && (
 					<Legend
 						items={harnessSeries.filter((s) => unit === 'tokens' || priced(byHarness.get(s.key)!))}
 						values={Object.fromEntries(harnesses.map((h) => [h, amount(byHarness.get(h)!, unit)]))}
 					/>
 				)}
-				{view === 'stacked' && <Legend items={[...modelSeries].reverse()} values={Object.fromEntries(modelSeries.map((s) => [s.key, amount(modelTotals.get(s.key) ?? emptyAgg(), unit)]))} />}
+				{split === 'model' && modelLegend}
 				{unpricedHarnesses.map((h) => (
 					<span key={h} className="text-muted-foreground">
-						<Basis kind="noPrice" explain={`${harnessLabel(h)} has no price for these models: not in the dollar total. Switch to Tokens to see them in the charts.`}>
+						<Basis kind="noPrice" explain="Not in the dollar total. Tokens shows them.">
 							{harnessLabel(h)}: no price, {formatTokens(byHarness.get(h)!.unpricedTokens)}
 						</Basis>
 					</span>
@@ -163,31 +211,48 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 			<div className={cn('mt-4 grid min-w-0 gap-x-8 gap-y-6', wide && 'grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]')}>
 				<div className="min-w-0">
 					<div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-						<span className="text-xs text-muted-foreground">{weekly ? 'Per week' : 'Per day'}</span>
-						<Seg<View>
-							label="Usage view"
-							value={view}
-							onChange={setView}
+						<Seg<Shape>
+							label="Usage shape"
+							value={shape}
+							onChange={setShape}
+							options={[
+								{ value: 'bars', label: weekly ? 'Per week' : 'Per day' },
+								{ value: 'cumulative', label: 'Cumulative' },
+							]}
+						/>
+						<Seg<Split>
+							label="Usage split"
+							value={split}
+							onChange={setSplit}
 							options={[
 								{ value: 'total', label: 'Total' },
 								{ value: 'model', label: 'By model' },
-								{ value: 'stacked', label: 'Stacked' },
 							]}
 						/>
 					</div>
-					{view === 'model' ? (
-						<SmallMultiples
-							buckets={buckets}
-							series={[...modelSeries].sort((a, b) => measure(modelTotals.get(b.key) ?? emptyAgg(), unit) - measure(modelTotals.get(a.key) ?? emptyAgg(), unit))}
-							totals={Object.fromEntries(modelSeries.map((s) => [s.key, amount(modelTotals.get(s.key) ?? emptyAgg(), unit)]))}
-							fmt={fmt}
-							onPick={pick}
-							label={`${unit === 'usd' ? 'Dollars' : 'Tokens'} ${weekly ? 'per week' : 'per day'} by model`}
-						/>
+					{shape === 'bars' ? (
+						<StackedColumns buckets={buckets} series={series} fmt={fmt} onPick={pick} height={wide ? 190 : 150} label={`${what} ${per}${split === 'total' ? ' by harness' : ' by model'}`} />
 					) : (
-						<StackedColumns buckets={buckets} series={view === 'total' ? harnessSeries : modelSeries} fmt={fmt} onPick={pick} height={wide ? 190 : 150} label={`${unit === 'usd' ? 'Dollars' : 'Tokens'} ${weekly ? 'per week' : 'per day'}${view === 'total' ? ' by harness' : ' by model'}`} />
+						<StackedArea
+							points={cumulative}
+							series={series}
+							xTicks={buckets.flatMap((b, i) => (b.tick === undefined ? [] : [{ at: i, label: b.tick }]))}
+							fmt={fmt}
+							xLabel={(i) => buckets[i]?.label ?? ''}
+							overlay={comparing ? { label: `Prior ${totals.days} d`, values: prior.atEnd } : undefined}
+							height={wide ? 190 : 150}
+							label={`${what}, running total from ${shortDay(from)}${split === 'total' ? ' by harness' : ' by model'}${comparing ? `, with the prior ${totals.days} days dashed` : ''}`}
+						/>
 					)}
-					{view !== 'total' && rings.length > 1 && (
+					{shape === 'cumulative' && comparing && (
+						<p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+							<svg width="16" height="4" aria-hidden>
+								<line x1="1" x2="15" y1="2" y2="2" stroke="var(--chart-ink)" strokeOpacity={0.7} strokeWidth="1.5" strokeDasharray="5 4" />
+							</svg>
+							<span className="tabular-nums">{priorText}</span>
+						</p>
+					)}
+					{split === 'model' && rings.length > 1 && (
 						<p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
 							<Swatch color="var(--chart-ring)" ring />
 							Other models: {rings.map(modelLabel).join(', ')}
@@ -203,25 +268,43 @@ export function UsageSection({ rows, hours, filter, unit, palette, today, wide, 
 					)}
 				</div>
 				<div className="min-w-0">
-					<div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-						By weekday and hour
-						{heatFrom !== null && (filter.range.from === null || heatFrom > filter.range.from) && (
-							<Basis kind="sample" explain={`Hourly rows cover the last 90 days. Days before ${shortDay(heatFrom)} are not in the grid.`}>
-								from {shortDay(heatFrom)}
-							</Basis>
-						)}
+					<div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+						<span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+							{heatView === 'grid' ? 'By weekday and hour' : 'By hour of day'}
+							{heatFrom !== null && (filter.range.from === null || heatFrom > filter.range.from) && (
+								<Basis kind="sample" explain={`Hourly rows go back 90 days, to ${shortDay(heatFrom)}.`}>
+									from {shortDay(heatFrom)}
+								</Basis>
+							)}
+						</span>
+						<Seg<HeatView>
+							label="Hours view"
+							value={heatView}
+							onChange={setHeatView}
+							options={[
+								{ value: 'grid', label: 'Weekday' },
+								{ value: 'model', label: 'By model' },
+							]}
+						/>
 					</div>
-					{heat === null ? (
+					{heat === null || hourBuckets === null ? (
 						<div aria-hidden className="h-[132px] rounded-md bg-muted" />
-					) : (
+					) : heatView === 'grid' ? (
 						<HeatGrid
 							rows={['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => ({ key: d, label: d }))}
 							cols={Array.from({ length: 24 }, (_, h) => ({ key: String(h), label: String(h), tick: h % 6 === 0 }))}
 							cells={heat}
 							fmt={fmt}
 							per="/h"
-							label={`${unit === 'usd' ? 'Dollars' : 'Tokens'} by weekday and hour`}
+							label={`${what} by weekday and hour`}
 						/>
+					) : (
+						<>
+							<StackedColumns buckets={hourBuckets} series={modelSeries} fmt={fmt} endLabels={false} height={132} label={`${what} by hour of day and model`} />
+							<div className="mt-1.5 text-xs">
+								<Legend items={[...modelSeries].reverse()} />
+							</div>
+						</>
 					)}
 				</div>
 			</div>

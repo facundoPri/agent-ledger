@@ -9,7 +9,6 @@ import { Meter } from './meter'
 import { PackedLanes } from './packed-lanes'
 import { HARNESSES, MODEL_HEX, NEUTRAL, TIME_KIND, harnessColor, modelPalette } from './palette'
 import { SegmentedBar } from './segmented-bar'
-import { SmallMultiples } from './small-multiples'
 import { StackedArea } from './stacked-area'
 import { StackedColumns, type Bucket } from './stacked-columns'
 import { TimeChart } from './time-chart'
@@ -166,9 +165,6 @@ function Demo() {
 				<Panel title="Usage stacked by model">
 					<Legend items={[...modelSeries].reverse()} />
 					<StackedColumns buckets={days} series={modelSeries} fmt={usd} height={190} label="Spend per day by model" />
-				</Panel>
-				<Panel title="Usage by model">
-					<SmallMultiples buckets={days} series={modelSeries} totals={Object.fromEntries(MODELS.map((m, i) => [m, usd(WEIGHT[i]! * 70)]))} fmt={usd} label="Spend per day, one panel per model" />
 				</Panel>
 				<Panel title="Context and cache">
 					<Legend items={[...ctxSeries].reverse()} />
