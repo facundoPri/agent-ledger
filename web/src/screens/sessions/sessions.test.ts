@@ -8,7 +8,7 @@ import type { IsoDay } from '@/shell/filters'
 vi.mock('@/orca', () => ({ host: {} }))
 
 import { contextColumns } from './context-chart'
-import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
+import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
 import { decodeSessions, facetOptions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -166,7 +166,7 @@ function detail(): SessionDetail {
 		harness: 'claude',
 		threads: [
 			{ id: 'main', label: 'main', role: 'main', harness: 'claude', requests: 3, rebuilds: 1, compactions: 0, usd: 2.3, unpriced: 0, spawn: null },
-			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0, spawn: { inputTokens: 180, resultTokens: 12_400 } },
+			{ id: 'sub', label: 'Explore', role: 'subagent', harness: 'claude', requests: 1, rebuilds: 0, compactions: 0, usd: 0.5, unpriced: 0, spawn: { inputTokens: 180, resultTokens: 12_400, background: false } },
 		],
 		totals: { requests: 4, uncached: 40, cacheRead: 100, cacheWrite: 270, output: 20, usd: 2.8, unpriced: 0, compactions: 0, breaks: { rebuilds: 1, afterIdle: { count: 1, usd: 0.4 }, afterCompaction: { count: 0, usd: null }, modelSwitch: { count: 0, usd: null }, prefixChange: { count: 0, usd: null }, unexplained: { count: 0, usd: null } }, breakAnalysis: true, time: { activeMs: 1, modelMs: 1, toolMs: 0, waitMs: 0, idleMs: 0 } },
 		requests: { total: 4, groupSize: 1, merged: false, dims: { thread: ['main', 'sub'], model: ['opus', 'sonnet'], effort: ['high'], cause: ['ttl_expiry'] }, timeBases: ['own', 'interpolated', 'none'], rows },
@@ -203,8 +203,20 @@ describe('session detail', () => {
 		])
 		expect(toolsByTime(d)[0]!.slowest[0]).toEqual({ span: 't3', ms: 500, n: 2, start: 1_200 })
 		const views = threadViews(d)
-		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65, tokensIn: 180, tokensOut: 12_400 }])
+		expect(subagentRows(d, views)).toEqual([{ id: 'sub', type: 'Explore', model: 'opus', effort: 'high', ms: 400, start: 1_400, end: 1_800, tools: 1, usd: 0.5, unpriced: 0, tokens: 65 }])
 		expect(modelSwitches(d, views[0]!.rows)).toEqual([{ row: 2, from: 'opus', to: 'sonnet' }])
+	})
+
+	test('tools of one thread; skills by runs, per thread and in a stretch', () => {
+		const d = detail()
+		expect(toolsByTime(d, null, 'sub').map((t) => [t.cls, t.calls])).toEqual([['browser', 1]])
+		const k = { ...d, skills: { dims: { thread: ['main', 'sub'], skill: ['tdd', 'review'] }, rows: { thread: [0, 0, 1], skill: [0, 1, 0], start: [1_000, 1_500, 1_600], end: [1_100, 1_550, 1_700], requests: [2, 4, 3] } } } as SessionDetail
+		expect(skillUses(k).map((r) => [r.skill, r.runs, r.requests, r.longestMs])).toEqual([
+			['tdd', 2, 5, 100],
+			['review', 1, 4, 50],
+		])
+		expect(skillUses(k, null, 'sub').map((r) => [r.skill, r.runs])).toEqual([['tdd', 1]])
+		expect(skillUses(k, { start: 1_520, end: 1_580 }).map((r) => r.skill)).toEqual(['review'])
 	})
 
 	test('models by role keep unpriced requests apart and sort by the unit', () => {
