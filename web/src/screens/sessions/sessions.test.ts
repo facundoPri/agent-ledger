@@ -7,8 +7,10 @@ import type { IsoDay } from '@/shell/filters'
 // The real host opens an EventSource at import; the watcher gets its host passed in.
 vi.mock('@/orca', () => ({ host: {} }))
 
-import { contextColumns } from './context-chart'
-import { busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
+import { createElement } from 'react'
+import { renderToString } from 'react-dom/server'
+import { columnMarks, ContextChart, contextColumns } from './context-chart'
+import { addedBySource, busyStretches, hitRate, firstRebuild, modelRoles, modelSwitches, skillUses, subagentRows, threadViews, timelineMarks, toolsByTime, toolsByTokens } from './detail-model'
 import { decodeSessions, facetOptions, filterSessions, histogramCeiling, rankSessions, sessionLabel, skillRows, sortSessions, topRan, type SessionRow } from './list-model'
 import { watchSession, type AnswerState } from './use-session'
 
@@ -157,6 +159,7 @@ function detail(): SessionDetail {
 		wasteUsd: [null, null, 0.4, null],
 		confidence: [null, null, 'high', null],
 		added: { base: [0, 0, 0, 0], user: [5, 0, 0, 0], tool_result: [0, 50, 0, 0], skill_body: [0, 0, 0, 0], skill_catalog: [0, 0, 0, 0], injected: [0, 0, 0, 0], compaction_summary: [0, 0, 0, 0] },
+		carryRate: [3, 2, null, 0],
 	}
 	return {
 		kind: 'session',
@@ -218,6 +221,20 @@ describe('session detail', () => {
 		expect(skillUses(k, { start: 1_520, end: 1_580 }).map((r) => r.skill)).toEqual(['review'])
 	})
 
+	test('what entered the context: dollars of carrying it, rows without a price kept apart, sorted by the unit', () => {
+		const d = detail()
+		const all = [0, 1, 2, 3]
+		expect(addedBySource(d, all, 'usd').map((a) => [a.kind, a.tokens, a.usd, a.unpriced])).toEqual([
+			['tool_result', 50, 100e-6, 0],
+			['user', 5, 15e-6, 0],
+		])
+		const d2 = { ...d, requests: { ...d.requests, rows: { ...d.requests.rows, carryRate: [null, null, null, 0] } } } as SessionDetail
+		expect(addedBySource(d2, all, 'usd').map((a) => [a.kind, a.usd, a.unpriced, a.unpricedTokens])).toEqual([
+			['tool_result', null, 1, 50],
+			['user', null, 1, 5],
+		])
+	})
+
 	test('models by role keep unpriced requests apart and sort by the unit', () => {
 		const d = detail()
 		const r = d.requests.rows as { usd: (number | null)[] }
@@ -267,6 +284,28 @@ describe('session detail', () => {
 		])
 		const noBreaks = { ...d, totals: { ...d.totals, breakAnalysis: false } } as SessionDetail
 		expect(timelineMarks(noBreaks, threadViews(noBreaks)).map((m) => m.kind)).toEqual(['compaction', 'model'])
+	})
+
+	test('context chart: marks stack over their column, a rebuild column is amber, and a zoomed chart keeps the switch on its first request', () => {
+		const d = detail()
+		;(d.requests.rows as { compactions: number[] }).compactions[1] = 1
+		const rows = threadViews(d)[0]!.rows
+		expect(contextColumns(d, rows, 10).map(columnMarks)).toEqual([[], ['compaction'], ['rebuild', 'model']])
+		// Zoomed to its last request alone, the row before still tells the model switch.
+		expect(contextColumns(d, rows.slice(2), 10, rows[1]!).map(columnMarks)).toEqual([['rebuild', 'model']])
+		let legend: string[] = []
+		const draw = (shown: readonly number[], before: number | null = null) =>
+			renderToString(
+				createElement(ContextChart, { detail: d, rows: shown, before, onOpen: () => {}, selection: null, onSelect: () => {}, width: 300, legend: (marks) => ((legend = [...marks].sort()), null) }),
+			)
+		const all = draw(rows)
+		expect([...all.matchAll(/data-mark="(\w+)"/g)].map((m) => m[1])).toEqual(['compaction', 'rebuild', 'model'])
+		expect(all).toMatch(/<rect[^>]*fill="var\(--chart-warn\)"/)
+		expect(legend).toEqual(['compaction', 'model', 'rebuild'])
+		const zoomed = draw(rows.slice(0, 2))
+		expect(zoomed).toContain('2 rows')
+		expect(zoomed).not.toMatch(/<rect[^>]*fill="var\(--chart-warn\)"/)
+		expect(legend).toEqual(['compaction'])
 	})
 
 	test('context columns: one per request, or merged columns that keep the break and the largest prompt', () => {

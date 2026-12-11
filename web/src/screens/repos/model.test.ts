@@ -105,6 +105,7 @@ describe('reposView', () => {
 			['main-work', 20, 1, []],
 			['w2e-repos', 10, 1, ['#46']],
 		])
+		expect(detail.list.map((s) => s.amount.usd)).toEqual([20, 10])
 	})
 
 	test('a session that opened three PRs shows in full under each, names its PRs, and counts once in the totals', () => {

@@ -3,7 +3,7 @@
 // (`req`, `span`) answer one request or one tool call in full.
 import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
-import { resolveRequestTierPrices, type PriceSnapshot } from './cost.ts'
+import { resolveRequestTierPrices, type PriceSnapshot, type UsdByKind } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
@@ -12,7 +12,7 @@ import {
 	PART_BUDGET_BYTES,
 	cacheReadRates,
 	liveRequestsByThread,
-	priceOf,
+	priceWithKinds,
 	promptOf,
 	requestTimes,
 	roleOf,
@@ -132,6 +132,12 @@ export interface RequestRows {
 		readonly wasteUsd: (number | null)[]
 		readonly confidence: (('high' | 'low') | null)[]
 		readonly added: AddedColumns
+		/**
+		 * Dollars per million tokens to carry what entered the context at this row: the cache-read price of each later
+		 * request of its context, summed. A merged row weighs its requests by what entered at each. `null` when none
+		 * of the carrying requests has a price. Estimated, as a tool result's carry.
+		 */
+		readonly carryRate: (number | null)[]
 	}
 }
 
@@ -239,6 +245,10 @@ export interface RequestDetail {
 	readonly prompt: number
 	readonly cacheReadShare: number | null
 	readonly usd: number | null
+	/** `usd` by token kind, summed in the same pass, so the kinds add up to it within rounding. `null` without a price. */
+	readonly usdByKind: UsdByKind | null
+	/** The prompt of the previous request of the thread, `null` for its first. */
+	readonly prevPrompt: number | null
 	readonly compaction: boolean
 	readonly added: { readonly [K in AdditionKind]: number }
 	readonly additions: readonly AdditionRow[]
@@ -469,14 +479,32 @@ export interface RequestFacts {
 	readonly index: number
 	readonly request: Request
 	readonly usd: number | null
+	readonly byKind: UsdByKind | null
 	readonly compaction: boolean
 	readonly breakEvent: CacheBreakEvent | null
 	readonly gapMs: number | null
+	/** Cache-read price per million tokens summed over the later requests of this request's context; see `carryRate`. */
+	readonly carryRate: number | null
 }
 
 function requestFacts(models: readonly ThreadModel[], snapshots: readonly PriceSnapshot[], breakByRequest: ReadonlyMap<string, CacheBreakEvent>): RequestFacts[][] {
-	return models.map((model) =>
-		model.requests.map((request, index) => {
+	const rates = cacheReadRates(snapshots)
+	return models.map((model) => {
+		const rateSum = [0]
+		const pricedCount = [0]
+		model.requests.forEach((request, i) => {
+			const rate = rates(request)
+			rateSum.push(rateSum[i]! + (rate ?? 0))
+			pricedCount.push(pricedCount[i]! + (rate === null ? 0 : 1))
+		})
+		const carryRateOf = (index: number): number | null => {
+			const end = model.segmentEnds[index]!
+			const carriers = end - index - 1
+			if (carriers <= 0) return 0
+			// A carry with any unpriced request has no dollars: a partial sum would read as the whole.
+			return pricedCount[end]! - pricedCount[index + 1]! < carriers ? null : roundRate(rateSum[end]! - rateSum[index + 1]!)
+		}
+		return model.requests.map((request, index) => {
 			const at = model.at[index]!
 			let prevAt: number | null = null
 			for (let k = index - 1; k >= 0 && prevAt === null; k -= 1) prevAt = model.at[k]!
@@ -484,13 +512,14 @@ function requestFacts(models: readonly ThreadModel[], snapshots: readonly PriceS
 				model,
 				index,
 				request,
-				usd: priceOf(snapshots, request),
+				...priced(snapshots, request),
 				compaction: index > 0 && startsNewContext(model.requests[index - 1]!, request, model.codex),
 				breakEvent: breakByRequest.get(request.id) ?? null,
 				gapMs: at === null || prevAt === null ? null : at - prevAt,
+				carryRate: carryRateOf(index),
 			}
-		}),
-	)
+		})
+	})
 }
 
 const TIME_BASES: readonly TimeBasis[] = ['own', 'interpolated', 'none']
@@ -524,6 +553,7 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 		wasteUsd: [],
 		confidence: [],
 		added,
+		carryRate: [],
 	}
 	let total = 0
 	for (const facts of threadFacts) {
@@ -564,9 +594,26 @@ function buildRows(threadFacts: readonly RequestFacts[][], groupSize: number, th
 			rows.wasteUsd.push(event?.wasteUsd === null || event === null ? null : roundUsd(event.wasteUsd))
 			rows.confidence.push(event?.confidence ?? null)
 			for (const kind of ADDITION_KINDS) added[kind].push(group.reduce((acc, f) => acc + f.model.addedByRequest.get(f.index)![kind], 0))
+			rows.carryRate.push(groupCarryRate(group.map((f) => ({ added: ADDITION_KINDS.reduce((acc, kind) => acc + f.model.addedByRequest.get(f.index)![kind], 0), carryRate: f.carryRate }))))
 		}
 	}
 	return { total, groupSize, merged: groupSize > 1, dims: { thread: threadDict.values, model: model.values, effort: effort.values, cause: cause.values }, timeBases: TIME_BASES, rows }
+}
+
+const roundRate = (rate: number): number => Math.round(rate * 1e4) / 1e4
+
+/** The rows' carry rate weighed by what entered at each request; `null` when any request that added tokens has none. */
+export function groupCarryRate(group: readonly { readonly added: number; readonly carryRate: number | null }[]): number | null {
+	if (group.length === 1) return group[0]!.carryRate
+	let weight = 0
+	let sum = 0
+	for (const f of group) {
+		if (f.added === 0) continue
+		if (f.carryRate === null) return null
+		weight += f.added
+		sum += f.added * f.carryRate
+	}
+	return weight > 0 ? roundRate(sum / weight) : (group[0]!.carryRate)
 }
 
 function spanExtent(models: readonly ThreadModel[]): { first: number; last: number; toolCalls: number } {
@@ -878,6 +925,8 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 			prompt,
 			cacheReadShare: prompt === 0 ? null : request.tokens.cacheRead / prompt,
 			usd: f.usd === null ? null : roundUsd(f.usd),
+			usdByKind: f.byKind === null ? null : { uncached: roundUsd(f.byKind.uncached), cacheRead: roundUsd(f.byKind.cacheRead), cacheWrite: roundUsd(f.byKind.cacheWrite), output: roundUsd(f.byKind.output) },
+			prevPrompt: index > 0 ? promptOf(list[index - 1]!.request) : null,
 			compaction: f.compaction,
 			added: model.addedByRequest.get(index)!,
 			additions: (model.additionsBySeq.get(request.seq) ?? []).map((addition) => ({ kind: addition.kind, name: addition.name, chars: addition.chars, toolUseId: addition.toolUseId })),
@@ -891,6 +940,12 @@ function requestDetail(input: SessionDetailInput, models: readonly ThreadModel[]
 		}
 	}
 	return null
+}
+
+/** A request's dollars and the same dollars by kind, both null without a price. */
+function priced(snapshots: readonly PriceSnapshot[], request: Request): { usd: number | null; byKind: UsdByKind | null } {
+	const p = priceWithKinds(snapshots, request)
+	return p === null ? { usd: null, byKind: null } : p
 }
 
 function spawnedBy(models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): SpawnedThreads | null {

@@ -207,7 +207,7 @@ export function priceOf(snapshots: readonly PriceSnapshot[], request: Request): 
 }
 
 /** The request's dollars and the same dollars by token kind, or null without a price. */
-function priceWithKinds(snapshots: readonly PriceSnapshot[], request: Request): { usd: number; byKind: UsdByKind } | null {
+export function priceWithKinds(snapshots: readonly PriceSnapshot[], request: Request): { usd: number; byKind: UsdByKind } | null {
 	const priced = priceRequest(snapshots, request)
 	return priced.kind === 'priced' ? { usd: priced.costUsd, byKind: priced.byKind } : null
 }

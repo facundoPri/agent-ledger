@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Addition, ModelId, Request, RequestId, Thread, ThreadId, TokenCounts, ToolSpan, Wake } from '../src/domain.ts'
 import { parsePriceSnapshot } from '../src/engine/cost.ts'
-import { buildSessionAnswer, type RequestDetail, type SessionDetail, type SessionDetailInput, type SpanDetail } from '../src/engine/session-detail.ts'
+import { buildSessionAnswer, groupCarryRate, type RequestDetail, type SessionDetail, type SessionDetailInput, type SpanDetail } from '../src/engine/session-detail.ts'
 import { ANSWER_MAX_BYTES, answerSize, PART_BUDGET_BYTES } from '../src/engine/snapshot.ts'
 
 const T0 = Date.UTC(2026, 10, 20, 12)
@@ -150,6 +150,30 @@ test('tokens added since the previous request are split by source and scaled to 
 	const growth = 100 + 50_000 + 2_000 - (100 + 50_000)
 	assert.ok(Math.abs(tool_result[row]! + user[row]! - growth) <= 1)
 	assert.ok(tool_result[row]! > user[row]!)
+	const rows = d.requests.rows.id.flatMap((id, i) => (d.requests.dims.thread[d.requests.rows.thread[i]!] === 's' ? [i] : []))
+	const rates = rows.map((i) => d.requests.rows.carryRate[i]!)
+	assert.equal(rates.at(-1), 0, 'nothing reads what entered at the last request')
+	assert.ok(rates[0]! > 0, 'later requests read what entered first')
+	assert.ok(rates.every((r, k) => k === 0 || r <= rates[k - 1]!), 'fewer requests are left to carry it as the thread goes on')
+	assert.equal(rates[2], 0, 'the compaction after it ends its context')
+
+	const base = claudeSession()
+	const unpriced = detail({ ...base, requests: base.requests.map((r) => (r.id === 's:2' ? { ...r, model: 'no-price-model' as Request['model'] } : r)) })
+	const first = unpriced.requests.rows.id.indexOf('s:0')
+	assert.equal(unpriced.requests.rows.carryRate[first], null, 'one carrier without a price leaves the carry without dollars')
+})
+
+test('a merged row weighs its carry by what entered at each request, and any unpriced one leaves it without dollars', () => {
+	assert.equal(groupCarryRate([{ added: 100, carryRate: 2 }, { added: 300, carryRate: 6 }, { added: 0, carryRate: null }]), 5)
+	assert.equal(groupCarryRate([{ added: 100, carryRate: 2 }, { added: 10, carryRate: null }]), null)
+	assert.equal(groupCarryRate([{ added: 0, carryRate: 3 }, { added: 0, carryRate: 1 }]), 3)
+})
+
+test('a request with no price has no dollars by kind', () => {
+	const i = input({ requests: [request('s', 0, T0, { model: 'unknown-model' as ModelId })] })
+	const req = buildSessionAnswer(i, { id: 's', req: 's:0' }) as RequestDetail
+	assert.equal(req.usd, null)
+	assert.equal(req.usdByKind, null)
 })
 
 test('request and tool call drill-downs answer in full', () => {
@@ -159,7 +183,13 @@ test('request and tool call drill-downs answer in full', () => {
 	assert.equal(req.break?.cause, 'ttl_expiry')
 	assert.equal(req.prev, 's:1')
 	assert.equal(req.prevRebuild, null)
+	assert.ok(req.usdByKind !== null && req.usd !== null)
+	const kinds = req.usdByKind!
+	assert.ok(Math.abs(kinds.uncached + kinds.cacheRead + kinds.cacheWrite + kinds.output - req.usd!) < 1e-5, 'the kinds add up to the request')
+	assert.ok(Math.abs(kinds.output - (req.tokens.output * 20) / 1e6) < 1e-6)
+	assert.equal(req.prevPrompt, (buildSessionAnswer(i, { id: 's', req: 's:1' }) as RequestDetail).prompt)
 	const first = buildSessionAnswer(i, { id: 's', req: 's:0' }) as RequestDetail
+	assert.equal(first.prevPrompt, null)
 	assert.deepEqual(first.called, ['t1'])
 	assert.equal(first.nextRebuild, 's:2')
 	const read = buildSessionAnswer(i, { id: 's', req: 's:1' }) as RequestDetail

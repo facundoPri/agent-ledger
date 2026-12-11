@@ -1,7 +1,7 @@
 import { DottedRule, Glyph, type MarkShape } from '@/charts/marks'
 import { STATUS } from '@/charts/palette'
 
-/** What a glyph over the Timeline means. ▼ and ▲ are the marks of Context and cache too. */
+/** What a glyph over the Timeline or Context and cache means. One kind, one glyph, on both charts. */
 export type SessionMark = 'rebuild' | 'compaction' | 'model'
 
 export const SESSION_MARK: Readonly<Record<SessionMark, { shape: MarkShape; color: string; label: string; explain: string }>> = {
