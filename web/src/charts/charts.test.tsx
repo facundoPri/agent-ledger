@@ -202,9 +202,43 @@ describe('PackedLanes', () => {
 		expect(count(out, 'data-span=')).toBe(7)
 		expect(count(out, 'data-row="subs:')).toBe(4)
 		expect(count(out, 'data-fold')).toBe(1)
-		expect(count(out, 'data-marker')).toBe(1)
-		// A model switch points up, as in the context chart: ▼ is a cache rebuild.
-		expect(out).toContain(',9h8l-4,-7z')
+		expect(count(out, 'data-marker="up"')).toBe(1)
+	})
+
+	test('draws each marker in its shape, and moves one beside a marker of another shape at the same moment', () => {
+		const lanes = [{ key: 'model', label: 'Model', spans: [{ id: 'm1', start: t0, durMs: 10 * min, color: palette.color('claude-opus-5-5') }] }]
+		const at = t0 + 5 * min
+		const out = html(<PackedLanes lanes={lanes} markers={[{ at, tip: 'compaction', shape: 'diamond' }, { at, tip: 'model', shape: 'up' }, { at: t0 + 2 * min, tip: 'rebuild', shape: 'down', color: 'var(--chart-warn)' }]} label="Timeline" width={600} />)
+		expect(count(out, 'data-marker="diamond"')).toBe(1)
+		expect(count(out, 'data-marker="down"')).toBe(1)
+		expect(out).toContain('fill="var(--chart-warn)"')
+		const xs = [...out.matchAll(/data-marker="(?:diamond|up)" d="M([\d.]+),/g)].map((m) => Number(m[1]))
+		// The diamond's path starts at its centre, the triangle's 3.5 px left of it: 8 px apart once side by side.
+		expect(xs[1]! + 3.5 - xs[0]!).toBeCloseTo(8)
+	})
+
+	/** The centre of each marker, by shape. */
+	const centres = (out: string) =>
+		[...out.matchAll(/data-marker="(\w+)" d="M([\d.]+),/g)].map((m) => Number(m[2]) + (m[1] === 'up' ? 3.5 : m[1] === 'down' ? 4 : 0))
+
+	test('three marks at one moment all stay visible, and a mark at the end stays inside the chart', () => {
+		const lanes = [{ key: 'model', label: 'Model', spans: [{ id: 'm1', start: t0, durMs: 10 * min, color: palette.color('claude-opus-5-5') }] }]
+		const mid = t0 + 5 * min
+		const end = t0 + 10 * min
+		const three = (at: number) => (['down', 'diamond', 'up'] as const).map((shape) => ({ at, tip: shape, shape }))
+		for (const at of [mid, end]) {
+			const xs = centres(html(<PackedLanes lanes={lanes} markers={three(at)} label="Timeline" width={600} />))
+			expect(xs).toHaveLength(3)
+			for (let i = 0; i < xs.length; i += 1) for (let j = i + 1; j < xs.length; j += 1) expect(Math.abs(xs[i]! - xs[j]!)).toBeGreaterThanOrEqual(8)
+			expect(Math.max(...xs)).toBeLessThanOrEqual(600)
+		}
+	})
+
+	test('a mark that opens something is a named button', () => {
+		const lanes = [{ key: 'model', label: 'Model', spans: [{ id: 'm1', start: t0, durMs: 10 * min, color: palette.color('claude-opus-5-5') }] }]
+		const out = html(<PackedLanes lanes={lanes} markers={[{ at: t0 + min, tip: 'rebuild', shape: 'down', label: 'Cache rebuild at 09:01, open the request', onOpen: () => {} }, { at: t0 + 2 * min, tip: 'model' }]} label="Timeline" width={600} />)
+		expect(count(out, 'role="button"')).toBe(1)
+		expect(out).toContain('aria-label="Cache rebuild at 09:01, open the request"')
 	})
 
 	test('packRows reuses a row once it frees and caps the row count', () => {
