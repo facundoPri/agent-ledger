@@ -217,6 +217,30 @@ describe('PackedLanes', () => {
 		expect(xs[1]! + 3.5 - xs[0]!).toBeCloseTo(8)
 	})
 
+	/** The centre of each marker, by shape. */
+	const centres = (out: string) =>
+		[...out.matchAll(/data-marker="(\w+)" d="M([\d.]+),/g)].map((m) => Number(m[2]) + (m[1] === 'up' ? 3.5 : m[1] === 'down' ? 4 : 0))
+
+	test('three marks at one moment all stay visible, and a mark at the end stays inside the chart', () => {
+		const lanes = [{ key: 'model', label: 'Model', spans: [{ id: 'm1', start: t0, durMs: 10 * min, color: palette.color('claude-opus-5-5') }] }]
+		const mid = t0 + 5 * min
+		const end = t0 + 10 * min
+		const three = (at: number) => (['down', 'diamond', 'up'] as const).map((shape) => ({ at, tip: shape, shape }))
+		for (const at of [mid, end]) {
+			const xs = centres(html(<PackedLanes lanes={lanes} markers={three(at)} label="Timeline" width={600} />))
+			expect(xs).toHaveLength(3)
+			for (let i = 0; i < xs.length; i += 1) for (let j = i + 1; j < xs.length; j += 1) expect(Math.abs(xs[i]! - xs[j]!)).toBeGreaterThanOrEqual(8)
+			expect(Math.max(...xs)).toBeLessThanOrEqual(600)
+		}
+	})
+
+	test('a mark that opens something is a named button', () => {
+		const lanes = [{ key: 'model', label: 'Model', spans: [{ id: 'm1', start: t0, durMs: 10 * min, color: palette.color('claude-opus-5-5') }] }]
+		const out = html(<PackedLanes lanes={lanes} markers={[{ at: t0 + min, tip: 'rebuild', shape: 'down', label: 'Cache rebuild at 09:01, open the request', onOpen: () => {} }, { at: t0 + 2 * min, tip: 'model' }]} label="Timeline" width={600} />)
+		expect(count(out, 'role="button"')).toBe(1)
+		expect(out).toContain('aria-label="Cache rebuild at 09:01, open the request"')
+	})
+
 	test('packRows reuses a row once it frees and caps the row count', () => {
 		const s = (start: number, durMs: number) => ({ start, durMs })
 		expect(packRows([s(0, 10), s(10, 5), s(5, 10)], 6).map((r) => r.length)).toEqual([2, 1])

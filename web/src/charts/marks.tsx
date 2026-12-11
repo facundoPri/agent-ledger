@@ -18,7 +18,7 @@ export const Glyph = ({ shape, color }: { shape: MarkShape; color: string }) => 
 	</svg>
 )
 
-/** A dotted vertical rule, for a legend: a compaction in Context and cache, a folded idle stretch on the Timeline. */
+/** A dotted vertical rule, for a legend. */
 export const DottedRule = ({ color = 'var(--chart-ink-2)' }: { color?: string }) => (
 	<svg width={5} height={11} viewBox="0 0 5 11" aria-hidden className="shrink-0">
 		<line x1={2.5} x2={2.5} y1={0} y2={11} stroke={color} strokeDasharray="2 2" />

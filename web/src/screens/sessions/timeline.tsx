@@ -108,10 +108,14 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 		const markers = timelineMarks(d, views).map(({ kind, at, row }): LaneMarker & { kind: SessionMark } => {
 			const base = { kind, at, shape: SESSION_MARK[kind].shape, color: SESSION_MARK[kind].color }
 			if (kind === 'model') return { ...base, tip: <TipRow label="Model" value={`${switches.get(row)?.from} → ${switches.get(row)?.to}`} /> }
-			if (kind === 'compaction') return { ...base, tip: <TipRow label={d.totals.breakAnalysis ? 'Compaction' : 'Context reset'} value={clock(at)} />, onOpen: () => onRequest(r.id[row]!) }
+			const what = kind === 'compaction' ? (d.totals.breakAnalysis ? 'Compaction' : 'Context reset') : 'Cache rebuild'
+			const label = `${what} at ${clock(at)}, open the request`
+			// A merged row has no id for its compacted request: its first request opens, and the tip says the row holds more.
+			if (kind === 'compaction') return { ...base, label, tip: <TipRow label={what} value={r.n[row]! > 1 ? `in ${r.n[row]} requests from ${clock(at)}` : clock(at)} />, onOpen: () => onRequest(r.id[row]!) }
 			const cause = d.requests.dims.cause[r.breakCause[row]!]!
 			return {
 				...base,
+				label,
 				tip: (
 					<>
 						<TipRow color={STATUS.warn} label="Cache rebuild" value={CAUSE_LABEL[cause] ?? cause} />
@@ -147,7 +151,7 @@ export function Timeline({ detail: d, views, subagents, palette, unit, onCall, o
 			<PackedLanes lanes={lanes} markers={markers} foldOverMs={FOLD_OVER_MS} label="Session timeline" view={stretch} onSelect={onStretch} />
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 				<Legend items={legend} />
-				<MarkLegend marks={marks} labels={d.totals.breakAnalysis ? {} : { compaction: 'context reset' }} fold={folded ? { label: 'idle, folded', explain: `Stretches with nothing running for over ${FOLD_OVER_MS / 60_000} minutes are cut out of the axis.` } : undefined} />
+				<MarkLegend marks={marks} labels={d.totals.breakAnalysis ? {} : { compaction: 'context reset' }} fold={folded ? { label: 'idle folded out', explain: `Stretches with nothing running for over ${FOLD_OVER_MS / 60_000} minutes are cut out of the axis.` } : undefined} />
 				{sampled && (
 					<Basis
 						kind="sample"
