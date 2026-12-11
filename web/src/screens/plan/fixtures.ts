@@ -11,7 +11,7 @@ import { DAY_MS, HOUR_MS } from './time'
  * `weekly-short`: a live reading where the weekly window runs out inside the open 5 h window (2% and 98% used).
  * `enterprise-usd` and `enterprise-tokens`: a company plan with no windows and a cap that resets mid-month, in dollars or in tokens.
  */
-export type Scenario = 'full' | 'statusline' | 'monthly' | 'enterprise-usd' | 'enterprise-tokens' | 'no-readings' | 'weekly-short'
+export type Scenario = 'full' | 'statusline' | 'monthly' | 'enterprise-usd' | 'enterprise-tokens' | 'no-readings' | 'weekly-short' | 'weekly-only'
 
 /** A company plan: every Claude request books to it, no Codex, one Period row. */
 const isCapped = (scenario: Scenario): boolean => scenario === 'monthly' || scenario.startsWith('enterprise-')
@@ -225,12 +225,12 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 	const hourly: HourlyPart = { part: 'hourly', version: `fixture-${scenario}`, builtAt: now, dims: h.dims, hourly: { ...h.cols, hour: hourlyRows.map((r) => Number(r.key)) } }
 
 	const stale = now - 40 * 60_000
-	const live = scenario === 'statusline' || scenario === 'weekly-short'
+	const live = scenario === 'statusline' || scenario === 'weekly-short' || scenario === 'weekly-only'
 	const subs: Subscription[] =
 		isCapped(scenario)
 			? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { cap: capOf(scenario, now, all), lastActivityAt: now })]
 			: [
-					subscription(SUBS.max, 'claude', 'Max 20x', 'windows', { lastWindowAt: live ? now - 3 * 60_000 : stale, lastActivityAt: now }),
+					subscription(SUBS.max, 'claude', scenario === 'weekly-only' ? 'Enterprise' : 'Max 20x', 'windows', { lastWindowAt: live ? now - 3 * 60_000 : stale, lastActivityAt: now, ...(scenario === 'weekly-only' ? { windows: [10080] } : {}) }),
 					subscription(SUBS.codex, 'codex', 'Plus', 'windows', { lastWindowAt: now - 5 * 60_000, lastActivityAt: now }),
 					...(scenario === 'full' ? [subscription(SUBS.team, 'claude', 'Acme Enterprise (Claude Team)', 'monthly', { cap: { unit: 'usd', amount: 300, resetDay: 1 }, lastActivityAt: now })] : []),
 					subscription(SUBS.opencode, 'opencode', 'opencode', 'payg', { lastActivityAt: now - 40 * DAY_MS, inactive: true, ownCostUsd: 18.3 }),

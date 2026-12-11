@@ -1,4 +1,5 @@
 export const RANGE_PRESETS = [
+	{ id: 'today', label: 'Today' },
 	{ id: 'this-month', label: 'This month' },
 	{ id: 'last-month', label: 'Last month' },
 	{ id: 'last-2-months', label: 'Last 2 months' },
@@ -71,6 +72,8 @@ const monthStart = (day: IsoDay, offset: number): IsoDay => {
 export function resolveRange(range: RangeFilter, today: IsoDay): DayRange {
 	if (range.kind === 'exact') return range.from <= range.to ? { from: range.from, to: range.to } : { from: range.to, to: range.from }
 	switch (range.preset) {
+		case 'today':
+			return { from: today, to: today }
 		case 'this-month':
 			return { from: monthStart(today, 0), to: today }
 		case 'last-month':
