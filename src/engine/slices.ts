@@ -52,8 +52,9 @@ function threadSlices(
 		const limit = ordered[i + 1]?.at ?? Number.POSITIVE_INFINITY
 		if (previousEnd !== null && wake.at > previousEnd) slices.push({ thread, state: 'wait_input', start: previousEnd, end: wake.at, wake })
 
-		// A turn ends at its last activity. A span with no end contributes only its start.
-		let turnEnd = wake.at
+		// A turn ends at its last activity: its last timed record when the harness gives one, its last span end or request.
+		// A span with no end contributes only its start.
+		let turnEnd = wake.end === null ? wake.at : Math.max(wake.at, Math.min(wake.end, limit))
 		const tools: Interval[] = []
 		while (spanIndex < spansByStart.length && spansByStart[spanIndex]!.start < limit) {
 			const span = spansByStart[spanIndex]!

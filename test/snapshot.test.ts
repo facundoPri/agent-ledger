@@ -468,7 +468,7 @@ test('sessions: active time, repo resolution, classes with at least 10 % of tool
 		span('a', 'x2', T0 + 3 * MIN, 12_000, { cls: 'git' }),
 		span('a', 'x3', T0 + 4 * MIN, 1_000, { cls: 'grep' }),
 	]
-	const wakes: Wake[] = [{ thread: 'a' as ThreadId, at: T0, source: 'human', detail: 'user:human' }]
+	const wakes: Wake[] = [{ thread: 'a' as ThreadId, at: T0, source: 'human', detail: 'user:human', end: null }]
 	const skillInvocations = [{ thread: 'a' as ThreadId, seq: 0, name: 'browser', toolUseId: 'k1' }]
 	const { sessions } = buildSnapshot(input({ threads, requests, skillInvocations, timeline: { toolSpans: spans, wakes, compactions: [], errors: [], outOfOrder: 0 } })).parts
 	const s = sessions.sessions
@@ -504,7 +504,7 @@ test('each part stays under the part budget, as Orca measures it, on a corpus th
 		const id = `s${s}`
 		const start = T0 - (s % 120) * 86_400_000
 		threads.push(thread(id, { repoKey: `owner/repo-${s % 12}`, worktree: `wt-${s % 40}` }))
-		wakes.push({ thread: id as ThreadId, at: start, source: 'human', detail: 'user:human' })
+		wakes.push({ thread: id as ThreadId, at: start, source: 'human', detail: 'user:human', end: null })
 		for (let r = 0; r < 60; r += 1) {
 			requests.push(request(id, r, start + r * MIN, { model: models[(s + r) % 4] as ModelId, effort: efforts[r % 4] }))
 			spans.push(span(id, `${id}-t${r}`, start + r * MIN + 1_000, 100 + ((s * 7 + r * 13) % 10_000), { cls: classes[(s + r) % classes.length] }))

@@ -316,7 +316,7 @@ export function buildAntigravityThread(
 	let pending: readonly ToolIntent[] = []
 	for (const [position, step] of chain.entries()) {
 		const next = chain[position + 1]
-		if (step.wake !== null) wakes.push({ thread: threadId, at: step.at, source: step.wake.wake, detail: step.wake.detail })
+		if (step.wake !== null) wakes.push({ thread: threadId, at: step.at, source: step.wake.wake, detail: step.wake.detail, end: null })
 		if (step.role === 'model') {
 			pending = step.tools
 			continue

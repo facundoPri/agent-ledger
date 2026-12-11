@@ -95,7 +95,9 @@ export function waitingNow(facts: WaitingFacts, at: number): WaitingNow {
 	// Facts after `at` do not exist yet. A tool that began before `at` and ended after it is still running.
 	const requests = facts.requests.filter((r) => mainIds.has(r.thread) && r.replayOf === null && r.at <= at)
 	const spans = facts.timeline.toolSpans.filter((s) => mainIds.has(s.thread) && s.start <= at)
-	const wakes = facts.timeline.wakes.filter((w) => mainIds.has(w.thread) && w.at <= at)
+	const wakes = facts.timeline.wakes
+		.filter((w) => mainIds.has(w.thread) && w.at <= at)
+		.map((w) => (w.end !== null && w.end > at ? { ...w, end: at } : w))
 	// A tool with no result yet is an open `tool` Slice, not a wait. After 24 hours it is a torn pair, and the wait rules apply.
 	const spansByThread = groupBy(spans, (s) => s.thread)
 	const slices = buildSlices(requests, spans, wakes)

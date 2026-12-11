@@ -114,7 +114,7 @@ const CACHE_TMP_PREFIX = 'cache.db.tmp.'
 const JOURNAL_DIR_MODE = 0o700
 const JOURNAL_FILE_MODE = 0o600
 
-export const CACHE_SCHEMA_VERSION = 11
+export const CACHE_SCHEMA_VERSION = 12
 export const CACHE_DB_FILENAME = 'cache.db'
 
 export function resolveCacheDbPath(
@@ -1441,6 +1441,7 @@ CREATE TABLE wake (
 	at INTEGER NOT NULL,
 	source TEXT NOT NULL,
 	detail TEXT NOT NULL,
+	end_at INTEGER,
 	PRIMARY KEY (thread, ord)
 );
 
@@ -1805,7 +1806,7 @@ function prepareWriteStatements(db: DatabaseSync): PreparedWriteStatements {
 				cls, mcp_tool, chain, shape, permission_source, permission_wait_ms, input_chars
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
-		insertWake: db.prepare('INSERT INTO wake (thread, ord, at, source, detail) VALUES (?, ?, ?, ?, ?)'),
+		insertWake: db.prepare('INSERT INTO wake (thread, ord, at, source, detail, end_at) VALUES (?, ?, ?, ?, ?, ?)'),
 		insertCompaction: db.prepare(
 			'INSERT INTO compaction_event (thread, ord, at, trigger_kind, pre_tokens, post_tokens) VALUES (?, ?, ?, ?, ?, ?)',
 		),
@@ -1947,6 +1948,7 @@ function readTimelineFacts(db: DatabaseSync, provider: Provider = 'claude'): Tim
 			at: row.at as number,
 			source: row.source as WakeSource,
 			detail: row.detail as string,
+			end: (row.end_at as number | null) ?? null,
 		}),
 	)
 	const compactions = (
@@ -2245,7 +2247,7 @@ function createBatchWriter(
 				}
 				for (let ord = 0; ord < timeline.wakes.length; ord += 1) {
 					const wake = timeline.wakes[ord]!
-					stmts.insertWake.run(wake.thread, ord, wake.at, wake.source, wake.detail)
+					stmts.insertWake.run(wake.thread, ord, wake.at, wake.source, wake.detail, wake.end)
 				}
 				for (let ord = 0; ord < timeline.compactions.length; ord += 1) {
 					const event = timeline.compactions[ord]!

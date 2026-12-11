@@ -302,6 +302,66 @@ test('a prompt that arrives mid-turn is not a Wake, and an unprompted assistant 
 	)
 })
 
+test('a headless turn whose prompt is ignored starts at that prompt, so Active is not 0 (#247)', async () => {
+	const facts = await mainFacts([
+		prompt(0, 'context from the bot', { isMeta: true }),
+		assistant(30, 'msg_a', [{ type: 'text', text: 'answer' }], {}, 'end_turn'),
+		prompt(600, 'more context', { isMeta: true }),
+		assistant(620, 'msg_b', [{ type: 'text', text: 'again' }], {}, 'end_turn'),
+	])
+	assert.deepEqual(
+		facts.wakes.map((wake) => [wake.at - BASE, (wake.end ?? 0) - BASE, wake.detail]),
+		[
+			[0, 30_000, 'assistant_unprompted'],
+			[600_000, 620_000, 'assistant_unprompted'],
+		],
+	)
+	const slices = buildSlices([], [], facts.wakes)
+	assert.deepEqual(shape(slices), [
+		['model', 0, 30],
+		['wait_input', 30, 600],
+		['model', 600, 620],
+	])
+})
+
+test("a Wake ends at the turn's last timed record, later blocks of the closing message included (#247)", async () => {
+	const facts = await mainFacts([
+		prompt(0, 'go', { promptSource: 'typed' }),
+		assistant(5, 'msg_a', [{ type: 'thinking', thinking: '' }], {}, 'end_turn'),
+		assistant(40, 'msg_a', [{ type: 'text', text: 'the long answer' }], {}, 'end_turn'),
+		prompt(300, 'next', { promptSource: 'typed' }),
+		assistant(301, 'msg_b', [toolUse('toolu_a', 'Bash', { command: 'sleep 1' })], {}, 'tool_use'),
+		results(320, [toolResult('toolu_a', 'ok')]),
+		assistant(330, 'msg_c', [{ type: 'text', text: 'done' }], {}, 'end_turn'),
+		prompt(400, 'context after the turn', { isMeta: true }),
+	])
+	assert.deepEqual(
+		facts.wakes.map((wake) => [wake.at - BASE, (wake.end ?? 0) - BASE]),
+		[
+			[0, 40_000],
+			[300_000, 330_000],
+		],
+	)
+})
+
+test('a typed prompt inside a turn left open by a killed tool does not move its end, and an ignored prompt long before an answer stays a wait (#247)', async () => {
+	const facts = await mainFacts([
+		prompt(0, 'go', { promptSource: 'typed' }),
+		assistant(2, 'msg_a', [toolUse('toolu_killed', 'Bash', { command: 'sleep 9' })], {}, 'tool_use'),
+		prompt(7_200, 'back after hours', { promptSource: 'typed' }),
+		prompt(7_300, '[Request interrupted by user]'),
+		prompt(7_400, 'hook context', { isMeta: true }),
+		assistant(20_000, 'msg_b', [{ type: 'text', text: 'late' }], {}, 'end_turn'),
+	])
+	assert.deepEqual(
+		facts.wakes.map((wake) => [wake.at - BASE, (wake.end ?? 0) - BASE]),
+		[
+			[0, 2_000],
+			[20_000_000, 20_000_000],
+		],
+	)
+})
+
 test('a final message ends a turn that still has an unanswered tool call, so the next prompt wakes', async () => {
 	const facts = await mainFacts([
 		prompt(0, 'go', { promptSource: 'typed' }),
@@ -384,7 +444,7 @@ function syntheticSpan(thread: ThreadId, id: string, startSec: number, endSec: n
 }
 
 function syntheticWake(thread: ThreadId, sec: number): Wake {
-	return { thread, at: BASE + sec * 1000, source: 'human', detail: 'typed' }
+	return { thread, at: BASE + sec * 1000, source: 'human', detail: 'typed', end: null }
 }
 
 const T = 'thread-a' as ThreadId
@@ -423,6 +483,19 @@ test('a wait runs from the end of one turn to the next Wake and names that Wake'
 		['model', 100, 104],
 	])
 	assert.equal(slices[1]!.wake?.source, 'orca_message')
+})
+
+test("a Wake's end extends its turn past the last request, and never past the next Wake", () => {
+	const slices = buildSlices(
+		[syntheticRequest(T, 2, 'r1'), syntheticRequest(T, 102, 'r2')],
+		[],
+		[{ ...syntheticWake(T, 0), end: BASE + 30_000 }, { ...syntheticWake(T, 100), end: BASE + 900_000 }, syntheticWake(T, 200)],
+	)
+	assert.deepEqual(shape(slices), [
+		['model', 0, 30],
+		['wait_input', 30, 100],
+		['model', 100, 200],
+	])
 })
 
 test('a torn span adds no tool time past its start, and a tool outliving its turn is clipped at the next Wake', () => {

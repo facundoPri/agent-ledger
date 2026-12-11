@@ -6,7 +6,7 @@ import { IDLE_AFTER_MS, timeSplit } from '../src/engine/slices.ts'
 const MIN = 60_000
 const main = 'm' as ThreadId
 const sub = 's' as ThreadId
-const wake = { thread: main, at: 0, source: 'human', detail: 'user:human' } as const
+const wake = { thread: main, at: 0, source: 'human', detail: 'user:human', end: null } as const
 
 const work = (thread: ThreadId, state: 'model' | 'tool', start: number, end: number): Slice => ({ thread, state, start: start * MIN, end: end * MIN, wake: null })
 const wait = (thread: ThreadId, start: number, end: number): Slice => ({ thread, state: 'wait_input', start: start * MIN, end: end * MIN, wake: { ...wake, thread } })

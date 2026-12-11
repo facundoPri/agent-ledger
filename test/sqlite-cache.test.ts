@@ -1248,3 +1248,29 @@ test('a cache from before #105 is rebuilt on the next sync, so a free word kept 
 		}
 	})
 })
+
+test('a cache from before #247 is rebuilt on the next sync, and each Claude Wake comes back with the end of its turn', async () => {
+	await withTempDir(async (root) => {
+		const claudeDir = join(root, 'claude')
+		const ledgerHome = join(root, 'ledger-home')
+		createClaudeFixture(claudeDir)
+		await syncCache({ claudeDir, ledgerHome, rebuild: true })
+		const db = new DatabaseSync(resolveCacheDbPath({ ledgerHome }))
+		try {
+			db.exec('UPDATE wake SET end_at = NULL')
+			db.exec(`UPDATE schema_version SET version = ${CACHE_SCHEMA_VERSION - 1} WHERE id = 1`)
+		} finally {
+			db.close()
+		}
+		const synced = await syncCache({ claudeDir, ledgerHome })
+		assert.equal(synced.mode, 'schema_rebuild')
+		const after = new DatabaseSync(resolveCacheDbPath({ ledgerHome }))
+		try {
+			const rows = after.prepare('SELECT at, end_at FROM wake').all() as { at: number; end_at: number | null }[]
+			assert.ok(rows.length > 0)
+			for (const row of rows) assert.ok(row.end_at !== null && row.end_at >= row.at)
+		} finally {
+			after.close()
+		}
+	})
+})
