@@ -12,6 +12,7 @@ import { ContextChart } from './context-chart'
 import {
 	ADDED_LABEL,
 	addedBySource,
+	addedValue,
 	CAUSE_LABEL,
 	effortMix,
 	firstRebuild,
@@ -27,7 +28,7 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { AddedAmount, Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 import { Seg } from '../plan/ui'
 
 export interface DetailProps {
@@ -88,7 +89,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 				</div>
 			</header>
 			<TimeSplit detail={d} />
-			<CacheSection detail={d} openRequest={openRequest} stretch={stretch} />
+			<CacheSection detail={d} unit={unit} openRequest={openRequest} stretch={stretch} />
 			<section aria-label="Timeline">
 				<SectionTitle>Timeline</SectionTitle>
 				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onRequest={openRequest} onGroup={openGroup} stretch={stretch} onStretch={setStretch} />
@@ -127,7 +128,7 @@ function TimeSplit({ detail: d }: { detail: SessionDetail }) {
 	)
 }
 
-function CacheSection({ detail: d, openRequest, stretch }: { detail: SessionDetail; openRequest: (id: string) => void; stretch: Stretch | null }) {
+function CacheSection({ detail: d, unit, openRequest, stretch }: { detail: SessionDetail; unit: Unit; openRequest: (id: string) => void; stretch: Stretch | null }) {
 	const t = stretchTotals(d, stretch)
 	const rate = hitRate(t)
 	const b = t.breaks
@@ -182,7 +183,7 @@ function CacheSection({ detail: d, openRequest, stretch }: { detail: SessionDeta
 					{causes.map((c) => (
 						<span key={c.key} className="tabular-nums">
 							{c.label} {c.count}
-							{c.usd !== null && (
+							{c.usd !== null && unit === 'usd' && (
 								<>
 									{' · '}
 									<b className="font-medium text-foreground">
@@ -231,8 +232,10 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 	const Sub = useContext(SectionLevel) === 'h2' ? 'h3' : 'h4'
 	if (thread === undefined) return null
 	const selected = stretchRows(d, thread.rows, stretch)
-	const added = addedBySource(d, selected)
+	const added = addedBySource(d, selected, unit)
 	const addedTotal = added.reduce((s, a) => s + a.tokens, 0)
+	const addedMax = Math.max(1e-9, ...added.map((a) => addedValue(a, unit)))
+	const addedSum = added.reduce((s, a) => s + addedValue(a, unit), 0)
 	const totalRebuilds = stretchTotals(d, stretch).breaks.rebuilds
 	const threadRebuilds = stretch === null ? thread.rebuilds : selected.filter((i) => d.requests.rows.breakCause[i]! >= 0 && d.requests.dims.cause[d.requests.rows.breakCause[i]!] !== 'compaction').length
 	const legend: Series[] = [
@@ -288,17 +291,17 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 								clear
 							</button>
 						)}
-						<Basis kind="estimated" explain="Split by characters per source, scaled to how much the prompt grew.">
-							estimated split
+						<Basis kind="estimated" explain={unit === 'usd' ? CARRY_EXPLAIN : SPLIT_EXPLAIN}>
+							{unit === 'usd' ? 'estimated carry' : 'estimated split'}
 						</Basis>
 					</div>
 					<ul className="flex flex-col gap-1 text-[11.5px]">
 						{added.map((a) => (
-							<li key={a.kind} className="grid grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)_3.25rem_2.5rem] items-center gap-2">
+							<li key={a.kind} className="grid grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)_4rem_2.5rem] items-center gap-2">
 								<span className="truncate">{ADDED_LABEL[a.kind]}</span>
-								<RowBar share={a.tokens / added[0]!.tokens} />
-								<span className="text-right tabular-nums">{tok(a.tokens)}</span>
-								<span className="text-right text-muted-foreground tabular-nums">{Math.round((a.tokens / addedTotal) * 100) || '<1'}%</span>
+								<RowBar share={addedValue(a, unit) / addedMax} />
+								<AddedAmount source={a} unit={unit} />
+								<span className="text-right text-muted-foreground tabular-nums">{addedSum > 0 ? Math.round((addedValue(a, unit) / addedSum) * 100) || '<1' : '–'}%</span>
 							</li>
 						))}
 					</ul>
@@ -307,6 +310,9 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 		</section>
 	)
 }
+
+const SPLIT_EXPLAIN = 'Split by characters per source, scaled to how much the prompt grew.'
+const CARRY_EXPLAIN = 'What later requests paid to read it from cache, up to the next compaction. Split by characters per source.'
 
 export type ToolsView = 'time' | 'tokens'
 const TOOLS_VIEWS: readonly { value: ToolsView; label: string }[] = [

@@ -11,7 +11,7 @@ import { routeHref } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSessionsPart } from '@/shell/use-sessions-part'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
-import { prInfos, REPO_ROOT, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type FolderSession, type PrRow, type RepoDetail, type RepoRow, type WorktreeRow } from './repos/model'
+import { prInfos, REPO_ROOT, reposView, sessionRows, valueOf, type Amount, type Coverage, type FolderRow, type FolderSession, type PrRow, type RepoDetail, type RepoRow, type SessionRow, type WorktreeRow } from './repos/model'
 import { shortDateTime } from './sessions/list-model'
 
 const WIDE = '(min-width: 900px)'
@@ -245,6 +245,7 @@ const VIEWS = [
 	{ id: 'prs', label: 'PRs' },
 	{ id: 'worktrees', label: 'Worktrees' },
 	{ id: 'folders', label: 'Folders' },
+	{ id: 'sessions', label: 'Sessions' },
 ] as const
 type DetailView = (typeof VIEWS)[number]['id']
 
@@ -278,6 +279,7 @@ function Detail({ row, detail, failed, unit, today }: { row: RepoRow; detail: Re
 			{view === 'prs' && <PrList detail={detail} unit={unit} today={today} />}
 			{view === 'worktrees' && <WorktreeList worktrees={detail.worktrees} unit={unit} />}
 			{view === 'folders' && <FolderList folders={detail.folders} unit={unit} />}
+			{view === 'sessions' && <SessionList sessions={detail.list} unit={unit} />}
 		</div>
 	)
 }
@@ -339,6 +341,34 @@ export function FolderList({ folders, unit }: { folders: readonly FolderRow[]; u
 		<section className="space-y-2.5">
 			<SectionTitle>Folders</SectionTitle>
 			<Capped items={folders} limit={10} className="space-y-3" render={(f) => <GroupLine key={f.name} name={f.name} sessions={f.sessions} activeMs={f.activeMs} amount={f.amount} top={f.top} max={max} unit={unit} />} />
+		</section>
+	)
+}
+
+export function SessionList({ sessions, unit }: { sessions: readonly SessionRow[]; unit: Unit }) {
+	const max = Math.max(0, ...sessions.map((s) => valueOf(s.amount, unit)))
+	return (
+		<section className="space-y-2.5">
+			<SectionTitle>Sessions</SectionTitle>
+			<Capped
+				items={sessions}
+				limit={10}
+				className="-mx-2"
+				render={(s) => (
+					<li key={s.id}>
+						<a href={routeHref({ kind: 'session', id: s.id })} className="block space-y-1 rounded-md px-2 py-1.5 hover:bg-muted/60">
+							<span className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3">
+								<span className="min-w-0">
+									<span className="block truncate text-[13px] text-foreground tabular-nums">{shortDateTime(s.start)}</span>
+									<span className="block truncate text-xs text-muted-foreground tabular-nums">{[s.worktree ?? s.folder, s.prs.length > 0 ? s.prs.map((p) => `#${p.split('#')[1] ?? p}`).join(' ') : null, s.activeMs > 0 ? formatActive(s.activeMs) : null].filter((x) => x !== null).join(', ')}</span>
+								</span>
+								<Money amount={s.amount} unit={unit} className="text-[13px] font-semibold" />
+							</span>
+							<Bar value={valueOf(s.amount, unit)} max={max} />
+						</a>
+					</li>
+				)}
+			/>
 		</section>
 	)
 }

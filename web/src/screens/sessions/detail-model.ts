@@ -319,6 +319,9 @@ export interface AddedSource {
 	readonly unpricedTokens: number
 }
 
+/** A source's figure in the unit: its carry in dollars, or its tokens. */
+export const addedValue = (a: AddedSource, unit: Unit): number => (unit === 'usd' ? (a.usd ?? 0) : a.tokens)
+
 /** Tokens that entered the context by source over some request rows, and their carry in dollars, sorted by the unit. Estimated split. */
 export function addedBySource(d: SessionDetail, rows: readonly number[], unit: Unit = 'tokens'): AddedSource[] {
 	const r = d.requests.rows

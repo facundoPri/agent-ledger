@@ -4,9 +4,9 @@ import { Basis } from '@/shell/basis'
 import { DrillDialog } from '@/shell/drawer'
 import { formatTokens, modelLabel } from '@/shell/format'
 import type { Unit } from '@/shell/filters'
-import { ADDED_LABEL, addedBySource, skillUses, subagentRows, threadViews, toolsByTime } from './detail-model'
+import { ADDED_LABEL, addedBySource, addedValue, skillUses, subagentRows, threadViews, toolsByTime } from './detail-model'
 import { dateSpan, formatDuration } from './list-model'
-import { Amount, Block, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, RowBar, tok } from './ui'
+import { AddedAmount, Amount, Block, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, RowBar, tok } from './ui'
 
 export interface SubagentDrillProps {
 	readonly detail: SessionDetail
@@ -35,7 +35,7 @@ export function SubagentDrill({ detail: d, thread, unit, hrefRequest, hrefCall, 
 		)
 	const tools = toolsByTime(d, null, thread)
 	const skills = skillUses(d, null, thread)
-	const added = addedBySource(d, view.rows).slice(0, 5)
+	const added = addedBySource(d, view.rows, unit).slice(0, 5)
 	const spawn = d.threads.find((t) => t.id === thread)?.spawn ?? null
 	const first = view.rows[0] === undefined ? null : d.requests.rows.id[view.rows[0]]!
 	return (
@@ -107,10 +107,10 @@ export function SubagentDrill({ detail: d, thread, unit, hrefRequest, hrefCall, 
 				<Block title="What entered the context">
 					<ul className="flex flex-col gap-1 text-xs">
 						{added.map((a) => (
-							<li key={a.kind} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_3.25rem] items-center gap-2">
+							<li key={a.kind} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4rem] items-center gap-2">
 								<span className="truncate">{ADDED_LABEL[a.kind]}</span>
-								<RowBar share={a.tokens / added[0]!.tokens} />
-								<span className="text-right tabular-nums">{tok(a.tokens)}</span>
+								<RowBar share={addedValue(a, unit) / Math.max(1e-9, addedValue(added[0]!, unit))} />
+								<AddedAmount source={a} unit={unit} />
 							</li>
 						))}
 					</ul>

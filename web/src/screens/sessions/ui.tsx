@@ -1,5 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import type { Unit } from '@/shell/filters'
+import type { AddedSource } from './detail-model'
 import { Basis } from '@/shell/basis'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
@@ -138,3 +139,9 @@ export const Block = ({ title, children }: { title: ReactNode; children: ReactNo
 		{children}
 	</section>
 )
+
+/** A context source in the unit: tokens, or the dollars of carrying them. */
+export function AddedAmount({ source: a, unit }: { source: AddedSource; unit: Unit }) {
+	if (unit === 'tokens') return <span className="text-right tabular-nums">{tok(a.tokens)}</span>
+	return <Amount className="text-right" usd={a.usd} tokens={a.tokens} unit={unit} unpriced={a.unpriced} unpricedTokens={a.unpricedTokens} />
+}

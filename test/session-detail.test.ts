@@ -150,6 +150,11 @@ test('tokens added since the previous request are split by source and scaled to 
 	const growth = 100 + 50_000 + 2_000 - (100 + 50_000)
 	assert.ok(Math.abs(tool_result[row]! + user[row]! - growth) <= 1)
 	assert.ok(tool_result[row]! > user[row]!)
+	const rows = d.requests.rows.id.flatMap((id, i) => (d.requests.dims.thread[d.requests.rows.thread[i]!] === 's' ? [i] : []))
+	const rates = rows.map((i) => d.requests.rows.carryRate[i]!)
+	assert.equal(rates.at(-1), 0, 'nothing reads what entered at the last request')
+	assert.ok(rates[0]! > 0, 'later requests read what entered first')
+	assert.ok(rates.every((r, k) => k === 0 || r <= rates[k - 1]!), 'fewer requests are left to carry it as the thread goes on')
 })
 
 test('request and tool call drill-downs answer in full', () => {
