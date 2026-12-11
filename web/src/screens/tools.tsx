@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { unpackTools } from '../../../src/engine/snapshot.ts'
-import type { Unit } from '@/shell/filters'
+import { rangeLabel, type Unit } from '@/shell/filters'
 import { routeHref, type Route } from '@/shell/route'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
 import { useSnapshotPart } from '@/shell/use-snapshot-part'
@@ -41,8 +41,11 @@ export function ToolsScreen({ route, filters, today }: ScreenProps) {
 		else window.location.replace(routeHref({ kind: 'screen', screen: 'tools' }))
 	}, [])
 
+	const byWindow = filters.range.window !== undefined
 	return (
 		<>
+			{/* Tool calls are kept by day: a window preset counts the whole days it touches, and says so. */}
+			{byWindow && <p className="mb-2 text-xs text-muted-foreground">Tools count whole days: {rangeLabel({ from: filters.range.from, to: filters.range.to }, today)}.</p>}
 			{data !== null ? (
 				<ToolsView part={data} filters={filters} today={today} />
 			) : (

@@ -200,7 +200,8 @@ test("dollars by token kind add up to the row's dollars, long-context tier inclu
 		request('b', 1, T0 + MIN, { model: 'claude-haiku-x' as ModelId, tokens: tokens({ uncached: 10_000, cacheWrite1h: 4_000, output: 100 }) }),
 		request('b', 2, T0 + 2 * MIN, { model: 'gpt-x' as ModelId, tokens: tokens({ uncached: 10, output: 5 }) }),
 	]
-	const { daily, dims } = buildSnapshot(input({ threads, requests, snapshots: prices })).parts.core
+	const parts = buildSnapshot(input({ threads, requests, snapshots: prices })).parts
+	const { daily, dims } = parts.core
 	const opus = daily.model.findIndex((m) => dims.model[m] === 'claude-opus-5-5')
 	// Hand-priced: request 0 at the base tier, request 1 at the long-context tier.
 	const uncached = (1_000 * 4 + 5_000 * 8) / 1e6
@@ -223,6 +224,13 @@ test("dollars by token kind add up to the row's dollars, long-context tier inclu
 	for (const col of [daily.usd, daily.usdUncached, daily.usdCacheRead, daily.usdCacheWrite]) assert.equal(col[unknown], null)
 	for (const i of daily.usd.keys()) assert.equal(daily.usdUncached[i] === null, daily.usd[i] === null, 'null exactly when usd is')
 	assert.equal(daily.usdUncached.length, daily.usd.length)
+
+	// The hourly rows carry the same split, so a range of hours (a plan's window) can stand in for the days.
+	const hourly = parts.hourly.hourly
+	const sum = (col: readonly (number | null)[]) => col.reduce<number>((t, v) => t + (v ?? 0), 0)
+	assert.ok(sum(hourly.usdUncached!) > 0, "the requests fall inside the hourly days")
+	for (const [h, d] of [[hourly.usdUncached!, daily.usdUncached], [hourly.usdCacheRead!, daily.usdCacheRead], [hourly.usdCacheWrite!, daily.usdCacheWrite]] as const) assert.ok(Math.abs(sum(h) - sum(d)) < 1e-9)
+	for (const i of hourly.usd.keys()) assert.equal(hourly.usdUncached![i] === null, hourly.usd[i] === null, 'null exactly when usd is')
 })
 
 test('pricesAsOf is the oldest table date, null with no table', () => {

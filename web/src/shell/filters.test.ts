@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'vitest'
-import { DEFAULT_FILTERS, parseFilters, rangeLabel, RANGE_PRESETS, resolveRange, type IsoDay, type RangePreset } from './filters'
+import { DEFAULT_FILTERS, hourInRange, parseFilters, rangeLabel, RANGE_PRESETS, resolveRange, spanInRange, type IsoDay, type RangePreset } from './filters'
 
 const today = '2026-11-27' as IsoDay
 
 describe('range presets', () => {
 	const expected: Record<RangePreset, [string | null, string]> = {
+		// With no open window (no plan answer, or a closed one), a saved window preset falls back to days.
+		'five-hour-window': ['2026-11-27', '2026-11-27'],
+		'weekly-window': ['2026-11-21', '2026-11-27'],
 		today: ['2026-11-27', '2026-11-27'],
 		'this-month': ['2026-11-01', '2026-11-27'],
 		'last-month': ['2026-10-01', '2026-10-31'],
@@ -16,7 +19,7 @@ describe('range presets', () => {
 		all: [null, '2026-11-27'],
 	}
 
-	test('there are the nine presets, Today first and This month the default', () => {
+	test('the two window presets, then the nine day presets from Today, and This month the default', () => {
 		expect(RANGE_PRESETS.map((p) => p.id)).toEqual(Object.keys(expected))
 		expect(DEFAULT_FILTERS.range).toEqual({ kind: 'preset', preset: 'this-month' })
 	})
@@ -59,5 +62,30 @@ describe('saved filters', () => {
 	test('valid values are kept', () => {
 		const saved = { range: { kind: 'exact', from: '2026-11-02', to: '2026-11-09' }, repo: { kind: 'repo', id: 'notes-app' }, harnesses: ['codex', 'codex'], unit: 'tokens' }
 		expect(parseFilters(saved)).toEqual({ ...saved, harnesses: ['codex'] })
+	})
+})
+
+describe('window presets', () => {
+	const H = 3_600_000
+	const fromMs = new Date(2026, 10, 25, 7, 0).getTime()
+	const span = { fromMs, toMs: fromMs + 7 * 24 * H }
+	const windows = { 'five-hour-window': null, 'weekly-window': span }
+
+	test('an open window resolves to its instants inside the days it touches, labelled by its preset', () => {
+		const range = resolveRange({ kind: 'preset', preset: 'weekly-window' }, today, windows)
+		expect(range).toEqual({ from: '2026-11-25', to: today, window: { ...span, label: 'Weekly window' } })
+		expect(rangeLabel(range, today)).toBe('Weekly window')
+	})
+
+	test('hours and spans count only inside the window; without one, by day', () => {
+		const range = resolveRange({ kind: 'preset', preset: 'weekly-window' }, today, windows)
+		expect(hourInRange(fromMs - H, range)).toBe(false)
+		expect(hourInRange(fromMs - H / 2, range)).toBe(true)
+		expect(hourInRange(fromMs + H, range)).toBe(true)
+		expect(spanInRange(fromMs - 2 * H, fromMs - H, range)).toBe(false)
+		expect(spanInRange(fromMs - 2 * H, fromMs + H, range)).toBe(true)
+		const days = resolveRange({ kind: 'preset', preset: '7d' }, today)
+		expect(hourInRange(fromMs - H, days)).toBe(true)
+		expect(spanInRange(fromMs - 2 * H, fromMs - H, days)).toBe(true)
 	})
 })

@@ -7,12 +7,16 @@ import { SessionsScreen } from '@/screens/sessions'
 import { SettingsScreen } from '@/screens/settings'
 import { ToolsScreen } from '@/screens/tools'
 import { NarrowFilters, WideFilters } from './filter-bar'
+import { useMemo } from 'react'
+import { usePlan } from '@/screens/plan/use-plan'
 import type { Filters, IsoDay } from './filters'
 import { Footer } from './footer'
 import { Nav, SettingsLink } from './nav'
 import { routeHref, routeScreen, type Route } from './route'
 import { EmptyLedger, type ScreenProps } from './screen'
-import { resolveFilters, type ShellSnapshot } from './snapshot'
+import { resolveFilters, shellSnapshotFromCore, type ResolvedFilters, type ShellSnapshot } from './snapshot'
+import { useSnapshotPart } from './use-snapshot-part'
+import { openWindows, windowCore } from './windows'
 import { UnitToggle } from './unit-toggle'
 
 interface ShellProps {
@@ -53,9 +57,24 @@ function Screen(props: ScreenProps) {
 	}
 }
 
+/** A window preset: the screens get `core` cut to the window, from the hourly part, once it lands. */
+function WindowScreen(props: ScreenProps) {
+	const hourly = useSnapshotPart('hourly')
+	const part = hourly.kind === 'ready' ? hourly.part : null
+	const core = useMemo(() => (part === null ? null : windowCore(props.core, part, props.filters.range)), [props.core, part, props.filters.range])
+	const snapshot = useMemo(() => (core === null ? null : shellSnapshotFromCore(core)), [core])
+	if (hourly.kind === 'error') return <p className="text-sm text-muted-foreground">The hours of this window could not be read ({hourly.errorName}).</p>
+	if (core === null || snapshot === null) return <p className="text-sm text-muted-foreground">Reading the window…</p>
+	return <Screen {...props} core={core} snapshot={snapshot} />
+}
+
 export function Shell({ route, filters, today, snapshot, core, onFilters }: ShellProps) {
-	const resolved = resolveFilters(snapshot, filters, today)
-	const fields = { snapshot, today, filters, resolved, onChange: onFilters }
+	const plan = usePlan()
+	const planData = plan.kind === 'ready' ? plan.plan : null
+	const windows = useMemo(() => openWindows(planData, filters.harnesses, Date.now()), [planData, filters.harnesses])
+	const resolved: ResolvedFilters = resolveFilters(snapshot, filters, today, windows)
+	const fields = { snapshot, today, filters, resolved, windows, onChange: onFilters }
+	const screenProps: ScreenProps = { route, filters: resolved, snapshot, core, plan, today, onFilters }
 	const unit = <UnitToggle saved={filters.unit} priced={resolved.priced} onChange={(u) => onFilters({ unit: u })} />
 	return (
 		<div className="mx-auto flex min-h-screen w-full max-w-[1200px] min-w-0 flex-col px-3 pb-4">
@@ -80,7 +99,7 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 					{snapshot.repoDays.length === 0 && route.kind !== 'settings' && !isPlan(route) ? (
 						<EmptyLedger />
 					) : (
-						<Screen route={route} filters={resolved} snapshot={snapshot} core={core} today={today} onFilters={onFilters} />
+						resolved.range.window === undefined ? <Screen {...screenProps} /> : <WindowScreen {...screenProps} />
 					)}
 				</PanelErrorBoundary>
 			</main>

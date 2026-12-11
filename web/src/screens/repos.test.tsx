@@ -64,7 +64,7 @@ const snapshot: ShellSnapshot = {
 }
 const filters: ResolvedFilters = { range: { from: '2026-11-01' as IsoDay, to: '2026-11-27' as IsoDay }, harnesses: new Set(['claude', 'codex']), repo: { kind: 'all' }, unit: 'usd', priced: true }
 const render = (f: ResolvedFilters = filters) =>
-	renderToString(<ReposScreen route={{ kind: 'screen', screen: 'repos' }} filters={f} snapshot={snapshot} core={{} as never} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
+	renderToString(<ReposScreen route={{ kind: 'screen', screen: 'repos' }} filters={f} snapshot={snapshot} core={{} as never} today={'2026-11-27' as IsoDay} plan={{ kind: 'loading' }} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 
 describe('Repos screen', () => {

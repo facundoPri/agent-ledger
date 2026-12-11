@@ -10,7 +10,7 @@ import type { CorePart, HourlyPart, SessionsPart } from '../../../src/engine/sna
 import { LimitsSection } from './plan/limits'
 import { coreRows, hourRows, limitsOf, spendingSubscriptions, subscriptionsFromCore, type UsageFilter } from './plan/model'
 import { UsageSection } from './plan/usage'
-import { usePlan, type PlanState } from './plan/use-plan'
+import type { PlanState } from './plan/use-plan'
 import { WhereItWent } from './plan/where'
 
 const WIDE = '(min-width: 900px)'
@@ -43,10 +43,9 @@ function useNow(): number {
 }
 
 /** Plan's data: `core` from the shell, `hourly` and the `plan` answer asked for here, `sessions` only in wide. */
-export function PlanScreen({ core, filters, today, onFilters }: ScreenProps) {
+export function PlanScreen({ core, plan, filters, today, onFilters }: ScreenProps) {
 	const wide = useWide()
 	const now = useNow()
-	const plan = usePlan()
 	const hourly = useSnapshotPart('hourly')
 	return (
 		<PlanBody core={core} hourly={hourly.kind === 'ready' ? hourly.part : null} plan={plan} filters={filters} today={today} now={now} wide={wide} onPickDay={(day) => onFilters({ range: { kind: 'exact', from: day, to: day } })} />

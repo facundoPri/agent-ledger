@@ -32,12 +32,12 @@ The UI explains itself through its marks, not sentences.
 
 | Filter | Values | Default |
 |---|---|---|
-| Range | Today, This month, Last month, Last 2 months, Previous 2 months, 7 d, 30 d, 90 d, All time, exact from/to | This month |
+| Range | 5 h window and Weekly window (only while a plan has that window open), Today, This month, Last month, Last 2 months, Previous 2 months, 7 d, 30 d, 90 d, All time, exact from/to | This month |
 | Repo | All, each repo with its spend in range, Others | All |
 | Harness | Checkboxes: Claude, Codex, Gemini, opencode, … each listing its subscriptions | Every harness active in 30 days |
 | Unit | `$` or Tokens | `$` |
 
-"Previous 2 months" is the two months before this one. The repo filter resolves a session by its git common dir and the Orca worktree path.
+"Previous 2 months" is the two months before this one. A window preset follows the open window of the first plan among the chosen harnesses (Claude, then Codex), from the `plan` answer: from when the window opened to when it resets, and the range chip reads "Weekly window". The 5 h preset follows the 5 h meter's rule, so a plan read only in its weekly window has none, and neither preset shows while its window is not open. Screens read the window's hours from `hourly` (whole hours, so the hour the window opened in counts whole) and sessions by their start and end. Tools keeps calls by day, so it counts the whole days and says so in one line. The repo filter resolves a session by its git common dir and the Orca worktree path.
 
 Rules:
 - **Missing prices.** In `$` mode, anything without a price (Codex, Gemini, GPT models run inside Claude Code) never shows as $0. It shows as a "no price" line with its tokens. When nothing in the filter has a price, the screen shows tokens and the `$` segment is disabled with "Nothing in this filter has a price". The saved choice does not change, and the screen returns to `$` when the filter has a price again.
