@@ -8,7 +8,8 @@ import type { Unit } from '@/shell/filters'
 import { formatUsd, modelLabel } from '@/shell/format'
 import { harnessColor } from '@/shell/snapshot'
 import { cn } from '@/lib/utils'
-import { ContextChart } from './context-chart'
+import { columnMarks, ContextChart, contextColumns, GAP_MARK_MS } from './context-chart'
+import { MarkLegend } from './marks'
 import {
 	ADDED_LABEL,
 	addedBySource,
@@ -103,6 +104,9 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 }
 
 /** Next to a section title while a stretch is selected: the figures below count only that stretch. */
+/** The marks the context chart draws over these rows, one column per row. */
+const columnMarksOf = (d: SessionDetail, rows: readonly number[]) => contextColumns(d, rows, rows.length).flatMap(columnMarks)
+
 const InStretch = () => <Chip>in the selected stretch</Chip>
 const NothingInStretch = () => <p className="text-xs text-muted-foreground">Nothing in the selected stretch.</p>
 
@@ -238,6 +242,7 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 		{ key: 'prompt', label: 'Prompt', color: 'var(--chart-n3)' },
 		{ key: 'fresh', label: 'not from cache', color: 'var(--chart-n1)' },
 	]
+	if (d.totals.breakAnalysis && threadRebuilds > 0) legend.push({ key: 'rebuilt', label: 'rebuilt', color: STATUS.warn })
 	const requestsIn = (rows: readonly number[]) => rows.reduce((s, i) => s + d.requests.rows.n[i]!, 0)
 	return (
 		<section aria-label="Context and cache">
@@ -262,18 +267,21 @@ function ContextSection({ detail: d, views, unit, openRequest, stretch, onStretc
 				}
 			>
 				Context and cache {stretch !== null && <InStretch />}
+				{stretch !== null && (
+					<button type="button" className="ml-1.5 rounded-sm text-[11px] font-normal text-muted-foreground underline hover:text-foreground" onClick={() => onStretch(null)}>
+						Reset
+					</button>
+				)}
 			</SectionTitle>
-			<ContextChart detail={d} rows={thread.rows} onOpen={openRequest} selection={selection} onSelect={onSelect} />
+			{/* A stretch zooms the chart to its requests: a short one reads request by request. */}
+			<ContextChart detail={d} rows={stretch === null ? thread.rows : selected} onOpen={openRequest} selection={stretch === null ? selection : null} onSelect={onSelect} />
 			<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
 				<Legend items={legend} />
-				{d.totals.breakAnalysis && (
-					<span>
-						<span style={{ color: STATUS.warn }}>▼</span> {threadRebuilds} of {totalRebuilds} on this thread
-					</span>
-				)}
-				<span>⫽ idle past 5 min</span>
-				<span>┆ {d.totals.breakAnalysis ? 'compaction' : 'context reset'}</span>
-				<span>▲ model switch</span>
+				<MarkLegend
+					marks={new Set(columnMarksOf(d, stretch === null ? thread.rows : selected))}
+					labels={{ rebuild: `cache rebuild · ${threadRebuilds} of ${totalRebuilds} on this thread`, ...(d.totals.breakAnalysis ? {} : { compaction: 'context reset' }) }}
+				/>
+				<span title={`A gap since the previous request longer than the cache lasts (${GAP_MARK_MS / 60_000} min). It explains a rebuild after idle.`}>⫽ idle past {GAP_MARK_MS / 60_000} min</span>
 			</div>
 			{stretch !== null && selected.length === 0 && <p className="mt-3 text-xs text-muted-foreground">No request of this thread in the selected stretch.</p>}
 			{addedTotal > 0 && (

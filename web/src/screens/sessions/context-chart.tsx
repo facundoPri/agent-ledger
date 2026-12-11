@@ -2,8 +2,10 @@ import { useMemo, useRef, useState, type PointerEvent } from 'react'
 import { modelLabel } from '@/shell/format'
 import type { SessionDetail } from '../../../../src/engine/session-detail.ts'
 import { niceMax, TipRow, useChartFrame } from '@/charts/base'
+import { markPath } from '@/charts/marks'
 import { STATUS } from '@/charts/palette'
-import { CAUSE_LABEL } from './detail-model'
+import { CAUSE_LABEL, isRebuildRow } from './detail-model'
+import { SESSION_MARK, type SessionMark } from './marks'
 import { clock, formatDuration, shortDate } from './list-model'
 import { tok } from './ui'
 
@@ -32,7 +34,7 @@ export interface Column {
 /** One column per request row, or when rows outnumber `slots`, consecutive rows share a column. */
 export function contextColumns(d: SessionDetail, rows: readonly number[], slots: number): Column[] {
 	const r = d.requests.rows
-	const isRebuild = (i: number) => d.totals.breakAnalysis && r.breakCause[i]! >= 0 && d.requests.dims.cause[r.breakCause[i]!] !== 'compaction'
+	const isRebuild = (i: number) => isRebuildRow(d, i)
 	const per = Math.max(1, Math.ceil(rows.length / Math.max(1, slots)))
 	const out: Column[] = []
 	for (let k = 0; k < rows.length; k += per) {
@@ -89,8 +91,9 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 		const box = (e.currentTarget as SVGElement).getBoundingClientRect()
 		return Math.max(0, Math.min(cols.length - 1, Math.floor((e.clientX - box.left - AXIS_W) / Math.max(step, 1e-9))))
 	}
-	const tipFor = (c: Column) => {
+	const tipFor = (c: Column, k: number) => {
 		const i = c.row
+		const change = k > 0 ? c.prompt - cols[k - 1]!.prompt : null
 		const cause = r.breakCause[i]! >= 0 ? d.requests.dims.cause[r.breakCause[i]!]! : null
 		return (
 			<>
@@ -99,9 +102,11 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 					{c.rows.length > 1 || r.n[i]! > 1 ? ` · ${c.rows.reduce((s, k) => s + r.n[k]!, 0)} requests` : ''}
 				</div>
 				<TipRow label="Prompt" value={tok(c.prompt)} />
+				{change !== null && change !== 0 && <TipRow label="Since the previous" value={`${change > 0 ? '+' : '−'}${tok(Math.abs(change))}`} />}
 				<TipRow label="Not from cache" value={tok(c.fresh)} />
 				<TipRow label="Model" value={modelLabel(d.requests.dims.model[r.model[i]!]!)} />
 				{c.gapMs !== null && c.gapMs >= GAP_MARK_MS && <TipRow label="After" value={formatDuration(c.gapMs)} />}
+				{c.compaction && <TipRow label="Context" value={d.totals.breakAnalysis ? 'compacted here' : 'reset here'} />}
 				{cause !== null && <TipRow color={cause === 'compaction' ? undefined : STATUS.warn} label="Cache" value={`${CAUSE_LABEL[cause] ?? cause}${r.lostTokens[i] === null ? '' : ` · ${tok(r.lostTokens[i]!)} dropped`}`} />}
 			</>
 		)
@@ -162,7 +167,7 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 							drag.current.to = k
 							if (drag.current.moved) setDragView([cols[Math.min(drag.current.from, k)]!.rows[0]!, cols[Math.max(drag.current.from, k)]!.rows.at(-1)!])
 						}
-						if (c !== undefined) frame.show(e, tipFor(c))
+						if (c !== undefined) frame.show(e, tipFor(c, k))
 					}}
 					onPointerUp={() => {
 						const g = drag.current
@@ -195,11 +200,15 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 						return (
 							<g key={k}>
 								<rect x={x} y={top} width={bar} height={TOP + PLOT_H - top} fill="var(--chart-n3)" />
-								{c.fresh > 0 && <rect x={x} y={top} width={bar} height={Math.max(1, freshH)} fill="var(--chart-n1)" />}
+								{/* A rebuild's part not read from cache is in the ▼'s color, so the mark points at its bar. */}
+								{c.fresh > 0 && <rect x={x} y={top} width={bar} height={Math.max(1, freshH)} fill={c.rebuild ? STATUS.warn : 'var(--chart-n1)'} />}
 								{c.compaction && <line x1={x + bar / 2} x2={x + bar / 2} y1={TOP} y2={TOP + PLOT_H} stroke="var(--chart-ink-2)" strokeDasharray="2 3" />}
-								{c.rebuild && <path d={`M${x + bar / 2 - 4},1h8l-4,7z`} fill={STATUS.warn} />}
-								{/* A model switch that rebuilt the cache shows both: the ▲ tucks under the ▼. */}
-								{c.modelChange && <path d={c.rebuild ? `M${x + bar / 2 - 3},14h6l-3,-5z` : `M${x + bar / 2 - 3.5},9h7l-3.5,-6z`} fill="var(--chart-ink)" />}
+								{/* Up to two marks stack over a column; a third (a merged column) would not fit above the plot. */}
+								{columnMarks(c)
+									.slice(0, 2)
+									.map((kind, slot) => (
+										<path key={kind} data-mark={kind} d={markPath(SESSION_MARK[kind].shape, x + bar / 2, slot * 7)} fill={SESSION_MARK[kind].color} />
+									))}
 							</g>
 						)
 					})}
@@ -220,3 +229,6 @@ export function ContextChart({ detail: d, rows, onOpen, selection, onSelect, wid
 		</div>
 	)
 }
+
+/** The marks over a column, in the order they stack from the top. */
+export const columnMarks = (c: Column): SessionMark[] => [...(c.rebuild ? (['rebuild'] as const) : []), ...(c.compaction ? (['compaction'] as const) : []), ...(c.modelChange ? (['model'] as const) : [])]
