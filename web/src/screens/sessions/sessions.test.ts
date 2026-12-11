@@ -157,6 +157,7 @@ function detail(): SessionDetail {
 		wasteUsd: [null, null, 0.4, null],
 		confidence: [null, null, 'high', null],
 		added: { base: [0, 0, 0, 0], user: [5, 0, 0, 0], tool_result: [0, 50, 0, 0], skill_body: [0, 0, 0, 0], skill_catalog: [0, 0, 0, 0], injected: [0, 0, 0, 0], compaction_summary: [0, 0, 0, 0] },
+		carryRate: [3, 2, null, 0],
 	}
 	return {
 		kind: 'session',

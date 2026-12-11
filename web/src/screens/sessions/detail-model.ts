@@ -302,11 +302,42 @@ export const ADDED_LABEL: Readonly<Record<AdditionKind, string>> = {
 	skill_catalog: 'Skill catalog',
 }
 
-/** Tokens that entered the context by source over some request rows, largest first. Estimated split. */
-export function addedBySource(d: SessionDetail, rows: readonly number[]): { kind: AdditionKind; tokens: number }[] {
-	return ADDITION_KINDS.map((kind) => ({ kind, tokens: rows.reduce((sum, i) => sum + d.requests.rows.added[kind][i]!, 0) }))
+export interface AddedSource {
+	readonly kind: AdditionKind
+	readonly tokens: number
+	/** What carrying these tokens through the later requests of their context cost; `null` when none of it has a price. */
+	readonly usd: number | null
+	/** Rows with tokens of this source and no price, and those tokens: left out of `usd`. */
+	readonly unpriced: number
+	readonly unpricedTokens: number
+}
+
+/** Tokens that entered the context by source over some request rows, and their carry in dollars, sorted by the unit. Estimated split. */
+export function addedBySource(d: SessionDetail, rows: readonly number[], unit: Unit = 'tokens'): AddedSource[] {
+	const r = d.requests.rows
+	return ADDITION_KINDS.map((kind) => {
+		let tokens = 0
+		let usd = 0
+		let priced = false
+		let unpriced = 0
+		let unpricedTokens = 0
+		for (const i of rows) {
+			const t = r.added[kind][i]!
+			if (t === 0) continue
+			tokens += t
+			const rate = r.carryRate[i]
+			if (rate === null || rate === undefined) {
+				unpriced += 1
+				unpricedTokens += t
+			} else {
+				usd += (t * rate) / 1e6
+				priced = true
+			}
+		}
+		return { kind, tokens, usd: priced ? usd : null, unpriced, unpricedTokens }
+	})
 		.filter((a) => a.tokens > 0)
-		.sort((a, b) => b.tokens - a.tokens)
+		.sort(byUnit(unit))
 }
 
 /** Cache read over the prompt (cache read + cache write + uncached input). */
