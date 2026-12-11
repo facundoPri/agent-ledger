@@ -500,6 +500,36 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 		}
 	}
 
+	// A headless bot run (#247): each turn's prompt is a meta record, and the answer comes with no tool call.
+	if (!empty && plan !== 'codex-only') {
+		const midnight = localMidnight(nowMs, 1)
+		const rng = seeded(`bot:${dayKey(midnight)}`)
+		const id = `demo-${uuid(rng)}`
+		const cwd = join(home, 'scratch')
+		const dir = join(dirs.claude, 'projects', 'demo-bot-scratch')
+		mkdirSync(dir, { recursive: true })
+		const base = { sessionId: id, cwd, gitBranch: 'main', entrypoint: 'sdk-cli' }
+		const state = { prompt: 6_000, at: midnight, model: '', tier: '5m' as const, cold: true }
+		const model = MODELS[0]!
+		const lines: string[] = []
+		let at = midnight + 3 * HOUR
+		for (let turn = 0; turn < 6; turn += 1) {
+			lines.push(JSON.stringify({ ...base, type: 'user', isMeta: true, timestamp: new Date(at).toISOString(), message: { role: 'user', content: `Bot prompt ${'x'.repeat(int(rng, 200, 900))}` } }))
+			at += int(rng, 20, 70) * 1000
+			const usage = usageOf(rng, state, at, model.id, int(rng, 300, 1500))
+			lines.push(
+				JSON.stringify({
+					...base,
+					type: 'assistant',
+					timestamp: new Date(at).toISOString(),
+					message: { id: `msg_demo_bot_${turn}`, type: 'message', role: 'assistant', model: model.id, stop_reason: 'end_turn', content: [{ type: 'text', text: 'demo' }], usage },
+				}),
+			)
+			at += 20 * MIN
+		}
+		writeFileSync(join(dir, `${id}.jsonl`), `${lines.join('\n')}\n`)
+	}
+
 	for (const repo of repos) {
 		let number = 100
 		for (const tree of repo.trees) {

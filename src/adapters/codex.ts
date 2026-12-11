@@ -624,13 +624,13 @@ function assemble(sourcePath: string, state: Folded, parseErrors: ParseErrorReco
 	const wakes: Wake[] = turns.map((turn) => {
 		const wakeUser = userEvents.find((event) => event.at >= turn.start && event.at < (turn.end ?? Number.POSITIVE_INFINITY))
 		const fromUser = wakeUser === undefined ? null : USER_CLASS_WAKE[wakeUser.user.cls]
-		if (wakeUser !== undefined && fromUser !== null) return { thread, at: turn.start, source: fromUser, detail: `user:${wakeUser.user.cls}` }
+		if (wakeUser !== undefined && fromUser !== null) return { thread, at: turn.start, source: fromUser, detail: `user:${wakeUser.user.cls}`, end: turn.end }
 		if (wakeUser !== undefined) {
 			return automated
-				? { thread, at: turn.start, source: 'scheduled', detail: `automation:${meta.threadSource}` }
-				: { thread, at: turn.start, source: 'human', detail: 'user:human' }
+				? { thread, at: turn.start, source: 'scheduled', detail: `automation:${meta.threadSource}`, end: turn.end }
+				: { thread, at: turn.start, source: 'human', detail: 'user:human', end: turn.end }
 		}
-		return { thread, at: turn.start, source: turn.wake, detail: turn.detail }
+		return { thread, at: turn.start, source: turn.wake, detail: turn.detail, end: turn.end }
 	})
 
 	const offset = localOffsetMinutes(sourcePath, state.firstAt)

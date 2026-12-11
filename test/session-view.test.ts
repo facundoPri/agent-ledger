@@ -74,7 +74,7 @@ function treeFacts(): SessionFacts {
 		],
 		timeline: {
 			toolSpans: [agentSpan('main', 'toolu_a', 10, 40), agentSpan('main', 'toolu_b', 50, 70), agentSpan('sub-a', 'toolu_a1', 22, 28)],
-			wakes: [{ thread: 'main' as ThreadId, at: BASE, source: 'human', detail: 'typed' }],
+			wakes: [{ thread: 'main' as ThreadId, at: BASE, source: 'human', detail: 'typed', end: null }],
 			compactions: [],
 			errors: [],
 			outOfOrder: 0,
@@ -124,9 +124,9 @@ test('timeline runs are ordered by time across lanes, and the session worktree n
 	const timeline = {
 		...facts.timeline,
 		wakes: [
-			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed' },
-			{ thread: 'sub-a' as ThreadId, at: BASE + 15_000, source: 'dispatch' as const, detail: 'dispatch' },
-			{ thread: 'main' as ThreadId, at: BASE + 40_000, source: 'human' as const, detail: 'typed' },
+			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed', end: null },
+			{ thread: 'sub-a' as ThreadId, at: BASE + 15_000, source: 'dispatch' as const, detail: 'dispatch', end: null },
+			{ thread: 'main' as ThreadId, at: BASE + 40_000, source: 'human' as const, detail: 'typed', end: null },
 		],
 	}
 	const model = buildSessionView({ ...facts, timeline }, SNAPSHOTS)
@@ -141,8 +141,8 @@ test('a lane keeps one run while another lane runs in parallel', () => {
 		...facts.timeline,
 		toolSpans: [agentSpan('main', 'toolu_x', 6, 12)],
 		wakes: [
-			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed' },
-			{ thread: 'sub-a' as ThreadId, at: BASE + 5_000, source: 'dispatch' as const, detail: 'dispatch' },
+			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed', end: null },
+			{ thread: 'sub-a' as ThreadId, at: BASE + 5_000, source: 'dispatch' as const, detail: 'dispatch', end: null },
 		],
 	}
 	const requests = [request('main', 0, 0, 1), request('main', 1, 10, 1), request('main', 2, 20, 1), request('sub-a', 0, 5, 1), request('sub-a', 1, 8, 1)]
@@ -156,8 +156,8 @@ test('the list clips active and wait time to the range', async () => {
 	const timeline = {
 		...facts.timeline,
 		wakes: [
-			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed' },
-			{ thread: 'main' as ThreadId, at: BASE + 1_000_000, source: 'human' as const, detail: 'typed' },
+			{ thread: 'main' as ThreadId, at: BASE, source: 'human' as const, detail: 'typed', end: null },
+			{ thread: 'main' as ThreadId, at: BASE + 1_000_000, source: 'human' as const, detail: 'typed', end: null },
 		],
 	}
 	const range = {

@@ -185,6 +185,11 @@ test('wakes follow the turn trigger and the first user message class', () => {
 			['human', 'user:human'],
 		],
 	)
+	assert.deepEqual(
+		wakes.map((wake) => wake.end === null ? null : wake.end - wakes[0]!.at),
+		[4_000, 100_000, 200_000],
+		'each Wake ends at its turn_end (#247)',
+	)
 	assert.deepEqual(codex!.taskIds, ['task_0123456789ab'])
 	assert.deepEqual(codex!.dispatchIds, ['ctx_0123456789ab'])
 	assert.equal(codex!.firstUserClass, 'dispatch')

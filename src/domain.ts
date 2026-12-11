@@ -579,6 +579,8 @@ export interface Wake {
 	readonly at: number
 	readonly source: WakeSource
 	readonly detail: string
+	/** The last timed record of the turn this Wake started (Codex `turn.end`). Null when the harness gives none. */
+	readonly end: number | null
 }
 
 export interface CompactionEvent {
