@@ -32,4 +32,4 @@ export const formatRate = (rate: number): string => (rate >= 100 ? formatUsd(rat
 
 /** What the popover on a rate says, one text for every screen that shows it. `partial`: some row is partly priced, so the rate is an estimate. */
 export const rateExplain = (partial: boolean): string =>
-	`Priced dollars ÷ (tokens of the priced rows ÷ 1M). Tokens are uncached input, cache read, cache write and output. Rows with no price are in neither. ${partial ? "Some rows are partly priced and count their unpriced requests at the row's average size, so this is an estimate." : 'Every row is wholly priced or wholly unpriced, so this is exact.'} A low rate means most tokens are cache reads.`
+	`Priced dollars per 1M priced tokens, cache included.${partial ? ' An estimate: some rows are partly priced.' : ''} Low means mostly cache reads.`

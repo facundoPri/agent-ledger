@@ -9,7 +9,6 @@ import { Meter } from './meter'
 import { PackedLanes, foldGaps, packRows } from './packed-lanes'
 import { modelPalette, NEUTRAL, TIME_KIND } from './palette'
 import { SegmentedBar, segmentText } from './segmented-bar'
-import { SmallMultiples } from './small-multiples'
 import { StackedArea } from './stacked-area'
 import { StackedColumns, type Bucket } from './stacked-columns'
 import { placeLabel, TimeChart } from './time-chart'
@@ -47,7 +46,6 @@ describe('frame width', () => {
 			<TimeChart x={[0, 10]} y={[0, 100]} lines={[]} xTicks={[]} yTicks={[]} label="Window" />,
 			<StackedArea points={[{ x: 0, values: { a: 1 } }, { x: 1, values: { a: 2 } }]} series={[{ key: 'a', label: 'a', color: 'red' }]} xTicks={[]} fmt={fmt} xLabel={String} label="Area" />,
 			<PackedLanes lanes={[{ key: 'm', label: 'Model', spans: [{ id: '1', start: 0, durMs: 10, color: 'red' }] }]} label="Timeline" />,
-			<SmallMultiples buckets={buckets} series={series} fmt={fmt} label="By model" />,
 		])
 			expect(html(el)).not.toContain('<svg')
 	})
@@ -144,20 +142,6 @@ describe('StackedColumns', () => {
 	})
 })
 
-describe('SmallMultiples', () => {
-	test('one panel per series on one scale, dates only on the bottom row', () => {
-		const out = html(<SmallMultiples buckets={buckets} series={series} totals={{ [series[0]!.key]: '$120' }} fmt={fmt} label="By model" width={800} />)
-		expect(count(out, 'data-panel=')).toBe(5)
-		expect(out).toContain('repeat(2, minmax(0, 1fr))')
-		expect(out).toContain('$120')
-		expect(count(out, '>Nov 10<')).toBe(2)
-	})
-
-	test('narrow is one column', () => {
-		expect(html(<SmallMultiples buckets={buckets} series={series} fmt={fmt} label="By model" width={360} />)).toContain('repeat(1, minmax(0, 1fr))')
-	})
-})
-
 describe('StackedArea', () => {
 	test('one band per series and a direct label where the band is tall enough', () => {
 		const points = Array.from({ length: 10 }, (_, i) => ({ x: i, values: { read: 100 + i * 20, write: 40, miss: 2 } }))
@@ -171,6 +155,13 @@ describe('StackedArea', () => {
 		expect(count(out, 'data-seam')).toBe(2)
 		expect(out).toContain('data-end-label="read"')
 		expect(out).not.toContain('data-end-label="miss"')
+	})
+
+	test('an overlay draws one dashed line and raises the scale to fit it', () => {
+		const points = [0, 1, 2].map((x) => ({ x, values: { a: 10 } }))
+		const out = html(<StackedArea points={points} series={[{ key: 'a', label: 'a', color: 'red' }]} overlay={{ label: 'Prior', values: [0, 50, 100] }} xTicks={[]} fmt={(v) => `${v}`} xLabel={String} label="Running total" width={400} />)
+		expect(count(out, 'data-overlay')).toBe(1)
+		expect(out).toContain('>100<')
 	})
 })
 
