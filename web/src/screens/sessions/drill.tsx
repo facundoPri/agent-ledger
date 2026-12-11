@@ -91,7 +91,7 @@ function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; uni
 				</span>
 			</div>
 			<p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-				{[r.threadLabel, r.gapMs !== null && `${formatDuration(r.gapMs)} after the previous`, r.cacheReadShare !== null && `${Math.round(r.cacheReadShare * 100)}% read from cache`].filter(Boolean).join(' · ')}
+				{[r.gapMs !== null && `${formatDuration(r.gapMs)} after the previous`, r.cacheReadShare !== null && `${Math.round(r.cacheReadShare * 100)}% read from cache`].filter(Boolean).join(' · ')}
 			</p>
 			<Block title="In and out">
 				<TokenKinds r={r} unit={unit} />
@@ -160,7 +160,7 @@ function RequestBody({ r, unit, hrefRequest, hrefCall }: { r: RequestDetail; uni
 
 /** What each token kind of the request was and cost: the chosen unit on screen, the other one in a short tooltip. */
 const KINDS = [
-	{ key: 'uncached', label: 'Uncached input', explain: 'Prompt not read from the cache.' },
+	{ key: 'uncached', label: 'Uncached input', explain: 'Prompt sent at the input price, not cached.' },
 	{ key: 'cacheRead', label: 'Cache read', explain: 'Prompt read from the cache, the cheapest input.' },
 	{ key: 'cacheWrite', label: 'Cache write', explain: 'Prompt written to the cache for the next requests.' },
 	{ key: 'output', label: 'Output', explain: 'What the model wrote, thinking included.' },
@@ -181,11 +181,12 @@ function TokenKinds({ r, unit }: { r: RequestDetail; unit: Unit }) {
 		<ul className="flex flex-col gap-1">
 			{KINDS.map((k) => (
 				<li key={k.key} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4.5rem] items-center gap-2">
+					{/* The label's tooltip carries the other unit, so it opens on focus and tap like every tooltip of the panel. */}
 					<span className="min-w-0 justify-self-start truncate">
-						<Term explain={k.explain}>{k.label}</Term>
+						<Term explain={usd === null ? k.explain : `${k.explain} ${inUsd ? formatTokens(tokens[k.key]) : usdText(usd[k.key])}.`}>{k.label}</Term>
 					</span>
 					<RowBar share={value(k.key) / max} />
-					<span className="text-right tabular-nums" title={inUsd ? `${formatTokens(tokens[k.key])}` : usd === null ? undefined : usdText(usd[k.key])}>
+					<span data-kind-value={k.key} className="text-right tabular-nums">
 						{inUsd ? usdText(usd[k.key]) : tok(tokens[k.key])}
 					</span>
 				</li>

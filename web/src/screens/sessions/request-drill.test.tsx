@@ -1,4 +1,4 @@
-// Server rendering of the request drill-down: every kind row in the chosen unit, the other in its tooltip.
+// Server rendering of the request drill-down: every kind row in the chosen unit, the other in its label's tooltip.
 import { renderToString } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 import type { RequestDetail } from '../../../../src/engine/session-detail.ts'
@@ -23,7 +23,7 @@ const request = (partial: Partial<RequestDetail> = {}): RequestDetail =>
 		tokens: { uncached: 78, cacheRead: 205_000, cacheWrite5m: 6_240, cacheWrite1h: 0, output: 169, reasoning: 0 },
 		prompt: 211_318,
 		cacheReadShare: 0.97,
-		usd: 0.0855,
+		usd: 0.0759,
 		usdByKind: { uncached: 0.0003, cacheRead: 0.041, cacheWrite: 0.0312, output: 0.0034 },
 		prevPrompt: 204_978,
 		compaction: false,
@@ -42,11 +42,14 @@ const request = (partial: Partial<RequestDetail> = {}): RequestDetail =>
 const render = (r: RequestDetail, unit: 'usd' | 'tokens') =>
 	renderToString(<RequestDrill state={{ kind: 'ready', answer: r, syncing: false }} unit={unit} hrefRequest={(id) => `#${id}`} hrefCall={(id) => `#${id}`} onClose={() => {}} />).replace(/<!-- -->/g, '')
 
-/** The value cell of each kind row (the first four of the dialog): its text and its tooltip. */
-const cells = (html: string) => [...html.matchAll(/<span class="text-right tabular-nums"(?: title="([^"]*)")?>([^<]*)<\/span>/g)].map((m) => [m[2]!.replace(/&lt;/g, '<'), m[1]?.replace(/&lt;/g, '<') ?? null]).slice(0, 4)
+const decode = (text: string) => text.replace(/&lt;/g, '<')
+
+/** The value of each kind row, and the tooltip of its label (which carries the other unit). */
+const cells = (html: string) =>
+	[...html.matchAll(/role="tooltip"[^>]*>([^<]*)<\/div>(?:(?!role="tooltip").)*?data-kind-value="\w+"[^>]*>([^<]*)</gs)].map((m) => [decode(m[2]!), decode(m[1]!).split('. ').at(-1)!.replace(/\.$/, '')])
 
 describe('request drill-down', () => {
-	test('in dollars, every kind row shows dollars with its tokens in the tooltip', () => {
+	test('in dollars, every kind row shows dollars, with its tokens in the label tooltip', () => {
 		const html = render(request(), 'usd')
 		expect(cells(html)).toEqual([
 			['<$0.01', '78 tok'],
@@ -57,7 +60,7 @@ describe('request drill-down', () => {
 		expect(html).toContain('+6.34K since the previous')
 	})
 
-	test('in tokens, every kind row shows tokens with its dollars in the tooltip', () => {
+	test('in tokens, every kind row shows tokens, with its dollars in the label tooltip', () => {
 		expect(cells(render(request(), 'tokens'))).toEqual([
 			['78', '<$0.01'],
 			['205K', '$0.04'],
@@ -66,7 +69,14 @@ describe('request drill-down', () => {
 		])
 	})
 
-	test('without a price the rows stay in tokens, with no tooltip', () => {
-		expect(cells(render(request({ usd: null, usdByKind: null }), 'usd')).map((c) => c[1])).toEqual([null, null, null, null])
+	test('without a price the rows stay in tokens, and the tooltip only explains the kind', () => {
+		const html = render(request({ usd: null, usdByKind: null }), 'usd')
+		expect(cells(html).map((c) => c[0])).toEqual(['78', '205K', '6.24K', '169'])
+		expect(html).not.toContain('$0.04')
+	})
+
+	test('the prompt line says how much it shrank, and nothing when it did not change', () => {
+		expect(render(request({ prompt: 30_000, prevPrompt: 180_000, compaction: true }), 'usd')).toContain('−150K since the previous · compacted here')
+		expect(render(request({ prevPrompt: 211_318 }), 'usd')).not.toMatch(/Prompt [^<]*since the previous/)
 	})
 })

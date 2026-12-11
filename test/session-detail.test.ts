@@ -169,7 +169,7 @@ test('request and tool call drill-downs answer in full', () => {
 	assert.ok(req.usdByKind !== null && req.usd !== null)
 	const kinds = req.usdByKind!
 	assert.ok(Math.abs(kinds.uncached + kinds.cacheRead + kinds.cacheWrite + kinds.output - req.usd!) < 1e-5, 'the kinds add up to the request')
-	assert.equal(kinds.output, req.tokens.output * 20 / 1e6)
+	assert.ok(Math.abs(kinds.output - (req.tokens.output * 20) / 1e6) < 1e-6)
 	assert.equal(req.prevPrompt, (buildSessionAnswer(i, { id: 's', req: 's:1' }) as RequestDetail).prompt)
 	const first = buildSessionAnswer(i, { id: 's', req: 's:0' }) as RequestDetail
 	assert.equal(first.prevPrompt, null)
