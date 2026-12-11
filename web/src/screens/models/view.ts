@@ -207,6 +207,18 @@ export function modelsView(core: CorePart, filter: ModelsFilter, unit: Unit): Mo
 export function effortColumns(rows: readonly ModelRow[]): string[] {
 	const seen = new Set<string>()
 	for (const r of rows) for (const [e, a] of r.all.byEffort) if (a.tokens > 0) seen.add(e)
+	return sortEfforts(seen)
+}
+
+/** Efforts in order: the known levels, others by name, unknown last. */
+export function sortEfforts(efforts: Iterable<string>): string[] {
 	const rank = (e: string) => (e === UNKNOWN_EFFORT ? EFFORT_ORDER.length + 1 : EFFORT_ORDER.includes(e) ? EFFORT_ORDER.indexOf(e) : EFFORT_ORDER.length)
-	return [...seen].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+	return [...new Set(efforts)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
+/** The efforts the given rows spent on in `unit`: in `$`, an effort with no dollars draws nothing, so it is not used. */
+export function effortsUsed(rows: readonly ModelRow[], unit: Unit): string[] {
+	const seen = new Set<string>()
+	for (const r of rows) for (const [e, a] of r.all.byEffort) if (valueOf(a, unit) > 0) seen.add(e)
+	return sortEfforts(seen)
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useChartFrame } from './base'
+import { markPath, type MarkShape } from './marks'
 
 export interface LaneSpan {
 	id: string
@@ -26,11 +27,17 @@ export interface Lane {
 export interface LaneMarker {
 	at: number
 	tip: ReactNode
+	/** Default ▲ in ink. */
+	shape?: MarkShape
+	color?: string
+	onOpen?: () => void
+	/** The accessible name of a mark that opens something. */
+	label?: string
 }
 
 export interface PackedLanesProps {
 	lanes: readonly Lane[]
-	/** Model switches: a small ▲ over the lanes, the context chart's mark (▼ is a cache rebuild). */
+	/** Small glyphs over the lanes at a moment (a model switch, a cache rebuild). Two of different shapes at one spot sit side by side. */
 	markers?: readonly LaneMarker[]
 	/** Idle stretches longer than this fold to a dotted line. */
 	foldOverMs?: number
@@ -296,8 +303,29 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 						const gx = LABEL_W + axis.x(g.from) * w - 1.5
 						return <line key={i} data-fold x1={gx} x2={gx} y1={TOP - 2} y2={lanesH} stroke="var(--chart-ink-3)" strokeWidth={1} strokeDasharray="2 2" />
 					})}
-					{markers.map((m, i) => (
-						<path key={i} data-marker d={`M${LABEL_W + axis.x(m.at) * w - 4},9h8l-4,-7z`} fill="var(--chart-ink)" {...frame.bind(m.tip)} />
+					{placeMarkers(markers, (at) => LABEL_W + axis.x(at) * w, LABEL_W + 4, LABEL_W + w - 4).map(({ m, x }, i) => (
+						<path
+							key={i}
+							data-marker={m.shape ?? 'up'}
+							d={markPath(m.shape ?? 'up', x, 2)}
+							fill={m.color ?? 'var(--chart-ink)'}
+							{...(m.onOpen === undefined
+								? {}
+								: {
+										role: 'button',
+										tabIndex: 0,
+										'aria-label': m.label,
+										style: { cursor: 'pointer' },
+										onClick: m.onOpen,
+										onKeyDown: (e: KeyboardEvent) => {
+											if (e.key !== 'Enter' && e.key !== ' ') return
+											e.preventDefault()
+											e.stopPropagation()
+											m.onOpen!()
+										},
+									})}
+							{...frame.bind(m.tip)}
+						/>
 					))}
 					{rows.map((row, ri) => {
 						const y = TOP + ri * (ROW_H + ROW_GAP)
@@ -346,4 +374,18 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 			{frame.tip}
 		</div>
 	)
+}
+
+/** Where each marker draws, inside `[min, max]`: one landing on another moves 8 px aside (right, else left), so none hides another. */
+function placeMarkers(markers: readonly LaneMarker[], xOf: (at: number) => number, min: number, max: number): { m: LaneMarker; x: number }[] {
+	const placed: { m: LaneMarker; x: number }[] = []
+	for (const m of markers) {
+		const shape = m.shape ?? 'up'
+		const at = Math.max(min, Math.min(max, xOf(m.at)))
+		let x = at
+		// A glyph of the same shape at the same spot draws as one; only different shapes need room.
+		for (let k = 1; k <= 3 && placed.some((p) => (p.m.shape ?? 'up') !== shape && Math.abs(p.x - x) < 8); k += 1) x = at + 8 * k <= max ? at + 8 * k : at - 8 * k
+		placed.push({ m, x })
+	}
+	return placed
 }

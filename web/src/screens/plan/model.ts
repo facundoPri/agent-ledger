@@ -222,7 +222,15 @@ export interface PeriodState {
 }
 
 export type LimitRow =
-	| { readonly kind: 'windows'; readonly sub: Subscription; readonly gauges: readonly Gauge[]; readonly reading: Reading; readonly view: PlanView | null }
+	| {
+			readonly kind: 'windows'
+			readonly sub: Subscription
+			readonly gauges: readonly Gauge[]
+			readonly reading: Reading
+			readonly view: PlanView | null
+			/** The plan has a 5 h window: false when its readings name only the weekly one (Enterprise, some Ultra plans). */
+			readonly fiveHour: boolean
+	  }
 	| { readonly kind: 'monthly'; readonly sub: Subscription; readonly month: PeriodState }
 	| { readonly kind: 'payg'; readonly sub: Subscription; readonly month: Agg }
 
@@ -319,8 +327,9 @@ export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: R
 		if (sub.kind === 'windows') {
 			const view = viewOf(sub, plan, spending)
 			const reading = readingOf(sub, plan, view)
-			const gauges = view === null ? [] : [gaugeOf(view.fiveHour, now), gaugeOf(view.weekly, now)]
-			out.push({ kind: 'windows', sub, gauges, reading, view })
+			const fiveHour = hasFiveHour(sub)
+			const gauges = view === null ? [] : fiveHour ? [gaugeOf(view.fiveHour, now), gaugeOf(view.weekly, now)] : [gaugeOf(view.weekly, now)]
+			out.push({ kind: 'windows', sub, gauges, reading, view, fiveHour })
 		} else if (sub.kind === 'monthly') out.push({ kind: 'monthly', sub, month: periodOf(rows, sub.id, sub.cap ?? budgetCap(plan.budget), today) })
 		else out.push({ kind: 'payg', sub, month: periodOf(rows, sub.id, null, today).spent })
 	}
@@ -328,6 +337,9 @@ export function limitsOf(plan: PlanData, rows: readonly UsageRow[], harnesses: R
 	out.sort((a, b) => rank(a) - rank(b) || urgency(b) - urgency(a))
 	return { rows: out, idle: mine.filter((s) => s.inactive) }
 }
+
+/** Readings in the last 14 days decide: a plan read only in its weekly window has no 5 h window. With no reading, both stay. */
+export const hasFiveHour = (sub: Subscription): boolean => sub.windows.length === 0 || sub.windows.includes(300)
 
 /** How close a row runs to its limit: the highest projected percent at reset or period end. */
 export function urgency(row: LimitRow): number {
