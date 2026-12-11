@@ -30,6 +30,8 @@ const call: SpanDetail = {
 	resultTokens: 1000,
 	inputChars: 40,
 	inputTokens: 10,
+	inputUsd: 0.0002,
+	resultUsd: 0.005,
 	spawned: null,
 	permissionSource: null,
 	permissionWaitMs: null,
@@ -57,9 +59,21 @@ describe('the call drawer on Tools', () => {
 		const footer = <a href="#sessions/s1">Open session →</a>
 		const html = text(renderToString(<CallDrill state={{ kind: 'ready', answer: call, syncing: false }} unit="usd" hrefRequest={null} onClose={() => undefined} footer={footer} />))
 		expect(html).toContain('git log --oneline')
-		expect(html).toContain('Carry cost')
+		expect(html).toMatch(/Carried.*re-read by 3 later requests/)
 		expect(html).not.toContain('Asked for by')
 		expect([...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1])).toEqual(['#sessions/s1'])
+	})
+
+	test('leads with how long it took and what it cost, then splits the cost, in the chosen unit only', () => {
+		const render = (unit: 'usd' | 'tokens') => text(renderToString(<CallDrill state={{ kind: 'ready', answer: call, syncing: false }} unit={unit} hrefRequest={null} onClose={() => undefined} />)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+		const usd = render('usd')
+		expect(usd).toMatch(/9s took ~ \$0\.02 in context, estimated/)
+		expect(usd).toMatch(/Arguments ~ &lt;\$0\.01 .* written by the model Result ~ \$0\.01 .* read into the context Carried ~ \$0\.01 .* re-read by 3 later requests/)
+		expect(usd).not.toMatch(/\d tok/)
+		const tokens = render('tokens')
+		expect(tokens).toMatch(/~ 4\.01K tok in context/)
+		expect(tokens).toMatch(/Arguments ~ 10 tok .* written by the model Result ~ 1\.00K tok .* read into the context Carried ~ 3\.00K tok/)
+		expect(tokens).not.toContain('$')
 	})
 
 	test('in a session the requests stay links and there is no footer', () => {
