@@ -291,9 +291,9 @@ function PrList({ detail, unit, today }: { detail: RepoDetail; unit: Unit; today
 			<SectionTitle
 				aside={
 					detail.prs.length > 0 ? (
-						<span title="A PR shows its whole spend, every day it had sessions, not only the days in the range. A session that opened several PRs counts in full under each of them, so the rows can add up to more than the repo; the line below counts it once." className="cursor-help rounded-full bg-muted px-1.5 py-px text-xs text-muted-foreground">
+						<Basis kind="term" explain="Each PR's whole spend, every day it ran. A session under two PRs counts in both." className="inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-px text-[11px] whitespace-nowrap text-muted-foreground no-underline">
 							whole PR
-						</span>
+						</Basis>
 					) : undefined
 				}
 			>
@@ -444,7 +444,7 @@ function Capped<T>({ items, limit, render, className }: { items: readonly T[]; l
 		<>
 			<ul className={className}>{shown.map(render)}</ul>
 			{shown.length < items.length && (
-				<button type="button" onClick={() => setAll(true)} className="rounded-sm text-xs text-muted-foreground underline decoration-dotted underline-offset-[3px] hover:text-foreground">
+				<button type="button" onClick={() => setAll(true)} className="inline-flex min-h-8 items-center self-start rounded-sm text-[13px] text-muted-foreground hover:text-foreground">
 					Show all {items.length}
 				</button>
 			)}

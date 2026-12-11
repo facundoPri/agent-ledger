@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { ChevronRightIcon } from 'lucide-react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import type { Unit } from '@/shell/filters'
 import type { AddedSource } from './detail-model'
 import { Basis } from '@/shell/basis'
@@ -44,11 +45,35 @@ export function NoPrice({ unpriced, unpricedTokens }: { unpriced: number; unpric
 /** The level of section titles below: `h2` under the page's h1, `h3` in a detail shown beside the list under its h2. */
 export const SectionLevel = createContext<'h2' | 'h3'>('h2')
 
+const FoldState = createContext<{ open: boolean; toggle: () => void } | null>(null)
+
+/** A secondary section that starts closed: its title (with its count) is the headline, the rest opens on a tap. */
+export function Fold({ children }: { children: ReactNode }) {
+	const [open, setOpen] = useState(false)
+	return (
+		<FoldState.Provider value={{ open, toggle: () => setOpen((o) => !o) }}>
+			<div className="fold" data-open={open || undefined}>
+				{children}
+			</div>
+		</FoldState.Provider>
+	)
+}
+
 export function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
 	const Heading = useContext(SectionLevel)
+	const fold = useContext(FoldState)
 	return (
 		<div className="mb-2 flex min-w-0 items-baseline gap-2">
-			<Heading className="text-[13px] font-semibold">{children}</Heading>
+			<Heading className="text-[13px] font-semibold">
+				{fold === null ? (
+					children
+				) : (
+					<button type="button" aria-expanded={fold.open} onClick={fold.toggle} className="-ml-1 inline-flex min-h-7 items-center gap-1 rounded-sm pr-1 text-left hover:text-foreground/80">
+						<ChevronRightIcon aria-hidden className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform duration-150', fold.open && 'rotate-90')} />
+						<span>{children}</span>
+					</button>
+				)}
+			</Heading>
 			{aside !== undefined && <div className="ml-auto flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">{aside}</div>}
 		</div>
 	)
@@ -78,7 +103,7 @@ export function RowBar({ share, className }: { share: number; className?: string
 export function ShowMore({ shown, total, open, onToggle }: { shown: number; total: number; open: boolean; onToggle: () => void }) {
 	if (total <= shown && !open) return null
 	return (
-		<button type="button" className="mt-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={onToggle}>
+		<button type="button" className="mt-0.5 inline-flex min-h-8 items-center rounded-sm text-[13px] text-muted-foreground hover:text-foreground" onClick={onToggle}>
 			{open ? 'Show fewer' : `Show all ${total.toLocaleString('en-US')}`}
 		</button>
 	)

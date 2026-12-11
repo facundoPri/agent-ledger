@@ -25,7 +25,7 @@ export function Ranking({ rows, unit, sort, onSort, palette, selected, total }: 
 	const title = SORT_TITLE[sort](unit)
 	return (
 		<section aria-label={title}>
-			<SectionTitle aside={<Chip title="A session counts whole, every day it ran, when any of it falls in the range. Plan and Models count only the days in the range.">whole</Chip>}>
+			<SectionTitle aside={<Chip title="Each session counts whole if any of it is in the range. Plan and Models count only the range.">whole</Chip>}>
 				{title}{' '}
 				<Count>
 					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} unpriced={total.unpriced} unpricedTokens={total.unpricedTokens} />
@@ -155,8 +155,8 @@ export function SkillsTable({ rows, days }: { rows: readonly SkillRow[]; days?: 
 					<tr>
 						<th className="pb-1 text-left font-normal">Skill</th>
 						<th className="w-11 pb-1 text-right font-normal">Runs</th>
-						<th className="w-[3.75rem] pb-1 text-right font-normal">Sessions</th>
-						<th className="w-[7.5rem] pb-1 text-right font-normal">
+						<th className="w-[4.5rem] pb-1 text-right font-normal">Sessions</th>
+						<th className="w-[8.75rem] pb-1 text-right font-normal whitespace-nowrap">
 							<Basis kind="ceiling" explain="Time from a run's first request to its last. Shown as the top of its duration bucket, so the real time is at most this.">active p50 / p90</Basis>
 						</th>
 					</tr>

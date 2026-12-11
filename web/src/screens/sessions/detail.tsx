@@ -29,7 +29,7 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { AddedAmount, Amount, CARRY_EXPLAIN, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { AddedAmount, Amount, CARRY_EXPLAIN, Chip, Count, Figure, Fold, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 import { Seg } from '../plan/ui'
 
 export interface DetailProps {
@@ -73,8 +73,9 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 					<Swatch color={harnessColor(d.harness)} />
 					<span className="capitalize">{d.harness}</span>
 					{(row ?? extent) !== null && <span>{dateSpan((row ?? extent)!.start, (row ?? extent)!.end)}</span>}
-					{row?.repo != null && <span className="truncate">{[row.repo, row.worktree].filter(Boolean).join(' / ')}</span>}
-					{row !== null && row.prs.length > 0 && <span>{row.prs.join(' ')}</span>}
+					{/* The title already names the worktree and the first PR: the line adds the repo, and the PRs only when there are several. */}
+					{row?.repo != null && <span className="truncate">{row.repo}</span>}
+					{row !== null && row.prs.length > 1 && <span>{row.prs.join(' ')}</span>}
 				</div>
 				<div className="mt-3 grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 					<Figure label={unit === 'usd' ? 'Cost' : 'Tokens'}>
@@ -96,10 +97,22 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onRequest={openRequest} onGroup={openGroup} stretch={stretch} onStretch={setStretch} />
 			</section>
 			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} stretch={stretch} onStretch={setStretch} />
-			<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
-			<SkillsSection detail={d} stretch={stretch} />
-			<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
-			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={openSubagent} />}
+			<div className="-mt-3 flex flex-col">
+				<Fold>
+					<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
+				</Fold>
+				<Fold>
+					<SkillsSection detail={d} stretch={stretch} />
+				</Fold>
+				<Fold>
+					<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
+				</Fold>
+				{subagents.length > 0 && (
+					<Fold>
+						<SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={openSubagent} />
+					</Fold>
+				)}
+			</div>
 		</article>
 		</SectionLevel.Provider>
 	)
@@ -139,7 +152,8 @@ function CacheSection({ detail: d, unit, openRequest, stretch }: { detail: Sessi
 		.filter((c) => c.count > 0)
 	return (
 		<section aria-label="Cache">
-			<SectionTitle>Cache {stretch !== null && <InStretch />}</SectionTitle>
+			{/* Requests carry no dollars per token kind, so these stay in tokens; in $ mode the title says so. */}
+			<SectionTitle aside={unit === 'usd' ? <span>in tokens</span> : undefined}>Cache {stretch !== null && <InStretch />}</SectionTitle>
 			<div className="grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 				<Figure label="Uncached input">{tok(t.uncached)}</Figure>
 				<Figure label="Cache read">{tok(t.cacheRead)}</Figure>

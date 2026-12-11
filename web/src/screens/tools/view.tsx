@@ -114,8 +114,8 @@ export function ToolsView({ part, filters, today }: ToolsViewProps) {
 					</div>
 				)}
 				{rows.length > FIRST_ROWS && (
-					<button type="button" onClick={() => setAll((a) => !a)} className="self-start rounded-sm py-1 text-[13px] text-muted-foreground hover:text-foreground">
-						{all ? 'Show fewer' : `Show all (${formatCount(rows.length - FIRST_ROWS)} more)`}
+					<button type="button" onClick={() => setAll((a) => !a)} className="inline-flex min-h-8 items-center self-start rounded-sm text-[13px] text-muted-foreground hover:text-foreground">
+						{all ? 'Show fewer' : `Show all ${formatCount(rows.length)}`}
 					</button>
 				)}
 			</section>
@@ -249,7 +249,8 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) 
 								}
 							/>
 						)}
-						<NarrowFact value={failedShare(row)} label="failed" strong={failedHigh(row)} />
+						{/* Nothing failed says nothing: the line stays short enough for one row in the sidebar. */}
+						{row.errors > 0 && <NarrowFact value={failedShare(row)} label="failed" strong={failedHigh(row)} />}
 						{row.contextTokens > 0 && <NarrowFact value={<ContextCost row={row} unit={unit} />} label="context cost" />}
 					</div>
 				</div>

@@ -56,7 +56,7 @@ export function DrillDialog({ title, onClose, footer, children }: { title: React
 		>
 			<div className="flex items-center gap-2 border-b px-4 py-2.5">
 				<h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{title}</h2>
-				<button type="button" aria-label="Close" className="-mr-1 rounded-sm p-1 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onClose}>
+				<button type="button" aria-label="Close" className="-mr-2 flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onClose}>
 					<XIcon className="size-4" aria-hidden />
 				</button>
 			</div>

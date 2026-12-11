@@ -39,12 +39,14 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 				<p className="text-sm text-muted-foreground">Nothing in this filter.</p>
 			) : (
 				<>
-					{shown.length > 0 && <ModelTable rows={shown} efforts={efforts} unit={unit} palette={palette} total={view.total} />}
-					{folded.length > 0 && <NoPrice rows={folded} efforts={efforts} open={open} onOpen={setOpen} palette={palette} />}
+					{/* The effort key sits above the bars it names, so a narrow segment that drops its label is read at a glance. */}
 					<div className="num flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+						<span className="font-medium text-foreground">Effort</span>
 						<Legend items={used.flatMap((e) => efforts.get(e) ?? [])} />
 						<EffortCoverage known={view.effortKnown} requests={view.requests} />
 					</div>
+					{shown.length > 0 && <ModelTable rows={shown} efforts={efforts} unit={unit} palette={palette} total={view.total} />}
+					{folded.length > 0 && <NoPrice rows={folded} efforts={efforts} open={open} onOpen={setOpen} palette={palette} />}
 				</>
 			)}
 		</div>

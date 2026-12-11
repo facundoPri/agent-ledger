@@ -120,6 +120,12 @@
 	--radius-md: calc(var(--radius) - 2px);
 	--radius-lg: var(--radius);
 	--radius-xl: calc(var(--radius) + 4px);
+	/* The root is 13px, so rem sizes would shrink text-xs to 9.75px, under the 11px marks. Fixed px keep one scale:
+	   11 marks and secondary, 12 small, 13 body, 15 titles. */
+	--text-xs: 11px;
+	--text-xs--line-height: 15px;
+	--text-sm: 12px;
+	--text-sm--line-height: 17px;
 	--font-sans: var(--font-sans-stack);
 	--font-mono: var(--font-mono-stack);
 }
@@ -139,7 +145,38 @@
 	body {
 		margin: 0;
 	}
+	/* One visible keyboard ring for every control, in the theme's ring color. */
+	:where(a, button, summary, select, input, textarea, [tabindex]):focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: 1px;
+	}
 	.num {
 		font-variant-numeric: tabular-nums;
 	}
+}
+
+/* A closed Fold keeps its title row (and what it says) and hides the rest and its view toggles. Outside the layers, so
+   it wins over the utilities (flex, inline-flex) of what it hides. */
+.fold:empty {
+	display: none;
+}
+.fold {
+	border-top: 1px solid var(--border);
+	padding-block: 6px;
+}
+.fold:last-child {
+	border-bottom: 1px solid var(--border);
+}
+.fold > section > div:first-child {
+	margin-bottom: 0;
+}
+.fold[data-open] > section > div:first-child {
+	margin-bottom: 8px;
+}
+.fold[data-open] {
+	padding-bottom: 14px;
+}
+.fold:not([data-open]) > section > :not(:first-child),
+.fold:not([data-open]) > section > div:first-child [role='group'] {
+	display: none;
 }

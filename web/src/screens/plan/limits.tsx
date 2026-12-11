@@ -52,13 +52,12 @@ export function LimitsSection({ limits, hours, palette, repo, today, now, timeZo
 	const withDetail = limits.rows.filter(hasDetail)
 	const first = withDetail[0]?.sub.id ?? null
 	const known = (id: string | null | undefined) => id !== null && id !== undefined && withDetail.some((r) => r.sub.id === id)
-	// Wide: a detail is always open, the most committed by default. Narrow: the windows burndowns always show under their
-	// row, and a monthly detail opens on a tap.
-	const open = wide ? (known(picked) ? picked! : first) : known(picked) ? picked! : null
+	// The most committed detail opens by default. Wide: one is always open beside the rows. Narrow: it opens under its row,
+	// the others open on a tap, and a tap on the open one closes it, so a second burndown never pushes Usage down.
+	const open = known(picked) ? picked! : wide || picked === undefined ? first : null
 	const openRow = withDetail.find((r) => r.sub.id === open)
 	const detailOf = (row: LimitRow) => <Detail row={row} hours={hours} palette={palette} today={today} now={now} timeZone={timeZone} wide={wide} />
 	const detail = openRow === undefined ? null : detailOf(openRow)
-	const alwaysOpen = (row: LimitRow) => !wide && row.kind === 'windows' && hasDetail(row)
 	if (limits.rows.length === 0 && limits.idle.length === 0) return null
 	return (
 		<section aria-label="Limits">
@@ -68,12 +67,11 @@ export function LimitsSection({ limits, hours, palette, repo, today, now, timeZo
 			<div className={cn('min-w-0', wide && openRow !== undefined && 'grid grid-cols-[minmax(320px,400px)_minmax(0,1fr)] gap-x-8')}>
 				<div className="-mx-2 min-w-0">
 					{limits.rows.map((row) => {
-						const shown = alwaysOpen(row)
-						const expandable = hasDetail(row) && !shown
+						const expandable = hasDetail(row)
 						return (
 							<div key={row.sub.id}>
 								<Row row={row} now={now} timeZone={timeZone} today={today} open={open === row.sub.id} expandable={expandable} wide={wide} onToggle={() => setPicked(wide ? row.sub.id : open === row.sub.id ? null : row.sub.id)} />
-								{!wide && (shown || open === row.sub.id) && <div className="px-2 pt-1 pb-4">{shown ? detailOf(row) : detail}</div>}
+								{!wide && open === row.sub.id && <div className="px-2 pt-1 pb-4">{detail}</div>}
 							</div>
 						)
 					})}
@@ -254,7 +252,7 @@ function ModelCapLine({ c, now, timeZone }: { c: ModelCapGauge; now: number; tim
 }
 
 const weeklyRunsOutExplain = (w: WeeklyRunsOut, now: number, timeZone: string): string =>
-	`What is left of the weekly window, about ${formatUsd(w.usd)} of API-equivalent use, converted into points of this 5 h window through the calibrated %/$ of each window. The weekly limit stops this window near ${Math.round(w.fiveHourPercent)}% used${w.at === null ? '' : `, around ${clock(w.at, now, timeZone)} at the current pace`}.`
+	`The weekly limit has about ${formatUsd(w.usd)} left: this window stops near ${Math.round(w.fiveHourPercent)}% used${w.at === null ? '' : `, around ${clock(w.at, now, timeZone)} at this pace`}.`
 
 /** 412M, 600M, 1.70B; dollars as `formatUsd`. */
 export const amountText = (v: number, unit: Unit): string => (unit === 'usd' ? formatUsd(v) : formatTokens(v).replace(/ tok$/, ''))
@@ -421,7 +419,7 @@ function WindowChart({ g, weeklyRunsOut, subId, color, byModel, hours, palette, 
 				<h3 className="text-xs font-semibold">{five ? '5 h window' : 'Weekly window'}</h3>
 				{pace.currentPctPerHour !== null && g.outcome.kind !== 'used-up' && (
 					<span className="text-[11px] text-muted-foreground tabular-nums">
-						{rate(pace.currentPctPerHour)}/h now{pace.sustainablePctPerHour !== null && `, ${rate(pace.sustainablePctPerHour)}/h lasts to the reset`}
+						burning {rate(pace.currentPctPerHour)}/h now{pace.sustainablePctPerHour !== null && `, ${rate(pace.sustainablePctPerHour)}/h would last to the reset`}
 					</span>
 				)}
 			</div>

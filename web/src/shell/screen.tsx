@@ -36,7 +36,7 @@ export function DetailTitle({ children }: { children: ReactNode }) {
 
 export function BackLink({ href, children }: { href: string; children: ReactNode }) {
 	return (
-		<a href={href} className="-ml-1 mb-1 inline-flex items-center gap-0.5 rounded-sm text-xs text-muted-foreground hover:text-foreground">
+		<a href={href} className="-ml-1 mb-1 inline-flex min-h-7 items-center gap-0.5 rounded-sm pr-1 text-[13px] text-muted-foreground hover:text-foreground">
 			<ChevronLeftIcon aria-hidden className="size-3.5" />
 			{children}
 		</a>
