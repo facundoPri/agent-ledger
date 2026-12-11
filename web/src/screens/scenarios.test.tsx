@@ -119,6 +119,7 @@ describe('first-run scenarios', () => {
 		const plan = screen('max', '#plan')
 		expect(plan).toContain('Claude Max 20x')
 		expect(plan).toContain('Codex Pro')
-		expect(screen('max', '#repos')).toMatch(/Spend by repo \$[\d,.]+ 1 api/)
+		// The demo's 30 days end today, so which repo leads changes with the date.
+		expect(screen('max', '#repos')).toMatch(/Spend by repo \$[\d,.]+ 1 (api|web|infra) /)
 	})
 })

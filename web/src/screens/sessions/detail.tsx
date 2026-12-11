@@ -90,7 +90,7 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 			<CacheSection detail={d} openRequest={openRequest} stretch={stretch} />
 			<section aria-label="Timeline">
 				<SectionTitle>Timeline</SectionTitle>
-				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onGroup={openGroup} stretch={stretch} onStretch={setStretch} />
+				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onRequest={openRequest} onGroup={openGroup} stretch={stretch} onStretch={setStretch} />
 			</section>
 			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} stretch={stretch} onStretch={setStretch} />
 			<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
