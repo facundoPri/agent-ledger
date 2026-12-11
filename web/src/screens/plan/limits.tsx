@@ -9,7 +9,7 @@ import type { IsoDay, RepoFilter, Unit } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import type { FiveHourWindow, WeeklyRunsOut } from '../../../../src/engine/plan.ts'
-import { addDays, allocate, allocatedText, burndownOf, rowTokens, parseDay, priced, shortDay, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type PeriodState, type Reading, type Subscription } from './model'
+import { addDays, allocate, allocatedText, burndownOf, rowTokens, parseDay, priced, shortDay, stripShares, tokensByModel, type Gauge, type HourRow, type ReadingGauge, type LimitRow, type Limits, type ModelCapGauge, type PeriodState, type Reading, type Subscription } from './model'
 import { DAY_MS, HOUR_MS, clock, dayClock, dayLabel, dayStarts, duration, localMidnight, timeTicks } from './time'
 import { AlsoUnpriced, LineKey, NoPrice, Seg, SectionTitle, harnessColor, harnessLabel, modelLabel } from './ui'
 
@@ -104,6 +104,7 @@ function Row({ row, now, timeZone, today, open, expandable, wide, onToggle }: { 
 			</div>
 			<div className="mt-2 grid items-center gap-x-2.5 gap-y-2.5" style={{ gridTemplateColumns: wide ? '40px minmax(0,1fr) 44px 136px' : '40px minmax(0,1fr) 44px 118px' }}>
 				{row.kind === 'windows' && row.gauges.map((g) => <GaugeLine key={g.minutes} g={g} now={now} timeZone={timeZone} weeklyRunsOut={g.minutes === 300 ? (row.view?.fiveHourAllowance?.weeklyRunsOut ?? null) : null} />)}
+				{row.kind === 'windows' && row.modelCaps.map((c) => <ModelCapLine key={c.model} c={c} now={now} timeZone={timeZone} />)}
 				{row.kind === 'monthly' && <PeriodLine m={row.month} />}
 				{row.kind === 'payg' && (
 					<>
@@ -223,6 +224,31 @@ function GaugeLine({ g, now, timeZone, weeklyRunsOut }: { g: Gauge; now: number;
 					of this window left before the weekly limit (~${Math.round(weeklyRunsOut.usd)})
 				</span>
 			)}
+		</>
+	)
+}
+
+/** A weekly cap on one model, as the provider last read it: no estimate, so no projection. An old reading is a floor. */
+function ModelCapLine({ c, now, timeZone }: { c: ModelCapGauge; now: number; timeZone: string }) {
+	const percent = `${Math.round(c.used)}%`
+	return (
+		<>
+			<span className="truncate text-xs text-muted-foreground" title={`${c.model} weekly cap`}>
+				{c.model}
+			</span>
+			<Meter used={c.used} pace={c.pace} tone={c.tone} label={`${c.model} weekly cap used`} />
+			<span className="text-right text-[13px] font-semibold tabular-nums">
+				{c.holds ? (
+					percent
+				) : (
+					<Basis kind="sample" explain={`Read ${duration(Math.max(0, now - c.at))} ago; a cap only fills until its reset, so it is at least this now.`}>
+						≥{percent}
+					</Basis>
+				)}
+			</span>
+			<span className="text-right text-xs text-muted-foreground tabular-nums">
+				{c.used >= 100 ? <span className="font-medium text-foreground">used up, resets {clock(c.resetsAt, now, timeZone)}</span> : c.holds ? `resets ${clock(c.resetsAt, now, timeZone)}` : `as of ${clock(c.at, now, timeZone)}`}
+			</span>
 		</>
 	)
 }

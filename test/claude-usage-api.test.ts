@@ -14,6 +14,7 @@ import {
 	UsageApiError,
 	USAGE_API_MIN_INTERVAL_MS,
 	USAGE_API_URL,
+	usageApiModelCaps,
 	usageApiSamples,
 	type OAuthToken,
 } from '../src/adapters/claude-usage-api.ts'
@@ -288,4 +289,37 @@ test('a "not started" answer survives the file round trip', async () => {
 		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: fakeFetch(() => json({ ...ANSWER, five_hour: { utilization: 0, resets_at: null } })).fetch, readToken: token })
 		assert.deepEqual(readUsageApiLines(home)[0]!.five_hour, { used_percentage: 0, resets_at: null })
 	})
+})
+
+/** The `limits` list of a real answer, trimmed and synthetic: the all-models weekly window and a weekly cap on one model. */
+const LIMITS = [
+	{ kind: 'weekly_all', group: 'weekly', percent: 28, resets_at: '2026-11-30T06:59:59.695209+00:00', scope: null, is_active: true, percent_precise: 27.7 },
+	{ kind: 'weekly_scoped', group: 'weekly', percent: 20, resets_at: '2026-11-30T06:59:59.695366+00:00', scope: { model: { id: null, display_name: 'Fable' }, surface: null }, is_active: false, percent_precise: 19.6 },
+]
+
+test('a weekly cap on one model is kept from limits[], survives the file round trip, and a change of it adds a line', async () => {
+	await withHome(async (home) => {
+		await writeUsageApiEnabled(home, true)
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW, fetch: fakeFetch(() => json({ ...ANSWER, limits: LIMITS })).fetch, readToken: token })
+		const reset = Date.parse('2026-11-30T07:00:00Z')
+		assert.deepEqual(readUsageApiLines(home)[0]!.model_weekly, [{ model: 'Fable', used_percentage: 19.6, resets_at: reset }])
+		assert.deepEqual(usageApiModelCaps(readUsageApiLines(home), NOW + MIN), { at: NOW, source: 'usage_api', caps: [{ model: 'Fable', usedPercent: 19.6, resetsAt: reset }] })
+		const more = LIMITS.map((l) => (l.kind === 'weekly_scoped' ? { ...l, percent_precise: 25 } : l))
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 6 * MIN, fetch: fakeFetch(() => json({ ...ANSWER, limits: more })).fetch, readToken: token })
+		assert.equal(readUsageApiLines(home).length, 2, 'the windows held still, the cap moved: a new line')
+		assert.equal(usageApiModelCaps(readUsageApiLines(home), NOW + 7 * MIN)!.caps[0]!.usedPercent, 25)
+	})
+})
+
+test('an answer without limits stores no cap list, and a cap list with odd entries keeps only the readable ones', () => {
+	assert.equal(parseUsageResponse(ANSWER, NOW)!.model_weekly, undefined)
+	const odd = [
+		...LIMITS,
+		{ kind: 'weekly_scoped', percent: 140, resets_at: '2026-11-30T07:00:00Z', scope: { model: { display_name: 'Opus' } } },
+		{ kind: 'weekly_scoped', percent: 5, resets_at: '2026-11-30T07:00:00Z', scope: { model: { display_name: '<script>' } } },
+		{ kind: 'weekly_scoped', percent: 5, resets_at: '2026-11-01T07:00:00Z', scope: { model: { display_name: 'Sonnet' } } },
+		{ kind: 'weekly_scoped', percent: 5, resets_at: '2026-11-30T07:00:00Z', scope: { surface: 'chat' } },
+	]
+	assert.deepEqual(parseUsageResponse({ ...ANSWER, limits: odd }, NOW)!.model_weekly!.map((c) => c.model), ['Fable'])
+	assert.deepEqual(parseUsageResponse({ ...ANSWER, limits: [] }, NOW)!.model_weekly, [])
 })

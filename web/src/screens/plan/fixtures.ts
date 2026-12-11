@@ -252,6 +252,8 @@ export function planFixture(now: number, scenario: Scenario = 'full'): PlanFixtu
 		budget: { cap: null } as PlanData['budget'],
 		subscriptions: subs as PlanData['subscriptions'],
 		windowsSource: { claude: { fiveHour: source, weekly: source, fiveHourAt: claudeAt, weeklyAt: claudeAt } },
+		// A weekly cap on Fable that resets with the week (Max plans).
+		claudeModelCaps: claude === null || claudeAt === null ? null : { at: claudeAt, source: live ? 'usage_api' : 'claude_json', caps: [{ model: 'Fable', usedPercent: 41, resetsAt: claude.weekly.resetsAt ?? now + 3 * DAY_MS }] },
 		errors: { cap: null, subscriptions: null },
 	}
 

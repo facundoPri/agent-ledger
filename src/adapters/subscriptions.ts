@@ -6,8 +6,9 @@ import type { Provider, WindowSample } from '../domain.ts'
 import type { BudgetCap } from '../engine/budget.ts'
 import { resolveLedgerHome } from '../store.ts'
 import { readStatuslineLines, statuslineSamples, type StatuslineLine } from './claude-statusline.ts'
-import { readUsageApiLines, usageApiSamples } from './claude-usage-api.ts'
-import { readClaudeUsageCache } from './claude-usage-cache.ts'
+import { readUsageApiLines, usageApiModelCaps, usageApiSamples, type UsageApiLine } from './claude-usage-api.ts'
+import { readClaudeUsageCache, type ClaudeUsageCache } from './claude-usage-cache.ts'
+import { newerModelCaps, type ModelCapsReading } from './claude-model-caps.ts'
 import { opencodeEnabled, openOpencode, type OpencodeAdapterOptions, type OpencodeSummary } from './opencode.ts'
 
 // A Subscription is a plan found on this machine: one per harness, account and limit bucket. It is detected from account
@@ -162,11 +163,13 @@ export interface SubscriptionSources {
 	readonly usageCacheSamples: readonly WindowSample[]
 	/** Readings of Anthropic's usage API (`claude-usage-api.jsonl`), recorded only when the owner turned it on. */
 	readonly usageApiSamples: readonly WindowSample[]
+	/** Weekly caps on one model (Fable) from the newer of the usage API and Claude Code's cache; `null` when neither has them. */
+	readonly claudeModelCaps: ModelCapsReading | null
 	/** `null` when opencode is not installed or not read. */
 	readonly opencode: OpencodeSummary | null
 }
 
-export const NO_SUBSCRIPTION_SOURCES: SubscriptionSources = { claudeAccount: null, statuslineSamples: [], usageCacheSamples: [], usageApiSamples: [], opencode: null }
+export const NO_SUBSCRIPTION_SOURCES: SubscriptionSources = { claudeAccount: null, statuslineSamples: [], usageCacheSamples: [], usageApiSamples: [], claudeModelCaps: null, opencode: null }
 
 export interface SubscriptionSourceOptions extends ClaudeAccountOptions, OpencodeAdapterOptions {
 	/** Where `statusline.jsonl` lives. Defaults to the ledger home. */
@@ -201,9 +204,11 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 	const nowMs = options?.nowMs ?? Date.now()
 	const statusline = statuslineSamples(statuslineLines, claudeAccount?.account ?? 'claude', nowMs)
 	// A file that cannot be read already failed `readClaudeAccount` above, so it is named once.
-	const usageCacheSamples = claudeAccount === null ? [] : attempt<readonly WindowSample[]>([], () => readClaudeUsageCache(options, nowMs).samples)
-	const usageApi =
-		claudeAccount === null || (synthetic && !namesLedgerHome) ? [] : attempt<readonly WindowSample[]>([], () => usageApiSamples(readUsageApiLines(resolveLedgerHome(options)), claudeAccount.account, nowMs))
+	const usageCache = claudeAccount === null ? null : attempt<ClaudeUsageCache | null>(null, () => readClaudeUsageCache(options, nowMs))
+	const usageCacheSamples = usageCache?.samples ?? []
+	const apiLines = claudeAccount === null || (synthetic && !namesLedgerHome) ? [] : attempt<readonly UsageApiLine[]>([], () => readUsageApiLines(resolveLedgerHome(options)))
+	const usageApi = claudeAccount === null ? [] : usageApiSamples(apiLines, claudeAccount.account, nowMs)
+	const claudeModelCaps = newerModelCaps(usageApiModelCaps(apiLines, nowMs), usageCache?.modelCaps ?? null)
 	const opencode = attempt<OpencodeSummary | null>(null, () => {
 		if (!opencodeEnabled(options ?? {})) return null
 		const reader = openOpencode(options)
@@ -214,7 +219,7 @@ export function readSubscriptionSources(options?: SubscriptionSourceOptions): Su
 			reader.close()
 		}
 	})
-	return { sources: { claudeAccount, statuslineSamples: statusline, usageCacheSamples, usageApiSamples: usageApi, opencode }, error: errors[0] ?? null }
+	return { sources: { claudeAccount, statuslineSamples: statusline, usageCacheSamples, usageApiSamples: usageApi, claudeModelCaps, opencode }, error: errors[0] ?? null }
 }
 
 // ---------- detection ----------

@@ -1,4 +1,5 @@
 import { claudeWindowsSource, formatAge, mergeClaudeSamples, type ClaudeWindowsSourceView } from './adapters/claude-statusline.ts'
+import type { ModelCapsReading } from './adapters/claude-model-caps.ts'
 import type { OpencodeAdapterOptions } from './adapters/opencode.ts'
 import { detectSubscriptions, readSubscriptionSources, type ClaudeAccountOptions, type Subscription, type SubscriptionSources } from './adapters/subscriptions.ts'
 import { readBudgetCap } from './budget-config.ts'
@@ -22,6 +23,8 @@ export interface PlanData {
 	readonly subscriptions: readonly Subscription[]
 	/** Where each window's freshest reading came from, or `estimated` when none exists. */
 	readonly windowsSource: { readonly claude: ClaudeWindowsSourceView }
+	/** Claude's weekly caps on one model (Fable), the newest reading, with caps past their reset left out. Absent in older answers. */
+	readonly claudeModelCaps?: ModelCapsReading | null
 	readonly errors: PlanErrors
 }
 
@@ -107,7 +110,9 @@ export function buildPlanData(spend: PlanSpend, sources: PlanSources, nowMs: num
 			: buildPlanView({ provider: 'codex', samples: sources.codexSamples, spend: spend.byProvider.get('codex') ?? EMPTY_SPEND, nowMs })
 	const budget = buildBudgetView({ spend: spend.all, cap: sources.cap, nowMs, timeZone })
 	const subscriptions = detectSubscriptions({ nowMs, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, cap: sources.cap })
-	return { claude, codex, budget, subscriptions, windowsSource: { claude: claudeWindowsSource(sources.claudeSamples, nowMs) }, errors: sources.errors }
+	const caps = sources.subscriptionSources.claudeModelCaps
+	const claudeModelCaps = caps === null ? null : { ...caps, caps: caps.caps.filter((c) => c.resetsAt > nowMs) }
+	return { claude, codex, budget, subscriptions, windowsSource: { claude: claudeWindowsSource(sources.claudeSamples, nowMs) }, claudeModelCaps, errors: sources.errors }
 }
 
 export function localTimeZone(): string {
