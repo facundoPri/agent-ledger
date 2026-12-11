@@ -142,9 +142,6 @@ export interface SubagentRow {
 	readonly usd: number | null
 	readonly tokens: number
 	readonly unpriced: number
-	/** Estimated tokens of the spawn call's arguments, and of the report it returned. `null` when no id ties the thread to its call. */
-	readonly tokensIn: number | null
-	readonly tokensOut: number | null
 }
 
 const mostOf = (values: readonly string[]): string | null => {
@@ -167,7 +164,6 @@ export function subagentRows(d: SessionDetail, views: readonly ThreadView[], uni
 		if (at !== null && at !== undefined) widen(d.requests.dims.thread[t]!, at, at)
 	})
 	const r = d.requests.rows
-	const spawns = new Map(d.threads.map((t) => [t.id, t.spawn]))
 	return views
 		.filter((v) => v.role === 'subagent')
 		.map((v) => {
@@ -184,8 +180,6 @@ export function subagentRows(d: SessionDetail, views: readonly ThreadView[], uni
 				usd: v.usd,
 				unpriced: v.unpriced,
 				tokens: v.rows.reduce((sum, i) => sum + r.uncached[i]! + r.cacheRead[i]! + r.cacheWrite[i]! + r.output[i]!, 0),
-				tokensIn: spawns.get(v.id)?.inputTokens ?? null,
-				tokensOut: spawns.get(v.id)?.resultTokens ?? null,
 			}
 		})
 		.sort(byUnit(unit))
@@ -201,11 +195,13 @@ export interface ToolTime {
 	readonly slowest: readonly { readonly span: string; readonly ms: number; readonly n: number; readonly start: number }[]
 }
 
-/** Tool time by class over every thread, longest first. */
-export function toolsByTime(d: SessionDetail, stretch: Stretch | null = null): ToolTime[] {
+/** Tool time by class over every thread, or over one, longest first. */
+export function toolsByTime(d: SessionDetail, stretch: Stretch | null = null, thread: string | null = null): ToolTime[] {
 	const s = d.spans.rows
+	const only = thread === null ? -1 : d.spans.dims.thread.indexOf(thread)
 	const acc = new Map<number, { ms: number; calls: number; errors: number; marks: number[] }>()
 	for (let i = 0; i < s.cls.length; i += 1) {
+		if (thread !== null && s.thread[i] !== only) continue
 		if (!overlapsStretch(stretch, s.start[i]!, s.end[i]!)) continue
 		const a = acc.get(s.cls[i]!) ?? { ms: 0, calls: 0, errors: 0, marks: [] }
 		a.ms += s.ms[i]!
@@ -273,23 +269,36 @@ export function toolsByTokens(d: SessionDetail, stretch: Stretch | null = null):
 		.sort((a, b) => b.tokensOut - a.tokensOut || b.calls - a.calls)
 }
 
-export interface SkillChip {
+export interface SkillUse {
 	readonly skill: string
+	/** Stretches of consecutive requests attributed to the skill: about one per time it was used. */
 	readonly runs: number
-	readonly longestMs: number
+	readonly requests: number
+	readonly tokens: number
+	readonly usd: number | null
+	readonly unpriced: number
 }
 
-export function skillChips(d: SessionDetail): SkillChip[] {
-	const acc = new Map<string, { runs: number; longest: number }>()
+/** Skills by what their requests spent, over every thread or one, following the stretch. Sorted by the unit. */
+export function skillUses(d: SessionDetail, unit: Unit = 'usd', stretch: Stretch | null = null, thread: string | null = null): SkillUse[] {
+	const acc = new Map<string, { runs: number; requests: number; tokens: number; usd: number; priced: boolean; unpriced: number }>()
 	const k = d.skills.rows
 	for (let i = 0; i < k.skill.length; i += 1) {
+		if (thread !== null && d.skills.dims.thread[k.thread[i]!] !== thread) continue
+		if (!overlapsStretch(stretch, k.start[i]!, k.end[i]!)) continue
 		const name = d.skills.dims.skill[k.skill[i]!]!
-		const a = acc.get(name) ?? { runs: 0, longest: 0 }
+		const a = acc.get(name) ?? { runs: 0, requests: 0, tokens: 0, usd: 0, priced: false, unpriced: 0 }
 		a.runs += 1
-		a.longest = Math.max(a.longest, k.end[i]! - k.start[i]!)
+		a.requests += k.requests[i]!
+		a.tokens += k.tokens[i]!
+		a.unpriced += k.unpriced[i]!
+		if (k.usd[i] !== null) {
+			a.usd += k.usd[i]!
+			a.priced = true
+		}
 		acc.set(name, a)
 	}
-	return [...acc].map(([skill, a]) => ({ skill, runs: a.runs, longestMs: a.longest })).sort((a, b) => b.runs - a.runs || a.skill.localeCompare(b.skill))
+	return [...acc].map(([skill, a]) => ({ skill, runs: a.runs, requests: a.requests, tokens: a.tokens, usd: a.priced ? a.usd : null, unpriced: a.unpriced })).sort(byUnit(unit))
 }
 
 export const ADDED_LABEL: Readonly<Record<AdditionKind, string>> = {

@@ -71,6 +71,8 @@ export interface ThreadSummary {
 export interface SpawnCall {
 	readonly inputTokens: number | null
 	readonly resultTokens: number
+	/** The call ran in the background: its result is the launch notice, and the report reached the caller later. */
+	readonly background: boolean
 }
 
 export interface CauseTotal {
@@ -184,6 +186,10 @@ export interface SkillRuns {
 		readonly start: number[]
 		readonly end: number[]
 		readonly requests: number[]
+		/** Tokens and dollars of the run's requests; `usd` is `null` when none of them has a price. */
+		readonly tokens: number[]
+		readonly usd: (number | null)[]
+		readonly unpriced: number[]
 	}
 }
 
@@ -665,10 +671,10 @@ function buildActivity(models: readonly ThreadModel[], threadDict: Dict<string>,
 	return { dims: { thread: threadDict.values }, rows }
 }
 
-function buildSkillRuns(models: readonly ThreadModel[], threadDict: Dict<string>): SkillRuns {
+function buildSkillRuns(models: readonly ThreadModel[], facts: readonly RequestFacts[][], threadDict: Dict<string>): SkillRuns {
 	const skill = new Dict<string>()
-	const rows: SkillRuns['rows'] = { thread: [], skill: [], start: [], end: [], requests: [] }
-	for (const model of models) {
+	const rows: SkillRuns['rows'] = { thread: [], skill: [], start: [], end: [], requests: [], tokens: [], usd: [], unpriced: [] }
+	for (const [t, model] of models.entries()) {
 		const list = model.requests
 		const at = (i: number) => model.at[i] ?? list[i]!.at
 		let i = 0
@@ -682,6 +688,11 @@ function buildSkillRuns(models: readonly ThreadModel[], threadDict: Dict<string>
 				rows.start.push(at(i))
 				rows.end.push(at(j - 1))
 				rows.requests.push(j - i)
+				const run = facts[t]!.slice(i, j)
+				const priced = run.filter((f) => f.usd !== null)
+				rows.tokens.push(run.reduce((acc, f) => acc + f.request.tokens.uncached + f.request.tokens.cacheRead + f.request.tokens.cacheWrite5m + f.request.tokens.cacheWrite1h + f.request.tokens.output, 0))
+				rows.usd.push(priced.length === 0 ? null : roundUsd(priced.reduce((acc, f) => acc + f.usd!, 0)))
+				rows.unpriced.push(run.length - priced.length)
 			}
 			i = j
 		}
@@ -723,7 +734,7 @@ function spawnLinks(models: readonly ThreadModel[]): { byThread: Map<string, Spa
 			if (kids === undefined) return
 			// A call that started several threads returned one report: no thread gets a share of it.
 			if (kids.length !== 1) return
-			byThread.set(models[kids[0]!]!.thread.id, { inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens })
+			byThread.set(models[kids[0]!]!.thread.id, { inputTokens: inputTokensOf(span, callerModel(model, s)), resultTokens: model.carries[s]!.resultTokens, background: span.background })
 		})
 	}
 	return { byThread, children }
@@ -818,7 +829,7 @@ export function answerSession(session: SessionModel, query: SessionQuery): Sessi
 	let requests = buildRows(facts, groupSize, threadDict)
 	let spans = buildMarks(models, threadDict, bucketMs)
 	let activity = buildActivity(models, threadDict, bucketMs)
-	const skills = buildSkillRuns(models, threadDict)
+	const skills = buildSkillRuns(models, facts, threadDict)
 	let requestBytes = byteLength(requests)
 	let spanBytes = byteLength(spans) + byteLength(activity)
 	const envelope = byteLength({ threads, totals, skills })

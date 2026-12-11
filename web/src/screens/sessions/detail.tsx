@@ -17,7 +17,7 @@ import {
 	firstRebuild,
 	hitRate,
 	modelRoles,
-	skillChips,
+	skillUses,
 	subagentRows,
 	threadViews,
 	toolsByTime,
@@ -27,6 +27,7 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
+import { SubagentDrill } from './subagent-drill'
 import { Amount, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 import { Seg } from '../plan/ui'
 
@@ -50,6 +51,8 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 	const tokens = t.uncached + t.cacheRead + t.cacheWrite + t.output
 	const subagentCount = views.filter((v) => v.role === 'subagent').length
 	const [stretch, setStretch] = useState<Stretch | null>(null)
+	const [subagent, setSubagent] = useState<string | null>(null)
+	const openSubagent = subagents.find((r) => r.id === subagent) ?? null
 	const extent = useMemo(() => {
 		let start = Infinity
 		let end = -Infinity
@@ -94,9 +97,26 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 			</section>
 			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} stretch={stretch} onStretch={setStretch} />
 			<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
+			<SkillsSection detail={d} unit={unit} stretch={stretch} />
 			<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
-			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} />}
-			<SkillsSection detail={d} />
+			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={setSubagent} />}
+			{openSubagent !== null && (
+				<SubagentDrill
+					detail={d}
+					row={openSubagent}
+					view={views.find((v) => v.id === openSubagent.id)!}
+					unit={unit}
+					onClose={() => setSubagent(null)}
+					openRequest={(id) => {
+						setSubagent(null)
+						openRequest(id)
+					}}
+					openCall={(id) => {
+						setSubagent(null)
+						openCall(id)
+					}}
+				/>
+			)}
 		</article>
 		</SectionLevel.Provider>
 	)
@@ -510,7 +530,7 @@ function ModelsSection({ detail: d, views, unit, palette, stretch }: { detail: S
 	)
 }
 
-function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof subagentRows>; unit: Unit; palette: ModelPalette }) {
+function SubagentsSection({ rows, unit, palette, onOpen }: { rows: ReturnType<typeof subagentRows>; unit: Unit; palette: ModelPalette; onOpen: (id: string) => void }) {
 	const [all, setAll] = useState(false)
 	const shown = all ? rows : rows.slice(0, 10)
 	return (
@@ -524,25 +544,24 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 						<th className="pb-1 text-left font-normal">Type, model, effort</th>
 						<th className="w-[4.5rem] pb-1 text-right font-normal">Time</th>
 						<th className="w-12 pb-1 text-right font-normal">Tools</th>
-						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="The size of the prompt the call sent to the thread, estimated from the characters of its arguments.">Prompt in</Term></th>
-						<th className="w-[3.25rem] pb-1 text-right font-normal leading-tight"><Term explain="The size of the report the thread returned, estimated from the characters of the result. The thread's own tokens are in the last column.">Report out</Term></th>
 						<th className="w-[4.5rem] pb-1 text-right font-normal">{unit === 'usd' ? 'Cost' : 'Tokens'}</th>
 					</tr>
 				</thead>
 				<tbody>
 					{shown.map((r) => (
-						<tr key={r.id} className="border-b border-border/60 last:border-0">
+						<tr key={r.id} className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/60" onClick={() => onOpen(r.id)}>
 							<td className="py-1.5 pr-2">
-								<div className="flex min-w-0 items-center gap-1.5">
+								<button type="button" className="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left" onClick={(e) => {
+									e.stopPropagation()
+									onOpen(r.id)
+								}}>
 									{r.model !== null && <Swatch color={palette.color(r.model)} ring={palette.ring(r.model)} />}
 									<span className="truncate">{r.type}</span>
-								</div>
+								</button>
 								<div className={cn('truncate text-muted-foreground', r.model !== null && 'pl-[14px]')}>{[r.model === null ? null : modelLabel(r.model), r.effort].filter(Boolean).join(' · ')}</div>
 							</td>
 							<td className="py-1.5 text-right tabular-nums">{formatDuration(r.ms)}</td>
 							<td className="py-1.5 text-right tabular-nums">{r.tools.toLocaleString('en-US')}</td>
-							<td className="py-1.5 text-right tabular-nums">{r.tokensIn === null ? '–' : `~${tok(r.tokensIn)}`}</td>
-							<td className="py-1.5 text-right tabular-nums">{r.tokensOut === null ? '–' : `~${tok(r.tokensOut)}`}</td>
 							<td className="py-1.5 text-right font-medium">
 								<Amount usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} />
 							</td>
@@ -555,19 +574,27 @@ function SubagentsSection({ rows, unit, palette }: { rows: ReturnType<typeof sub
 	)
 }
 
-function SkillsSection({ detail: d }: { detail: SessionDetail }) {
-	const chips = useMemo(() => skillChips(d), [d])
-	if (chips.length === 0) return null
+export function SkillsSection({ detail: d, unit, stretch, thread = null }: { detail: SessionDetail; unit: Unit; stretch: Stretch | null; thread?: string | null }) {
+	const rows = useMemo(() => skillUses(d, unit, stretch, thread), [d, unit, stretch, thread])
+	const [all, setAll] = useState(false)
+	if (rows.length === 0) return null
+	const top = Math.max(...rows.map((r) => (unit === 'usd' ? (r.usd ?? 0) : r.tokens)), 1e-9)
 	return (
 		<section aria-label="Skills in this session">
-			<SectionTitle>Skills</SectionTitle>
-			<ul className="flex flex-wrap gap-1.5">
-				{chips.map((c) => (
-					<li key={c.skill} className="rounded-md border px-2 py-1 text-xs">
-						/{c.skill} <span className="text-muted-foreground tabular-nums">×{c.runs}, ≤ {formatDuration(c.longestMs)}</span>
+			<SectionTitle aside={<Basis kind="estimated" explain="Requests Claude Code tagged with the skill, from its first use until the thread moved on.">attributed</Basis>}>
+				Skills <Count>{rows.reduce((n, r) => n + r.runs, 0).toLocaleString('en-US')} uses</Count> {stretch !== null && <InStretch />}
+			</SectionTitle>
+			<ul className="flex flex-col">
+				{(all ? rows : rows.slice(0, 7)).map((r) => (
+					<li key={r.skill} className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_2.5rem_4.5rem] items-center gap-2 py-1 text-xs">
+						<span className="truncate font-mono text-[11.5px]">/{r.skill}</span>
+						<RowBar share={(unit === 'usd' ? (r.usd ?? 0) : r.tokens) / top} />
+						<span className="text-right text-muted-foreground tabular-nums" title={`${r.requests.toLocaleString('en-US')} requests`}>×{r.runs.toLocaleString('en-US')}</span>
+						<Amount className="text-right" usd={r.usd} tokens={r.tokens} unit={unit} unpriced={r.unpriced} />
 					</li>
 				))}
 			</ul>
+			<ShowMore shown={7} total={rows.length} open={all} onToggle={() => setAll((a) => !a)} />
 		</section>
 	)
 }

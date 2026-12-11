@@ -117,3 +117,24 @@ export const Term = ({ children, explain }: { children: ReactNode; explain: stri
 /** What the `~` on a call's tokens says, in the call drawer and in the Tools section alike. */
 export const OUT_EXPLAIN = 'Estimated from the number of characters in the result. The text is not kept.'
 export const IN_EXPLAIN = "From the characters of the call's arguments. The text is not kept."
+
+/** Label and value pairs in a drawer; a `null` or `false` row is left out. */
+export function Facts({ rows }: { rows: readonly (readonly [ReactNode, ReactNode] | null | false)[] }) {
+	return (
+		<dl className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+			{rows.filter((r): r is readonly [ReactNode, ReactNode] => Array.isArray(r)).map(([k, v], i) => (
+				<div key={i} className="contents">
+					<dt className="text-muted-foreground">{k}</dt>
+					<dd className="min-w-0 break-words tabular-nums">{v}</dd>
+				</div>
+			))}
+		</dl>
+	)
+}
+
+export const Block = ({ title, children }: { title: ReactNode; children: ReactNode }) => (
+	<section className="mt-4 first:mt-0">
+		<h3 className="mb-1.5 text-xs font-semibold">{title}</h3>
+		{children}
+	</section>
+)
