@@ -27,6 +27,7 @@ describe('hash routes', () => {
 		expect(parseHash('#sessions/s1/req/msg_01')).toEqual({ kind: 'request', id: 's1', req: 'msg_01' })
 		expect(parseHash('#sessions/s1/req/7'), 'an old row index opens the session').toEqual({ kind: 'session', id: 's1' })
 		expect(parseHash('#sessions/s1/call/sp9')).toEqual({ kind: 'call', id: 's1', spanId: 'sp9' })
+		expect(parseHash(routeHref({ kind: 'agent', id: 's1', thread: 'p/s1/subagents/agent-1' }))).toEqual({ kind: 'agent', id: 's1', thread: 'p/s1/subagents/agent-1' })
 		expect(parseHash('#tools/call/s1/sp9')).toEqual({ kind: 'screen', screen: 'tools', call: { id: 's1', spanId: 'sp9' } })
 		expect(parseHash('#settings')).toEqual({ kind: 'settings' })
 		expect(parseHash('#sessions?pr=agent-ledger%2346')).toEqual({ kind: 'screen', screen: 'sessions', pr: 'agent-ledger#46' })
@@ -38,7 +39,7 @@ describe('hash routes', () => {
 		expect(routeHref({ kind: 'screen', screen: 'sessions' })).toBe('#sessions')
 	})
 
-	test.each(['', '#', '#waste', '#cache', '#work', '#sessions/', '#sessions/s1/req/', '#sessions/s1/other/1', '#tools/call', '#tools/call/s1', '#tools/call/s1/', '#tools/other/s1/sp9', '#plan/extra', '#%E0%A4%A', '#sessions?pr=', '#sessions?x=1', '#sessions?pr=a%231&x=1', '#repos?pr=a%231', '#sessions/s1?pr=a%231', '#sessions?pr=a?b', '#sessions?pr=%E0', '#sessions?pr=a&pr=b', '#sessions?wt=a&bogus=1', '#sessions?wt=', '#sessions?wt'])('%s falls back to Plan', (hash) => {
+	test.each(['', '#', '#waste', '#cache', '#work', '#sessions/', '#sessions/s1/req/', '#sessions/s1/other/1', '#sessions/s1/agent/', '#tools/call', '#tools/call/s1', '#tools/call/s1/', '#tools/other/s1/sp9', '#plan/extra', '#%E0%A4%A', '#sessions?pr=', '#sessions?x=1', '#sessions?pr=a%231&x=1', '#repos?pr=a%231', '#sessions/s1?pr=a%231', '#sessions?pr=a?b', '#sessions?pr=%E0', '#sessions?pr=a&pr=b', '#sessions?wt=a&bogus=1', '#sessions?wt=', '#sessions?wt'])('%s falls back to Plan', (hash) => {
 		expect(parseHash(hash)).toEqual({ kind: 'screen', screen: 'plan' })
 	})
 })

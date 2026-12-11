@@ -304,6 +304,9 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 		const stamp = (ms: number) => new Date(ms).toISOString()
 		const done = () => at >= s.until
 		let truncated = false
+		// Claude Code tags the requests after a Skill call with `attributionSkill`; the demo keeps it for a few steps.
+		let activeSkill: string | null = null
+		let skillLeft = 0
 		for (let turn = 0; turn < turns && !truncated; turn += 1) {
 			// The user thinks between turns; a long pause outlives the cache.
 			at += rng() < 0.25 ? int(rng, 6, 50) * MIN : int(rng, 15, 240) * 1000
@@ -324,10 +327,14 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 					break
 				}
 				const last = step === calls
+				const attributed = skillLeft > 0 ? activeSkill : null
+				skillLeft = Math.max(0, skillLeft - 1)
 				const uses: Use[] = []
 				for (let n = last ? 0 : int(rng, 1, 3); n > 0; n -= 1) uses.push(drawUse(rng))
 				if (!last && rng() < 0.12) {
 					const skill = pick(rng, SKILLS)
+					activeSkill = skill
+					skillLeft = 4
 					uses.push({ id: `toolu_demo_${counter++}`, call: { name: 'Skill', weight: 0, ms: [200, 600], chars: [20, 40], input: () => ({ skill }) }, ms: int(rng, 200, 600), chars: 30, input: { skill } })
 				}
 				if (!last && rng() < 0.15) {
@@ -355,6 +362,7 @@ export async function createDemoFixture(dirs: DemoDirs, plan: DemoPlan, nowMs: n
 						type: 'assistant',
 						timestamp: stamp(at),
 						effort,
+						...(attributed !== null ? { attributionSkill: attributed } : {}),
 						...(rng() < 0.3 ? { perTurnEffort: pick(rng, EFFORTS) } : {}),
 						...(thinking.length > 0 ? { thinkingDurationMs: int(rng, 800, 9000) } : {}),
 						message: {
