@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useChartFrame } from './base'
+import { markPath, type MarkShape } from './marks'
 
 export interface LaneSpan {
 	id: string
@@ -26,11 +27,15 @@ export interface Lane {
 export interface LaneMarker {
 	at: number
 	tip: ReactNode
+	/** Default ▲ in ink. */
+	shape?: MarkShape
+	color?: string
+	onOpen?: () => void
 }
 
 export interface PackedLanesProps {
 	lanes: readonly Lane[]
-	/** Model switches: a small ▲ over the lanes, the context chart's mark (▼ is a cache rebuild). */
+	/** Small glyphs over the lanes at a moment (a model switch, a cache rebuild). Two of different shapes at one spot sit side by side. */
 	markers?: readonly LaneMarker[]
 	/** Idle stretches longer than this fold to a dotted line. */
 	foldOverMs?: number
@@ -296,8 +301,8 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 						const gx = LABEL_W + axis.x(g.from) * w - 1.5
 						return <line key={i} data-fold x1={gx} x2={gx} y1={TOP - 2} y2={lanesH} stroke="var(--chart-ink-3)" strokeWidth={1} strokeDasharray="2 2" />
 					})}
-					{markers.map((m, i) => (
-						<path key={i} data-marker d={`M${LABEL_W + axis.x(m.at) * w - 4},9h8l-4,-7z`} fill="var(--chart-ink)" {...frame.bind(m.tip)} />
+					{placeMarkers(markers, (at) => LABEL_W + axis.x(at) * w).map(({ m, x }, i) => (
+						<path key={i} data-marker={m.shape ?? 'up'} d={markPath(m.shape ?? 'up', x, 2)} fill={m.color ?? 'var(--chart-ink)'} style={m.onOpen ? { cursor: 'pointer' } : undefined} onClick={m.onOpen} {...frame.bind(m.tip)} />
 					))}
 					{rows.map((row, ri) => {
 						const y = TOP + ri * (ROW_H + ROW_GAP)
@@ -346,4 +351,15 @@ export function PackedLanes({ lanes: allLanes, markers: allMarkers = [], foldOve
 			{frame.tip}
 		</div>
 	)
+}
+
+/** Where each marker draws: one landing on a marker of another shape moves beside it, so neither hides the other. */
+function placeMarkers(markers: readonly LaneMarker[], xOf: (at: number) => number): { m: LaneMarker; x: number }[] {
+	const placed: { m: LaneMarker; x: number }[] = []
+	for (const m of markers) {
+		const x = xOf(m.at)
+		const hit = placed.find((p) => (p.m.shape ?? 'up') !== (m.shape ?? 'up') && Math.abs(p.x - x) < 8)
+		placed.push({ m, x: hit === undefined ? x : hit.x + 8 })
+	}
+	return placed
 }

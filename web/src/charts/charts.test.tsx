@@ -202,9 +202,19 @@ describe('PackedLanes', () => {
 		expect(count(out, 'data-span=')).toBe(7)
 		expect(count(out, 'data-row="subs:')).toBe(4)
 		expect(count(out, 'data-fold')).toBe(1)
-		expect(count(out, 'data-marker')).toBe(1)
-		// A model switch points up, as in the context chart: ▼ is a cache rebuild.
-		expect(out).toContain(',9h8l-4,-7z')
+		expect(count(out, 'data-marker="up"')).toBe(1)
+	})
+
+	test('draws each marker in its shape, and moves one beside a marker of another shape at the same moment', () => {
+		const lanes = [{ key: 'model', label: 'Model', spans: [{ id: 'm1', start: t0, durMs: 10 * min, color: palette.color('claude-opus-5-5') }] }]
+		const at = t0 + 5 * min
+		const out = html(<PackedLanes lanes={lanes} markers={[{ at, tip: 'compaction', shape: 'diamond' }, { at, tip: 'model', shape: 'up' }, { at: t0 + 2 * min, tip: 'rebuild', shape: 'down', color: 'var(--chart-warn)' }]} label="Timeline" width={600} />)
+		expect(count(out, 'data-marker="diamond"')).toBe(1)
+		expect(count(out, 'data-marker="down"')).toBe(1)
+		expect(out).toContain('fill="var(--chart-warn)"')
+		const xs = [...out.matchAll(/data-marker="(?:diamond|up)" d="M([\d.]+),/g)].map((m) => Number(m[1]))
+		// The diamond's path starts at its centre, the triangle's 3.5 px left of it: 8 px apart once side by side.
+		expect(xs[1]! + 3.5 - xs[0]!).toBeCloseTo(8)
 	})
 
 	test('packRows reuses a row once it frees and caps the row count', () => {
