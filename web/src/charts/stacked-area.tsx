@@ -16,6 +16,8 @@ export interface StackedAreaProps {
 	/** Label for the hovered x ("Nov 25"). */
 	xLabel: (x: number) => string
 	max?: number
+	/** A dashed line over the bands, one value per point (the prior period's running total). */
+	overlay?: { readonly label: string; readonly values: readonly number[] }
 	height?: number
 	label: string
 	width?: number
@@ -24,12 +26,12 @@ export interface StackedAreaProps {
 const LABEL_MIN_H = 13
 
 /** Series stacked over time, a 1 px surface seam on the lower edge of every band above the first, each band named at its right end when it is tall enough. */
-export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax, height = 160, label, width: fixed }: StackedAreaProps) {
+export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax, overlay, height = 160, label, width: fixed }: StackedAreaProps) {
 	const frame = useChartFrame(fixed)
 	const [cursor, setCursor] = useState<number | null>(null)
 	const width = frame.width
 	const totals = points.map((p) => series.reduce((s, k) => s + valueAt(p.values, k.key), 0))
-	const max = fixedMax !== undefined && fixedMax > 0 ? fixedMax : niceMax(Math.max(0, ...totals))
+	const max = fixedMax !== undefined && fixedMax > 0 ? fixedMax : niceMax(Math.max(0, ...totals, ...(overlay?.values ?? [])))
 	const yTicks = [0, 0.5, 1]
 	const pad = { l: 8 + tickWidth(yTicks.map((f) => fmt(max * f))), r: 8, t: 8, b: 18 }
 	const w = Math.max(0, width - pad.l - pad.r)
@@ -75,6 +77,7 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 									<TipRow key={s.key} color={s.color} ring={s.ring} label={s.label} value={fmt(valueAt(points[i]!.values, s.key))} />
 								))}
 								<TipRow label="Total" value={fmt(totals[i]!)} />
+								{overlay !== undefined && <TipRow label={overlay.label} value={fmt(overlay.values[i] ?? 0)} />}
 							</div>,
 						)
 					}}
@@ -113,6 +116,7 @@ export function StackedArea({ points, series, xTicks, fmt, xLabel, max: fixedMax
 							</text>
 						)
 					})}
+					{overlay !== undefined && <path data-overlay d={line(points.map((_, i) => overlay.values[i] ?? 0))} fill="none" stroke="var(--chart-ink)" strokeOpacity={0.7} strokeWidth={1.5} strokeDasharray="5 4" strokeLinejoin="round" />}
 					{near >= 0 && <line x1={sx(points[near]!.x)} x2={sx(points[near]!.x)} y1={pad.t} y2={pad.t + h} stroke="var(--chart-ink)" strokeOpacity={0.5} strokeWidth={1} pointerEvents="none" />}
 				</svg>
 			)}
