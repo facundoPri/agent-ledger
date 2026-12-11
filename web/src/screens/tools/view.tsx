@@ -249,7 +249,8 @@ function Row({ row, maxMs, unit, open, onToggle, ceiling, activity }: RowProps) 
 								}
 							/>
 						)}
-						<NarrowFact value={failedShare(row)} label="failed" strong={failedHigh(row)} />
+						{/* Nothing failed says nothing: the line stays short enough for one row in the sidebar. */}
+						{row.errors > 0 && <NarrowFact value={failedShare(row)} label="failed" strong={failedHigh(row)} />}
 						{row.contextTokens > 0 && <NarrowFact value={<ContextCost row={row} unit={unit} />} label="context cost" />}
 					</div>
 				</div>
