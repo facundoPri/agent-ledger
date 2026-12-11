@@ -137,12 +137,14 @@ describe('Plan', () => {
 		expect(t).not.toMatch(/Codex \$0/)
 	})
 
-	test('Usage: total, change against the prior period, month-end figure marked estimated, three views and the heatmap', () => {
+	test('Usage: total, change against the prior period, month-end figure marked estimated, the views and the heatmap', () => {
 		const html = render()
 		const t = text(html)
 		expect(t).toMatch(/Usage \$[\d,]+ [↑↓] \d+% vs prior 26 d/)
+		expect(html).toMatch(/aria-pressed="false" aria-label="Compare with the prior 26 days"[^>]*>[↑↓] \d+% vs prior 26 d/)
 		expect(html).toMatch(/data-basis="estimated"[^>]*>.*?by Nov 30/)
-		for (const v of ['Total', 'By model', 'Stacked']) expect(t).toContain(v)
+		for (const v of ['Per day', 'Cumulative', 'Total', 'By model', 'Grid']) expect(t).toContain(v)
+		expect(t).not.toContain('Stacked')
 		expect(t).toContain('By weekday and hour')
 	})
 
@@ -150,19 +152,25 @@ describe('Plan', () => {
 		const html = render()
 		expect(text(html)).toMatch(/Usage \$[\d,]+ .*?\$\d+\.\d\d \/ 1M tokens .*?[↑↓] \d+%/)
 		expect(text(html)).not.toMatch(/~ \$\d+\.\d\d \/ 1M/)
-		expect(html).toContain('Priced dollars ÷ (tokens of the priced rows ÷ 1M)')
-		expect(html).toContain('this is exact')
+		expect(html).toContain('Priced dollars per 1M priced tokens')
+		expect(html).not.toContain('An estimate')
 	})
 
 	test('a partly priced row makes the rate an estimate: the ~ mark and the popover say so', () => {
 		const html = render({ partlyPriced: true })
 		expect(text(html)).toMatch(/~ \$\d+\.\d\d \/ 1M tokens/)
-		expect(html).toContain('this is an estimate')
+		expect(html).toContain('An estimate: some rows are partly priced.')
 	})
 
-	test('the rate stays in dollars in Tokens mode, and is absent when nothing is priced', () => {
-		expect(text(render({ unit: 'tokens' }))).toMatch(/\$\d+\.\d\d \/ 1M tokens/)
+	test('the rate is a dollar figure, so Tokens mode leaves it out, and so does a range with nothing priced', () => {
+		expect(text(render({ unit: 'tokens' }))).not.toContain('/ 1M tokens')
 		expect(text(render({ harnesses: ['codex'] }))).not.toContain('/ 1M tokens')
+	})
+
+	test('in dollars, a harness with no price is in neither chart: the bars and the running total skip it', () => {
+		const html = render()
+		expect(html).not.toMatch(/data-band="codex"|data-bucket[^>]*codex/)
+		expect(text(html)).not.toMatch(/Codex \$0/)
 	})
 
 	test('Tokens mode adds the token mix', () => {
