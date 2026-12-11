@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import {
 	discoverClaudeFiles,
 	parseClaudeFile,
@@ -9,6 +11,7 @@ import {
 import { syncCodexCache, type CodexSyncResult, type SyncCodexOptions } from './codex-sync.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
 import { openOpencode, opencodeEnabled, type DiscoveredOpencodeSession, type OpencodeAdapterOptions, type ParsedOpencodeSession } from './adapters/opencode.ts'
+import { discoverOmpFiles, isOmpSessionFile, ompEnabled, readOmpSession, resolveOmpDir, type DiscoveredOmpFile, type OmpAdapterOptions, type ParsedOmpSession } from './adapters/omp.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import {
 	collectGitTrailerEvidence,
@@ -82,7 +85,7 @@ export interface SyncClaudeOptions extends ClaudeAdapterOptions, OrcaAdapterOpti
 	readonly includeDispatches?: boolean
 }
 
-export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, AntigravityAdapterOptions, OpencodeAdapterOptions {
+export interface SyncCacheOptions extends SyncClaudeOptions, CacheStoreOptions, AntigravityAdapterOptions, OpencodeAdapterOptions, OmpAdapterOptions {
 	readonly rebuild?: boolean
 	readonly includeJournal?: boolean
 	readonly store?: CacheStore
@@ -1232,10 +1235,97 @@ export async function syncOpencodeCache(store: CacheStore, options: SyncCacheOpt
 	}
 }
 
-/** The harnesses read beside Claude: Antigravity, then opencode. */
+export interface OmpSyncResult {
+	readonly skipped: boolean
+	readonly filesScanned: number
+	readonly filesChanged: number
+	readonly filesRemoved: number
+}
+
+const SKIPPED_OMP_SYNC: OmpSyncResult = { skipped: true, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
+
+/** Files whose size or mtime moved since the cache read them, and cached files no longer on disk. */
+function ompChanged(discovered: readonly DiscoveredOmpFile[], cached: ReadonlyMap<string, SourceFileRecord>): { changed: DiscoveredOmpFile[]; removed: string[] } {
+	const seen = new Set(discovered.map((file) => file.relPath))
+	const changed = discovered.filter((file) => {
+		const record = cached.get(file.relPath)
+		if (record !== undefined) return record.size !== file.size || record.mtime !== file.mtimeMs
+		// A side log (`changes.jsonl`) is never cached, so it is checked by its first lines on every pass instead of read whole.
+		return isOmpSessionFile(file.absPath)
+	})
+	return { changed, removed: [...cached.keys()].filter((path) => !seen.has(path)) }
+}
+
+/**
+ * A task OMP ran in an isolated copy (`~/.omp/wt/<id>/<repo>`, a checkout with no remote) takes the repo of the nearest
+ * session above it, and so does any task whose own cwd no longer resolves. The copy's folder is not a worktree name.
+ */
+function withOmpRepo(parsed: CacheClaudeFileInput, omp: ParsedOmpSession, resolveRepoOf: RepoResolver): CacheClaudeFileInput {
+	const own = dominantCwd(parsed.requests)
+	const fromAncestors = omp.ancestorCwds.map((cwd) => ({ ...resolveRepoOf(cwd), worktree: null }))
+	const candidates = omp.isolated ? [...fromAncestors, resolveRepoOf(own)] : [resolveRepoOf(own), ...fromAncestors]
+	const ref = candidates.find((candidate) => candidate.resolution !== 'none') ?? candidates[0]!
+	return { ...parsed, thread: { ...parsed.thread, ...repoFieldsOf(ref) } }
+}
+
+/**
+ * Keeps the OMP rows current. Each session file is one source file, changed when its size or mtime moves. Files are read
+ * inside the write lock, so nothing read before an await is written after it. A directory named explicitly that does
+ * not exist throws; a missing default directory (OMP not installed) skips the pass.
+ */
+export async function syncOmpCache(store: CacheStore, options: SyncCacheOptions = {}): Promise<OmpSyncResult> {
+	if (!ompEnabled(options)) return SKIPPED_OMP_SYNC
+	const dir = resolveOmpDir(options)
+	if (!existsSync(join(dir, 'sessions'))) return SKIPPED_OMP_SYNC
+	const first = ompChanged(discoverOmpFiles(dir), store.getSourceFiles('omp'))
+	if (first.changed.length === 0 && first.removed.length === 0) return { skipped: false, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
+	let result: OmpSyncResult = SKIPPED_OMP_SYNC
+	await store.withWriteLock(async (writer) => {
+		const discovered = discoverOmpFiles(dir)
+		const { changed, removed } = ompChanged(discovered, writer.getSourceFiles('omp'))
+		const resolveRepoOf = createSyncRepoResolver(options)
+		const filesRemoved = removed.length === 0 ? 0 : writer.removeSourceFiles(removed)
+		let filesChanged = 0
+		for (const [i, file] of changed.entries()) {
+			const parsed: ParsedOmpSession | null = readOmpSession(file)
+			if (parsed !== null) {
+				writer.replaceClaudeFile(
+					withOmpRepo(
+						{
+							sourcePath: file.relPath,
+							size: file.size,
+							mtimeMs: file.mtimeMs,
+							metaSize: null,
+							metaMtimeMs: null,
+							thread: parsed.thread,
+							requests: parsed.requests,
+							additions: [],
+							catalogs: [],
+							skillInvocations: [],
+							catalogStats: NO_CATALOG_STATS,
+							prefixMutations: [],
+							costStates: parsed.costStates,
+							timeline: parsed.timeline,
+							parseErrors: [],
+						},
+						parsed,
+						resolveRepoOf,
+					),
+				)
+				filesChanged += 1
+			}
+			if ((i + 1) % 16 === 0) await yieldToEventLoop()
+		}
+		result = { skipped: false, filesScanned: discovered.length, filesChanged, filesRemoved }
+	}, { signal: options?.signal })
+	return result
+}
+
+/** The harnesses read beside Claude: Antigravity, opencode, then OMP. */
 async function syncOtherHarnesses(store: CacheStore, options: SyncCacheOptions | undefined): Promise<void> {
 	if (antigravityEnabled(options ?? {})) await syncAntigravity(store, options)
 	await syncOpencodeCache(store, options)
+	await syncOmpCache(store, options)
 }
 
 /** Keeps `statusline.jsonl` to 30 days. A file that cannot be trimmed (locked, read-only) is left for the next pass. */

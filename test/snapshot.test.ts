@@ -37,6 +37,7 @@ import { registerSnapshotHandlers, snapshotContext } from '../src/plugin/snapsho
 import { SYNC_THREAD_ROLE, type ThreadJob, type ThreadReply, type ThreadResponse } from '../src/plugin/sync-thread.ts'
 import { RolloutBuilder, UUID_A, writeRollout } from './fixtures/codex.ts'
 import { createClaudeFixture } from './fixtures/make.ts'
+import { writeOmpFixture } from './fixtures/omp.ts'
 
 const T0 = Date.UTC(2026, 10, 20, 12)
 const MIN = 60_000
@@ -844,7 +845,7 @@ test('tool calls from different harnesses that share an id both count', () => {
 
 // ---------- the sync thread, driven directly ----------
 
-test('sync thread: the snapshot reads Codex while the Ledger views stay on Claude, and a price change alone rebuilds it', async () => {
+test('sync thread: the snapshot reads Codex and OMP while the Ledger views stay on Claude, and a price change alone rebuilds it', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'agent-ledger-snapshot-thread-'))
 	const dirs = {
 		AGENT_LEDGER_HOME: join(root, 'ledger'),
@@ -853,10 +854,12 @@ test('sync thread: the snapshot reads Codex while the Ledger views stay on Claud
 		AGENT_LEDGER_ORCA_DIR: join(root, 'orca'),
 		AGENT_LEDGER_GEMINI_DIR: join(root, 'gemini'),
 		AGENT_LEDGER_OPENCODE_DIR: join(root, 'opencode'),
+		AGENT_LEDGER_OMP_DIR: join(root, 'omp'),
 		AGENT_LEDGER_CLAUDE_JSON: join(root, 'claude.json'),
 	}
 	for (const dir of Object.values(dirs)) if (!dir.endsWith('.json')) mkdirSync(dir, { recursive: true })
 	createClaudeFixture(dirs.AGENT_LEDGER_CLAUDE_DIR)
+	writeOmpFixture(dirs.AGENT_LEDGER_OMP_DIR, join(root, 'omp-repo'), join(root, 'omp-wt'))
 	writeRollout(join(dirs.AGENT_LEDGER_CODEX_HOME, '.codex', 'sessions'), UUID_A, new RolloutBuilder(UUID_A).meta(0).turn(1).request(2, { input: 1_000, cached: 0, output: 10 }).text())
 	const worker = new Worker(new URL('../src/plugin/sync-thread.ts', import.meta.url), {
 		workerData: { role: SYNC_THREAD_ROLE, generation: 0, seq: 0 },
@@ -877,10 +880,18 @@ test('sync thread: the snapshot reads Codex while the Ledger views stay on Claud
 		assert.equal(first.changed, true)
 		const core = await send<'snapshot'>({ type: 'snapshot', part: 'core', known: null })
 		assert.ok(core.version !== null && core.part?.part === 'core')
-		assert.deepEqual([...(core.part as CorePart).dims.harness].sort(), ['claude', 'codex'], first.logs.join('\n'))
+		const corePart = core.part as CorePart
+		assert.deepEqual([...corePart.dims.harness].sort(), ['claude', 'codex', 'omp'], first.logs.join('\n'))
+		const omp = corePart.dims.harness.indexOf('omp')
+		const ompRows = corePart.daily.harness.flatMap((h, i) => (h === omp ? [i] : []))
+		const ompUsd = ompRows.reduce((sum, i) => sum + corePart.daily.usd[i]!, 0)
+		// The ledger's table, not OMP's own cost: Opus 0.032 + cache warm 0.00102 + errored call 0.00004 + gpt-6-astra 0.0035.
+		assert.ok(Math.abs(ompUsd - 0.03656) < 1e-6, `OMP priced at ${ompUsd}`)
+		assert.ok(ompRows.some((i) => corePart.daily.unpriced[i]! > 0), 'a model the table does not list stays unpriced')
 		const summary = await send<'view'>({ type: 'view', query: { name: 'summary', by: 'tool', unusedOnly: false, range: ALL_TIME_RANGE, workspacePath: null, nowMs: Date.now() } })
 		const viewJson = JSON.stringify(summary.view)
 		assert.ok(!viewJson.includes('gpt-synthetic-1'), 'the Ledger views read no Codex rows')
+		assert.ok(!viewJson.includes('unlisted-model'), 'the Ledger views read no OMP rows')
 
 		const quiet = await send<'tick'>({ type: 'tick', force: false })
 		assert.equal(quiet.changed, false, 'nothing changed: the snapshot stands')
