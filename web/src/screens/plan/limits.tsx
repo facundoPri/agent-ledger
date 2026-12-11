@@ -238,16 +238,16 @@ function ModelCapLine({ c, now, timeZone }: { c: ModelCapGauge; now: number; tim
 			</span>
 			<Meter used={c.used} pace={c.pace} tone={c.tone} label={`${c.model} weekly cap used`} />
 			<span className="text-right text-[13px] font-semibold tabular-nums">
-				{c.holds ? (
+				{c.holds || c.used >= 100 ? (
 					percent
 				) : (
-					<Basis kind="sample" explain={`Read ${duration(Math.max(0, now - c.at))} ago; a cap only fills until its reset, so it is at least this now.`}>
-						≥{percent}
+					<Basis kind="floor" explain={`Read ${duration(Math.max(0, now - c.at))} ago; a cap only rises until it resets.`}>
+						{percent}
 					</Basis>
 				)}
 			</span>
 			<span className="text-right text-xs text-muted-foreground tabular-nums">
-				{c.used >= 100 ? <span className="font-medium text-foreground">used up, resets {clock(c.resetsAt, now, timeZone)}</span> : c.holds ? `resets ${clock(c.resetsAt, now, timeZone)}` : `as of ${clock(c.at, now, timeZone)}`}
+				{c.used >= 100 ? <span className="font-medium text-foreground">used up, resets {clock(c.resetsAt, now, timeZone)}</span> : `resets ${clock(c.resetsAt, now, timeZone)}`}
 			</span>
 		</>
 	)

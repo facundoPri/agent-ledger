@@ -65,8 +65,8 @@ describe('Plan', () => {
 		expect(windows).not.toMatch(/\d+%/)
 		expect(t).not.toMatch(/~|estimated/)
 		// The Fable cap of the same old reading is a floor, with when it was read.
-		expect(t).toMatch(/Fable ≥41% .* as of \d\d:\d\d/)
-		expect(html).toContain('a cap only fills until its reset')
+		expect(t).toMatch(/Fable ≥ ?41%.* resets /)
+		expect(html).toContain('a cap only rises until it resets')
 	})
 
 	test('with no reading at all the Claude row shows no meter and no number', () => {

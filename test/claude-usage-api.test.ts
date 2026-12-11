@@ -308,6 +308,8 @@ test('a weekly cap on one model is kept from limits[], survives the file round t
 		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 6 * MIN, fetch: fakeFetch(() => json({ ...ANSWER, limits: more })).fetch, readToken: token })
 		assert.equal(readUsageApiLines(home).length, 2, 'the windows held still, the cap moved: a new line')
 		assert.equal(usageApiModelCaps(readUsageApiLines(home), NOW + 7 * MIN)!.caps[0]!.usedPercent, 25)
+		await refreshClaudeUsageApi({ ledgerHome: home, nowMs: NOW + 12 * MIN, fetch: fakeFetch(() => json({ ...ANSWER, five_hour: { ...ANSWER.five_hour, utilization: 20 } })).fetch, readToken: token })
+		assert.equal(usageApiModelCaps(readUsageApiLines(home), NOW + 13 * MIN), null, 'a newest answer without limits brings no older cap back')
 	})
 })
 

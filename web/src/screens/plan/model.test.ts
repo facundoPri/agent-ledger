@@ -296,6 +296,8 @@ describe('model caps', () => {
 		expect(modelCapGauges(reading(old), null, NOW)[0]!.holds).toBe(false)
 		const weekly = windowOf({ windowMinutes: 10080, reading: { usedPercent: 50, at: old, source: 'statusline' } })
 		expect(modelCapGauges(reading(old), weekly, NOW)[0]!.holds).toBe(true)
+		const newerWeekly = windowOf({ windowMinutes: 10080, reading: { usedPercent: 50, at: old + MIN, source: 'statusline' } })
+		expect(modelCapGauges(reading(old), newerWeekly, NOW)[0]!.holds).toBe(false)
 		expect(modelCapGauges(undefined, null, NOW)).toEqual([])
 	})
 

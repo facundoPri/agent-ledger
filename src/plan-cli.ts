@@ -23,7 +23,7 @@ export interface PlanData {
 	readonly subscriptions: readonly Subscription[]
 	/** Where each window's freshest reading came from, or `estimated` when none exists. */
 	readonly windowsSource: { readonly claude: ClaudeWindowsSourceView }
-	/** Claude's weekly caps on one model (Fable), the newest reading, with caps past their reset left out. Absent in older answers. */
+	/** Claude's weekly caps on one model (Fable), the newest reading. The panel drops a cap past its reset. Absent in older answers. */
 	readonly claudeModelCaps?: ModelCapsReading | null
 	readonly errors: PlanErrors
 }
@@ -110,9 +110,7 @@ export function buildPlanData(spend: PlanSpend, sources: PlanSources, nowMs: num
 			: buildPlanView({ provider: 'codex', samples: sources.codexSamples, spend: spend.byProvider.get('codex') ?? EMPTY_SPEND, nowMs })
 	const budget = buildBudgetView({ spend: spend.all, cap: sources.cap, nowMs, timeZone })
 	const subscriptions = detectSubscriptions({ nowMs, sources: sources.subscriptionSources, codexSamples: sources.codexSamples, lastRequestAt: spend.lastRequestAt, cap: sources.cap })
-	const caps = sources.subscriptionSources.claudeModelCaps
-	const claudeModelCaps = caps === null ? null : { ...caps, caps: caps.caps.filter((c) => c.resetsAt > nowMs) }
-	return { claude, codex, budget, subscriptions, windowsSource: { claude: claudeWindowsSource(sources.claudeSamples, nowMs) }, claudeModelCaps, errors: sources.errors }
+	return { claude, codex, budget, subscriptions, windowsSource: { claude: claudeWindowsSource(sources.claudeSamples, nowMs) }, claudeModelCaps: sources.subscriptionSources.claudeModelCaps, errors: sources.errors }
 }
 
 export function localTimeZone(): string {

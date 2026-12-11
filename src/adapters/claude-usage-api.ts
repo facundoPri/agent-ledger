@@ -385,16 +385,13 @@ export function usageApiSamples(lines: readonly UsageApiLine[], account: string,
 	return samples.sort((a, b) => a.at - b.at || a.windowMinutes - b.windowMinutes)
 }
 
-/** The model caps of the newest stored line that carries them, confirmed as late as its `seen_at`. */
+/** The model caps of the newest stored line, confirmed as late as its `seen_at`; `null` when that line carries none, so an older cap never comes back. */
 export function usageApiModelCaps(lines: readonly UsageApiLine[], nowMs: number): ModelCapsReading | null {
-	for (let i = lines.length - 1; i >= 0; i -= 1) {
-		const line = lines[i]!
-		const at = Math.min(line.seen_at ?? line.at, nowMs)
-		if (line.at > nowMs || nowMs - at > STATUSLINE_RETENTION_MS) continue
-		if (line.model_weekly === undefined) continue
-		return { at, source: 'usage_api', caps: line.model_weekly.map((c) => ({ model: c.model, usedPercent: c.used_percentage, resetsAt: c.resets_at })) }
-	}
-	return null
+	const line = lines.findLast((l) => l.at <= nowMs)
+	if (line === undefined || line.model_weekly === undefined) return null
+	const at = Math.min(line.seen_at ?? line.at, nowMs)
+	if (nowMs - at > STATUSLINE_RETENTION_MS) return null
+	return { at, source: 'usage_api', caps: line.model_weekly.map((c) => ({ model: c.model, usedPercent: c.used_percentage, resetsAt: c.resets_at })) }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
