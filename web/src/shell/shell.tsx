@@ -72,7 +72,8 @@ function useMinute(): number {
 	return now
 }
 
-const isTools = (route: Route): boolean => route.kind === 'screen' && route.screen === 'tools'
+/** The list screens read the range; Tools reads its own daily part, and a detail (a session, a call) no range. */
+const readsCut = (route: Route): boolean => route.kind === 'screen' && route.screen !== 'tools'
 
 export function Shell({ route, filters, today, snapshot, core, onFilters }: ShellProps) {
 	const plan = usePlan()
@@ -82,7 +83,7 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 	const base = resolveFilters(snapshot, filters, today, windows)
 	const span = base.range.window
 	// With a window preset, the screens get `core` cut to the window from the hourly part (Tools keeps its own daily part).
-	const hourly = useSnapshotPart('hourly', span !== undefined)
+	const hourly = useSnapshotPart('hourly', span !== undefined && readsCut(route))
 	const hourlyPart = span !== undefined && hourly.kind === 'ready' ? hourly.part : null
 	const cutRange = base.range
 	const cut = useMemo(
@@ -97,7 +98,7 @@ export function Shell({ route, filters, today, snapshot, core, onFilters }: Shel
 	const screenProps: ScreenProps = { route, filters: resolved, snapshot: cutSnapshot ?? snapshot, core: cut ?? core, wholeCore: core, shellHourly: hourlyPart, plan, today, onFilters }
 	const savedWindow = filters.range.kind === 'preset' && isWindowPreset(filters.range.preset)
 	const waiting: ReactNode =
-		route.kind === 'settings' || isTools(route)
+		!readsCut(route)
 			? null
 			: savedWindow && plan.kind === 'loading'
 				? 'Loading the plan’s windows…'

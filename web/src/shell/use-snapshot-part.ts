@@ -47,6 +47,11 @@ export function watchSnapshotPart<N extends SnapshotPartName>(source: Pick<Panel
  */
 export function useSnapshotPart<N extends SnapshotPartName>(name: N, enabled = true): PartState<N> {
 	const [held, setHeld] = useState<{ readonly name: N; readonly state: PartState<N> }>({ name, state: { kind: 'loading' } })
-	useEffect(() => (enabled ? watchSnapshotPart(host, name, (state) => setHeld({ name, state })) : undefined), [name, enabled])
+	useEffect(() => {
+		if (!enabled) return
+		// What was held before the pause may be old: wait for the new answer.
+		setHeld({ name, state: { kind: 'loading' } })
+		return watchSnapshotPart(host, name, (state) => setHeld({ name, state }))
+	}, [name, enabled])
 	return enabled && held.name === name ? held.state : { kind: 'loading' }
 }
