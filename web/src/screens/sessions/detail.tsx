@@ -29,7 +29,7 @@ import {
 import { clock, dateSpan, formatDuration, sessionLabel, type SessionRow } from './list-model'
 import { rowRangeToStretch, stretchRows, stretchToRowRange, stretchTotals, type Stretch } from './stretch'
 import { Timeline } from './timeline'
-import { AddedAmount, Amount, CARRY_EXPLAIN, Chip, Count, Figure, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
+import { AddedAmount, Amount, CARRY_EXPLAIN, Chip, Count, Figure, Fold, IN_EXPLAIN, OUT_EXPLAIN, RowBar, SectionLevel, SectionTitle, ShowMore, Term, tok } from './ui'
 import { Seg } from '../plan/ui'
 
 export interface DetailProps {
@@ -96,10 +96,22 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 				<Timeline detail={d} views={views} subagents={subagents} palette={palette} unit={unit} onCall={openCall} onRequest={openRequest} onGroup={openGroup} stretch={stretch} onStretch={setStretch} />
 			</section>
 			<ContextSection detail={d} views={views} unit={unit} openRequest={openRequest} stretch={stretch} onStretch={setStretch} />
-			<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
-			<SkillsSection detail={d} stretch={stretch} />
-			<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
-			{subagents.length > 0 && <SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={openSubagent} />}
+			<div className="-mt-3 flex flex-col">
+				<Fold>
+					<ToolsSection detail={d} openCall={openCall} stretch={stretch} />
+				</Fold>
+				<Fold>
+					<SkillsSection detail={d} stretch={stretch} />
+				</Fold>
+				<Fold>
+					<ModelsSection detail={d} views={views} unit={unit} palette={palette} stretch={stretch} />
+				</Fold>
+				{subagents.length > 0 && (
+					<Fold>
+						<SubagentsSection rows={subagents} unit={unit} palette={palette} onOpen={openSubagent} />
+					</Fold>
+				)}
+			</div>
 		</article>
 		</SectionLevel.Provider>
 	)

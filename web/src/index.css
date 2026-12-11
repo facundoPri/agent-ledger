@@ -144,6 +144,30 @@
 		outline: 2px solid var(--ring);
 		outline-offset: 1px;
 	}
+	/* A closed Fold keeps its title row (and what it says) and hides the rest and its view toggles. */
+	.fold:empty {
+		display: none;
+	}
+	.fold {
+		border-top: 1px solid var(--border);
+		padding-block: 6px;
+	}
+	.fold:last-child {
+		border-bottom: 1px solid var(--border);
+	}
+	.fold > section > div:first-child {
+		margin-bottom: 0;
+	}
+	.fold[data-open] > section > div:first-child {
+		margin-bottom: 8px;
+	}
+	.fold[data-open] {
+		padding-bottom: 14px;
+	}
+	.fold:not([data-open]) > section > :not(:first-child),
+	.fold:not([data-open]) > section > div:first-child [role='group'] {
+		display: none;
+	}
 	.num {
 		font-variant-numeric: tabular-nums;
 	}
