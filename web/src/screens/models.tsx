@@ -40,7 +40,7 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 			) : (
 				<>
 					{/* The effort key sits above the bars it names, so a narrow segment that drops its label is read at a glance. */}
-					<div className="num -mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+					<div className="num flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
 						<span className="font-medium text-foreground">Effort</span>
 						<Legend items={used.flatMap((e) => efforts.get(e) ?? [])} />
 						<EffortCoverage known={view.effortKnown} requests={view.requests} />

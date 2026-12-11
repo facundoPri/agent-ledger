@@ -31,7 +31,7 @@ function Search({ filter }: { filter: SessionsFilter }) {
 			<input
 				type="search"
 				value={text}
-				placeholder="Search name, repo, worktree, PR"
+				placeholder="Search name, repo, PR"
 				onChange={(e) => {
 					const next = e.target.value
 					setText(next)

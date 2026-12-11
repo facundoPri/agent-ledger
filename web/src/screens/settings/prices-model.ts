@@ -6,11 +6,11 @@ import type { ResolvedFilters } from '@/shell/snapshot'
 
 /** The columns in table order. `cacheRead` is "cached input". */
 export const RATE_COLUMNS: readonly { readonly tier: PriceTier; readonly label: string; readonly short: string }[] = [
-	{ tier: 'input', label: 'Input', short: 'Input' },
+	{ tier: 'input', label: 'Input', short: 'In' },
 	{ tier: 'cacheRead', label: 'Cache read', short: 'Read' },
-	{ tier: 'cacheWrite5m', label: 'Write 5m', short: 'Write 5m' },
-	{ tier: 'cacheWrite1h', label: 'Write 1h', short: 'Write 1h' },
-	{ tier: 'output', label: 'Output', short: 'Output' },
+	{ tier: 'cacheWrite5m', label: 'Write 5m', short: 'W 5m' },
+	{ tier: 'cacheWrite1h', label: 'Write 1h', short: 'W 1h' },
+	{ tier: 'output', label: 'Output', short: 'Out' },
 ]
 
 /** Same bound the worker enforces. */

@@ -340,7 +340,7 @@ function RateGrid({ row, ctx }: { row: ModelRow; ctx: RowContext }) {
 		<div className="grid items-end gap-x-1" style={{ gridTemplateColumns: `${long === null ? '' : 'auto '}repeat(${columns.length}, minmax(0, 1fr))` }}>
 			{long !== null && <span />}
 			{columns.map((c) => (
-				<span key={c.tier} aria-hidden className="pr-1.5 text-right text-[11px] leading-4 text-muted-foreground">
+				<span key={c.tier} aria-hidden title={c.label} className="pr-1.5 text-right text-[11px] leading-4 whitespace-nowrap text-muted-foreground">
 					{c.short}
 				</span>
 			))}
