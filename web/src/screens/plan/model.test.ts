@@ -3,7 +3,7 @@ import type { WindowBurndown } from '../../../../src/engine/plan.ts'
 import type { IsoDay } from '@/shell/filters'
 import { planFixture } from './fixtures'
 import { topSessions } from './where'
-import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourRows, limitsOf, periodOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
+import { allocate, allocatedText, tokensByModel, aggOf, burndownOf, coreRows, gaugeOf, heatCells, hourCells, hourRows, limitsOf, periodOf, spendingSubscriptions, usageTotals, type UsageRow } from './model'
 import { ratePer1M, rateChange } from '@/shell/rate'
 import { HOUR_MS } from './time'
 
@@ -247,6 +247,20 @@ describe('usage', () => {
 		const f = filter('2026-11-01', '2026-11-26')
 		expect(heatCells(hours, f, 'usd').flat().reduce((a, b) => a + b, 0)).toBe(0)
 		expect(heatCells(hours, f, 'tokens')[0]![14]).toBe(800)
+	})
+
+	test('by hour of day, each model sums in its local hour, in the unit, under the group key', () => {
+		const at = new Date(2026, 10, 23, 14).getTime()
+		const hours = [
+			{ ...row('2026-11-23', 's', 2, 800), at, model: 'opus' },
+			{ ...row('2026-11-24', 's', 3, 200), at: at + 24 * HOUR_MS, model: 'opus' },
+			{ ...row('2026-11-24', 's', null, 100), at: at + 24 * HOUR_MS, model: 'gemini' },
+		]
+		const f = filter('2026-11-01', '2026-11-26')
+		const group = (m: string) => (m === 'gemini' ? 'other models' : m)
+		expect(hourCells(hours, f, 'usd', group)[14]).toEqual({ opus: 5 })
+		expect(hourCells(hours, f, 'tokens', group)[14]).toEqual({ opus: 1000, 'other models': 100 })
+		expect(hourCells(hours, f, 'tokens', group)[13]).toEqual({})
 	})
 })
 
