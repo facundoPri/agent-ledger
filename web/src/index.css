@@ -121,11 +121,11 @@
 	--radius-lg: var(--radius);
 	--radius-xl: calc(var(--radius) + 4px);
 	/* The root is 13px, so rem sizes would shrink text-xs to 9.75px, under the 11px marks. Fixed px keep one scale:
-	   11 marks, 12 secondary, 13 body, 15 titles. */
-	--text-xs: 12px;
-	--text-xs--line-height: 16px;
-	--text-sm: 13px;
-	--text-sm--line-height: 18px;
+	   11 marks and secondary, 12 small, 13 body, 15 titles. */
+	--text-xs: 11px;
+	--text-xs--line-height: 15px;
+	--text-sm: 12px;
+	--text-sm--line-height: 17px;
 	--font-sans: var(--font-sans-stack);
 	--font-mono: var(--font-mono-stack);
 }
