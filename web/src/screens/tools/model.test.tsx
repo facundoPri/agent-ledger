@@ -237,6 +237,28 @@ describe('ToolsView', () => {
 		expect(html).toMatch(/no price · (<!-- -->)?[\d.]+K tok/)
 	})
 
+	/** The visible text of each row's narrow block, tooltips left out. */
+	const narrowRows = (html: string) =>
+		html
+			.replaceAll('<!-- -->', '')
+			.split('role="listitem"')
+			.slice(1)
+			.map((row) => row.slice(row.indexOf('min-[900px]:hidden')).replace(/<div[^>]*role="tooltip"[\s\S]*?<\/div>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+
+	test('a narrow row names every figure: total time, calls, median, failed and context cost', () => {
+		const first = narrowRows(render(['claude'], 'usd'))[0]!
+		expect(first).toMatch(/hidden"> \S+ [\dhms ]+ in total [\d,]+ calls? ~[\dhms. ]+ median (&lt;)?\d+% failed ~ ?\$[\d.,]+ context cost/)
+		expect(narrowRows(render(['claude'], 'tokens'))[0]).toMatch(/[\d.]+[KM] tok context cost/)
+		expect(narrowRows(render(['claude'], 'tokens'))[0]).not.toContain('$')
+	})
+
+	test('a narrow row leaves out a median it does not have and a context cost of zero, and says "1 call"', () => {
+		const p = part([{ day: '2026-11-02', cls: 'ls', durations: [], calls: 1, contextTokens: 0, contextUsd: 0 }])
+		const row = narrowRows(renderToString(<ToolsView part={p} today={day('2026-11-27')} filters={{ range: { from: day('2026-11-01'), to: day('2026-11-27') }, harnesses: new Set(['claude']), repo: { kind: 'all' }, unit: 'usd', priced: true }} />))[0]!
+		expect(row).toContain('1 call ')
+		expect(row).not.toMatch(/median|context cost/)
+	})
+
 	test('tokens mode shows context cost in tokens', () => {
 		expect(render(['claude'], 'tokens')).toMatch(/K tok|M tok/)
 	})
