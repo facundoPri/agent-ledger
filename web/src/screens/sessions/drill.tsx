@@ -211,10 +211,17 @@ export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDri
 						<Facts
 							rows={[
 								['Arguments', c.inputTokens === null ? 'unknown' : <CostLine usd={c.inputUsd} tokens={c.inputTokens} unit={unit} note="written by the model" explain={IN_EXPLAIN} />],
-								['Result', <CostLine usd={c.resultUsd} tokens={c.resultTokens} unit={unit} note="read into the context" explain={OUT_EXPLAIN} />],
+								[
+									'Result',
+									c.firstReadBy === null ? (
+										<span className="text-muted-foreground">{unit === 'tokens' ? `${tok(c.resultTokens)} tok, ` : ''}not read by a later request</span>
+									) : (
+										<CostLine usd={c.resultUsd} tokens={c.resultTokens} unit={unit} note="read into the context" explain={OUT_EXPLAIN} />
+									),
+								],
 								c.carriedBy > 0 && [
 									'Carried',
-									<CostLine usd={c.carryUsd} tokens={c.carryTokens} unit={unit} note={`re-read by ${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`} explain="The result read again from cache in every later request of the thread, until a compaction drops it." />,
+									<CostLine usd={c.carryUsd} tokens={c.carryTokens} unit={unit} note={`read again from cache by ${c.carriedBy.toLocaleString('en-US')} later request${c.carriedBy === 1 ? '' : 's'}`} explain="The result read again from cache in every later request of the thread, until a compaction drops it." />,
 								],
 							]}
 						/>
@@ -225,7 +232,6 @@ export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDri
 								rows={[
 									['Requests', c.spawned.requests.toLocaleString('en-US')],
 									[unit === 'usd' ? 'Cost' : 'Tokens', <Amount usd={c.spawned.usd} tokens={c.spawned.uncached + c.spawned.cacheRead + c.spawned.cacheWrite + c.spawned.output} unit={unit} unpriced={c.spawned.unpriced} />],
-									unit === 'tokens' && ['Of which', `${tok(c.spawned.cacheRead)} cache read · ${tok(c.spawned.cacheWrite)} cache write · ${tok(c.spawned.uncached)} uncached · ${tok(c.spawned.output)} output`],
 									hrefRequest !== null && c.spawned.firstRequest !== null && ['Open', request(c.spawned.firstRequest, 'its first request')],
 								]}
 							/>
@@ -250,10 +256,7 @@ export function CallDrill({ state, unit, hrefRequest, onClose, footer }: CallDri
 
 /** The call's two headline figures: how long it ran and what it cost in the chosen unit, arguments, result and carry together. */
 function CallLead({ c, unit }: { c: SpanDetail; unit: Unit }) {
-	const tokens = (c.inputTokens ?? 0) + c.resultTokens + c.carryTokens
-	const parts = [c.inputTokens === null ? null : c.inputUsd, c.resultUsd, c.carriedBy > 0 ? c.carryUsd : null]
-	const priced = parts.filter((v): v is number => v !== null)
-	const usd = priced.length === 0 ? null : priced.reduce((s, v) => s + v, 0)
+	const { tokens, usd } = callCost(c)
 	return (
 		<div className="mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1">
 			<span>
@@ -261,20 +264,42 @@ function CallLead({ c, unit }: { c: SpanDetail; unit: Unit }) {
 			</span>
 			<span>
 				<span className="text-[22px] leading-tight font-semibold">
-					~<Amount usd={usd} tokens={tokens} unit={unit} />
+					{unit === 'usd' && usd !== null && usd < 0.005 ? '' : '~'}
+					<CostAmount usd={usd} tokens={tokens} unit={unit} />
 				</span>{' '}
-				<span className="text-xs text-muted-foreground">in context, estimated</span>
+				<span className="text-xs text-muted-foreground">in context</span>
 			</span>
+			{c.spawned !== null && (
+				<span>
+					<span className="text-[22px] leading-tight font-semibold">
+						<Amount usd={c.spawned.usd} tokens={c.spawned.uncached + c.spawned.cacheRead + c.spawned.cacheWrite + c.spawned.output} unit={unit} unpriced={c.spawned.unpriced} />
+					</span>{' '}
+					<span className="text-xs text-muted-foreground">{c.spawned.threads === 1 ? 'its thread' : 'its threads'}</span>
+				</span>
+			)}
 		</div>
 	)
+}
+
+/** The parts of a call's cost that exist: its arguments when their length is known, its result once read, its carry. No dollars when any part lacks a price, so a partial sum never reads as the whole. */
+export function callCost(c: SpanDetail): { tokens: number; usd: number | null } {
+	const parts = [c.inputTokens === null ? null : { tokens: c.inputTokens, usd: c.inputUsd }, c.firstReadBy === null ? null : { tokens: c.resultTokens, usd: c.resultUsd }, c.carriedBy > 0 ? { tokens: c.carryTokens, usd: c.carryUsd } : null].filter((p) => p !== null)
+	const tokens = parts.reduce((s, p) => s + p.tokens, 0)
+	const usd = parts.some((p) => p.usd === null && p.tokens > 0) ? null : parts.reduce((s, p) => s + (p.usd ?? 0), 0)
+	return { tokens, usd }
+}
+
+/** Dollars or tokens, with "<$0.01" for a cost that rounds to zero. */
+function CostAmount({ usd, tokens, unit }: { usd: number | null; tokens: number; unit: Unit }) {
+	return unit === 'usd' && usd !== null && usd > 0 && usd < 0.005 ? '<$0.01' : <Amount usd={usd} tokens={tokens} unit={unit} />
 }
 
 /** One cost of the call in the chosen unit, with what it is after it. */
 function CostLine({ usd, tokens, unit, note, explain }: { usd: number | null; tokens: number; unit: Unit; note: string; explain: string }) {
 	return (
 		<span>
-			<Basis kind="estimated" explain={explain}>
-				{unit === 'usd' && usd !== null && usd > 0 && usd < 0.005 ? '<$0.01' : <Amount usd={usd} tokens={tokens} unit={unit} />}
+			<Basis kind="term" explain={explain}>
+				<CostAmount usd={usd} tokens={tokens} unit={unit} />
 			</Basis>{' '}
 			<span className="text-muted-foreground">{note}</span>
 		</span>

@@ -59,7 +59,7 @@ describe('the call drawer on Tools', () => {
 		const footer = <a href="#sessions/s1">Open session →</a>
 		const html = text(renderToString(<CallDrill state={{ kind: 'ready', answer: call, syncing: false }} unit="usd" hrefRequest={null} onClose={() => undefined} footer={footer} />))
 		expect(html).toContain('git log --oneline')
-		expect(html).toMatch(/Carried.*re-read by 3 later requests/)
+		expect(html).toMatch(/Carried.*read again from cache by 3 later requests/)
 		expect(html).not.toContain('Asked for by')
 		expect([...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1])).toEqual(['#sessions/s1'])
 	})
@@ -67,13 +67,33 @@ describe('the call drawer on Tools', () => {
 	test('leads with how long it took and what it cost, then splits the cost, in the chosen unit only', () => {
 		const render = (unit: 'usd' | 'tokens') => text(renderToString(<CallDrill state={{ kind: 'ready', answer: call, syncing: false }} unit={unit} hrefRequest={null} onClose={() => undefined} />)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 		const usd = render('usd')
-		expect(usd).toMatch(/9s took ~ \$0\.02 in context, estimated/)
-		expect(usd).toMatch(/Arguments ~ &lt;\$0\.01 .* written by the model Result ~ \$0\.01 .* read into the context Carried ~ \$0\.01 .* re-read by 3 later requests/)
+		expect(usd).toMatch(/9s took ~ \$0\.02 in context/)
+		expect(usd).toMatch(/Arguments &lt;\$0\.01 .* written by the model Result \$0\.01 .* read into the context Carried \$0\.01 .* read again from cache by 3 later requests/)
 		expect(usd).not.toMatch(/\d tok/)
 		const tokens = render('tokens')
 		expect(tokens).toMatch(/~ 4\.01K tok in context/)
-		expect(tokens).toMatch(/Arguments ~ 10 tok .* written by the model Result ~ 1\.00K tok .* read into the context Carried ~ 3\.00K tok/)
+		expect(tokens).toMatch(/Arguments 10 tok .* written by the model Result 1\.00K tok .* read into the context Carried 3\.00K tok/)
 		expect(tokens).not.toContain('$')
+	})
+
+	test('a part with no price leaves the lead in tokens with the no-price mark, never a partial dollar sum', () => {
+		const html = text(renderToString(<CallDrill state={{ kind: 'ready', answer: { ...call, resultUsd: null }, syncing: false }} unit="usd" hrefRequest={null} onClose={() => undefined} />))
+		expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toMatch(/~ 4\.01K tok .*in context/)
+		expect(html).toContain('data-basis="noPrice"')
+	})
+
+	test('a result no later request read says so instead of a price, and stays out of the lead', () => {
+		const unread = { ...call, firstReadBy: null, resultUsd: null, carriedBy: 0, carryTokens: 0, carryUsd: null }
+		const html = text(renderToString(<CallDrill state={{ kind: 'ready', answer: unread, syncing: false }} unit="usd" hrefRequest={null} onClose={() => undefined} />)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+		expect(html).toContain('Result not read by a later request')
+		expect(html).not.toContain('Carried')
+		expect(html).toMatch(/took &lt;\$0\.01 in context/)
+	})
+
+	test('a call that started a thread also leads with what that thread cost', () => {
+		const agent = { ...call, spawned: { threads: 1, requests: 14, uncached: 1000, cacheRead: 600_000, cacheWrite: 80_000, output: 2000, usd: 0.33, unpriced: 0, firstRequest: null } }
+		const html = text(renderToString(<CallDrill state={{ kind: 'ready', answer: agent, syncing: false }} unit="usd" hrefRequest={null} onClose={() => undefined} />)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+		expect(html).toMatch(/in context \$0\.33 its thread/)
 	})
 
 	test('in a session the requests stay links and there is no footer', () => {
