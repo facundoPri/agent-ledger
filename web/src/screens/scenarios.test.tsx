@@ -115,10 +115,11 @@ describe('first-run scenarios', () => {
 	})
 
 	test('max: the full ledger still shows both harnesses and the repos', () => {
-		// Rows go by how committed each window is, and repos by spend, both moving with the demo clock, so only presence is checked.
+		// Rows go by how committed each window is, which moves with the clock, so only presence is checked.
 		const plan = screen('max', '#plan')
 		expect(plan).toContain('Claude Max 20x')
 		expect(plan).toContain('Codex Pro')
+		// The demo's 30 days end today, so which repo leads changes with the date.
 		expect(screen('max', '#repos')).toMatch(/Spend by repo \$[\d,.]+ 1 (api|web|infra) /)
 	})
 })

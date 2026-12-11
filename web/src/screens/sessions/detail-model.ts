@@ -332,6 +332,40 @@ export function firstRebuild(d: SessionDetail, stretch: Stretch | null = null): 
 	return best === null ? null : (r.breakId[best] ?? r.id[best]!)
 }
 
+/** A row whose largest break rebuilt the cache. A compaction is its own mark, not a rebuild. */
+export const isRebuildRow = (d: SessionDetail, i: number): boolean => {
+	const c = d.requests.rows.breakCause[i]!
+	return d.totals.breakAnalysis && c >= 0 && d.requests.dims.cause[c] !== 'compaction'
+}
+
+/** A moment the Timeline marks over its lanes: a cache rebuild, a compaction or a model switch, on a request row of a main thread. */
+export interface TimelineMark {
+	readonly kind: 'rebuild' | 'compaction' | 'model'
+	readonly at: number
+	readonly row: number
+}
+
+/** The marks of the main threads, in that order of kinds. Model switches are the first main thread's, as in Models. */
+export function timelineMarks(d: SessionDetail, views: readonly ThreadView[]): TimelineMark[] {
+	const r = d.requests.rows
+	const out: TimelineMark[] = []
+	for (const v of views) {
+		if (v.role === 'subagent') continue
+		for (const row of v.rows) {
+			const at = r.at[row]
+			if (at === null || at === undefined) continue
+			if (isRebuildRow(d, row)) out.push({ kind: 'rebuild', at, row })
+			if (r.compactions[row]! > 0) out.push({ kind: 'compaction', at, row })
+		}
+	}
+	const main = views.find((v) => v.role !== 'subagent')
+	for (const m of main === undefined ? [] : modelSwitches(d, main.rows)) {
+		const at = r.at[m.row]
+		if (at !== null && at !== undefined) out.push({ kind: 'model', at, row: m.row })
+	}
+	return out
+}
+
 export const CAUSE_LABEL: Readonly<Record<string, string>> = {
 	ttl_expiry: 'after idle',
 	compaction: 'after compaction',
