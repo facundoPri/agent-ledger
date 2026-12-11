@@ -25,7 +25,7 @@ export function Ranking({ rows, unit, sort, onSort, palette, selected, total }: 
 	const title = SORT_TITLE[sort](unit)
 	return (
 		<section aria-label={title}>
-			<SectionTitle aside={<Chip title="A session counts whole, every day it ran, when any of it falls in the range. Plan and Models count only the days in the range.">whole</Chip>}>
+			<SectionTitle aside={<Chip title="Each session counts whole if any of it is in the range. Plan and Models count only the range.">whole</Chip>}>
 				{title}{' '}
 				<Count>
 					{rows.length.toLocaleString('en-US')} · <Amount usd={total.usd} tokens={total.tokens} unit={unit} unpriced={total.unpriced} unpricedTokens={total.unpricedTokens} />

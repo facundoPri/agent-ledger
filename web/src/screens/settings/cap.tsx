@@ -107,7 +107,7 @@ export function CapForm({ saved, save }: { saved: BudgetCap | null; save: (cap: 
 						spellCheck={false}
 						value={draft.amount}
 						disabled={busy}
-						placeholder={draft.unit === 'usd' ? '400' : '600M'}
+						placeholder={draft.unit === 'usd' ? 'e.g. 400' : 'e.g. 600M'}
 						aria-invalid={errors.amount !== undefined}
 						aria-describedby={errors.amount === undefined ? undefined : ids.amountError}
 						onChange={(e) => edit({ ...draft, amount: e.target.value })}
