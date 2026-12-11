@@ -80,6 +80,14 @@ describe('Plan', () => {
 		expect(t).not.toMatch(/~\d|estimated/)
 	})
 
+	test('a plan read only in its weekly window has no 5 h meter, chart or strip', () => {
+		const t = text(render({ scenario: 'weekly-only', harnesses: ['claude'] }))
+		expect(t).toContain('Enterprise')
+		expect(t).toContain('Week')
+		expect(t).toContain('Weekly window')
+		expect(t).not.toMatch(/5 h/)
+	})
+
 	test('wide: the burndown of the most committed subscription is open, with Total | By model', () => {
 		const html = render()
 		expect(html).toContain('Weekly window')
@@ -96,11 +104,11 @@ describe('Plan', () => {
 		expect(render()).toContain('Where it went')
 	})
 
-	test('a monthly plan without windows shows the period meter and its cumulative spend against the cap', () => {
+	test('a monthly plan without windows shows the period meter and a burndown of the cap left', () => {
 		const t = text(render({ scenario: 'monthly', harnesses: ['claude'] }))
 		expect(t).toMatch(/Period \d+%/)
 		expect(t).toContain('This month')
-		expect(t).toContain('Cap')
+		expect(t).toContain('Cap left')
 		expect(t).toContain('Even pace')
 	})
 
