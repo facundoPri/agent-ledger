@@ -221,8 +221,12 @@ test('a call sizes its arguments, and a subagent call is tied to its thread only
 	const t1 = buildSessionAnswer(linked, { id: 's', span: 't1' }) as SpanDetail
 	assert.equal(t1.inputChars, 237)
 	assert.equal(t1.inputTokens, 100, '237 characters at 2.37 per token')
+	assert.equal(t1.inputUsd, 0.002, 'the arguments at the output price of the request that wrote them, $20 per 1M')
+	assert.equal(t1.resultUsd, Math.round(t1.resultTokens * 5) / 1e6, 'the result at the 5-minute cache write price of its first reader, which wrote cache')
 	assert.equal(t1.spawned, null)
-	assert.equal((buildSessionAnswer(linked, { id: 's', span: 'noargs' }) as SpanDetail).inputTokens, null, 'no length, no guess')
+	const noArgs = buildSessionAnswer(linked, { id: 's', span: 'noargs' }) as SpanDetail
+	assert.equal(noArgs.inputTokens, null, 'no length, no guess')
+	assert.equal(noArgs.inputUsd, null, 'no length, no dollars')
 
 	const call = buildSessionAnswer(linked, { id: 's', span: 'agent1' }) as SpanDetail
 	assert.equal(call.inputTokens, 200)

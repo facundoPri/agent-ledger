@@ -3,7 +3,7 @@
 // (`req`, `span`) answer one request or one tool call in full.
 import { ADDITION_KINDS, type Addition, type AdditionKind, type CodexThreadFacts, type PrefixMutationEvent, type Request, type Slice, type Thread, type ThreadId, type TimelineFacts, type ToolSpan, type Wake } from '../domain.ts'
 import type { BreakCause, CacheBreakEvent } from './breaks.ts'
-import type { PriceSnapshot, UsdByKind } from './cost.ts'
+import { resolveRequestTierPrices, type PriceSnapshot, type UsdByKind } from './cost.ts'
 import { defaultRatioFor, modelFamily } from './ledger.ts'
 import { buildSlices, IDLE_AFTER_MS, timeSplit, type TimeSplit } from './slices.ts'
 import {
@@ -287,6 +287,10 @@ export interface SpanDetail {
 	readonly inputChars: number | null
 	/** Estimated from characters. */
 	readonly inputTokens: number | null
+	/** Estimated: the arguments at the output price of the request that wrote them. `null` without a price or a length. */
+	readonly inputUsd: number | null
+	/** Estimated: the result at the price its first reader paid for new prompt (cache write, else uncached input). `null` without a price or a reader. */
+	readonly resultUsd: number | null
 	/** The thread or threads this call started, from the id the transcript carries. `null` when it started none. */
 	readonly spawned: SpawnedThreads | null
 	readonly permissionSource: string | null
@@ -963,6 +967,19 @@ function spawnedBy(models: readonly ThreadModel[], facts: readonly RequestFacts[
 	}
 }
 
+/**
+ * Tokens at one rate of a request's price: `output` for what the model wrote, `newPrompt` for what entered its prompt
+ * (cache write when the request wrote cache, else uncached input). `null` without a request, tokens or a price.
+ */
+function usdAt(snapshots: readonly PriceSnapshot[], request: Request | null, tokens: number | null, kind: 'output' | 'newPrompt'): number | null {
+	if (request === null || tokens === null) return null
+	const prices = resolveRequestTierPrices(snapshots, request.model, request.at, request.tokens)?.prices
+	if (prices === undefined) return null
+	const wroteCache = request.tokens.cacheWrite5m + request.tokens.cacheWrite1h > 0
+	const rate = kind === 'output' ? prices.output : wroteCache ? (request.tokens.cacheWrite1h > request.tokens.cacheWrite5m ? prices.cacheWrite1h : prices.cacheWrite5m) : prices.input
+	return rate === null ? null : roundUsd((tokens * rate) / 1e6)
+}
+
 function spanDetail(input: SessionDetailInput, models: readonly ThreadModel[], facts: readonly RequestFacts[][], id: string): SpanDetail | null {
 	for (const model of models) {
 		const index = model.spans.findIndex((span) => span.toolUseId === id)
@@ -971,6 +988,8 @@ function spanDetail(input: SessionDetailInput, models: readonly ThreadModel[], f
 		const carry = model.carries[index]!
 		const c = toolClassOf(span)
 		const requestId = (i: number | null) => (i === null ? null : (model.requests[i]?.id ?? null))
+		const requestAt = (i: number | null) => (i === null ? null : (model.requests[i] ?? null))
+		const inputTokens = inputTokensOf(span, callerModel(model, index))
 		return {
 			kind: 'span',
 			version: input.version,
@@ -992,7 +1011,9 @@ function spanDetail(input: SessionDetailInput, models: readonly ThreadModel[], f
 			resultChars: span.resultChars,
 			resultTokens: carry.resultTokens,
 			inputChars: span.inputChars ?? null,
-			inputTokens: inputTokensOf(span, callerModel(model, index)),
+			inputTokens,
+			inputUsd: usdAt(input.snapshots, requestAt(carry.calledBy), inputTokens, 'output'),
+			resultUsd: usdAt(input.snapshots, requestAt(carry.firstReadBy), carry.resultTokens, 'newPrompt'),
 			spawned: spawnedBy(models, facts, id),
 			permissionSource: span.permissionSource ?? null,
 			permissionWaitMs: span.permissionWaitMs ?? null,
