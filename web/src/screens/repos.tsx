@@ -444,7 +444,7 @@ function Capped<T>({ items, limit, render, className }: { items: readonly T[]; l
 		<>
 			<ul className={className}>{shown.map(render)}</ul>
 			{shown.length < items.length && (
-				<button type="button" onClick={() => setAll(true)} className="rounded-sm text-xs text-muted-foreground underline decoration-dotted underline-offset-[3px] hover:text-foreground">
+				<button type="button" onClick={() => setAll(true)} className="inline-flex min-h-8 items-center self-start rounded-sm text-[13px] text-muted-foreground hover:text-foreground">
 					Show all {items.length}
 				</button>
 			)}

@@ -139,6 +139,11 @@
 	body {
 		margin: 0;
 	}
+	/* One visible keyboard ring for every control, in the theme's ring color. */
+	:where(a, button, summary, select, input, textarea, [tabindex]):focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: 1px;
+	}
 	.num {
 		font-variant-numeric: tabular-nums;
 	}

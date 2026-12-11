@@ -78,7 +78,7 @@ export function RowBar({ share, className }: { share: number; className?: string
 export function ShowMore({ shown, total, open, onToggle }: { shown: number; total: number; open: boolean; onToggle: () => void }) {
 	if (total <= shown && !open) return null
 	return (
-		<button type="button" className="mt-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={onToggle}>
+		<button type="button" className="mt-0.5 inline-flex min-h-8 items-center rounded-sm text-[13px] text-muted-foreground hover:text-foreground" onClick={onToggle}>
 			{open ? 'Show fewer' : `Show all ${total.toLocaleString('en-US')}`}
 		</button>
 	)

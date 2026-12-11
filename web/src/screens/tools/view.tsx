@@ -114,8 +114,8 @@ export function ToolsView({ part, filters, today }: ToolsViewProps) {
 					</div>
 				)}
 				{rows.length > FIRST_ROWS && (
-					<button type="button" onClick={() => setAll((a) => !a)} className="self-start rounded-sm py-1 text-[13px] text-muted-foreground hover:text-foreground">
-						{all ? 'Show fewer' : `Show all (${formatCount(rows.length - FIRST_ROWS)} more)`}
+					<button type="button" onClick={() => setAll((a) => !a)} className="inline-flex min-h-8 items-center self-start rounded-sm text-[13px] text-muted-foreground hover:text-foreground">
+						{all ? 'Show fewer' : `Show all ${formatCount(rows.length)}`}
 					</button>
 				)}
 			</section>
