@@ -11,27 +11,7 @@ import { CallText } from './call-text'
 import { ADDED_LABEL, CAUSE_LABEL } from './detail-model'
 import { formatDuration, shortDateTime } from './list-model'
 import { answerOf, useSessionAnswer, type AnswerState } from './use-session'
-import { Amount, IN_EXPLAIN, Note, OUT_EXPLAIN, Pending, RowBar, tok } from './ui'
-
-function Facts({ rows }: { rows: readonly (readonly [ReactNode, ReactNode] | null | false)[] }) {
-	return (
-		<dl className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
-			{rows.filter((r): r is readonly [ReactNode, ReactNode] => Array.isArray(r)).map(([k, v], i) => (
-				<div key={i} className="contents">
-					<dt className="text-muted-foreground">{k}</dt>
-					<dd className="min-w-0 break-words tabular-nums">{v}</dd>
-				</div>
-			))}
-		</dl>
-	)
-}
-
-const Block = ({ title, children }: { title: ReactNode; children: ReactNode }) => (
-	<section className="mt-4 first:mt-0">
-		<h3 className="mb-1.5 text-xs font-semibold">{title}</h3>
-		{children}
-	</section>
-)
+import { Amount, Block, Facts, IN_EXPLAIN, Note, OUT_EXPLAIN, Pending, RowBar, tok } from './ui'
 
 function Linked({ href, children }: { href: string; children: ReactNode }) {
 	return (

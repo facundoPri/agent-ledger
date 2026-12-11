@@ -35,6 +35,7 @@ function Screen(props: ScreenProps) {
 		case 'session':
 		case 'request':
 		case 'call':
+		case 'agent':
 			return <SessionsScreen {...props} />
 		case 'screen':
 			switch (props.route.screen) {

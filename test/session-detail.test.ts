@@ -204,8 +204,10 @@ test('a call sizes its arguments, and a subagent call is tied to its thread only
 	assert.ok((call.spawned?.usd ?? 0) > 0)
 
 	const list = buildSessionAnswer(linked, { id: 's' }) as SessionDetail
-	assert.deepEqual(list.threads.find((t) => t.id === 'sub')?.spawn, { inputTokens: 200, resultTokens: 1_000 })
+	assert.deepEqual(list.threads.find((t) => t.id === 'sub')?.spawn, { inputTokens: 200, resultTokens: 1_000, background: false })
 	assert.equal(list.threads.find((t) => t.id === 's')?.spawn, null)
+	const inBackground = input({ ...linked, timeline: { ...linked.timeline, toolSpans: spans.map((x) => (x.toolUseId === 'agent1' ? { ...x, background: true } : x)) } })
+	assert.equal((buildSessionAnswer(inBackground, { id: 's' }) as SessionDetail).threads.find((t) => t.id === 'sub')?.spawn?.background, true, 'its result is the launch notice, not the report')
 
 	const unlinked = buildSessionAnswer({ ...linked, threads: base.threads }, { id: 's' }) as SessionDetail
 	assert.equal(unlinked.threads.find((t) => t.id === 'sub')?.spawn, null, 'the thread names a call that is not in the session')
