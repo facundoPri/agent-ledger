@@ -36,7 +36,10 @@ const table = (html: string) => html.slice(html.indexOf('<table'), html.indexOf(
 const renderCore = (c: ReturnType<typeof coreOf>, unit: 'usd' | 'tokens') =>
 	renderToString(<ModelsScreen route={parseHash('#models')} filters={filters(unit)} snapshot={fixtureSnapshot(0)} core={c} today={'2026-11-27' as IsoDay} onFilters={() => undefined} />).replaceAll('<!-- -->', '')
 /** The narrow blocks: everything after the wide table. */
-const narrow = (html: string) => html.slice(html.indexOf('</table>'))
+const narrow = (html: string) => {
+	expect(html).toContain('</table>')
+	return html.slice(html.indexOf('</table>'))
+}
 /** The aria labels of the bars, which carry each part and its share. */
 const bars = (html: string) => [...html.matchAll(/aria-label="(By effort|Dollars by kind|Tokens by kind): ([^"]*)"/g)].map((m) => `${m[1]}: ${m[2]}`)
 
@@ -68,6 +71,11 @@ describe('Models screen', () => {
 		expect(html.indexOf('opus-5-5')).toBeLessThan(html.indexOf('sonnet-5-5'))
 	})
 
+	test('the narrow sub-rows carry their amount and their effort bar', () => {
+		expect(text(narrow(render('usd')))).toMatch(/Main agent \$5\.00 Subagents \$51\.00/)
+		expect(bars(narrow(render('usd'))).length).toBe(2 + 2)
+	})
+
 	test('the sub-rows are the same in $ and in Tokens', () => {
 		expect(text(table(render('tokens'))).match(/Main agent/g)).toHaveLength(1)
 	})
@@ -93,6 +101,9 @@ describe('Models screen', () => {
 		const html = table(renderCore(partly, 'usd'))
 		expect(text(html)).toMatch(/opus-5-5 \$10\.00 40 tok/)
 		expect(bars(html)).toEqual(['By effort: high 100%'])
+		const legend = (unit: 'usd' | 'tokens') => [...renderCore(partly, unit).matchAll(/<span><span class="ck-dot"[^>]*><\/span>([^<]+)<\/span>/g)].map((m) => m[1])
+		expect(legend('usd')).toEqual(['high'])
+		expect(legend('tokens')).toEqual(['high', 'xhigh'])
 	})
 
 	test('auto-review and automation show as other roles, named in a tooltip, only when they spent', () => {

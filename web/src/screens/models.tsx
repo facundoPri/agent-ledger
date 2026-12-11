@@ -9,7 +9,7 @@ import type { Unit } from '@/shell/filters'
 import { formatTokens, formatUsd, modelLabel } from '@/shell/format'
 import { formatRate, rateExplain } from '@/shell/rate'
 import { ScreenTitle, type ScreenProps } from '@/shell/screen'
-import { effortColumns, KIND_KEYS, modelsView, rateOf, UNKNOWN_EFFORT, valueOf, type Amount, type Kinds, type ModelRow, type Part } from './models/view'
+import { effortsUsed, KIND_KEYS, sortEfforts, modelsView, rateOf, UNKNOWN_EFFORT, valueOf, type Amount, type Kinds, type ModelRow, type Part } from './models/view'
 
 export function ModelsScreen({ core, filters }: ScreenProps) {
 	const { unit } = filters
@@ -18,9 +18,9 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 	const shown = unit === 'usd' ? view.rows.filter((r) => r.priced) : view.rows
 	const folded = unit === 'usd' ? view.rows.filter((r) => !r.priced) : []
 	const [open, setOpen] = useState(false)
-	// One color per effort for every row, the fold included, so a level reads the same everywhere.
-	const efforts = useMemo(() => effortFills(effortColumns(view.rows)), [view.rows])
-	const used = effortColumns(open ? view.rows : shown)
+	// One color per effort the ledger knows, whatever the filter, so a level keeps its color when the filter changes.
+	const efforts = useMemo(() => effortFills(sortEfforts(core.dims.effort)), [core])
+	const used = sortEfforts([...effortsUsed(shown, unit), ...(open ? effortsUsed(folded, 'tokens') : [])])
 	return (
 		<div className="space-y-4">
 			<header className="space-y-1">
@@ -42,7 +42,7 @@ export function ModelsScreen({ core, filters }: ScreenProps) {
 					{shown.length > 0 && <ModelTable rows={shown} efforts={efforts} unit={unit} palette={palette} total={view.total} />}
 					{folded.length > 0 && <NoPrice rows={folded} efforts={efforts} open={open} onOpen={setOpen} palette={palette} />}
 					<div className="num flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-						<Legend items={used.map((e) => efforts.get(e)!)} />
+						<Legend items={used.flatMap((e) => efforts.get(e) ?? [])} />
 						<EffortCoverage known={view.effortKnown} requests={view.requests} />
 					</div>
 				</>
@@ -73,7 +73,7 @@ function effortFills(efforts: readonly string[]): ReadonlyMap<string, Series> {
 	known.forEach((e, i) => {
 		const dark = known.length === 1 ? 0.6 : 0.15 + (0.85 * i) / (known.length - 1)
 		const pct = Math.round(dark * 100)
-		fills.set(e, { key: e, label: e, color: `color-mix(in oklab, var(--chart-n1) ${pct}%, var(--chart-n5))`, ink: dark > 0.55 ? 'var(--background)' : 'var(--foreground)' })
+		fills.set(e, { key: e, label: e, color: `color-mix(in oklab, var(--chart-n1) ${pct}%, var(--chart-n5))`, ink: dark >= 0.5 ? 'var(--background)' : 'var(--foreground)' })
 	})
 	if (efforts.includes(UNKNOWN_EFFORT)) fills.set(UNKNOWN_EFFORT, { key: UNKNOWN_EFFORT, label: 'unknown effort', color: 'var(--chart-n3)', ring: true })
 	return fills
@@ -104,7 +104,7 @@ function ModelTable({ rows, efforts, unit, palette, total }: TableProps) {
 	const rate = unit === 'usd' && total !== null
 	return (
 		<>
-			<table aria-label={unit === 'usd' ? 'Dollars by model and effort' : 'Tokens by model and effort'} className="hidden w-full border-collapse min-[760px]:table">
+			<table aria-label={unit === 'usd' ? 'Dollars by model and effort' : 'Tokens by model and effort'} className="hidden w-full border-collapse min-[900px]:table">
 				<thead>
 					<tr className="text-xs text-muted-foreground [&>th]:border-b [&>th]:pb-1.5 [&>th]:font-normal">
 						<th scope="col" className="w-[150px] text-left">Model</th>
@@ -118,7 +118,7 @@ function ModelTable({ rows, efforts, unit, palette, total }: TableProps) {
 				{rows.map((r) => (
 					<tbody key={r.model} className="[&:not(:last-of-type)>tr:last-child>*]:border-b [&>tr:first-child>*]:pt-2 [&>tr:last-child>*]:pb-2">
 						<tr>
-							<th scope="row" className="max-w-[150px] truncate pr-2 text-left align-middle font-normal">
+							<th scope="row" className="pr-2 text-left align-middle font-normal">
 								<ModelName model={r.model} palette={palette} />
 							</th>
 							<td className="num text-right align-middle text-[15px] font-semibold whitespace-nowrap">
@@ -126,9 +126,7 @@ function ModelTable({ rows, efforts, unit, palette, total }: TableProps) {
 							</td>
 							<td className="num pl-2 text-right align-middle text-[13px] text-muted-foreground">{rowShare(r.all.total, total, unit)}</td>
 							{rate && <td className="num pl-2 text-right align-middle text-[13px]">{r.priced && <RateText amount={r.all.total} />}</td>}
-							<td className="pl-4 align-middle text-[13px] whitespace-nowrap">
-								<RoleShares main={r.main.total} sub={r.sub.total} other={r.other.total} unit={unit} separator=" · " />
-							</td>
+							<td className="pl-4 align-middle text-[13px] whitespace-nowrap">{!r.split && <RoleShares main={r.main.total} sub={r.sub.total} other={r.other.total} unit={unit} separator=" · " />}</td>
 							<td className="pl-4 align-middle">
 								<EffortBar part={r.all} efforts={efforts} unit={unit} height={20} />
 							</td>
@@ -151,7 +149,7 @@ function ModelTable({ rows, efforts, unit, palette, total }: TableProps) {
 					</tbody>
 				))}
 			</table>
-			<div className="min-[760px]:hidden">
+			<div className="min-[900px]:hidden">
 				{rows.map((r) => (
 					<section key={r.model} className="space-y-1.5 border-t py-2.5 first:border-t-0 first:pt-0" aria-label={modelLabel(r.model)}>
 						<div className="flex items-baseline justify-between gap-3">
@@ -163,7 +161,7 @@ function ModelTable({ rows, efforts, unit, palette, total }: TableProps) {
 						</div>
 						<EffortBar part={r.all} efforts={efforts} unit={unit} height={20} />
 						<div className="num flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
-							<RoleShares main={r.main.total} sub={r.sub.total} other={r.other.total} unit={unit} separator=" · " />
+							{r.split ? <span /> : <RoleShares main={r.main.total} sub={r.sub.total} other={r.other.total} unit={unit} separator=" · " />}
 							{rate && r.priced && (
 								<span>
 									<RateText amount={r.all.total} /> / 1M
@@ -172,8 +170,13 @@ function ModelTable({ rows, efforts, unit, palette, total }: TableProps) {
 						</div>
 						{r.split &&
 							(['main', 'sub'] as const).map((role) => (
-								<div key={role} className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-2 text-xs text-muted-foreground">
-									<span>{ROLE_LABEL[role]}</span>
+								<div key={role} className="space-y-0.5 text-xs text-muted-foreground">
+									<div className="flex justify-between gap-2">
+										<span>{ROLE_LABEL[role]}</span>
+										<span className="num">
+											<RowAmount amount={r[role].total} unit={unit} />
+										</span>
+									</div>
 									<EffortBar part={r[role]} efforts={efforts} unit={unit} height={16} />
 								</div>
 							))}
@@ -188,7 +191,7 @@ const ROLE_LABEL = { main: 'Main agent', sub: 'Subagents' } as const
 
 function ModelName({ model, palette }: { model: string; palette: ModelPalette }) {
 	return (
-		<span className="inline-flex min-w-0 items-center gap-2 text-[14px] font-medium" title={model}>
+		<span className="inline-flex max-w-[150px] min-w-0 items-center gap-2 text-[14px] font-medium" title={model}>
 			<Swatch color={palette.color(model)} ring={palette.ring(model)} />
 			<span className="truncate">{modelLabel(model)}</span>
 		</span>
@@ -260,7 +263,7 @@ function KindBar({ total, unit }: { total: Amount; unit: Unit }) {
 	const text = (v: number) => (unit === 'usd' ? formatUsd(v) : formatTokens(v))
 	const parts: Segment[] = KIND_KEYS.map((key) => ({ key, label: KIND_LABEL[key], ...KIND_FILL[key], value: kinds[key], text: text(kinds[key]) }))
 	return (
-		<section aria-label={unit === 'usd' ? 'Dollars by kind' : 'Tokens by kind'} className="space-y-1.5">
+		<section className="space-y-1.5">
 			<SegmentedBar label={unit === 'usd' ? 'Dollars by kind' : 'Tokens by kind'} height={22} parts={parts} />
 			<Legend items={KIND_KEYS.map((key) => ({ key, label: KIND_LABEL[key], color: KIND_FILL[key].color }))} values={Object.fromEntries(KIND_KEYS.map((key) => [key, whole > 0 ? shareText(kinds[key] / whole) : '–']))} />
 		</section>
