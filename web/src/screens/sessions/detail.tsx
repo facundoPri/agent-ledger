@@ -73,8 +73,9 @@ export function SessionDetailView({ detail: d, row, unit, palette, openRequest, 
 					<Swatch color={harnessColor(d.harness)} />
 					<span className="capitalize">{d.harness}</span>
 					{(row ?? extent) !== null && <span>{dateSpan((row ?? extent)!.start, (row ?? extent)!.end)}</span>}
-					{row?.repo != null && <span className="truncate">{[row.repo, row.worktree].filter(Boolean).join(' / ')}</span>}
-					{row !== null && row.prs.length > 0 && <span>{row.prs.join(' ')}</span>}
+					{/* The title already names the worktree and the first PR: the line adds the repo, and the PRs only when there are several. */}
+					{row?.repo != null && <span className="truncate">{row.repo}</span>}
+					{row !== null && row.prs.length > 1 && <span>{row.prs.join(' ')}</span>}
 				</div>
 				<div className="mt-3 grid grid-cols-2 gap-3 min-[520px]:grid-cols-4">
 					<Figure label={unit === 'usd' ? 'Cost' : 'Tokens'}>
