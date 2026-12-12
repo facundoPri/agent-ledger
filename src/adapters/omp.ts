@@ -82,6 +82,12 @@ export interface ParsedOmpSession {
 }
 
 const REL_PREFIX = 'omp/'
+
+/**
+ * Bumped when a parse of the same file would give different rows. The sync stores it in the source file's `meta_size`,
+ * which OMP files do not otherwise use, and parses again every file cached under another version.
+ */
+export const OMP_PARSER_VERSION = 2
 const ISOLATED_SEGMENT = `${sep}.omp${sep}wt${sep}`
 
 const isIsolatedCwd = (cwd: string | null): boolean => cwd !== null && cwd.includes(ISOLATED_SEGMENT)
@@ -373,7 +379,8 @@ export function parseOmpSession(text: string, file: DiscoveredOmpFile): ParsedOm
 		thread: {
 			id: thread,
 			provider: 'omp',
-			sessionId: header.id,
+			// A task is a lane of the session at the top of its folder chain, as a Claude subagent is of its session.
+			sessionId: ancestors.at(-1)?.id ?? header.id,
 			parent: parent === null ? null : { thread: parent.id as ThreadId, toolUseId: parentToolUseId ?? '' },
 			agentType,
 			source: parent === null ? 'omp' : 'subagent',

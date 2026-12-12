@@ -11,7 +11,7 @@ import {
 import { syncCodexCache, type CodexSyncResult, type SyncCodexOptions } from './codex-sync.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
 import { openOpencode, opencodeEnabled, type DiscoveredOpencodeSession, type OpencodeAdapterOptions, type ParsedOpencodeSession } from './adapters/opencode.ts'
-import { discoverOmpFiles, ompEnabled, readOmpSession, resolveOmpDir, type DiscoveredOmpFile, type OmpAdapterOptions, type OmpDiscovery, type ParsedOmpSession } from './adapters/omp.ts'
+import { discoverOmpFiles, OMP_PARSER_VERSION, ompEnabled, readOmpSession, resolveOmpDir, type DiscoveredOmpFile, type OmpAdapterOptions, type OmpDiscovery, type ParsedOmpSession } from './adapters/omp.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import {
 	collectGitTrailerEvidence,
@@ -1249,7 +1249,7 @@ function ompChanged(discovery: OmpDiscovery, cached: ReadonlyMap<string, SourceF
 	const seen = new Set(discovery.files.map((file) => file.relPath))
 	const changed = discovery.files.filter((file) => {
 		const record = cached.get(file.relPath)
-		return record === undefined || record.size !== file.size || record.mtime !== file.mtimeMs
+		return record === undefined || record.size !== file.size || record.mtime !== file.mtimeMs || record.metaSize !== OMP_PARSER_VERSION
 	})
 	return { changed, removed: discovery.complete ? [...cached.keys()].filter((path) => !seen.has(path)) : [] }
 }
@@ -1293,7 +1293,7 @@ export async function syncOmpCache(store: CacheStore, options: SyncCacheOptions 
 							sourcePath: file.relPath,
 							size: file.size,
 							mtimeMs: file.mtimeMs,
-							metaSize: null,
+							metaSize: OMP_PARSER_VERSION,
 							metaMtimeMs: null,
 							thread: parsed.thread,
 							requests: parsed.requests,

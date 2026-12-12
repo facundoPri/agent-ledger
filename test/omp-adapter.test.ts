@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { discoverOmpFiles, ompEnabled, readOmpSession } from '../src/adapters/omp.ts'
 import { dedupeRequests } from '../src/engine/dedupe.ts'
@@ -63,9 +64,10 @@ test('an OMP session reads as one thread: requests, tokens, effort, tool spans a
 
 		const child = readOmpSession(files[1]!)!
 		assert.deepEqual([child.thread.id, child.thread.source, child.thread.agentType, child.thread.parent], [OMP_CHILD_ID, 'subagent', 'coder', { thread: OMP_PARENT_ID, toolUseId: 'toolu_task' }])
+		assert.equal(child.thread.sessionId, OMP_PARENT_ID, 'a task is a lane of the session that spawned it, not a session of its own')
 		assert.deepEqual([child.isolated, child.ancestorCwds.map((cwd) => cwd.endsWith('/repo'))], [true, [true]])
 		const advisor = readOmpSession(files[2]!)!
-		assert.deepEqual([advisor.thread.id, advisor.thread.parent?.thread], [OMP_ADVISOR_ID, OMP_CHILD_ID], 'a nested folder links to the session it is named after')
+		assert.deepEqual([advisor.thread.id, advisor.thread.parent?.thread, advisor.thread.sessionId], [OMP_ADVISOR_ID, OMP_CHILD_ID, OMP_PARENT_ID], 'a nested folder links to the session it is named after, inside the top session')
 		assert.deepEqual([advisor.isolated, advisor.ancestorCwds.length], [true, 1], 'the isolated copy above it is skipped')
 	})
 })
@@ -79,14 +81,20 @@ test('OMP sync fills the cache once, files a task run in an isolated copy under 
 		try {
 			await syncCache({ store, claudeDir, ompDir, includeJournal: false, orcaDir: join(root, 'orca') })
 			const threads = store.loadClaudeData({ provider: 'omp' }).threads
-			assert.deepEqual(threads.map((t) => t.sessionId).sort(), [OMP_PARENT_ID, OMP_CHILD_ID, OMP_ADVISOR_ID].sort())
-			const byId = new Map(threads.map((t) => [t.sessionId, t]))
+			assert.deepEqual(threads.map((t) => t.id).sort(), [OMP_PARENT_ID, OMP_CHILD_ID, OMP_ADVISOR_ID].sort())
+			assert.deepEqual([...new Set(threads.map((t) => t.sessionId))], [OMP_PARENT_ID], 'one session, its tasks as lanes')
+			const byId = new Map<string, (typeof threads)[number]>(threads.map((t) => [t.id, t]))
 			assert.equal(byId.get(OMP_PARENT_ID)!.repoResolution, 'git')
 			assert.equal(byId.get(OMP_PARENT_ID)!.repoKey, 'repo')
 			assert.deepEqual([byId.get(OMP_CHILD_ID)!.repoKey, byId.get(OMP_CHILD_ID)!.worktree], ['repo', undefined], 'the task joins the repo of the session that spawned it, not the copy folder')
 			assert.equal(byId.get(OMP_ADVISOR_ID)!.repoKey, byId.get(OMP_PARENT_ID)!.repoKey)
 
 			const again = await syncOmpCache(store, { claudeDir, ompDir })
+			assert.deepEqual([again.filesChanged], [0])
+			const ledgerDb = new DatabaseSync(join(root, 'ledger', 'cache.db'))
+			ledgerDb.exec("UPDATE source_file SET meta_size = 1 WHERE provider = 'omp'")
+			ledgerDb.close()
+			assert.equal((await syncOmpCache(store, { claudeDir, ompDir })).filesChanged, 3, 'rows cached by an older OMP parser are read again')
 			assert.deepEqual([again.skipped, again.filesChanged, again.filesRemoved], [false, 0, 0], 'nothing changed, nothing read')
 
 			appendFileSync(files.child, '\n' + JSON.stringify({ type: 'message', id: 'a2', timestamp: '2026-12-01T10:00:07.000Z', message: { role: 'assistant', model: 'gpt-6-astra', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } }, content: [] } }) + '\n')
