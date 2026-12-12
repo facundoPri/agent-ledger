@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { discoverOmpFiles, isOmpSessionFile, ompEnabled, readOmpSession } from '../src/adapters/omp.ts'
+import { discoverOmpFiles, ompEnabled, readOmpSession } from '../src/adapters/omp.ts'
+import { dedupeRequests } from '../src/engine/dedupe.ts'
 import { CacheStore } from '../src/store.ts'
 import { syncCache, syncOmpCache } from '../src/sync.ts'
 import { OMP_ADVISOR_ID, OMP_CHILD_ID, OMP_OPUS_USAGE, OMP_PARENT_ID, OMP_SECRET, writeOmpFixture } from './fixtures/omp.ts'
@@ -29,13 +30,13 @@ async function withFixture(run: (paths: { root: string; ompDir: string; repo: st
 
 test('an OMP session reads as one thread: requests, tokens, effort, tool spans and errors, never text', async () => {
 	await withFixture(({ ompDir }) => {
-		const files = discoverOmpFiles(ompDir)
+		const { files, complete } = discoverOmpFiles(ompDir)
 		assert.deepEqual(
 			files.map((f) => f.relPath.split('/').slice(2).join('/')),
-			[`2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}.jsonl`, `2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}/Fixer.jsonl`, `2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}/Fixer/__advisor.jsonl`, `2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}/changes.jsonl`],
-			'lock files are skipped',
+			[`2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}.jsonl`, `2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}/Fixer.jsonl`, `2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}/Fixer/__advisor.jsonl`],
+			'lock files and side logs are skipped',
 		)
-		assert.deepEqual(files.map((f) => isOmpSessionFile(f.absPath)), [true, true, true, false], 'a side log is not a session')
+		assert.equal(complete, true)
 
 		const parent = readOmpSession(files[0]!)!
 		assert.equal(parent.thread.id, OMP_PARENT_ID)
@@ -43,9 +44,9 @@ test('an OMP session reads as one thread: requests, tokens, effort, tool spans a
 		assert.deepEqual(
 			parent.requests.map((r) => [r.id, r.model, r.effort, r.seq]),
 			[
-				[`${OMP_PARENT_ID}:a1`, 'claude-opus-5-5', 'high', 0],
-				[`${OMP_PARENT_ID}:mu1`, 'claude-opus-5-5', 'high', 1],
-				[`${OMP_PARENT_ID}:a2`, 'claude-opus-5-5', 'xhigh', 2],
+				['omp:msg_synthetic_a1', 'claude-opus-5-5', 'high', 0],
+				[`omp:${OMP_PARENT_ID}:mu1`, 'claude-opus-5-5', 'high', 1],
+				[`omp:${OMP_PARENT_ID}:a2`, 'claude-opus-5-5', 'xhigh', 2],
 			],
 		)
 		assert.deepEqual(parent.requests[0]!.tokens, { uncached: 1_000, cacheRead: 10_000, cacheWrite5m: 0, cacheWrite1h: 2_000, output: 500, reasoning: 200 })
@@ -56,6 +57,7 @@ test('an OMP session reads as one thread: requests, tokens, effort, tool spans a
 		assert.deepEqual([task!.tool, task!.end! - task!.start], ['task', 6_000])
 		assert.deepEqual(parent.timeline.wakes.map((w) => w.source), ['human'])
 		assert.deepEqual(parent.timeline.compactions.map((c) => [c.preTokens, c.postTokens]), [[150_000, 20_000]])
+		assert.deepEqual(parent.requests.map((r) => r.segment), [0, 0, 1], 'a compaction starts a new segment')
 		assert.deepEqual(parent.timeline.errors.map((e) => e.kind), ['tool_error', 'rate_limit_429'])
 		assert.ok(!JSON.stringify(parent).includes(OMP_SECRET), 'no prompt, title, thinking or argument text')
 
@@ -112,6 +114,39 @@ test('OMP sync is off for a synthetic Claude directory and fails on an explicit 
 			assert.equal((await syncOmpCache(store, { claudeDir: join(root, 'claude') })).skipped, true)
 			await assert.rejects(syncOmpCache(store, { claudeDir: join(root, 'claude'), ompDir: join(root, 'gone') }), /not found/)
 		} finally {
+			store.close()
+		}
+	})
+})
+
+test('a copied session file is read once, and a fork of a session counts its inherited calls as replays', async () => {
+	await withFixture(({ ompDir, files }) => {
+		copyFileSync(files.parent, join(ompDir, 'sessions', '-repo', 'zz-copy.jsonl'))
+		const forkId = '01a00000-0000-7000-8000-0000000000ff'
+		writeFileSync(join(ompDir, 'sessions', '-repo', 'zz-fork.jsonl'), readFileSync(files.parent, 'utf8').replace(`"id":"${OMP_PARENT_ID}"`, `"id":"${forkId}"`))
+		const sessions = discoverOmpFiles(ompDir).files
+		assert.deepEqual(sessions.filter((f) => f.sessionId === OMP_PARENT_ID).length, 1, 'the copy with the same id is left out')
+		const parsed = sessions.map((f) => readOmpSession(f)!)
+		const deduped = dedupeRequests(parsed.map((p) => p.thread), parsed.flatMap((p) => p.requests))
+		assert.equal(deduped.replayCount, 1, 'the forked copy of the call with a response id is a replay')
+	})
+})
+
+test('a folder that cannot be listed removes none of its cached sessions', async (t) => {
+	if (process.getuid?.() === 0) return t.skip('root lists any folder')
+	await withFixture(async ({ root, ompDir }) => {
+		const claudeDir = join(root, 'claude')
+		mkdirSync(claudeDir)
+		const store = new CacheStore({ ledgerHome: join(root, 'ledger') })
+		const folder = join(ompDir, 'sessions', `-repo`, `2026-12-01T10-00-00-000Z_${OMP_PARENT_ID}`)
+		try {
+			await syncCache({ store, claudeDir, ompDir, includeJournal: false, orcaDir: join(root, 'orca') })
+			chmodSync(folder, 0o000)
+			const result = await syncOmpCache(store, { claudeDir, ompDir })
+			assert.equal(result.filesRemoved, 0)
+			assert.equal(store.loadClaudeData({ provider: 'omp' }).threads.length, 3)
+		} finally {
+			chmodSync(folder, 0o755)
 			store.close()
 		}
 	})

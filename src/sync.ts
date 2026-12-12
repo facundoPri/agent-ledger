@@ -11,7 +11,7 @@ import {
 import { syncCodexCache, type CodexSyncResult, type SyncCodexOptions } from './codex-sync.ts'
 import type { AntigravityAdapterOptions } from './adapters/antigravity.ts'
 import { openOpencode, opencodeEnabled, type DiscoveredOpencodeSession, type OpencodeAdapterOptions, type ParsedOpencodeSession } from './adapters/opencode.ts'
-import { discoverOmpFiles, isOmpSessionFile, ompEnabled, readOmpSession, resolveOmpDir, type DiscoveredOmpFile, type OmpAdapterOptions, type ParsedOmpSession } from './adapters/omp.ts'
+import { discoverOmpFiles, ompEnabled, readOmpSession, resolveOmpDir, type DiscoveredOmpFile, type OmpAdapterOptions, type OmpDiscovery, type ParsedOmpSession } from './adapters/omp.ts'
 import { readOrcaFullSnapshot } from './adapters/orca-mail.ts'
 import {
 	collectGitTrailerEvidence,
@@ -1244,16 +1244,14 @@ export interface OmpSyncResult {
 
 const SKIPPED_OMP_SYNC: OmpSyncResult = { skipped: true, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
 
-/** Files whose size or mtime moved since the cache read them, and cached files no longer on disk. */
-function ompChanged(discovered: readonly DiscoveredOmpFile[], cached: ReadonlyMap<string, SourceFileRecord>): { changed: DiscoveredOmpFile[]; removed: string[] } {
-	const seen = new Set(discovered.map((file) => file.relPath))
-	const changed = discovered.filter((file) => {
+/** Files whose size or mtime moved since the cache read them, and cached files no longer listed (none when a folder failed to list). */
+function ompChanged(discovery: OmpDiscovery, cached: ReadonlyMap<string, SourceFileRecord>): { changed: DiscoveredOmpFile[]; removed: string[] } {
+	const seen = new Set(discovery.files.map((file) => file.relPath))
+	const changed = discovery.files.filter((file) => {
 		const record = cached.get(file.relPath)
-		if (record !== undefined) return record.size !== file.size || record.mtime !== file.mtimeMs
-		// A side log (`changes.jsonl`) is never cached, so it is checked by its first lines on every pass instead of read whole.
-		return isOmpSessionFile(file.absPath)
+		return record === undefined || record.size !== file.size || record.mtime !== file.mtimeMs
 	})
-	return { changed, removed: [...cached.keys()].filter((path) => !seen.has(path)) }
+	return { changed, removed: discovery.complete ? [...cached.keys()].filter((path) => !seen.has(path)) : [] }
 }
 
 /**
@@ -1281,8 +1279,8 @@ export async function syncOmpCache(store: CacheStore, options: SyncCacheOptions 
 	if (first.changed.length === 0 && first.removed.length === 0) return { skipped: false, filesScanned: 0, filesChanged: 0, filesRemoved: 0 }
 	let result: OmpSyncResult = SKIPPED_OMP_SYNC
 	await store.withWriteLock(async (writer) => {
-		const discovered = discoverOmpFiles(dir)
-		const { changed, removed } = ompChanged(discovered, writer.getSourceFiles('omp'))
+		const discovery = discoverOmpFiles(dir)
+		const { changed, removed } = ompChanged(discovery, writer.getSourceFiles('omp'))
 		const resolveRepoOf = createSyncRepoResolver(options)
 		const filesRemoved = removed.length === 0 ? 0 : writer.removeSourceFiles(removed)
 		let filesChanged = 0
@@ -1314,9 +1312,12 @@ export async function syncOmpCache(store: CacheStore, options: SyncCacheOptions 
 				)
 				filesChanged += 1
 			}
-			if ((i + 1) % 16 === 0) await yieldToEventLoop()
+			if ((i + 1) % 16 === 0) {
+				await yieldToEventLoop()
+				throwIfAborted(options.signal)
+			}
 		}
-		result = { skipped: false, filesScanned: discovered.length, filesChanged, filesRemoved }
+		result = { skipped: false, filesScanned: discovery.files.length, filesChanged, filesRemoved }
 	}, { signal: options?.signal })
 	return result
 }

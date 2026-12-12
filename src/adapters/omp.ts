@@ -55,6 +55,15 @@ export interface DiscoveredOmpFile {
 	readonly absPath: string
 	readonly size: number
 	readonly mtimeMs: number
+	/** The id in the file's `session` header, which becomes the thread id. */
+	readonly sessionId: string
+}
+
+export interface OmpDiscovery {
+	/** Session files, one per session id: a copy of a file already listed (same id, later path) is left out. */
+	readonly files: readonly DiscoveredOmpFile[]
+	/** False when a folder could not be listed: its cached sessions are not gone, so nothing is removed. */
+	readonly complete: boolean
 }
 
 export interface ParsedOmpSession {
@@ -77,15 +86,30 @@ const ISOLATED_SEGMENT = `${sep}.omp${sep}wt${sep}`
 
 const isIsolatedCwd = (cwd: string | null): boolean => cwd !== null && cwd.includes(ISOLATED_SEGMENT)
 
-/** Every `.jsonl` file under `<omp>/sessions`, at any depth. Lock files (dot names) are skipped. Empty when OMP is absent. */
-export function discoverOmpFiles(ompDir: string): DiscoveredOmpFile[] {
+/** Session id by file path. A header never changes once written, so each file is peeked once per process. */
+const sessionIdByPath = new Map<string, string | null>()
+
+function sessionIdOf(path: string): string | null {
+	const known = sessionIdByPath.get(path)
+	if (known !== undefined) return known
+	const lines = headLines(path)
+	const id = headerOf(lines)?.id ?? null
+	// A file OMP has just created may not hold its header yet; only a side log with complete lines is remembered as one.
+	if (id !== null || lines.length > 3) sessionIdByPath.set(path, id)
+	return id
+}
+
+/** Every session file under `<omp>/sessions`, at any depth. Lock files (dot names) and side logs are skipped. */
+export function discoverOmpFiles(ompDir: string): OmpDiscovery {
 	const root = join(ompDir, 'sessions')
 	const out: DiscoveredOmpFile[] = []
+	let complete = true
 	const walk = (dir: string): void => {
 		let entries
 		try {
 			entries = readdirSync(dir, { withFileTypes: true })
-		} catch {
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') complete = false
 			return
 		}
 		for (const entry of entries) {
@@ -93,9 +117,11 @@ export function discoverOmpFiles(ompDir: string): DiscoveredOmpFile[] {
 			const path = join(dir, entry.name)
 			if (entry.isDirectory()) walk(path)
 			else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+				const sessionId = sessionIdOf(path)
+				if (sessionId === null) continue
 				try {
 					const stat = statSync(path)
-					out.push({ relPath: REL_PREFIX + relative(root, path).split(sep).join('/'), absPath: path, size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs) })
+					out.push({ relPath: REL_PREFIX + relative(root, path).split(sep).join('/'), absPath: path, size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs), sessionId })
 				} catch {
 					// Removed between the listing and the stat: the next pass sees it gone.
 				}
@@ -103,7 +129,14 @@ export function discoverOmpFiles(ompDir: string): DiscoveredOmpFile[] {
 		}
 	}
 	walk(root)
-	return out.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
+	out.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
+	const seen = new Set<string>()
+	const files = out.filter((file) => {
+		if (seen.has(file.sessionId)) return false
+		seen.add(file.sessionId)
+		return true
+	})
+	return { files, complete }
 }
 
 type Rec = Record<string, unknown>
@@ -148,11 +181,6 @@ function headLines(path: string): string[] {
 	} finally {
 		if (fd !== null) closeSync(fd)
 	}
-}
-
-/** Whether the file starts with a session header (`changes.jsonl` and other side logs do not). */
-export function isOmpSessionFile(path: string): boolean {
-	return headerOf(headLines(path)) !== null
 }
 
 /** The session file that spawned this one: the `<name>.jsonl` beside the folder the file sits in. */
@@ -224,18 +252,20 @@ export function parseOmpSession(text: string, file: DiscoveredOmpFile): ParsedOm
 	let agentType: string | null = null
 	let isolated = false
 	let parentToolUseId: string | null = null
+	let segment = 0
 	let lastAt = Number.NEGATIVE_INFINITY
 	let outOfOrder = 0
 
+	// The provider's response id when OMP kept it, so a forked copy of a session reads as a replay, not new spend.
 	const addRequest = (id: string, at: number, model: string, usage: Rec): void => {
 		const tokens = tokensOf(usage)
 		const costUsd = costOf(usage)
 		if (tokens.uncached + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h + tokens.output === 0 && costUsd === 0) return
 		requests.push({
-			id: `${header.id}:${id}` as RequestId,
+			id: id as RequestId,
 			thread,
 			seq: requests.length,
-			segment: 0,
+			segment,
 			at,
 			model: model as ModelId,
 			tokens,
@@ -276,11 +306,12 @@ export function parseOmpSession(text: string, file: DiscoveredOmpFile): ParsedOm
 				parentToolUseId = str(record.parentToolCallId) ?? parentToolUseId
 				break
 			case 'compaction':
+				segment += 1
 				if (at !== null) compactions.push({ thread, at, trigger: null, preTokens: num(record.tokensBefore) || null, postTokens: num(record.tokensAfter) || null })
 				break
 			case 'model_usage': {
 				const model = str(record.model)
-				if (id !== null && at !== null && model !== null && isRec(record.usage)) addRequest(id, at, model, record.usage)
+				if (id !== null && at !== null && model !== null && isRec(record.usage)) addRequest(`omp:${header.id}:${id}`, at, model, record.usage)
 				break
 			}
 			case 'message': {
@@ -289,7 +320,8 @@ export function parseOmpSession(text: string, file: DiscoveredOmpFile): ParsedOm
 				if (message.role === 'assistant') {
 					const done = timeOf(message.completedAt) ?? at
 					const model = str(message.model)
-					if (id !== null && model !== null && isRec(message.usage)) addRequest(id, done, model, message.usage)
+					const requestId = str(message.responseId) ?? (id === null ? null : `${header.id}:${id}`)
+					if (requestId !== null && model !== null && isRec(message.usage)) addRequest(`omp:${requestId}`, done, model, message.usage)
 					if (message.stopReason === 'error') {
 						const status = typeof message.errorStatus === 'number' ? message.errorStatus : 0
 						errors.push({ thread, at: done, kind: ERROR_BY_STATUS[status] ?? 'api_error', resetsAtMs: null })

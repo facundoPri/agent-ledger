@@ -61,6 +61,7 @@ export function writeOmpFixture(ompDir: string, repoCwd: string, worktreeCwd: st
 			{ type: 'thinking_level_change', id: 't1', parentId: 'm1', timestamp: iso(2), thinkingLevel: 'high' },
 			{ type: 'message', id: 'u1', parentId: 't1', timestamp: iso(1_000), message: { role: 'user', attribution: 'user', timestamp: T0 + 1_000, content: [{ type: 'text', text: OMP_SECRET }] } },
 			assistant('a1', 3_000, 'claude-opus-5-5', OMP_OPUS_USAGE, {
+				responseId: 'msg_synthetic_a1',
 				stopReason: 'toolUse',
 				content: [
 					{ type: 'thinking', thinking: OMP_SECRET },
