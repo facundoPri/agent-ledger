@@ -2,7 +2,7 @@
 
 ## Process
 
-- **Mandatory workflow**: Load and follow `.agents/skills/poteto-mode/SKILL.md` for all project work (bundled skills live in `.agents/skills/` and are linked from `.claude/skills/`).
+- **Mandatory workflow**: Load and follow `.agents/skills/poteto-mode/SKILL.md` for all project work (bundled skills live in `.agents/skills/` and `npm ci` links them from `.claude/skills/`; never commit those links, since Orca will not install from a tree with symlinks).
 - **Model split**:
   - Design arenas: **Opus** + **Fable** (`effort: high` max).
   - Process tools (P1 to P15, `scripts/process/` and `src/process/`): **Sonnet**, with **Opus** only for P10, P13, and P15.

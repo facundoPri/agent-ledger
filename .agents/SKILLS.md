@@ -1,6 +1,6 @@
 # Project skills
 
-Installed locally in `.agents/skills/`; `.claude/skills/` contains relative links to the same files.
+Installed locally in `.agents/skills/`; `npm ci` links each one from `.claude/skills/` (`scripts/link-claude-skills.ts`); the links are not committed, because Orca refuses to install a plugin from a Git tree with symlinks.
 
 - [Matt Pocock](https://github.com/mattpocock/skills): 38 skills.
 - [Pstack standalone mirror](https://github.com/backnotprop/pstack): 54 skills.
