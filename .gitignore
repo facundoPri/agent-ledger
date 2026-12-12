@@ -16,3 +16,6 @@ tmp/
 local/
 fixtures/private/
 .claude/worktrees/
+
+# Linked from .agents/skills by `npm ci` (scripts/link-claude-skills.ts); Orca refuses Git trees with symlinks.
+.claude/skills/
