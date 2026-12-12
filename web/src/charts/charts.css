@@ -12,6 +12,7 @@
 	--chart-harness-codex: #2a78d6;
 	--chart-harness-gemini: #079b8b;
 	--chart-harness-opencode: #716400;
+	--chart-harness-omp: #6f42a8;
 	--chart-harness-pi: #aa3d6c;
 
 	--chart-warn: #fab219;
@@ -40,6 +41,7 @@
 	--chart-harness-codex: #3a87e4;
 	--chart-harness-gemini: #079b8b;
 	--chart-harness-opencode: #6e6100;
+	--chart-harness-omp: #7d52b4;
 	--chart-harness-pi: #b23164;
 	--chart-warn-ink: var(--chart-warn);
 	--chart-edge: color-mix(in oklab, var(--foreground) 30%, transparent);

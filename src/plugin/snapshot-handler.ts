@@ -27,10 +27,26 @@ export interface ThreadSnapshot extends Snapshot {
 
 /**
  * The corpus the snapshot and session details read: what `loadClaudeFromCache` read (Claude and Codex) plus the
- * opencode rows, with requests deduplicated over all of it and the tool calls and skill runs that forks copied dropped.
+ * opencode and OMP rows, with requests deduplicated over all of it and the tool calls and skill runs that forks copied dropped.
  */
 export function prepareCorpus(store: CacheStore, loaded: ClaudeSyncResult): ClaudeSyncResult {
-	const extra = store.loadClaudeData({ provider: 'opencode', includeTimeline: true, includeEvidence: false, includeDispatches: false, includeCostStates: false, includeParseErrors: false })
+	const others = (['opencode', 'omp'] as const).map((provider) =>
+		store.loadClaudeData({ provider, includeTimeline: true, includeEvidence: false, includeDispatches: false, includeCostStates: false, includeParseErrors: false }),
+	)
+	const extra = {
+		threads: others.flatMap((o) => o.threads),
+		requests: others.flatMap((o) => o.requests),
+		additions: others.flatMap((o) => o.additions),
+		skillInvocations: others.flatMap((o) => o.skillInvocations),
+		prefixMutations: others.flatMap((o) => o.prefixMutations),
+		timeline: {
+			toolSpans: others.flatMap((o) => o.timeline.toolSpans),
+			wakes: others.flatMap((o) => o.timeline.wakes),
+			compactions: others.flatMap((o) => o.timeline.compactions),
+			errors: others.flatMap((o) => o.timeline.errors),
+			outOfOrder: others.reduce((sum, o) => sum + o.timeline.outOfOrder, 0),
+		},
+	}
 	const threads = [...loaded.threads, ...extra.threads]
 	const deduped = dedupeRequests(threads, [...loaded.requests, ...extra.requests])
 	const facts = dedupeFacts(threads, deduped.requests, [...loaded.timeline.toolSpans, ...extra.timeline.toolSpans], [...loaded.skillInvocations, ...extra.skillInvocations])

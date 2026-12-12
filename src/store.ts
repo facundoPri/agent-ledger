@@ -1233,7 +1233,7 @@ export interface LoadClaudeDataOptions {
 	/** P3. Off by default: the facts run to tens of thousands of rows. */
 	readonly includeTimeline?: boolean
 	/** P7. Which provider's rows to load. Defaults to `claude`. */
-	readonly provider?: 'claude' | 'codex' | 'opencode'
+	readonly provider?: 'claude' | 'codex' | 'opencode' | 'omp'
 	readonly includeEvidence?: boolean
 	readonly includeDispatches?: boolean
 }

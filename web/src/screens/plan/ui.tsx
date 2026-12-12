@@ -6,7 +6,7 @@ import { formatTokens, formatUsd } from '@/shell/format'
 import { cn } from '@/lib/utils'
 import { hasUnpriced, type Agg } from './model'
 
-const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', pi: 'Pi' }
+const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', omp: 'OMP', pi: 'Pi' }
 export const harnessLabel = (id: string): string => (Object.hasOwn(HARNESS_LABEL, id) ? HARNESS_LABEL[id]! : id)
 export const harnessColor = (id: string): string => ((HARNESSES as readonly string[]).includes(id) ? kitHarnessColor(id as Harness) : 'var(--chart-ring)')
 

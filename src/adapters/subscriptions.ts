@@ -235,8 +235,8 @@ export interface SubscriptionInputs {
 }
 
 const PLAN_HARNESSES: readonly Provider[] = ['claude', 'codex', 'gemini']
-const HARNESS_NAMES: Readonly<Record<Provider, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', pi: 'Pi' }
-const HARNESS_ORDER: readonly Provider[] = ['claude', 'codex', 'gemini', 'opencode', 'pi']
+const HARNESS_NAMES: Readonly<Record<Provider, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', omp: 'OMP', pi: 'Pi' }
+const HARNESS_ORDER: readonly Provider[] = ['claude', 'codex', 'gemini', 'opencode', 'omp', 'pi']
 const MAIN_BUCKETS: ReadonlySet<string> = new Set(['default', 'codex'])
 
 interface Bucket {

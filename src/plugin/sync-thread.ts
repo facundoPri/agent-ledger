@@ -346,7 +346,7 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 }
 
 /** Harnesses loaded for the snapshot only: the Ledger views never read them. */
-const SNAPSHOT_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['codex', 'opencode'])
+const SNAPSHOT_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['codex', 'opencode', 'omp'])
 
 /** The Ledger views and the status bar stay on Claude data, as before the snapshot read every harness. */
 function claudeOnly(full: ClaudeSyncResult): ClaudeSyncResult {

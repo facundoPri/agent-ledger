@@ -34,7 +34,7 @@ The UI explains itself through its marks, not sentences.
 |---|---|---|
 | Range | 5 h window and Weekly window (only while a plan has that window open), Today, This month, Last month, Last 2 months, Previous 2 months, 7 d, 30 d, 90 d, All time, exact from/to | This month |
 | Repo | All, each repo with its spend in range, Others | All |
-| Harness | Checkboxes: Claude, Codex, Gemini, opencode, … each listing its subscriptions | Every harness active in 30 days |
+| Harness | Checkboxes: Claude, Codex, Gemini, opencode, OMP, … each listing its subscriptions | Every harness active in 30 days |
 | Unit | `$` or Tokens | `$` |
 
 "Previous 2 months" is the two months before this one. A window preset follows the open window of the first plan among the chosen harnesses (Claude, then Codex), from the `plan` answer: from when the window opened to when it resets, and the range chip reads "Weekly window". The 5 h preset follows the 5 h meter's rule, so a plan read only in its weekly window has none, and neither preset shows while its window is not open. Screens read the window's hours from `hourly` (whole hours, so the hour the window opened in counts whole) and sessions by their start and end. Tools and Skills keep their counts by day, so they count the whole days and carry a "whole days" mark. Limits stay per account, right now, whatever the range. The repo filter resolves a session by its git common dir and the Orca worktree path.
@@ -204,7 +204,7 @@ Rejected: Recharts (size), `d3-hierarchy` and a flame graph (the lane timeline c
 ## Colors
 
 One color, one meaning.
-- **Harness** owns one palette: Claude orange, Codex blue, Gemini teal, opencode olive, Pi rose.
+- **Harness** owns one palette: Claude orange, Codex blue, Gemini teal, opencode olive, OMP violet, Pi rose.
 - **Model** owns five slots, the same hex in light and dark, and the same module on every screen (Plan windows, Usage, Models, Sessions). Each family owns one slot: Opus 1, Sonnet 2, Fable 3, Haiku 4, GPT and Codex 5. The newest model of a family in the ledger holds it, so a model has one color on every screen, under every filter and in `$ | Tokens`, and Codex never takes a Claude slot. Older versions and models of no family draw as a hollow ring, never a grey that could read as a time kind, and are named next to the ring.
 - **Stacked models and every pair.** The hues are tuned (opus `#8146fc`, fable `#c223c6`) so every pair passes, not only stack neighbors; the five hues reach 3:1 on both surfaces. Pairwise ΔE, color-blind (worst of protan and deutan) / normal vision, same in both themes, measured with the dataviz validator (`validate_palette.js`): 1–2 35.7/39.1, 1–3 8.6/15.5, 1–4 18.2/29.3, 1–5 15.9/18.9, 2–3 26.3/36.0, 2–4 11.0/30.1, 2–5 18.9/21.9, 3–4 12.4/15.6, 3–5 9.5/16.5, 4–5 8.1/18.2. Worst: 8.1 color-blind, 15.5 normal. Stacks use the order 3 2 5 1 4 (worst neighbor 15.9 color-blind); `stackOrder()` picks the best order for the models present. Segments keep a 2 px gap and a 1 px edge; the legend follows the stack order.
 - **Status** is red and amber, only on meters.

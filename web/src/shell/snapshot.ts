@@ -29,6 +29,7 @@ export const HARNESS_COLOR: Readonly<Record<string, string>> = {
 	codex: '#3d7ff5',
 	gemini: '#14a3a0',
 	opencode: '#8c8a1c',
+	omp: '#7d52b4',
 	pi: '#d9467a',
 }
 
@@ -111,7 +112,7 @@ export function repoLabel(filter: RepoFilter): string {
 	return filter.kind === 'all' ? 'All repos' : filter.kind === 'others' ? 'Others' : filter.id
 }
 
-const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', pi: 'Pi' }
+const HARNESS_LABEL: Readonly<Record<string, string>> = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', opencode: 'opencode', omp: 'OMP', pi: 'Pi' }
 
 /**
  * What the shell reads, from the snapshot's `core` part: days summed over model, effort, role and subscription.

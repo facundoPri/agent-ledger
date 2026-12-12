@@ -10,12 +10,12 @@ export const MODEL_HEX = ['#8146fc', '#a59006', '#c223c6', '#fc238a', '#ac7bb5']
 export type ModelSlot = 1 | 2 | 3 | 4 | 5
 const SLOTS: readonly ModelSlot[] = [1, 2, 3, 4, 5]
 
-export const HARNESSES = ['claude', 'codex', 'gemini', 'opencode', 'pi'] as const
+export const HARNESSES = ['claude', 'codex', 'gemini', 'opencode', 'omp', 'pi'] as const
 export type Harness = (typeof HARNESSES)[number]
-/** Claude orange, Codex blue, Gemini teal, opencode olive, Pi rose. These two differ by theme. */
+/** Claude orange, Codex blue, Gemini teal, opencode olive, OMP violet, Pi rose. These two differ by theme. */
 export const HARNESS_HEX: Record<'light' | 'dark', Record<Harness, Hex>> = {
-	light: { claude: '#eb6834', codex: '#2a78d6', gemini: '#079b8b', opencode: '#716400', pi: '#aa3d6c' },
-	dark: { claude: '#e46535', codex: '#3a87e4', gemini: '#079b8b', opencode: '#6e6100', pi: '#b23164' },
+	light: { claude: '#eb6834', codex: '#2a78d6', gemini: '#079b8b', opencode: '#716400', omp: '#6f42a8', pi: '#aa3d6c' },
+	dark: { claude: '#e46535', codex: '#3a87e4', gemini: '#079b8b', opencode: '#6e6100', omp: '#7d52b4', pi: '#b23164' },
 }
 export const harnessColor = (h: Harness): string => `var(--chart-harness-${h})`
 

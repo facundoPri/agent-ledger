@@ -91,7 +91,7 @@ The working directory of a session's first request that has one, with the home d
 _Avoid_: Directory, workspace
 
 **Harness**:
-The agent program that ran a session: Claude Code, Codex, Antigravity, opencode, or pi. A GPT model run inside Claude Code belongs to the Claude harness but does not spend the Claude subscription. `Thread.provider` names the harness.
+The agent program that ran a session: Claude Code, Codex, Antigravity, opencode, OMP (oh-my-pi), or pi. A GPT model run inside Claude Code belongs to the Claude harness but does not spend the Claude subscription. `Thread.provider` names the harness.
 _Avoid_: Provider (in screens and filters), tool, client
 
 **Subscription**:
