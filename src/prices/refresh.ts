@@ -21,7 +21,7 @@ const MAX_FEED_USD_PER_MTOK = 1_000
 const MIN_SHARED_MODELS = 5
 const TIERS: readonly PriceTier[] = ['input', 'output', 'cacheRead', 'cacheWrite5m', 'cacheWrite1h']
 const FEED_MODES: ReadonlySet<unknown> = new Set(['chat', 'responses'])
-const LONG_INPUT_KEY = /^input_cost_per_token_above_(\d+)k_tokens$/
+const LONG_INPUT_KEY = /^input_cost_per_token_above_(\d{1,5})k_tokens$/
 
 /** Codes only: a message could carry a path or a response body. */
 export type PriceRefreshFailure = 'local' | 'timeout' | 'network' | `http_${number}` | 'bad_response'
@@ -101,11 +101,12 @@ export function parsePriceFeed(raw: unknown): ReadonlyMap<string, ModelPriceCard
 	return cards
 }
 
-function tiersDiffer(known: TierPrices, feed: TierPrices): boolean {
-	return TIERS.some((tier) => known[tier] !== null && feed[tier] !== null && known[tier] !== feed[tier])
-}
+const drops = (known: TierPrices, feed: TierPrices): boolean => TIERS.some((tier) => known[tier] !== null && feed[tier] === null)
+const tiersDiffer = (known: TierPrices, feed: TierPrices): boolean => TIERS.some((tier) => known[tier] !== feed[tier])
 
+/** Whether the feed has a new or added rate. A feed that leaves out a rate already known is incomplete, not a change. */
 function differs(known: ModelPriceCard, feed: ModelPriceCard): boolean {
+	if (drops(known, feed) || (known.largePrompt !== null && (feed.largePrompt === null || drops(known.largePrompt, feed.largePrompt)))) return false
 	if (tiersDiffer(known, feed)) return true
 	if (known.largePrompt === null || feed.largePrompt === null) return known.largePrompt !== feed.largePrompt
 	return known.largePrompt.above !== feed.largePrompt.above || tiersDiffer(known.largePrompt, feed.largePrompt)
@@ -190,7 +191,8 @@ export function priceRefreshEnabled(ledgerHome: string = resolveLedgerHome()): b
 /** Checks the feed when the last check is a day old. Never throws: a failure is a result, and the file stays as it was. */
 export async function refreshPrices(options: PriceRefreshOptions = {}): Promise<PriceRefresh> {
 	const path = options.path ?? autoPricesPath()
-	const nowMs = options.nowMs ?? Date.now()
+	const clock = () => options.nowMs ?? Date.now()
+	const nowMs = clock()
 	try {
 		const checkedAt = readAutoPrices(path).checkedAt
 		// A check dated in the future is a clock that was wrong, not a fresh one.
@@ -200,12 +202,18 @@ export async function refreshPrices(options: PriceRefreshOptions = {}): Promise<
 		return await withFileLock(
 			`${path}.lock`,
 			(): PriceRefresh => {
-				const known = loadPriceTable({ overridesPath: null, autoPath: path }).snapshots
+				options.signal?.throwIfAborted()
+				const auto = readAutoPrices(path)
+				// Another process finished a check meanwhile: its answer may be newer than this one.
+				if (auto.checkedAt !== checkedAt) return { kind: 'fresh' }
+				const seenMs = clock()
+				// A snapshot dated ahead (a clock that was wrong) prices nothing yet, so it is not what today's price is compared with.
+				const known = loadPriceTable({ overridesPath: null, autoPath: path }).snapshots.filter((snapshot) => snapshot.asOfMs <= seenMs)
 				if (!isPlausible(known, feed)) throw new PriceFeedError('bad_response')
 				const changes = feedChanges(known, feed)
 				const models = Object.keys(changes)
-				const today = new Date(nowMs).toISOString().slice(0, 10)
-				const held = readAutoPrices(path).snapshots
+				const today = new Date(seenMs).toISOString().slice(0, 10)
+				const held = auto.snapshots
 				const next =
 					models.length === 0
 						? held
@@ -218,7 +226,7 @@ export async function refreshPrices(options: PriceRefreshOptions = {}): Promise<
 									models: { ...held.find((snapshot) => snapshot.asOf === today)?.models, ...changes },
 								},
 							]
-				publish(path, nowMs, next)
+				publish(path, seenMs, next)
 				return { kind: 'checked', models }
 			},
 			{ signal: options.signal },

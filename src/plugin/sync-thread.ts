@@ -154,8 +154,6 @@ interface PriceRefreshState {
 	running: AbortController | null
 	/** No check before this, after a failure. */
 	retryAt: number
-	/** New prices were written: the next tick reloads what was priced at load time. */
-	changed: boolean
 	log: string | null
 }
 
@@ -181,6 +179,8 @@ interface ThreadState {
 	generation: number
 	dataAt: number | null
 	cacheIdentity: string | null
+	/** The price table the corpus was loaded with. */
+	priceVersion: string | null
 	lastTickFailed: boolean
 	waitingFacts: WaitingFacts | null
 	waitingFactsStale: boolean
@@ -281,7 +281,6 @@ function startPriceRefresh(state: ThreadState): void {
 			refresh.retryAt = Date.now() + PRICE_RETRY_INTERVAL_MS
 			refresh.log = `price refresh failed (${result.code})`
 		} else if (result.kind === 'checked') {
-			refresh.changed ||= result.models.length > 0
 			refresh.log = `prices checked: ${result.models.length} new or changed`
 		}
 	})
@@ -289,11 +288,13 @@ function startPriceRefresh(state: ThreadState): void {
 
 async function runTick(state: ThreadState, forced: boolean): Promise<TickReply> {
 	const logs: string[] = []
-	const force = forced || state.priceRefresh.changed
-	state.priceRefresh.changed = false
 	if (state.priceRefresh.log !== null) logs.push(state.priceRefresh.log)
 	state.priceRefresh.log = null
 	startPriceRefresh(state)
+	// Plan's spend, the status bar and the Ledger views are priced when the corpus loads, so any price change reloads it:
+	// a daily check, `agent-ledger prices refresh`, or a hand edit of prices.local.json.
+	const priceVersion = loadPriceTable().version
+	const force = forced || priceVersion !== state.priceVersion
 	const controller = new AbortController()
 	state.abort = controller
 	try {
@@ -340,6 +341,7 @@ async function runTick(state: ThreadState, forced: boolean): Promise<TickReply> 
 			state.generation += 1
 			state.dataAt = generatedAt
 			state.cacheIdentity = nextIdentity
+			state.priceVersion = priceVersion
 			logs.push(
 				`claude synced: ${defaults.summary.totals.threads} threads, ${defaults.summary.totals.requests} requests, ${defaults.summary.totals.replays} replays, ${defaults.tools.tool.totals.calls} tool results, ${defaults.skills.all.totals.distinctCatalogs} catalogs (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms, build=${Date.now() - generatedAt}ms)`,
 			)
@@ -559,11 +561,12 @@ export function serve(port: MessagePort, start: { readonly generation: number; r
 		generation: start.generation,
 		dataAt: null,
 		cacheIdentity: null,
+		priceVersion: null,
 		lastTickFailed: false,
 		waitingFacts: null,
 		waitingFactsStale: true,
 		abort: null,
-		priceRefresh: { running: null, retryAt: 0, changed: false, log: null },
+		priceRefresh: { running: null, retryAt: 0, log: null },
 		closing: false,
 	}
 	let seq = start.seq

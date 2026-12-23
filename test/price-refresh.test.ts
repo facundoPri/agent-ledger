@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { MessageChannel } from 'node:worker_threads'
 import type { ModelId, Request } from '../src/domain.ts'
 import { priceRequest } from '../src/engine/cost.ts'
+import { serve, type ThreadResponse } from '../src/plugin/sync-thread.ts'
 import { loadPriceTable, readAutoPrices } from '../src/prices/load.ts'
 import { parsePriceFeed, PRICE_FEED_SOURCE, PRICE_FEED_URL, PRICE_REFRESH_INTERVAL_MS, priceRefreshEnabled, refreshPrices } from '../src/prices/refresh.ts'
 
@@ -89,6 +91,7 @@ test('the feed gives provider list prices by plain id, dated ids included, and n
 			'gpt-two-steps': { ...gpt(1, 0.1, 2, [2, 0.2, 3]), input_cost_per_token_above_500k_tokens: 1e-5 },
 			'gpt-no-output': { litellm_provider: 'openai', mode: 'chat', input_cost_per_token: 1e-6 },
 			'gpt-text-price': { ...gpt(1, 0.1, 2, [2, 0.2, 3]), input_cost_per_token: '0.000001' },
+			'gpt-endless-step': { ...gpt(1, 0.1, 2, [2, 0.2, 3]), [`input_cost_per_token_above_${'9'.repeat(400)}k_tokens`]: 1e-6 },
 			'gpt-unit-error': gpt(2_000_000, 1, 1, [2, 2, 2]),
 		}),
 	)
@@ -205,5 +208,87 @@ test('the refresh is on unless config.json says prices.autoRefresh is false', as
 		assert.equal(priceRefreshEnabled(home), true)
 		writeFileSync(join(home, 'config.json'), '{"prices":{"autoRefresh":false}}')
 		assert.equal(priceRefreshEnabled(home), false)
+	})
+})
+
+test('a rate the feed adds is taken, and an entry that leaves out a known rate changes nothing', async () => {
+	await withHome(async (path) => {
+		const { cache_read_input_token_cost: _, ...noCacheRead } = claude(3, 12)
+		await refreshPrices({ path, nowMs: NOW, fetch: answer(feed({ 'claude-nova-6': noCacheRead })) })
+		const card = () => loadPriceTable({ overridesPath: null, autoPath: path }).snapshots.at(-1)!.models['claude-nova-6']!
+		assert.equal(card().cacheRead, null)
+		assert.deepEqual(await refreshPrices({ path, nowMs: NOW + DAY, fetch: answer(feed({ 'claude-nova-6': claude(3, 12) })) }), { kind: 'checked', models: ['claude-nova-6'] })
+		assert.equal(card().cacheRead, 0.15)
+		assert.deepEqual(await refreshPrices({ path, nowMs: NOW + 2 * DAY, fetch: answer(feed({ 'claude-nova-6': { ...noCacheRead, input_cost_per_token: 9e-6 } })) }), { kind: 'checked', models: [] })
+		assert.equal(card().input, 3)
+	})
+})
+
+test('a slow answer does not undo a check another process finished meanwhile', async () => {
+	await withHome(async (path) => {
+		const slow = (async () => {
+			await refreshPrices({ path, nowMs: NOW + 1000, fetch: answer(feed({ 'claude-nova-6': claude(5, 20) })) })
+			return new Response(JSON.stringify(feed({ 'claude-nova-6': claude(4, 16) })))
+		}) as unknown as typeof fetch
+		assert.deepEqual(await refreshPrices({ path, nowMs: NOW, fetch: slow }), { kind: 'fresh' })
+		assert.equal(cost(path, 'claude-nova-6', NOW), 5)
+	})
+})
+
+test('a price saved while the clock ran ahead does not hide the price of today', async () => {
+	await withHome(async (path) => {
+		await refreshPrices({ path, nowMs: NOW + 30 * DAY, fetch: answer(feed({ 'claude-opus-5-5': claude(3, 15) })) })
+		assert.equal(cost(path, 'claude-opus-5-5', NOW), 4)
+		await refreshPrices({ path, nowMs: NOW, fetch: answer(feed({ 'claude-opus-5-5': claude(3, 15) })) })
+		assert.equal(cost(path, 'claude-opus-5-5', NOW), 3)
+	})
+})
+
+test('a cancelled check writes nothing', async () => {
+	await withHome(async (path) => {
+		const controller = new AbortController()
+		const stopping = (async () => {
+			controller.abort()
+			return new Response(JSON.stringify(feed({ 'claude-nova-6': claude(3, 12) })))
+		}) as unknown as typeof fetch
+		assert.equal((await refreshPrices({ path, nowMs: NOW, fetch: stopping, signal: controller.signal })).kind, 'failed')
+		assert.equal(existsSync(path), false)
+	})
+})
+
+test('a tick after any price change reloads what was priced with the old table', async () => {
+	await withHome(async (path, home) => {
+		const held = { home: process.env.AGENT_LEDGER_HOME, claude: process.env.AGENT_LEDGER_CLAUDE_DIR }
+		process.env.AGENT_LEDGER_HOME = home
+		process.env.AGENT_LEDGER_CLAUDE_DIR = join(home, 'claude')
+		mkdirSync(join(home, 'claude'))
+		const { port1, port2 } = new MessageChannel()
+		try {
+			serve(port2, { generation: 0, seq: 0 })
+			let id = 0
+			const send = (job: object) =>
+				new Promise<ThreadResponse>((resolve) => {
+					port1.once('message', resolve)
+					port1.postMessage({ id: ++id, ...job })
+				})
+			const generation = async () => {
+				const response = await send({ type: 'tick', force: false })
+				assert.ok(response.ok && response.reply.type === 'tick')
+				assert.equal(response.reply.errorName, null)
+				return response.reply.generation
+			}
+			assert.equal(await generation(), 1)
+			assert.equal(await generation(), 1, 'nothing changed')
+			await refreshPrices({ path, nowMs: NOW, fetch: answer(feed({ 'claude-nova-6': claude(3, 12) })) })
+			assert.equal(await generation(), 2)
+			assert.equal(await generation(), 2)
+			await send({ type: 'close' })
+		} finally {
+			port1.close()
+			for (const [key, value] of [['AGENT_LEDGER_HOME', held.home], ['AGENT_LEDGER_CLAUDE_DIR', held.claude]] as const) {
+				if (value === undefined) delete process.env[key]
+				else process.env[key] = value
+			}
+		}
 	})
 })
