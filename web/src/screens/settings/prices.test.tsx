@@ -124,10 +124,10 @@ describe('rate input', () => {
 })
 
 describe('section', () => {
-	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = [], pricesAsOf?: string) =>
+	const render = (unit: 'usd' | 'tokens' = 'usd', warnings: string[] = [], pricesAsOf?: string, checkedAt: number | null = null) =>
 		renderToString(
 			<PricesSection
-				prices={{ kind: 'ready', version: 'pv1', rows: PRICES, warnings, savedAt: null }}
+				prices={{ kind: 'ready', version: 'pv1', rows: PRICES, warnings, checkedAt, savedAt: null }}
 				core={pricesAsOf === undefined ? core : { ...core, pricesAsOf }}
 				filters={filters(unit)}
 				snapshot={snapshot}
@@ -170,6 +170,13 @@ describe('section', () => {
 		const old = render('usd', [], '2026-09-28')
 		expect(old).toContain('may be out of date')
 		expect(old).toContain('prices.local.json')
+	})
+
+	test('a price check shows its date and clears the warning until it is itself 60 days old', () => {
+		const html = render('usd', [], '2026-09-28', new Date(2026, 10, 27, 12).getTime())
+		expect(html).toContain('list prices of Sep 28, checked Nov 27')
+		expect(html).not.toContain('out of date')
+		expect(render('usd', [], '2026-08-01', new Date(2026, 8, 28, 12).getTime())).toContain('may be out of date')
 	})
 
 	test('the section has a title and no sentence under it', () => {

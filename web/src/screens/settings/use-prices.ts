@@ -10,6 +10,7 @@ export type PricesState =
 			readonly version: string
 			readonly rows: readonly PriceRow[]
 			readonly warnings: readonly string[]
+			readonly checkedAt: number | null
 			/** When this panel last saved a change, so the cost column can wait for the snapshot built after it. */
 			readonly savedAt: number | null
 	  }
@@ -50,7 +51,7 @@ export function usePrices(): { state: PricesState; save: (edit: PriceEdit) => Pr
 				applied.current = ask
 				held.current = true
 				const wrote = input.edit !== undefined || input.reset !== undefined
-				setState((prev) => ({ kind: 'ready', version: answer.version, rows: answer.rows, warnings: answer.warnings, savedAt: wrote ? Date.now() : prev.kind === 'ready' ? prev.savedAt : null }))
+				setState((prev) => ({ kind: 'ready', version: answer.version, rows: answer.rows, warnings: answer.warnings, checkedAt: answer.checkedAt, savedAt: wrote ? Date.now() : prev.kind === 'ready' ? prev.savedAt : null }))
 			}
 			return { ok: true }
 		} catch (error) {

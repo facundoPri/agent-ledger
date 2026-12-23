@@ -465,3 +465,24 @@ test('a transcript from before 2026-12-10 is priced with the new Claude cards, a
 	assert.equal(sonnet.kind, 'priced')
 	assert.equal(sonnet.snapshotId, '2026-11-25')
 })
+
+test('the 2026-12-23 table prices the models released since, and gpt-5.6-sol after its promotion', () => {
+	const snapshots = bundled()
+	const at = Date.UTC(2026, 11, 22)
+	const cases: [string, Partial<TokenCounts>, number][] = [
+		['claude-opus-5-6', { uncached: 1e6, cacheRead: 1e6, cacheWrite5m: 1e6, cacheWrite1h: 1e6, output: 1e6 }, 4 + 0.2 + 5 + 8 + 20],
+		['claude-sonnet-5-6', { uncached: 1e6, cacheRead: 1e6, cacheWrite5m: 1e6, cacheWrite1h: 1e6, output: 1e6 }, 2 + 0.1 + 2.5 + 4 + 10],
+		['claude-sonnet-4-6', { uncached: 1e6, cacheRead: 1e6, cacheWrite5m: 1e6, cacheWrite1h: 1e6, output: 1e6 }, 3 + 0.3 + 3.75 + 6 + 15],
+		['gpt-6.3-astra', { uncached: 1e5, cacheRead: 1e5, output: 1e6 }, 0.8 + 0.04 + 40],
+		['gpt-6.3-astra', { uncached: 1e6, cacheRead: 1e6, output: 1e6 }, 16 + 0.8 + 60],
+	]
+	for (const [model, counts, usd] of cases) {
+		const result = priceRequest(snapshots, request(model, at, counts))
+		assert.equal(result.kind, 'priced', model)
+		assert.ok(Math.abs(result.costUsd - usd) < 1e-9, `${model}: ${result.costUsd}`)
+		assert.equal(result.usedDerivedPrice, false, `${model} rates are all on the page`)
+	}
+	const sol = (day: number) => priceRequest(snapshots, request('gpt-5.6-sol', day, { uncached: 1e5 })).costUsd
+	assert.equal(sol(Date.UTC(2026, 8, 1)), 0.4, 'usage before keeps the price it had')
+	assert.equal(sol(Date.UTC(2026, 11, 23)), 0.5)
+})

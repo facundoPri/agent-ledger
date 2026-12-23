@@ -16,6 +16,9 @@ const SNAPSHOT_FILE_PATTERN = /^\d{4}-\d{2}-\d{2}\.json$/
 
 export const PRICE_OVERRIDES_FILE_NAME = 'prices.local.json'
 export const PRICE_OVERRIDES_FILE_VERSION = 1
+/** Prices `refresh.ts` took from the public feed. */
+export const AUTO_PRICES_FILE_NAME = 'prices.auto.json'
+export const AUTO_PRICES_FILE_VERSION = 1
 
 /** Every tier an override can set. `cacheRead` is "cached input". */
 export const OVERRIDE_TIERS: readonly PriceTier[] = [
@@ -43,7 +46,7 @@ export interface ModelPriceOverride {
 
 export type PriceOverrides = Readonly<Record<string, ModelPriceOverride>>
 
-export type PriceWarningCode = 'overrides_malformed' | 'overrides_unreadable' | 'override_threshold_missing'
+export type PriceWarningCode = 'overrides_malformed' | 'overrides_unreadable' | 'override_threshold_missing' | 'auto_prices_ignored'
 
 export interface PriceWarning {
 	readonly code: PriceWarningCode
@@ -56,12 +59,16 @@ export interface PriceTable {
 	readonly version: string
 	readonly overrides: PriceOverrides
 	readonly warnings: readonly PriceWarning[]
+	/** When the price feed last answered, epoch ms. `null` before the first time. */
+	readonly checkedAt: number | null
 }
 
 export interface LoadPriceTableOptions {
 	readonly pricesDir?: string
 	/** Where `prices.local.json` lives. Defaults to the ledger home for the bundled table and to none for another `pricesDir`. `null` skips overrides. */
 	readonly overridesPath?: string | null
+	/** Where `prices.auto.json` lives, with the same defaults. */
+	readonly autoPath?: string | null
 }
 
 interface LoadedTable {
@@ -331,13 +338,46 @@ function readOverrides(path: string): OverridesRead {
 	}
 }
 
+export interface AutoPrices {
+	readonly checkedAt: number | null
+	readonly snapshots: readonly PriceSnapshot[]
+	/** The file is there but cannot be used. */
+	readonly ignored: boolean
+}
+
+/** The dated snapshots of `prices.auto.json`. A missing or broken file is no snapshots, and the next refresh rewrites it. */
+export function readAutoPrices(path: string): AutoPrices {
+	try {
+		const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown
+		if (!isRecord(raw) || raw.version !== AUTO_PRICES_FILE_VERSION || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.snapshots)) throw new Error('unexpected shape')
+		const checkedAt = Date.parse(raw.checkedAt)
+		if (Number.isNaN(checkedAt)) throw new Error('checkedAt: expected an ISO date')
+		return { checkedAt, snapshots: raw.snapshots.map(parsePriceSnapshot), ignored: false }
+	} catch (error) {
+		return { checkedAt: null, snapshots: [], ignored: (error as NodeJS.ErrnoException).code !== 'ENOENT' }
+	}
+}
+
+/** The card a model is priced with today: the newest snapshot that lists it, the bundled one on a shared date. */
+export function newestCard(snapshots: readonly PriceSnapshot[], model: string): { readonly snapshot: PriceSnapshot; readonly card: ModelPriceCard } | null {
+	let best: PriceSnapshot | null = null
+	for (const snapshot of snapshots) {
+		if (Object.hasOwn(snapshot.models, model) && (best === null || snapshot.asOfMs > best.asOfMs)) best = snapshot
+	}
+	return best === null ? null : { snapshot: best, card: best.models[model]! }
+}
+
+export function autoPricesPath(): string {
+	return join(resolveLedgerHome(), AUTO_PRICES_FILE_NAME)
+}
+
 export function priceOverridesPath(): string {
 	return join(resolveLedgerHome(), PRICE_OVERRIDES_FILE_NAME)
 }
 
 /**
- * The price table: the dated files in `src/prices/` with the owner's `prices.local.json` on top.
- * The overrides file is read on every call, so an edit shows up without a restart. A missing file is
+ * The price table: the dated files in `src/prices/` and the dated prices of `prices.auto.json`, with the owner's
+ * `prices.local.json` on top. Both files of the ledger home are read on every call, so an edit shows up without a restart. A missing file is
  * normal. An unreadable or malformed one is ignored and reported in `warnings`, never thrown.
  */
 export function loadPriceTable(options?: LoadPriceTableOptions): PriceTable {
@@ -347,16 +387,21 @@ export function loadPriceTable(options?: LoadPriceTableOptions): PriceTable {
 	const defaultOverridesPath = pricesDir === PRICES_DIR ? priceOverridesPath() : null
 	const overridesPath = options?.overridesPath === undefined ? defaultOverridesPath : options.overridesPath
 	const read = overridesPath === null ? { overrides: {}, warnings: [] } : readOverrides(overridesPath)
+	const autoPath = options?.autoPath === undefined ? (pricesDir === PRICES_DIR ? autoPricesPath() : null) : options.autoPath
+	const auto = autoPath === null ? null : readAutoPrices(autoPath)
 
 	const warnings = [...read.warnings]
-	const snapshots = applyPriceOverrides(table.snapshots, read.overrides, warnings)
+	if (auto?.ignored === true) warnings.push({ code: 'auto_prices_ignored', message: `Downloaded prices ignored: ${AUTO_PRICES_FILE_NAME} cannot be read. The next refresh replaces it.` })
+	const listed = auto === null ? table.snapshots : [...table.snapshots, ...auto.snapshots]
+	const snapshots = applyPriceOverrides(listed, read.overrides, warnings)
 	const version = createHash('sha256')
 		.update(table.digest)
+		.update(auto === null || auto.snapshots.length === 0 ? '' : JSON.stringify(auto.snapshots))
 		.update('\0')
 		.update(canonicalOverrides(read.overrides))
 		.digest('hex')
 		.slice(0, 16)
-	return { snapshots, version, overrides: read.overrides, warnings }
+	return { snapshots, version, overrides: read.overrides, warnings, checkedAt: auto?.checkedAt ?? null }
 }
 
 /** Snapshots only, with the owner's overrides when `pricesDir` is the bundled table. */

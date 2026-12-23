@@ -6,6 +6,7 @@ import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { ModelPriceCard, PriceSnapshot, PriceTier } from '../engine/cost.ts'
 import {
 	loadPriceTable,
+	newestCard,
 	OVERRIDE_TIERS,
 	parsePriceOverrides,
 	PRICE_OVERRIDES_FILE_VERSION,
@@ -64,15 +65,6 @@ export function parsePricesInput(input: unknown): PriceChange | null {
 	return { kind: 'edit', edit: { model: edit.model, tier: edit.tier as PriceTier, long: edit.long, usdPerMTok: edit.usdPerMTok as number | null } }
 }
 
-/** The card a model is priced with today: the newest table file that lists it. */
-function tableCard(snapshots: readonly PriceSnapshot[], model: string): { snapshot: PriceSnapshot; card: ModelPriceCard } | null {
-	let best: PriceSnapshot | null = null
-	for (const snapshot of snapshots) {
-		if (Object.hasOwn(snapshot.models, model) && (best === null || snapshot.asOfMs > best.asOfMs)) best = snapshot
-	}
-	return best === null ? null : { snapshot: best, card: best.models[model]! }
-}
-
 const ratesOf = (card: Readonly<Record<PriceTier, number | null>>): PriceRates => ({
 	input: card.input,
 	cacheRead: card.cacheRead,
@@ -82,7 +74,7 @@ const ratesOf = (card: Readonly<Record<PriceTier, number | null>>): PriceRates =
 })
 
 function tablePrice(snapshots: readonly PriceSnapshot[], model: string): TablePrice | null {
-	const found = tableCard(snapshots, model)
+	const found = newestCard(snapshots, model)
 	if (found === null) return null
 	const { snapshot, card } = found
 	return {
@@ -115,7 +107,7 @@ export function applyPriceChange(overrides: PriceOverrides, snapshots: readonly 
 		return next
 	}
 	const { model, tier, long, usdPerMTok } = change.edit
-	const card = tableCard(snapshots, model)?.card ?? null
+	const card = newestCard(snapshots, model)?.card ?? null
 	const current: ModelPriceOverride = Object.hasOwn(next, model) ? next[model]! : { tiers: {}, largePrompt: null }
 	const tableRate = long ? (card?.largePrompt?.[tier] ?? null) : (card?.[tier] ?? null)
 	const held = long ? current.largePrompt?.tiers[tier] : current.tiers[tier]
@@ -200,7 +192,7 @@ export async function writePriceChange(path: string, snapshots: readonly PriceSn
 }
 
 /** Every model the table lists or the owner priced, sorted by id. */
-export function priceRows(overridesPath: string): { version: string; rows: PriceRow[]; warnings: string[] } {
+export function priceRows(overridesPath: string): { version: string; rows: PriceRow[]; warnings: string[]; checkedAt: number | null } {
 	const table = loadPriceTable({ overridesPath: null })
 	const priced = loadPriceTable({ overridesPath })
 	const models = new Set<string>(Object.keys(priced.overrides))
@@ -211,7 +203,7 @@ export function priceRows(overridesPath: string): { version: string; rows: Price
 			const override = Object.hasOwn(priced.overrides, model) ? priced.overrides[model]! : null
 			return { model, table: tablePrice(table.snapshots, model), overrides: override?.tiers ?? {}, longOverrides: override?.largePrompt?.tiers ?? {} }
 		})
-	return { version: priced.version, rows, warnings: priced.warnings.map((warning) => warning.code) }
+	return { version: priced.version, rows, warnings: priced.warnings.map((warning) => warning.code), checkedAt: priced.checkedAt }
 }
 
 export interface PricesHandlerDeps {
