@@ -15,6 +15,7 @@ import { waitingNow, type WaitingFacts } from '../engine/waiting.ts'
 import { filterCorpusByWorkspace, type WorkspaceCorpus } from '../engine/workspace.ts'
 import { buildPlanData, localTimeZone, planSpend, readPlanSources, type PlanData, type PlanSpend } from '../plan-cli.ts'
 import { loadPriceTable } from '../prices/load.ts'
+import { PRICE_RETRY_INTERVAL_MS, priceRefreshEnabled, refreshPrices } from '../prices/refresh.ts'
 import { CacheStore, resolveLedgerHome, watchLocks } from '../store.ts'
 import { refreshClaudeUsageApi } from '../adapters/claude-usage-api.ts'
 import { loadClaudeFromCache, syncCache, syncOrca, type ClaudeSyncResult } from '../sync.ts'
@@ -148,6 +149,14 @@ function formatCacheIdentity(store: CacheStore): string | null {
 	return `${id.dev}:${id.ino}:${id.dataVersion}:${id.writeGeneration}:${id.schemaVersion}`
 }
 
+/** The background price check: a tick starts it and a later tick picks up what it brought. */
+interface PriceRefreshState {
+	running: AbortController | null
+	/** No check before this, after a failure. */
+	retryAt: number
+	log: string | null
+}
+
 interface ThreadState {
 	readonly store: CacheStore
 	/** What the Ledger views read: the Claude corpus. */
@@ -170,10 +179,13 @@ interface ThreadState {
 	generation: number
 	dataAt: number | null
 	cacheIdentity: string | null
+	/** The price table the corpus was loaded with. */
+	priceVersion: string | null
 	lastTickFailed: boolean
 	waitingFacts: WaitingFacts | null
 	waitingFactsStale: boolean
 	abort: AbortController | null
+	readonly priceRefresh: PriceRefreshState
 	/** Set by the first abort: the request thread is shutting down, so queued syncs and builds must not start. */
 	closing: boolean
 }
@@ -252,8 +264,37 @@ async function refreshWaiting(state: ThreadState, reload: boolean, nowMs: number
 	}
 }
 
-async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
+/** Starts the daily price check without holding the tick. A synthetic Claude source (tests, fixtures) never uses the network. */
+function startPriceRefresh(state: ThreadState): void {
+	const refresh = state.priceRefresh
+	if (refresh.running !== null || Date.now() < refresh.retryAt || process.env.AGENT_LEDGER_CLAUDE_DIR !== undefined) return
+	try {
+		if (!priceRefreshEnabled()) return
+	} catch {
+		return // config.json is not JSON: what it says about the refresh is unknown.
+	}
+	const controller = new AbortController()
+	refresh.running = controller
+	void refreshPrices({ signal: controller.signal }).then((result) => {
+		refresh.running = null
+		if (result.kind === 'failed') {
+			refresh.retryAt = Date.now() + PRICE_RETRY_INTERVAL_MS
+			refresh.log = `price refresh failed (${result.code})`
+		} else if (result.kind === 'checked') {
+			refresh.log = `prices checked: ${result.models.length} new or changed`
+		}
+	})
+}
+
+async function runTick(state: ThreadState, forced: boolean): Promise<TickReply> {
 	const logs: string[] = []
+	if (state.priceRefresh.log !== null) logs.push(state.priceRefresh.log)
+	state.priceRefresh.log = null
+	startPriceRefresh(state)
+	// Plan's spend, the status bar and the Ledger views are priced when the corpus loads, so any price change reloads it:
+	// a daily check, `agent-ledger prices refresh`, or a hand edit of prices.local.json.
+	const priceVersion = loadPriceTable().version
+	const force = forced || priceVersion !== state.priceVersion
 	const controller = new AbortController()
 	state.abort = controller
 	try {
@@ -300,6 +341,7 @@ async function runTick(state: ThreadState, force: boolean): Promise<TickReply> {
 			state.generation += 1
 			state.dataAt = generatedAt
 			state.cacheIdentity = nextIdentity
+			state.priceVersion = priceVersion
 			logs.push(
 				`claude synced: ${defaults.summary.totals.threads} threads, ${defaults.summary.totals.requests} requests, ${defaults.summary.totals.replays} replays, ${defaults.tools.tool.totals.calls} tool results, ${defaults.skills.all.totals.distinctCatalogs} catalogs (cache=${cacheSync.mode}, changed=${cacheSync.filesChanged}, unchanged=${cacheSync.filesUnchanged}, removed=${cacheSync.filesRemoved}, ${cacheSync.durationMs}ms, build=${Date.now() - generatedAt}ms)`,
 			)
@@ -519,10 +561,12 @@ export function serve(port: MessagePort, start: { readonly generation: number; r
 		generation: start.generation,
 		dataAt: null,
 		cacheIdentity: null,
+		priceVersion: null,
 		lastTickFailed: false,
 		waitingFacts: null,
 		waitingFactsStale: true,
 		abort: null,
+		priceRefresh: { running: null, retryAt: 0, log: null },
 		closing: false,
 	}
 	let seq = start.seq
@@ -532,6 +576,7 @@ export function serve(port: MessagePort, start: { readonly generation: number; r
 		if (message.type === 'abort') {
 			state.closing = true
 			state.abort?.abort()
+			state.priceRefresh.running?.abort()
 			return
 		}
 		const { id, ...job } = message

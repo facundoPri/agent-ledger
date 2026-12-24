@@ -174,7 +174,7 @@ export interface PriceRow {
  * answers `error` and writes nothing; an off-shape edit is rejected as `invalid_params`.
  */
 export type PricesResponse =
-	| { readonly status: 'ready'; readonly version: string; readonly rows: readonly PriceRow[]; readonly warnings: readonly string[] }
+	| { readonly status: 'ready'; readonly version: string; readonly rows: readonly PriceRow[]; readonly warnings: readonly string[]; /** When the public price list last answered, epoch ms. */ readonly checkedAt: number | null }
 	| { readonly status: 'error'; readonly errorName: string }
 
 export interface LedgerChangedEvent {

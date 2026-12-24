@@ -133,10 +133,11 @@ Hatching means estimated and nothing else, across the whole panel.
 
 ## Prices
 
-Dollars stay "API-equivalent, not a bill". Claude prices come from the dated tables in `src/prices/`. GPT prices come from OpenAI's official pricing page, Standard tier: <https://developers.openai.com/api/docs/pricing> (`platform.openai.com/docs/pricing` redirects there). The page shows no "last updated" date; accessed 2026-11-27. USD per 1M tokens, input / cached input / output; prompts over 272K input tokens are billed at the long-context rates.
+Dollars stay "API-equivalent, not a bill". Claude prices come from the dated tables in `src/prices/`. GPT prices come from OpenAI's official pricing page, Standard tier: <https://developers.openai.com/api/docs/pricing> (`platform.openai.com/docs/pricing` redirects there). The page shows no "last updated" date; accessed 2026-11-27 and 2026-12-23. USD per 1M tokens, input / cached input / output; prompts over 272K input tokens are billed at the long-context rates.
 
 | Model | Up to 272K | Over 272K |
 |---|---|---|
+| gpt-6.3-astra | 8.00 / 0.40 / 40.00 | 16.00 / 0.80 / 60.00 |
 | gpt-6.2-astra | 8.00 / 0.40 / 40.00 | 16.00 / 0.80 / 60.00 |
 | gpt-6.2-sol | 2.00 / 0.10 / 10.00 | 4.00 / 0.20 / 15.00 |
 | gpt-6.1-sol | 2.00 / 0.10 / 10.00 | 4.00 / 0.20 / 15.00 |
@@ -144,7 +145,8 @@ Dollars stay "API-equivalent, not a bill". Claude prices come from the dated tab
 | gpt-6-astra | 10.00 / 1.00 / 50.00 | 20.00 / 2.00 / 75.00 |
 | gpt-6-sol | 2.00 / 0.20 / 10.00 | 4.00 / 0.40 / 15.00 |
 | gpt-6-luna | 0.10 / 0.01 / 0.50 | 0.20 / 0.02 / 0.75 |
-| gpt-5.6-sol | 4.00 / 0.40 / 20.00 (promotional until 2026-11-30) | 8.00 / 0.80 / 30.00 |
+| gpt-5.6-sol, table of 2026-11-27 | 4.00 / 0.40 / 20.00 (promotional until 2026-11-30) | 8.00 / 0.80 / 30.00 |
+| gpt-5.6-sol, table of 2026-12-23 | 5.00 / 0.50 / 30.00 | 10.00 / 1.00 / 45.00 |
 | gpt-5.6-terra | 2.00 / 0.20 / 12.00 | 4.00 / 0.40 / 18.00 |
 | gpt-5.6-luna | 0.20 / 0.02 / 1.20 | 0.40 / 0.04 / 1.80 |
 | gpt-5.5 | 5.00 / 0.50 / 30.00 | 10.00 / 1.00 / 45.00 |
@@ -152,7 +154,9 @@ Dollars stay "API-equivalent, not a bill". Claude prices come from the dated tab
 | gpt-5.4-mini | 0.75 / 0.075 / 4.50 | not listed |
 | gpt-5.3-codex | 1.75 / 0.175 / 14.00 | not listed |
 
-- `gpt-5.6-sol` is promotional until 2026-11-30 and the page does not state its price after that. The table records the promo end; after it the model shows its last price with an "expired promo" mark until the table is updated or the user sets an override.
+- A promotional price records its end date. After it the model shows that price with an "expired promo" mark until a newer table, the daily price check or an override replaces it.
+- The page also lists 30-minute and 12-hour cache writes. The table has no such tiers and Codex reports no write tokens, so GPT cache writes stay without a price.
+- Models released after the last table come from the daily check of LiteLLM's price list (design section 5.1). Their source reads "LiteLLM price list" with the date the price was seen, and the Prices header shows the last check.
 - Not on the page, so they stay in tokens: `gpt-5.3-codex-spark`, `codex-auto-review`, Gemini models, Gemma, `big-pickle`.
 - Regional endpoints cost 10 % more; the ledger uses the global price.
 

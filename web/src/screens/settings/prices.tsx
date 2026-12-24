@@ -6,7 +6,7 @@ import type { PriceEdit } from '../../../../src/plugin/protocol.ts'
 import { modelPalette, type ModelPalette } from '@/charts/palette'
 import { cn } from '@/lib/utils'
 import { Basis } from '@/shell/basis'
-import type { IsoDay } from '@/shell/filters'
+import { isoDay, type IsoDay } from '@/shell/filters'
 import { formatTokens, formatUsd } from '@/shell/format'
 import { harnessColor, type ResolvedFilters, type ShellSnapshot } from '@/shell/snapshot'
 import {
@@ -72,7 +72,10 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 		reset,
 	}
 	const harnessLabel = (id: string | null) => (id === null ? 'Not in the data' : (snapshot.harnesses.find((h) => h.id === id)?.label ?? id))
-	const stale = core.pricesAsOf != null && daysBetween(core.pricesAsOf, today) > STALE_DAYS
+	const checkedDay = prices.checkedAt === null ? null : isoDay(new Date(prices.checkedAt))
+	// A check compares every table with the public list, so prices are as fresh as the later of the two.
+	const freshest = [checkedDay, core.pricesAsOf].filter((day) => day != null).sort().at(-1) ?? null
+	const stale = freshest !== null && daysBetween(freshest, today) > STALE_DAYS
 	const warning = prices.warnings.find((w) => Object.hasOwn(FILE_WARNINGS, w))
 
 	return (
@@ -81,9 +84,9 @@ export function PricesSection({ prices, core, filters, snapshot, today, save, re
 				<h2 id="prices-title" className="text-[13px] font-semibold">
 					Prices
 				</h2>
-				<span className="text-xs text-muted-foreground">USD per 1M tokens{core.pricesAsOf ? `, list prices of ${formatDay(core.pricesAsOf)}` : ''}</span>
+				<span className="text-xs text-muted-foreground">USD per 1M tokens{core.pricesAsOf ? `, list prices of ${formatDay(core.pricesAsOf)}` : ''}{checkedDay === null ? '' : `, checked ${formatDay(checkedDay)}`}</span>
 				{stale && (
-					<Basis kind="estimated" explain="A price table is more than 60 days old. Set a rate here (saved in prices.local.json) or add a newer table to src/prices." className="text-xs text-[var(--chart-warn-ink)] dark:text-[var(--chart-warn)]">
+					<Basis kind="estimated" explain="Prices were last confirmed more than 60 days ago. Set a rate here (saved in prices.local.json) or run agent-ledger prices refresh." className="text-xs text-[var(--chart-warn-ink)] dark:text-[var(--chart-warn)]">
 						may be out of date
 					</Basis>
 				)}

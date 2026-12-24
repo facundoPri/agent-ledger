@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WORKER_CLASSES, type RequestId, type SpecClause, type SpecLintResult, type TimeRange, type WorkerClass } from './domain.ts'
 import { isWorkerClass, lintSpec, requiredClauses } from './engine/clauses.ts'
@@ -28,7 +29,8 @@ import { loadClauseTable } from './process/load.ts'
 import { writeBudgetCap, writeUsageApiEnabled } from './budget-config.ts'
 import { isValidCap, isValidResetDay, parseCapAmount, type BudgetCap } from './engine/budget.ts'
 import { formatBudgetView, formatPlanView, loadPlanData, type PlanCliOptions } from './plan-cli.ts'
-import { loadPriceTable } from './prices/load.ts'
+import { AUTO_PRICES_FILE_NAME, loadPriceTable } from './prices/load.ts'
+import { refreshPrices } from './prices/refresh.ts'
 import { formatInstallResult, installStatusline, StatuslineInstallError, uninstallStatusline } from './statusline-install.ts'
 import { runStatuslineRecord } from './statusline-record.ts'
 import { formatUsageApiStatus, KEYCHAIN_FOREGROUND_TIMEOUT_MS, readUsageApiState, refreshClaudeUsageApi, resetUsageApiState, USAGE_API_ENABLE_NOTE, usageApiEnabled } from './adapters/claude-usage-api.ts'
@@ -113,6 +115,7 @@ export type CliCommand =
 	| { readonly kind: 'windows'; readonly provider: 'claude' | 'codex'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget'; readonly format: CliOutputFormat }
 	| { readonly kind: 'budget-set'; readonly cap: BudgetCap | null }
+	| { readonly kind: 'prices-refresh' }
 	| { readonly kind: 'claude-usage-api'; readonly action: 'enable' | 'disable' | 'status' }
 	| { readonly kind: 'statusline-record' }
 	| { readonly kind: 'statusline-install'; readonly action: 'install' | 'uninstall'; readonly dryRun: boolean }
@@ -394,6 +397,10 @@ export function parseArgs(argv: readonly string[], nowMs = Date.now()): CliComma
 		const [action, ...extra] = rest
 		if ((action === 'enable' || action === 'disable' || action === 'status') && extra.length === 0) return { kind: 'claude-usage-api', action }
 		return { kind: 'error', message: 'Expected: claude-usage-api enable | disable | status' }
+	}
+
+	if (command === 'prices') {
+		return rest.length === 1 && rest[0] === 'refresh' ? { kind: 'prices-refresh' } : { kind: 'error', message: 'Expected: prices refresh' }
 	}
 
 	if (command === 'budget') {
@@ -1148,6 +1155,7 @@ const USAGE = [
 	'  agent-ledger budget [--json|--summary]',
 	'  agent-ledger budget set <usd> | budget set <amount> [--tokens] [--reset-day <1-31>] | budget clear',
 	'    amount takes K, M or B: `budget set 600M --tokens --reset-day 15`',
+	'  agent-ledger prices refresh',
 	'  agent-ledger claude-usage-api enable | disable | status',
 	'  agent-ledger statusline install [--dry-run] | statusline uninstall [--dry-run]',
 	'  agent-ledger statusline record   (reads the Claude Code statusline JSON on stdin; the installed statusline runs it)',
@@ -1401,6 +1409,16 @@ export async function runCli(
 				io.stderr(error.message)
 				return 1
 			}
+		}
+		case 'prices-refresh': {
+			const result = await refreshPrices({ force: true, path: join(resolveLedgerHome(syncOptions), AUTO_PRICES_FILE_NAME) })
+			if (result.kind === 'failed') {
+				io.stderr(`price refresh failed (${result.code}): prices stay as they were`)
+				return 1
+			}
+			const models = result.kind === 'checked' ? result.models : []
+			io.stdout(models.length === 0 ? 'prices: no changes' : `prices: ${models.length} new or changed (${models.slice(0, 10).join(', ')}${models.length > 10 ? ', ...' : ''})`)
+			return 0
 		}
 		case 'claude-usage-api': {
 			const home = resolveLedgerHome(syncOptions)

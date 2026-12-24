@@ -59,6 +59,7 @@ In the table below, `agent-ledger` stands for `node src/cli.ts`.
 | `agent-ledger windows [--provider claude\|codex]` | The 5 h and weekly plan windows. |
 | `agent-ledger budget`, `budget set <usd>`, `budget clear` | The monthly cap and the spend against it. |
 | `agent-ledger statusline install` | Wraps Claude Code's statusline so the plan windows get a reading (see below). `--dry-run` shows the change first. |
+| `agent-ledger prices refresh` | Checks the public price list now instead of waiting for the daily check (see "Prices"). |
 | `agent-ledger claude-usage-api enable\|disable\|status` | Opt in to reading the Claude windows from Anthropic. |
 | `agent-ledger doctor` | Checks the runtime and each source. |
 
@@ -86,6 +87,8 @@ Everything the ledger writes goes under the ledger home, `~/.agent-ledger`:
 | `cache.db` | The SQLite cache of session facts. Safe to delete: `agent-ledger sync --rebuild` recreates it. |
 | `journal/` | Orca facts that Orca may delete later (dispatches, item events, messages). |
 | `config.json` | Your settings, below. |
+| `prices.auto.json` | Prices taken from the public price list, by the date they were seen. |
+| `prices.local.json` | Rates you set by hand. |
 | `statusline.jsonl`, `statusline-diagnostics.jsonl` | Plan-window readings from the statusline. |
 | `claude-usage-api.jsonl`, `claude-usage-api.state.json` | Readings and backoff of the usage API, when enabled. |
 
@@ -104,9 +107,19 @@ A source that is missing is skipped.
 
 ### Prices
 
-Dollars are USD at list prices, from the dated tables in `src/prices/` (one `YYYY-MM-DD.json` per update). The panel footer and Settings show the date of the oldest table, and Settings warns when it is more than 60 days old.
+Dollars are USD at list prices, from the dated tables in `src/prices/` (one `YYYY-MM-DD.json` per update). They ship with the plugin, so prices work offline.
 
-To update, add a newer table file and rebuild, or set a rate by hand in Settings, which writes `prices.local.json` in the ledger home. Hand-set rates win over the table.
+Once a day the panel also downloads [LiteLLM's public price list](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) and keeps what it adds in `prices.auto.json`:
+
+- A model the tables do not list gets its price, and its earlier usage is priced too.
+- A changed price counts from the day it was seen. Earlier usage keeps the dollars it had.
+- A failed download, or a list that disagrees with most known prices, changes nothing.
+
+The request is a plain GET to `raw.githubusercontent.com` and sends no model names, usage or identity. To turn it off, set `prices.autoRefresh` to `false` in `config.json`. It is also off when `AGENT_LEDGER_CLAUDE_DIR` is set. The commands use the downloaded prices but only `agent-ledger prices refresh` downloads them.
+
+A model with no known price is never matched to a similar name: it shows with its tokens and a "no price" mark, outside the dollar totals.
+
+The panel footer and Settings show the date of the oldest table, Settings also shows the last check, and it warns when neither is newer than 60 days. You can set a rate by hand in Settings, which writes `prices.local.json`. Hand-set rates win over both.
 
 ### Config keys
 
@@ -118,6 +131,7 @@ To update, add a newer table file and rebuild, or set a rate by hand in Settings
 | `budget.cap` | `{ "unit": "usd" or "tokens", "amount": a positive number, "resetDay": 1 to 31 }`. A cap in USD or tokens that resets on that day of the month. Wins over `budget.monthlyUsd` when both are set. Set it from the panel's Plan form. |
 | `github.repos` | List of `"owner/name"` strings. When non-empty it replaces the repos found from your sessions, and `sync --github` refuses any repo outside it. Required when `GH_HOST` is not `github.com`. |
 | `github.reviewBots` | List of review-bot logins (case-insensitive, `[bot]` optional). Without it the only review bot is `coderabbitai`. Every listed bot counts by authorship: its check runs, reviews and comments. The rate-limit and skip notices are read from CodeRabbit's comment text only. |
+| `prices.autoRefresh` | `false` stops the daily price check. On unless it is exactly `false`. |
 | `claudeUsageApi.enabled` | `true` after `claude-usage-api enable`. Off unless it is exactly `true`. |
 
 ### Environment overrides
